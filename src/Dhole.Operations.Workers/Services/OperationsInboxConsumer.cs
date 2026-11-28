@@ -108,7 +108,7 @@ public sealed class OperationsInboxConsumer(
             }
             else
             {
-                var safePayload = JsonSerializer.Serialize(new { caseId = projection.CaseId, teamId = projection.TeamId,
+                var safePayload = JsonSerializer.Serialize(new { projectionVersion = 1, caseId = projection.CaseId, teamId = projection.TeamId,
                     version = projection.Version, fingerprint = projection.Fingerprint });
                 var message = new InboxMessage {
                     ConsumerService = ConsumerService, SourceService = "DholeOperationsService",
