@@ -101,14 +101,16 @@ app.MapGet("/api/operations/realtime/events", async (
         try
         {
             using var json = JsonDocument.Parse(receipt.PayloadJson);
-            if (!json.RootElement.TryGetProperty("caseId", out var value) ||
-                !Guid.TryParse(value.GetString(), out var caseId)) continue;
+            if (json.RootElement.ValueKind != JsonValueKind.Object ||
+                !json.RootElement.TryGetProperty("caseId", out var value) || value.ValueKind != JsonValueKind.String ||
+                !Guid.TryParse(value.GetString(), out var caseId) || caseId == Guid.Empty) continue;
             parsed.Add((receipt.EventId, receipt.EventName, caseId, receipt.ProcessedAtUtc ?? receipt.CreatedAtUtc));
         }
         catch (JsonException) { /* Malformed external events never become public replay data. */ }
     }
     var allowed = (await access.AccessibleCaseIdsAsync(
         parsed.Select(x => x.CaseId).Distinct().ToArray(), http.User, ct)).ToHashSet();
+    http.Response.Headers.CacheControl = "private, no-store";
     return Results.Ok(parsed.Where(x => allowed.Contains(x.CaseId)).Select(x =>
         new { x.EventId, x.EventName, x.CaseId, ProcessedAtUtc = x.At }));
 }).RequireAuthorization("OperationsRealtimeRead");
