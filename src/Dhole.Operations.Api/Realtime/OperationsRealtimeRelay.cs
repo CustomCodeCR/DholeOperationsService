@@ -8,7 +8,8 @@ using StackExchange.Redis;
 
 namespace Dhole.Operations.Api.Realtime;
 
-/// <summary>Case and company-scoped dashboard invalidations; REST remains the authority for data.</summary>
+/// <summary>Case and company-scoped invalidations; REST remains authoritative.
+/// Case delivery is authorized against current memberships, not a stale group.</summary>
 public sealed class OperationsRealtimeRelay(
     IConnectionMultiplexer redis,
     IHubContext<OperationsHub> hub,
@@ -26,60 +27,72 @@ public sealed class OperationsRealtimeRelay(
             {
                 using var root = JsonDocument.Parse(message.ToString());
                 var obj = root.RootElement;
-                if (!obj.TryGetProperty("payload", out var payload) ||
-                    payload.ValueKind != JsonValueKind.String) return;
-                using var inner = JsonDocument.Parse(payload.GetString()!);
-                if (!inner.RootElement.TryGetProperty("caseId", out var id) ||
-                    !Guid.TryParse(id.GetString(), out var caseId)) return;
-                var eventId = obj.TryGetProperty("eventId", out var eid) ? eid.GetString() : null;
-                var eventName = obj.TryGetProperty("type", out var type) ? type.GetString() : null;
-                // Group membership granted at join time cannot authorize a later
-                // delivery after a team reassignment. Recheck the current database
-                // ACL for each local connection; never forward the original payload.
-                foreach (var subscription in subscriptions.ForCase(caseId))
-                {
-                    try
-                    {
-                        using var recipientScope = scopes.CreateScope();
-                        var access = recipientScope.ServiceProvider.GetRequiredService<OperationsCaseAccess>();
-                        if (!OperationsCaseAccess.HasScope(subscription.User, "operations.realtime.read") ||
-                            !await access.CanReadAsync(caseId, subscription.User, stoppingToken))
-                        {
-                            if (subscriptions.Remove(subscription))
-                                await hub.Clients.Client(subscription.ConnectionId)
-                                    .SendAsync("operationsAccessRevoked", cancellationToken: stoppingToken);
-                            continue;
-                        }
-                        if (subscriptions.IsCurrent(subscription))
-                            await hub.Clients.Client(subscription.ConnectionId)
-                                .SendAsync("operationsChanged", new { eventId, eventName = "operations.changed", caseId }, stoppingToken);
-                    }
-                    catch (Exception error) when (!stoppingToken.IsCancellationRequested)
-                    {
-                        // Fail closed for this connection. An ACL query outage
-                        // cannot authorize delivery; REST recovery remains available.
-                        logger.LogWarning("Operations recipient authorization or delivery failed ({ErrorType})", error.GetType().Name);
-                    }
-                }
-
-                // A dashboard cannot subscribe to a case that does not yet exist
-                // or is not yet assigned. Resolve the persisted tenant rather
-                // than trusting the stream payload, and send no case metadata.
-                if (eventName?.StartsWith("operations.", StringComparison.Ordinal) != true) return;
+                if (obj.ValueKind != JsonValueKind.Object ||
+                    !obj.TryGetProperty("payload", out var payload) || payload.ValueKind != JsonValueKind.String ||
+                    !obj.TryGetProperty("type", out var type) || type.ValueKind != JsonValueKind.String ||
+                    !obj.TryGetProperty("eventId", out var eid) || eid.ValueKind != JsonValueKind.String ||
+                    !Guid.TryParse(eid.GetString(), out var eventId) || eventId == Guid.Empty) return;
+                var projection = Dhole.Operations.Domain.Services.OperationsRealtimeEnvelope.Parse(type.GetString()!, payload.GetString()!);
+                if (projection is null) return;
                 using var scope = scopes.CreateScope();
                 var db = scope.ServiceProvider.GetRequiredService<OperationsDbContext>();
-                var company = await db.Cases.AsNoTracking().Where(c => c.Id == caseId)
-                    .Select(c => (Guid?)c.CompanyId).SingleOrDefaultAsync(stoppingToken);
+                Guid? company = null;
+                if (projection.CaseId is Guid caseId)
+                {
+                    company = await db.Cases.AsNoTracking().Where(c => c.Id == caseId)
+                        .Select(c => (Guid?)c.CompanyId).SingleOrDefaultAsync(stoppingToken);
+                    foreach (var subscription in subscriptions.ForCase(caseId))
+                        await DeliverAsync(subscription, eventId, true, stoppingToken);
+                }
+                else if (projection.TeamId is Guid teamId)
+                {
+                    company = await db.Teams.AsNoTracking().Where(t => t.Id == teamId)
+                        .Select(t => (Guid?)t.CompanyId).SingleOrDefaultAsync(stoppingToken);
+                    // Team membership can alter visibility of cases other than
+                    // those currently assigned to that team (supervisors/heads).
+                    // Recheck, but never send unrelated case or team identifiers.
+                    foreach (var subscription in subscriptions.All())
+                        await DeliverAsync(subscription, eventId, false, stoppingToken);
+                }
+                // Dashboard events intentionally carry no case or team details.
+                // Tenant comes from the persisted resource, not the producer payload.
+                if (!company.HasValue) return;
                 await hub.Clients.Group("operations:dashboard:admin")
                     .SendAsync("operationsDashboardChanged", cancellationToken: stoppingToken);
-                if (company.HasValue)
-                    await hub.Clients.Group($"operations:dashboard:{company.Value:N}")
-                        .SendAsync("operationsDashboardChanged", cancellationToken: stoppingToken);
+                await hub.Clients.Group($"operations:dashboard:{company.Value:N}")
+                    .SendAsync("operationsDashboardChanged", cancellationToken: stoppingToken);
             }
-            catch (Exception ex) { logger.LogWarning("Operations realtime invalidation failed ({ErrorType})", ex.GetType().Name); }
+            catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
+            { logger.LogWarning("Operations realtime invalidation failed ({ErrorType})", ex.GetType().Name); }
         });
         try { await Task.Delay(Timeout.InfiniteTimeSpan, stoppingToken); }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
         finally { await subscriber.UnsubscribeAsync(channel); }
+    }
+
+    private async Task DeliverAsync(OperationsRealtimeSubscriptions.Subscription subscription, Guid eventId,
+        bool notifyChange, CancellationToken ct)
+    {
+        try
+        {
+            using var recipientScope = scopes.CreateScope();
+            var access = recipientScope.ServiceProvider.GetRequiredService<OperationsCaseAccess>();
+            if (!OperationsCaseAccess.HasScope(subscription.User, "operations.realtime.read") ||
+                !await access.CanReadAsync(subscription.CaseId, subscription.User, ct))
+            {
+                if (subscriptions.Remove(subscription))
+                    await hub.Clients.Client(subscription.ConnectionId)
+                        .SendAsync("operationsAccessRevoked", cancellationToken: ct);
+                return;
+            }
+            if (notifyChange && subscriptions.IsCurrent(subscription))
+                await hub.Clients.Client(subscription.ConnectionId)
+                    .SendAsync("operationsChanged", new { eventId, eventName = "operations.changed", caseId = subscription.CaseId }, ct);
+        }
+        catch (Exception error) when (!ct.IsCancellationRequested)
+        {
+            // Fail closed if the ACL query or delivery fails.
+            logger.LogWarning("Operations recipient authorization or delivery failed ({ErrorType})", error.GetType().Name);
+        }
     }
 }
