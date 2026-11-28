@@ -1,3 +1,4 @@
+using System.Diagnostics.Metrics;
 using CustomCodeFramework.Messaging.Outbox;
 using Dhole.Operations.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -12,20 +13,37 @@ public sealed class OperationsOutboxPublisher(
     IConfiguration config,
     ILogger<OperationsOutboxPublisher> logger) : BackgroundService
 {
+    private static readonly Meter Meter = new("Dhole.Operations.Outbox");
+    private static readonly Counter<long> Published = Meter.CreateCounter<long>("operations.outbox.published");
+    private static readonly Counter<long> Failed = Meter.CreateCounter<long>("operations.outbox.failed");
+    private static readonly Histogram<double> PublishAge = Meter.CreateHistogram<double>("operations.outbox.publish.age", "s");
+    private static readonly Histogram<long> Backlog = Meter.CreateHistogram<long>("operations.outbox.pending");
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         var stream = config["Redis:Streams:Name"] ?? "dhole.operations.events";
+        var failures = 0;
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
                 using var scope = scopeFactory.CreateScope();
                 var db = scope.ServiceProvider.GetRequiredService<OperationsDbContext>();
-                var entries = await db.OutboxMessages
-                    .Where(x => x.Status == OutboxMessageStatus.Pending)
-                    .OrderBy(x => x.CreatedAtUtc).Take(50).ToListAsync(stoppingToken);
-                foreach (var entry in entries)
+                var pending = db.OutboxMessages.AsNoTracking().Where(x => x.Status == OutboxMessageStatus.Pending);
+                Backlog.Record(await pending.LongCountAsync(stoppingToken));
+                var ids = await pending.OrderBy(x => x.CreatedAtUtc).ThenBy(x => x.EventId)
+                    .Take(50).Select(x => x.EventId).ToArrayAsync(stoppingToken);
+                var failed = false;
+                foreach (var id in ids)
                 {
+                    using var entryScope = scopeFactory.CreateScope();
+                    var entryDb = entryScope.ServiceProvider.GetRequiredService<OperationsDbContext>();
+                    await using var tx = await entryDb.Database.BeginTransactionAsync(stoppingToken);
+                    var key = "operations-outbox:" + id.ToString("N");
+                    await entryDb.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0));", stoppingToken);
+                    var entry = await entryDb.OutboxMessages.SingleOrDefaultAsync(x =>
+                        x.EventId == id && x.Status == OutboxMessageStatus.Pending, stoppingToken);
+                    if (entry is null) continue;
                     try
                     {
                         if (entry.EventName == "audit.event.registered")
@@ -72,28 +90,41 @@ public sealed class OperationsOutboxPublisher(
                                 new("id", entry.EventId.ToString("D")),
                                 new("type", entry.EventName),
                                 new("data", entry.PayloadJson),
-                                new("occurredAt", entry.CreatedAtUtc.ToString("O"))
+                                new("occurredAt", entry.CreatedAtUtc.ToString("O")),
+                                new("sourceService", "DholeOperationsService")
                             });
                         }
                         entry.Status = OutboxMessageStatus.Processed;
                         entry.ProcessedAtUtc = DateTime.UtcNow;
                         entry.ErrorMessage = null;
                     }
-                    catch (Exception ex)
+                    catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
                     {
                         entry.RetryCount++;
-                        entry.ErrorMessage = ex.Message;
-                        logger.LogError(ex, "Publishing Operations event {EventId} failed", entry.EventId);
-                        break;
+                        entry.ErrorMessage = ex.GetType().Name;
+                        Failed.Add(1);
+                        failed = true;
+                        logger.LogWarning("Publishing Operations event {EventId} failed ({ErrorType})", entry.EventId, ex.GetType().Name);
+                    }
+                    // Commit each receipt independently. A later failed event must
+                    // not make the already-published batch repeat unnecessarily.
+                    await entryDb.SaveChangesAsync(stoppingToken);
+                    await tx.CommitAsync(stoppingToken);
+                    if (entry.Status == OutboxMessageStatus.Processed)
+                    {
+                        Published.Add(1);
+                        PublishAge.Record(Math.Max(0, (DateTime.UtcNow - entry.CreatedAtUtc).TotalSeconds));
                     }
                 }
-                await db.SaveChangesAsync(stoppingToken);
+                failures = failed ? Math.Min(failures + 1, 4) : 0;
             }
             catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
             {
-                logger.LogError(ex, "Operations Outbox cycle failed");
+                failures = Math.Min(failures + 1, 4);
+                Failed.Add(1);
+                logger.LogWarning("Operations Outbox cycle failed ({ErrorType})", ex.GetType().Name);
             }
-            await Task.Delay(TimeSpan.FromSeconds(5), stoppingToken);
+            await Task.Delay(TimeSpan.FromSeconds(Math.Min(60, 5 * Math.Pow(2, failures)) + Random.Shared.NextDouble()), stoppingToken);
         }
     }
 }

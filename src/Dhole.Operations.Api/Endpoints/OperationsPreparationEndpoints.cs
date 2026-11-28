@@ -1,4 +1,6 @@
 using Dhole.Operations.Persistence.Audit;
+using Dhole.Operations.Api.Integrations;
+using Dhole.Operations.Domain.Services;
 using System.Data;
 using System.Text.Json;
 using Dhole.Operations.Api.Security;
@@ -87,6 +89,55 @@ public static class OperationsPreparationEndpoints
                 connections = entries });
         });
 
+        // Registration/candidate coverage is not runtime health or authorization
+        // to query a provider. No secrets, raw external references or metadata.
+        api.MapGet("/carrier-integration-coverage", async (HttpContext http, OperationsCaseAccess access,
+            OperationsDbContext db, CancellationToken ct) =>
+        {
+            if (!OperationsCaseAccess.HasScope(http.User, "operations.carrier.connection.read")) return Results.Forbid();
+            var admin = OperationsCaseAccess.IsSystemAdministrator(http.User);
+            var company = admin ? OperationsCaseAccess.CompanyId(http.User) : await access.ResolveCompanyIdAsync(http.User, ct);
+            // Even administrators must have a concrete tenant for this projection.
+            if (!company.HasValue || company.Value == Guid.Empty) return Results.Forbid();
+            var registered = await db.CarrierConnections.AsNoTracking().Where(c => c.CompanyId == company.Value)
+                .Select(c => c.CarrierCode).ToArrayAsync(ct);
+            var items = OperationsCarrierCodes.Candidates.Select(code => new
+            {
+                carrierCode = code,
+                fclCandidate = OperationsCarrierObservation.SupportsShipment(code, "FCL", "MARITIME"),
+                lclCandidate = OperationsCarrierObservation.SupportsShipment(code, "LCL", "MARITIME"),
+                state = registered.Contains(code, StringComparer.Ordinal) ? "REVIEW_REQUIRED" : "NOT_CONFIGURED",
+                enabled = false,
+                lastSuccessfulSyncAt = (DateTimeOffset?)null
+            }).ToArray();
+            http.Response.Headers.CacheControl = "private, no-store";
+            return Results.Ok(new { items });
+        });
+
+        // Case-specific status is deliberately independent of configuration
+        // administration. Stable case/leg/provider bindings are not available yet.
+        api.MapGet("/cases/{id:guid}/origin/carrier-sync-status", async (Guid id, HttpContext http,
+            OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
+        {
+            if (!OperationsCaseAccess.HasScope(http.User, "operations.origin.read") ||
+                !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
+            var company = OperationsCaseAccess.IsSystemAdministrator(http.User) ? null : await access.ResolveCompanyIdAsync(http.User, ct);
+            var operation = await access.FilterVisibleCases(db.Cases.AsNoTracking().Where(c => c.Id == id),
+                http.User, company, department: "COORDINACION_ORIGEN").SingleOrDefaultAsync(ct);
+            if (operation is null) return Results.Forbid();
+            var opening = OperationsCargoMeasurements.Parse(operation.OpeningDataJson);
+            var transport = opening["transportType"]?.ToString()?.Trim().ToUpperInvariant();
+            var shipment = operation.ModalityCode.Trim().ToUpperInvariant();
+            var state = shipment == "MULTIMODAL" || transport == "MULTIMODAL"
+                ? "REVIEW_REQUIRED"
+                : (shipment is "FCL" or "LCL")
+                    ? (transport is "MARITIME" or "SEA" or "OCEAN" ? "NOT_CONFIGURED" : "REVIEW_REQUIRED")
+                    : transport is "AIR" or "ROAD" ? "CAPABILITY_NOT_AVAILABLE" : "REVIEW_REQUIRED";
+            http.Response.Headers.CacheControl = "private, no-store";
+            return Results.Ok(new { caseId = id, caseVersion = operation.Version, state,
+                enabled = false, lastSuccessfulSyncAt = (DateTimeOffset?)null, manualWorkflowUnchanged = true });
+        });
+
         api.MapGet("/cases/{id:guid}/origin/progress", async (Guid id, HttpContext http,
             OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
         {
@@ -105,7 +156,7 @@ public static class OperationsPreparationEndpoints
 
         api.MapPost("/cases/{id:guid}/origin/departure-confirmations", async (Guid id,
             ConfirmDeparture input, HttpContext http, OperationsCaseAccess access,
-            OperationsDbContext db, CancellationToken ct) =>
+            OperationsDbContext db, OperationsTransitionChecklist checklist, CancellationToken ct) =>
         {
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null || !OperationsCaseAccess.HasScope(http.User, "operations.origin.departure.confirm") ||
@@ -122,11 +173,24 @@ public static class OperationsPreparationEndpoints
             var stage = await db.CaseStages.SingleOrDefaultAsync(x =>
                 x.CaseId == id && x.DepartmentCode == "COORDINACION_ORIGEN", ct);
             if (operation is null || stage is null) return Results.NotFound();
+            // When the new workflow is enabled, departure evidence and transfer
+            // are separate commands. No legacy shortcut may complete the stage.
+            if (checklist.EnforcementEnabled &&
+                (stage.Status is not ("READY" or "IN_PROGRESS") ||
+                 !await access.CanEditAssignedStageAsync(stage.Id, http.User, ct))) return Results.Forbid();
+            if (checklist.EnforcementEnabled &&
+                !await db.Documents.AsNoTracking().AnyAsync(d => d.CaseId == id && d.OwnerStageId == stage.Id &&
+                    d.AccessClass == OperationsDocumentPolicy.Operational && d.Status == "APPROVED" &&
+                    d.Versions.Any(v => v.StorageFileId == input.EvidenceStorageFileId &&
+                        v.ReviewStatus == "APPROVED" && !d.Versions.Any(later => later.VersionNumber > v.VersionNumber)), ct))
+                return Results.BadRequest(new { code = "DEPARTURE_APPROVED_EVIDENCE_REQUIRED" });
             var progress = await db.OriginProgress.SingleOrDefaultAsync(x => x.CaseStageId == stage.Id, ct);
             if (progress?.ActualDepartureAtUtc is not null)
             {
                 // Returning the same result for retries avoids duplicate transitions and Outbox.
-                if (progress.DepartureEventId == input.EventId)
+                if (progress.DepartureEventId == input.EventId &&
+                    progress.ActualDepartureAtUtc == input.ActualDepartureAtUtc.ToUniversalTime() &&
+                    progress.EvidenceStorageFileId == input.EvidenceStorageFileId)
                     return Results.Ok(new { progress.StatusCode, progress.Version, duplicate = true });
                 return Results.Conflict(new { code = "DEPARTURE_ALREADY_CONFIRMED" });
             }
@@ -146,12 +210,16 @@ public static class OperationsPreparationEndpoints
             progress.EvidenceStorageFileId = input.EvidenceStorageFileId;
             progress.UpdatedAtUtc = DateTimeOffset.UtcNow;
             progress.Version++;
-            stage.Status = "COMPLETED";
-            stage.CompletedAtUtc = DateTimeOffset.UtcNow;
-            stage.Version++;
-            if (!await db.CaseStages.AnyAsync(x => x.CaseId == id && x.DepartmentCode == "TRANSITO", ct))
-                db.CaseStages.Add(new OperationsCaseStage { CaseId = id, DepartmentCode = "TRANSITO", Status = "READY" });
-            operation.Status = "ACTIVE";
+            if (!checklist.EnforcementEnabled)
+            {
+                // Preserve the previous workflow until business approval and validation.
+                stage.Status = "COMPLETED";
+                stage.CompletedAtUtc = DateTimeOffset.UtcNow;
+                stage.Version++;
+                if (!await db.CaseStages.AnyAsync(x => x.CaseId == id && x.DepartmentCode == "TRANSITO", ct))
+                    db.CaseStages.Add(new OperationsCaseStage { CaseId = id, DepartmentCode = "TRANSITO", Status = "READY" });
+                operation.Status = "ACTIVE";
+            }
             operation.Version++;
             operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.origin.departure-confirmed.v1",

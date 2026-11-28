@@ -20,13 +20,18 @@ builder.Services.AddGrpc();
 builder.Services.AddHttpClient("crm-operations-contacts", client =>
     client.Timeout = TimeSpan.FromSeconds(10));
 builder.Services.AddHttpClient("auth-operations-users", client => client.Timeout = TimeSpan.FromSeconds(8));
+builder.Services.AddHttpClient("operations-document-storage", client => client.Timeout = TimeSpan.FromSeconds(10))
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddScoped<Dhole.Operations.Api.Integrations.OperationsAuthUserVerifier>();
 builder.Services.AddScoped<OperationsAssignedUserLabels>();
 builder.Services.AddSignalR();
+builder.Services.AddSingleton<OperationsRealtimeSubscriptions>();
 builder.Services.AddScoped<OperationsCrmAccountResolver>();
 builder.Services.AddHttpClient("config-operations-opening", client => client.Timeout = TimeSpan.FromSeconds(10))
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddScoped<OperationsOpeningCatalogValidator>();
+builder.Services.AddScoped<OperationsTransitionChecklist>();
+builder.Services.AddScoped<OperationsItineraryCatalog>();
 builder.Services.AddAuthorization(options =>
 {
     options.AddPolicy("OperationsRealtimeRead", policy => policy.RequireAssertion(context =>
@@ -96,27 +101,32 @@ app.MapGet("/api/operations/realtime/events", async (
         try
         {
             using var json = JsonDocument.Parse(receipt.PayloadJson);
-            if (!json.RootElement.TryGetProperty("caseId", out var value) ||
-                !Guid.TryParse(value.GetString(), out var caseId)) continue;
+            if (json.RootElement.ValueKind != JsonValueKind.Object ||
+                !json.RootElement.TryGetProperty("caseId", out var value) || value.ValueKind != JsonValueKind.String ||
+                !Guid.TryParse(value.GetString(), out var caseId) || caseId == Guid.Empty) continue;
             parsed.Add((receipt.EventId, receipt.EventName, caseId, receipt.ProcessedAtUtc ?? receipt.CreatedAtUtc));
         }
         catch (JsonException) { /* Malformed external events never become public replay data. */ }
     }
     var allowed = (await access.AccessibleCaseIdsAsync(
         parsed.Select(x => x.CaseId).Distinct().ToArray(), http.User, ct)).ToHashSet();
+    http.Response.Headers.CacheControl = "private, no-store";
     return Results.Ok(parsed.Where(x => allowed.Contains(x.CaseId)).Select(x =>
         new { x.EventId, x.EventName, x.CaseId, ProcessedAtUtc = x.At }));
 }).RequireAuthorization("OperationsRealtimeRead");
 app.MapOperationsEndpoints();
+app.MapOperationsDocumentEndpoints();
 app.MapOperationsCaseWorkspaceEndpoints();
 app.MapOperationsApertureCompletenessEndpoints();
 app.MapOperationsManualOpeningDraftEndpoints();
 app.MapOperationsCommercialReviewEndpoints();
 app.MapOperationsPreparationEndpoints();
+app.MapOperationsTransitionEndpoints();
+app.MapOperationsItineraryEndpoints();
 app.MapOperationsTeamValidationEndpoints();
 app.MapOperationsDashboardEndpoints();
 app.MapOperationsTeamCatalogEndpoints();
-app.MapHub<OperationsHub>("/hubs/operations");
+app.MapHub<OperationsHub>("/hubs/operations", options => options.CloseOnAuthenticationExpiration = true);
 app.MapGrpcService<OperationsHealthGrpcService>();
 
 using (var scope = app.Services.CreateScope())

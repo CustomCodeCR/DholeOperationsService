@@ -42,7 +42,7 @@ public static class OperationsCaseWorkspaceEndpoints
         // department has not been activated; a SKIPPED department is not applicable.
         api.MapGet("/cases/{id:guid}/tabs", async (
             Guid id, HttpContext http, OperationsCaseAccess access,
-            OperationsDbContext db, CancellationToken ct) =>
+            OperationsDbContext db, IConfiguration configuration, CancellationToken ct) =>
         {
             if (!await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
             var actor = OperationsCaseAccess.UserId(http.User);
@@ -77,12 +77,85 @@ public static class OperationsCaseWorkspaceEndpoints
                     if (code == "COORDINACION_ORIGEN" &&
                         stage.Status is "READY" or "IN_PROGRESS" &&
                         OperationsCaseAccess.HasScope(http.User, "operations.origin.update") &&
-                        await CanEditStageAsync(stage.Id, stage.TeamId, actor.Value, http, db, ct))
+                        await access.CanEditAssignedStageAsync(stage.Id, http.User, ct))
                         level = "EDITABLE";
                 }
+                if (code == "DOCUMENTACION" && bool.TryParse(configuration["OperationsDocuments:Enabled"], out var documentEnabled) && documentEnabled)
+                    level = "READ_ONLY";
                 tabs.Add(new { code, accessLevel = level });
             }
             return Results.Ok(new { caseId = id, tabs });
+        });
+
+        // Additive navigation contract. The legacy /tabs response remains intact
+        // for clients that still render country-specific and Finance tabs.
+        // This route exposes access metadata only, never costs or documents.
+        api.MapGet("/cases/{id:guid}/tabs/v2", async (
+            Guid id, HttpContext http, OperationsCaseAccess access,
+            OperationsDbContext db, CancellationToken ct) =>
+        {
+            if (!await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
+            var actor = OperationsCaseAccess.UserId(http.User);
+            if (actor is null) return Results.Forbid();
+
+            var admin = OperationsCaseAccess.IsSystemAdministrator(http.User);
+            var company = admin ? null : await access.ResolveCompanyIdAsync(http.User, ct);
+            var cases = db.Cases.AsNoTracking().Where(c => c.Id == id);
+            var stages = await db.CaseStages.AsNoTracking()
+                .Where(s => s.CaseId == id && s.Status != "SKIPPED")
+                .Select(s => new { s.Id, s.DepartmentCode, s.Status, s.TeamId })
+                .ToArrayAsync(ct);
+
+            bool Has(string scope) => OperationsCaseAccess.HasScope(http.User, scope);
+
+            async Task<bool> CanReadDepartment(string code, bool hasPermission)
+            {
+                if (!hasPermission || !stages.Any(s => s.DepartmentCode == code)) return false;
+                return await access.FilterVisibleCases(cases, http.User, company,
+                    department: code).AnyAsync(ct);
+            }
+
+            var canEditSummary = await CanEditApertureAsync(id, actor.Value, http, access, db, ct);
+            var originRead = await CanReadDepartment("COORDINACION_ORIGEN", Has("operations.origin.read"));
+            var originEdit = false;
+            if (originRead && OperationsCaseAccess.HasScope(http.User, "operations.origin.update"))
+            {
+                foreach (var stage in stages.Where(s => s.DepartmentCode == "COORDINACION_ORIGEN" &&
+                    s.Status is "READY" or "IN_PROGRESS"))
+                {
+                    if (await access.CanEditAssignedStageAsync(stage.Id, http.User, ct))
+                    {
+                        originEdit = true;
+                        break;
+                    }
+                }
+            }
+            var transitRead = await CanReadDepartment("TRANSITO",
+                Has("operations.transit.read") || Has("operations.transit.manage"));
+            // Legacy country-specific permissions retain their existing reach.
+            // New grants require both the action scope and explicit country scope;
+            // neither of them bypasses FilterVisibleCases / team membership.
+            bool CanReadCountry(string countryScope, string legacyScope) =>
+                Has(legacyScope) || (Has("operations.destination.read") &&
+                    (Has(countryScope) || Has("operations.destination.all")));
+            var panamaRead = await CanReadDepartment("PANAMA",
+                CanReadCountry("operations.destination.pa", "operations.panama.manage"));
+            var costaRicaRead = await CanReadDepartment("COSTA_RICA",
+                CanReadCountry("operations.destination.cr", "operations.costa-rica.manage"));
+
+            // No access to the legacy unfiltered commercial projection is implied.
+            // The new QUO view is locked until its resource-scoped contract exists.
+            // Destination remains read-only until country/tramo policies exist.
+            var tabs = new[]
+            {
+                new { code = "RESUMEN", accessLevel = canEditSummary ? "EDITABLE" : "READ_ONLY" },
+                new { code = "QUO", accessLevel = "LOCKED" },
+                new { code = "DOCUMENTACION", accessLevel = "READ_ONLY" },
+                new { code = "COORDINACION_ORIGEN", accessLevel = originEdit ? "EDITABLE" : originRead ? "READ_ONLY" : "LOCKED" },
+                new { code = "TRANSITO", accessLevel = transitRead ? "READ_ONLY" : "LOCKED" },
+                new { code = "DESTINO", accessLevel = panamaRead || costaRicaRead ? "READ_ONLY" : "LOCKED" }
+            };
+            return Results.Ok(new { caseId = id, contractVersion = 2, tabs });
         });
 
         // Existing persisted operations data only: no placeholder costs or dummy notes.
@@ -156,6 +229,55 @@ public static class OperationsCaseWorkspaceEndpoints
                 .OrderBy(c => c.Idtra).Select(c => new { c.Id, c.Idtra, c.Status, c.ModalityCode })
                 .ToArrayAsync(ct);
             return Results.Ok(new { caseId = id, stages, validators, quotes, milestones, tasks, commercialData, people, relatedCases });
+        });
+
+        // Provisional read-only Origin cost contract. The legacy contract remains
+        // until departmental allocations, historical access and the full v2 UI are ready.
+        api.MapGet("/cases/{id:guid}/commercial/costs/v2", async (
+            Guid id, HttpContext http, OperationsCaseAccess access,
+            OperationsDbContext db, IConfiguration configuration, CancellationToken ct) =>
+        {
+            if (!OperationsCaseAccess.HasScope(http.User, "operations.cost.read") ||
+                !OperationsCaseAccess.HasScope(http.User, "operations.origin.read") ||
+                !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
+
+            var admin = OperationsCaseAccess.IsSystemAdministrator(http.User);
+            var company = admin ? null : await access.ResolveCompanyIdAsync(http.User, ct);
+            var cases = db.Cases.AsNoTracking().Where(c => c.Id == id);
+            if (!await access.FilterVisibleCases(cases, http.User, company,
+                department: "COORDINACION_ORIGEN").AnyAsync(ct)) return Results.Forbid();
+
+            var operation = await cases.SingleOrDefaultAsync(ct);
+            if (operation is null) return Results.NotFound();
+            var snapshot = await db.AcceptedQuoteSnapshots.AsNoTracking().Where(x => x.CaseId == id)
+                .OrderByDescending(x => x.CommercialRevision).FirstOrDefaultAsync(ct);
+            if (snapshot is null)
+                return Results.Ok(new { caseId = id, state = "NO_SNAPSHOT",
+                    items = Array.Empty<OperationsCommercialSnapshotReader.OperationalCost>() });
+
+            // No assumed allocation across several IDTRAs or multimodal legs.
+            // The snapshot is authoritative only for the accepted option of this case.
+            if (operation.SourceQuoteId != snapshot.QuoteId ||
+                operation.SourceQuoteOptionId != snapshot.AcceptedOptionId ||
+                operation.ModalityCode.Equals("MULTIMODAL", StringComparison.OrdinalIgnoreCase) ||
+                !OperationsCommercialSnapshotReader.HasUnambiguousHistoricalIdtra(snapshot.SnapshotJson, operation.Idtra) ||
+                await db.Cases.AsNoTracking().AnyAsync(c => c.Id != id &&
+                    (c.SourceQuoteId == snapshot.QuoteId || c.SourceQuoteOptionId == snapshot.AcceptedOptionId), ct) ||
+                await db.CaseQuoteLinks.AsNoTracking().AnyAsync(l => l.CaseId != id &&
+                    (l.QuoteId == snapshot.QuoteId || l.QuoteOptionId == snapshot.AcceptedOptionId), ct))
+                return Results.Ok(new { caseId = id, state = "ALLOCATION_REVIEW_REQUIRED",
+                    items = Array.Empty<OperationsCommercialSnapshotReader.OperationalCost>() });
+
+            // Ownership must be explicitly configured by a trusted administrator,
+            // per immutable snapshot. Missing configuration never grants access.
+            var allowed = configuration.GetSection($"Operations:CostOwnership:Origin:{snapshot.Id:D}")
+                .GetChildren().Select(x => Guid.TryParse(x.Value, out var lineId) ? lineId : Guid.Empty)
+                .Where(lineId => lineId != Guid.Empty).ToHashSet();
+            var items = OperationsCommercialSnapshotReader.OriginCosts(snapshot.SnapshotJson, allowed);
+            return Results.Ok(new { caseId = id,
+                state = items.Count == 0 ? "OWNERSHIP_REVIEW_REQUIRED" : "READ_ONLY",
+                quoteId = snapshot.QuoteId, acceptedOptionId = snapshot.AcceptedOptionId,
+                commercialRevision = snapshot.CommercialRevision, items });
         });
 
         api.MapGet("/cases/{id:guid}/commercial/costs", async (
@@ -263,7 +385,7 @@ public static class OperationsCaseWorkspaceEndpoints
             if (operation is null || stage is null) return Results.NotFound();
             if (operation.Status is "CANCELLED" or "COMPLETED" ||
                 stage.Status is not ("READY" or "IN_PROGRESS") ||
-                !await CanEditStageAsync(stage.Id, stage.TeamId, actor.Value, http, db, ct))
+                !await access.CanEditAssignedStageAsync(stage.Id, http.User, ct))
                 return Results.Forbid();
             if (operation.Version != input.ExpectedVersion)
                 return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT", currentVersion = operation.Version });
@@ -285,6 +407,41 @@ public static class OperationsCaseWorkspaceEndpoints
             return Results.Ok(new { operation.Id, operation.Version, actualWeightKg = data["actualWeightKg"] });
         });
 
+        // Profile metadata and persisted estimated duration only. No new
+        // document, carrier or party data is returned through this contract.
+        api.MapGet("/cases/{id:guid}/origin/profile", async (
+            Guid id, HttpContext http, OperationsCaseAccess access,
+            OperationsDbContext db, IConfiguration configuration, CancellationToken ct) =>
+        {
+            if (!OperationsCaseAccess.HasScope(http.User, "operations.origin.read") ||
+                !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
+            var admin = OperationsCaseAccess.IsSystemAdministrator(http.User);
+            var company = admin ? null : await access.ResolveCompanyIdAsync(http.User, ct);
+            var cases = db.Cases.AsNoTracking().Where(c => c.Id == id);
+            if (!await access.FilterVisibleCases(cases, http.User, company,
+                department: "COORDINACION_ORIGEN").AnyAsync(ct)) return Results.Forbid();
+            var operation = await cases.SingleOrDefaultAsync(ct);
+            if (operation is null) return Results.NotFound();
+            var stage = await db.CaseStages.AsNoTracking().SingleOrDefaultAsync(s =>
+                s.CaseId == id && s.DepartmentCode == "COORDINACION_ORIGEN", ct);
+            if (stage is null) return Results.NotFound();
+            var team = await db.Teams.AsNoTracking().SingleOrDefaultAsync(t =>
+                t.Id == stage.TeamId && t.CompanyId == operation.CompanyId &&
+                t.DepartmentCode == "COORDINACION_ORIGEN", ct);
+            var data = OperationsCargoMeasurements.Parse(operation.OpeningDataJson);
+            var portIds = configuration.GetSection("Operations:OriginProfiles:CalderaCatalogIds")
+                .GetChildren().Select(x => x.Value?.Trim()).OfType<string>()
+                .Where(x => x.Length > 0).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var usTeam = team is not null && (configuration.GetSection("Operations:OriginProfiles:UnitedStatesTeamIds")
+                .GetChildren().Any(x => Guid.TryParse(x.Value, out var teamId) && teamId == team.Id) ||
+                team.Name == OperationsOriginRouting.UnitedStatesTeam);
+            var airPreview = bool.TryParse(configuration["Operations:OriginProfiles:AirPreviewEnabled"], out var enabled) && enabled;
+            var profile = OperationsOriginProfile.Resolve(operation.ModalityCode, data["transportType"]?.ToString(),
+                usTeam, OperationsOriginProfile.IsCaldera(data, portIds), airPreview);
+            var duration = OperationsOriginTransitDuration.Calculate(data["etm"]?.ToString(), data["eta"]?.ToString());
+            return Results.Ok(new { caseId = id, version = operation.Version, profile, estimatedTransit = duration });
+        });
+
         // Operational dates and consolidation are controlled by the Origin stage.
         api.MapPost("/cases/{id:guid}/origin/planning", async (
             Guid id, UpdateOriginPlanningRequest input, HttpContext http,
@@ -298,22 +455,22 @@ public static class OperationsCaseWorkspaceEndpoints
                 x.CaseId == id && x.DepartmentCode == "COORDINACION_ORIGEN", ct);
             if (operation is null || stage is null) return Results.NotFound();
             if (operation.Status is "CANCELLED" or "COMPLETED" || stage.Status is not ("READY" or "IN_PROGRESS") ||
-                !await CanEditStageAsync(stage.Id, stage.TeamId, actor.Value, http, db, ct)) return Results.Forbid();
+                !await access.CanEditAssignedStageAsync(stage.Id, http.User, ct)) return Results.Forbid();
             if (operation.Version != input.ExpectedVersion)
                 return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT", currentVersion = operation.Version });
-            var etd = input.Etd?.Trim() ?? "";
-            var eta = input.Eta?.Trim() ?? "";
-            var consolidation = input.ConsolidationReference?.Trim() ?? "";
-            if ((etd.Length > 0 && !DateOnly.TryParseExact(etd, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out _)) ||
-                (eta.Length > 0 && !DateOnly.TryParseExact(eta, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out _)) ||
-                (etd.Length > 0 && eta.Length > 0 && string.CompareOrdinal(eta, etd) < 0) ||
-                consolidation.Length > 250 || (consolidation.Length > 0 && operation.ModalityCode is not ("LCL" or "LTL")))
-                return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_PLANNING_INVALID" });
             var data = OperationsCargoMeasurements.Parse(operation.OpeningDataJson);
+            if (!OperationsOriginTransitDuration.TryMergePlanning(data["etm"]?.ToString(), data["eta"]?.ToString(),
+                    input.Etd, input.Eta, out var etd, out var eta))
+                return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_PLANNING_INVALID" });
+            var consolidation = input.ConsolidationReference?.Trim() ?? data["consolidationReference"]?.ToString() ?? "";
+            if (input.ConsolidationReference is not null && (consolidation.Length > 250 ||
+                (consolidation.Length > 0 && operation.ModalityCode is not ("LCL" or "LTL"))))
+                return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_PLANNING_INVALID" });
             var before = new { etd = data["etm"]?.DeepClone(), eta = data["eta"]?.DeepClone(), consolidation = data["consolidationReference"]?.DeepClone(), po = data["clientPoReference"]?.DeepClone(), invoice = data["invoiceReference"]?.DeepClone() };
             try { OperationsCargoMeasurements.SetOriginReferences(data, input.ClientPoReference, input.InvoiceReference); }
             catch (ArgumentException) { return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_PLANNING_INVALID" }); }
-            data["etm"] = etd; data["eta"] = eta;
+            if (input.Etd is not null) data["etm"] = etd;
+            if (input.Eta is not null) data["eta"] = eta;
             if (operation.ModalityCode == "LCL")
             {
                 // Older clients may update dates without the new link fields.
@@ -325,10 +482,10 @@ public static class OperationsCaseWorkspaceEndpoints
                     data["consolidationNumber"] = input.ConsolidationId.Length > 0 ? input.ConsolidationNumber : null;
                     data["consolidationReference"] = consolidation;
                 }
-                else if (string.IsNullOrWhiteSpace(data["consolidationId"]?.ToString()) && data["consolidationNumber"] is null)
+                else if (input.ConsolidationReference is not null && string.IsNullOrWhiteSpace(data["consolidationId"]?.ToString()) && data["consolidationNumber"] is null)
                     data["consolidationReference"] = consolidation;
             }
-            else if (operation.ModalityCode == "LTL") data["consolidationReference"] = consolidation;
+            else if (operation.ModalityCode == "LTL" && input.ConsolidationReference is not null) data["consolidationReference"] = consolidation;
             operation.OpeningDataJson = data.ToJsonString();
             operation.Version++;
             operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
@@ -357,7 +514,7 @@ public static class OperationsCaseWorkspaceEndpoints
             if (operation is null || stage is null) return Results.NotFound();
             if (operation.Status is "CANCELLED" or "COMPLETED" ||
                 stage.Status is not ("READY" or "IN_PROGRESS") ||
-                !await CanEditStageAsync(stage.Id, stage.TeamId, actor.Value, http, db, ct))
+                !await access.CanEditAssignedStageAsync(stage.Id, http.User, ct))
                 return Results.Forbid();
 
             var status = input.StatusCode?.Trim().ToUpperInvariant();
@@ -433,23 +590,11 @@ public static class OperationsCaseWorkspaceEndpoints
                 s.Status != "COMPLETED" && s.Status != "SKIPPED")
             .Select(s => new { s.Id, s.TeamId }).SingleOrDefaultAsync(ct);
         if (stage is null) return false;
-        if (mayUpdate && await CanEditStageAsync(stage.Id, stage.TeamId, actor, http, db, ct)) return true;
+        if (mayUpdate && await access.CanEditAssignedStageAsync(stage.Id, http.User, ct)) return true;
         return mayReview && operation.ApertureType == "AUTOMATIC" && operation.Status == "PENDING_VALIDATION" &&
             await db.ApertureValidations.AnyAsync(v => v.CaseStageId == stage.Id && v.UserId == actor && v.Status == "PENDING" &&
                 db.TeamMembers.Any(m => m.TeamId == v.TeamId && m.UserId == actor && m.Team.IsActive) &&
                 !db.ApertureValidations.Any(previous => previous.CaseStageId == v.CaseStageId && previous.Status == "PENDING" && previous.Slot < v.Slot), ct);
     }
 
-    private static async Task<bool> CanEditStageAsync(
-        Guid stageId, Guid? teamId, Guid actor, HttpContext http,
-        OperationsDbContext db, CancellationToken ct)
-    {
-        if (OperationsCaseAccess.IsSystemAdministrator(http.User)) return true;
-        var assigned = await db.StageAssignments.AnyAsync(a =>
-            a.CaseStageId == stageId && a.UserId == actor && a.ReleasedAtUtc == null, ct);
-        if (assigned) return true;
-        return teamId.HasValue && await db.TeamMembers.AnyAsync(m =>
-            m.TeamId == teamId.Value && m.UserId == actor &&
-            m.IsSupervisor && m.IsAvailable, ct);
-    }
 }
