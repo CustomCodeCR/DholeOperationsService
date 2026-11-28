@@ -31,6 +31,7 @@ public sealed class OperationsInboxConsumer(
         var database = redis.GetDatabase();
         var failures = 0;
         RedisValue recoveryCursor = "0-0";
+        var autoClaimSupported = true;
         while (!stoppingToken.IsCancellationRequested)
         {
             try
@@ -39,12 +40,27 @@ public sealed class OperationsInboxConsumer(
                 catch (RedisServerException ex) when (ex.Message.Contains("BUSYGROUP", StringComparison.OrdinalIgnoreCase)) { }
                 // Recover abandoned pending entries even when a worker's identity
                 // changes. A DB lock and receipt serialize concurrent deliveries.
-                var recovered = await database.StreamAutoClaimAsync(stream, group, consumer, 60000, recoveryCursor, count: 25);
-                recoveryCursor = recovered.NextStartId;
+                var recovered = Array.Empty<StreamEntry>();
+                if (autoClaimSupported)
+                {
+                    try
+                    {
+                        var claim = await database.StreamAutoClaimAsync(stream, group, consumer, 60000, recoveryCursor, count: 25);
+                        recoveryCursor = claim.NextStartId;
+                        recovered = claim.ClaimedEntries;
+                    }
+                    catch (RedisServerException ex) when (ex.Message.Contains("unknown command", StringComparison.OrdinalIgnoreCase))
+                    {
+                        // Redis older than 6.2 can still read its own pending
+                        // entries; abandoned consumers require operator recovery.
+                        autoClaimSupported = false;
+                        logger.LogWarning("Operations Redis does not support XAUTOCLAIM; stable-consumer recovery only");
+                    }
+                }
                 var pending = await database.StreamReadGroupAsync(stream, group, consumer, "0-0", count: 50);
                 var fresh = await database.StreamReadGroupAsync(stream, group, consumer, ">", count: 50);
                 var failed = false;
-                foreach (var entry in recovered.ClaimedEntries.Concat(pending).Concat(fresh).DistinctBy(x => x.Id))
+                foreach (var entry in recovered.Concat(pending).Concat(fresh).DistinctBy(x => x.Id))
                 {
                     try
                     {
@@ -89,9 +105,12 @@ public sealed class OperationsInboxConsumer(
         var lockId = validId ? eventId : OperationsRealtimeEnvelope.QuarantineId(stream, entry.Id.ToString());
         var key = "operations-realtime:" + lockId.ToString("N");
         await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0));", ct);
+        var published = false;
+        var duplicate = false;
+        var quarantined = false;
         if (!validId || projection is null)
         {
-            await QuarantineAsync(db, stream, entry.Id.ToString(), "INVALID_ENVELOPE", ct);
+            quarantined = await QuarantineAsync(db, stream, entry.Id.ToString(), "INVALID_ENVELOPE", ct);
         }
         else
         {
@@ -103,8 +122,8 @@ public sealed class OperationsInboxConsumer(
             {
                 if (receipt.EventName != type ||
                     OperationsRealtimeEnvelope.ReceiptFingerprint(receipt.Payload) != projection.Fingerprint)
-                    await QuarantineAsync(db, stream, entry.Id.ToString(), "EVENT_ID_CONFLICT", ct);
-                else Duplicates.Add(1);
+                    quarantined = await QuarantineAsync(db, stream, entry.Id.ToString(), "EVENT_ID_CONFLICT", ct);
+                else duplicate = true;
             }
             else
             {
@@ -121,17 +140,20 @@ public sealed class OperationsInboxConsumer(
                 // REST reconciliation is authoritative; no domain side effect here.
                 await redis.GetSubscriber().PublishAsync(RedisChannel.Literal("dhole.operations.realtime"),
                     JsonSerializer.Serialize(new { eventId, type, payload = safePayload }));
-                Processed.Add(1);
+                published = true;
             }
         }
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
+        if (published) Processed.Add(1);
+        if (duplicate) Duplicates.Add(1);
+        if (quarantined) Quarantined.Add(1);
     }
 
-    private async Task QuarantineAsync(OperationsDbContext db, string stream, string entryId, string reason, CancellationToken ct)
+    private async Task<bool> QuarantineAsync(OperationsDbContext db, string stream, string entryId, string reason, CancellationToken ct)
     {
         var id = OperationsRealtimeEnvelope.QuarantineId(stream, entryId);
-        if (await db.InboxMessages.AnyAsync(x => x.ConsumerService == QuarantineService && x.EventId == id, ct)) return;
+        if (await db.InboxMessages.AnyAsync(x => x.ConsumerService == QuarantineService && x.EventId == id, ct)) return false;
         var receipt = new InboxMessage {
             ConsumerService = QuarantineService, SourceService = "DholeOperationsService", EventId = id,
             EventType = "operations.realtime.quarantined.v1", EventName = "operations.realtime.quarantined.v1",
@@ -140,7 +162,7 @@ public sealed class OperationsInboxConsumer(
         db.InboxMessages.Add(receipt);
         // Record the source stream locator and reason, not malformed raw data.
         db.Entry(receipt).Property("PayloadJson").CurrentValue = JsonSerializer.Serialize(new { stream, entryId, reason });
-        Quarantined.Add(1);
-        logger.LogWarning("Operations realtime entry {EntryId} quarantined ({Reason})", entryId, reason);
+        logger.LogWarning("Operations realtime entry {EntryId} marked for quarantine ({Reason})", entryId, reason);
+        return true;
     }
 }
