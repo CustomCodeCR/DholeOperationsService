@@ -28,6 +28,11 @@ public sealed class OperationsRealtimeSubscriptions
         lock (gate) return subscriptions.Values.Where(x => x.CaseId == caseId).ToArray();
     }
 
+    public Subscription[] All()
+    {
+        lock (gate) return subscriptions.Values.ToArray();
+    }
+
     public bool IsCurrent(Subscription subscription)
     {
         lock (gate) return subscriptions.TryGetValue((subscription.ConnectionId, subscription.CaseId), out var current)
