@@ -1,11 +1,12 @@
 using Dhole.Operations.Api.Security;
+using Dhole.Operations.Api.Realtime;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.SignalR;
 
 namespace Dhole.Operations.Api.Hubs;
 
 [Authorize]
-public sealed class OperationsHub(OperationsCaseAccess access) : Hub
+public sealed class OperationsHub(OperationsCaseAccess access, OperationsRealtimeSubscriptions subscriptions) : Hub
 {
     // Dashboard access is identical to the REST dashboard. Groups carry only
     // a data-free invalidation; the REST endpoint enforces individual/team ACLs.
@@ -31,10 +32,23 @@ public sealed class OperationsHub(OperationsCaseAccess access) : Hub
     {
         if (!await access.CanReadAsync(caseId, Context.User!, Context.ConnectionAborted))
             throw new HubException("Not authorized for this operations case.");
-        await Groups.AddToGroupAsync(Context.ConnectionId, $"operations:case:{caseId:N}");
+        if (Context.ConnectionAborted.IsCancellationRequested ||
+            !subscriptions.TryJoin(Context.ConnectionId, caseId, Context.User!))
+            throw new HubException("Operations subscription unavailable.");
+        if (Context.ConnectionAborted.IsCancellationRequested)
+            subscriptions.Disconnect(Context.ConnectionId);
     }
 
     [Authorize(Policy = "OperationsRealtimeRead")]
-    public Task LeaveCase(Guid caseId) =>
-        Groups.RemoveFromGroupAsync(Context.ConnectionId, $"operations:case:{caseId:N}");
+    public Task LeaveCase(Guid caseId)
+    {
+        subscriptions.Leave(Context.ConnectionId, caseId);
+        return Task.CompletedTask;
+    }
+
+    public override async Task OnDisconnectedAsync(Exception? exception)
+    {
+        subscriptions.Disconnect(Context.ConnectionId);
+        await base.OnDisconnectedAsync(exception);
+    }
 }
