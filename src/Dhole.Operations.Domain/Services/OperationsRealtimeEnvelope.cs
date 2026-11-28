@@ -40,6 +40,8 @@ public static class OperationsRealtimeEnvelope
         {
             using var doc = JsonDocument.Parse(stored);
             if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                doc.RootElement.TryGetProperty("projectionVersion", out var schema) && schema.ValueKind == JsonValueKind.Number &&
+                schema.TryGetInt32(out var version) && version == 1 &&
                 doc.RootElement.TryGetProperty("fingerprint", out var value) && value.ValueKind == JsonValueKind.String &&
                 value.GetString() is { Length: 64 } fingerprint && fingerprint.All(Uri.IsHexDigit))
                 return fingerprint;
