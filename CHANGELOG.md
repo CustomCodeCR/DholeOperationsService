@@ -1,3 +1,8 @@
+## [0.40.0] - 2026-11-28 (unpublished candidate)
+
+- Origin profiles, scoped documents, cost projection, transfer rules, carrier observation core, itinerary and realtime hardening. Additive migrations; candidate flags remain off.
+- QA, tag verification, staging and scope acceptance pending; production not authorized.
+
 ## [0.39.3] - 2026-11-27
 
 - Allow legacy zero volume as unspecified in existing opening edits; keep positive-measurement validation and Origin ownership. Add regression coverage. CI and staging pending.
