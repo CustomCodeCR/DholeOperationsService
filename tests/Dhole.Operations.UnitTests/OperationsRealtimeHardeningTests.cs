@@ -18,8 +18,8 @@ public sealed class OperationsRealtimeHardeningTests
         Assert.AreEqual(id, result.CaseId);
         Assert.AreEqual(7L, result.Version);
         var safe = JsonSerializer.Serialize(result);
-        Assert.IsFalse(safe.Contains("saleAmount"));
-        Assert.IsFalse(safe.Contains("fixture"));
+        Assert.DoesNotContain("saleAmount", safe);
+        Assert.DoesNotContain("fixture", safe);
         Assert.AreEqual(64, result.Fingerprint.Length);
         Assert.IsNull(OperationsRealtimeEnvelope.Parse("pricing.fake.v1", payload));
         Assert.IsNull(OperationsRealtimeEnvelope.Parse("operations.case.updated.v1", "[]"));
@@ -67,7 +67,7 @@ public sealed class OperationsRealtimeHardeningTests
         registry.Disconnect("c1");
         Assert.AreEqual("c2", registry.ForCase(id).Single().ConnectionId);
         registry.Leave("c2", id);
-        Assert.AreEqual(0, registry.All().Length);
+        Assert.IsEmpty(registry.All());
     }
 
     [TestMethod]
@@ -80,6 +80,6 @@ public sealed class OperationsRealtimeHardeningTests
         Assert.IsFalse(registry.TryJoin("c2", Guid.Empty, user));
         Assert.IsTrue(registry.TryJoin("c2", Guid.NewGuid(), user));
         registry.Disconnect("c1");
-        Assert.AreEqual(1, registry.All().Length);
+        Assert.HasCount(1, registry.All());
     }
 }
