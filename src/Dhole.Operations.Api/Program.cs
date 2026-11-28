@@ -25,6 +25,7 @@ builder.Services.AddHttpClient("operations-document-storage", client => client.T
 builder.Services.AddScoped<Dhole.Operations.Api.Integrations.OperationsAuthUserVerifier>();
 builder.Services.AddScoped<OperationsAssignedUserLabels>();
 builder.Services.AddSignalR();
+builder.Services.AddSingleton<OperationsRealtimeSubscriptions>();
 builder.Services.AddScoped<OperationsCrmAccountResolver>();
 builder.Services.AddHttpClient("config-operations-opening", client => client.Timeout = TimeSpan.FromSeconds(10))
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
@@ -123,7 +124,7 @@ app.MapOperationsItineraryEndpoints();
 app.MapOperationsTeamValidationEndpoints();
 app.MapOperationsDashboardEndpoints();
 app.MapOperationsTeamCatalogEndpoints();
-app.MapHub<OperationsHub>("/hubs/operations");
+app.MapHub<OperationsHub>("/hubs/operations", options => options.CloseOnAuthenticationExpiration = true);
 app.MapGrpcService<OperationsHealthGrpcService>();
 
 using (var scope = app.Services.CreateScope())
