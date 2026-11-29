@@ -195,8 +195,7 @@ public static class OperationsCommercialReviewEndpoints
                 .Select(x => x.PayloadJson).FirstOrDefaultAsync(ct);
             var replay = originalPayload is null
                 ? OperationsOutboxFactory.CreateQuoteDiscrepancyReview(operation, review)
-                : OperationsOutboxFactory.Create("operations.pricing-review.requested.v1", originalPayload);
-            replay.CorrelationId = reviewKey;
+                : OperationsOutboxFactory.Create("operations.pricing-review.requested.v1", originalPayload, reviewKey);
             db.OutboxMessages.Add(replay);
             OperationsAuditWriter.Case(db, caseId, null, actor.Value, "operations.pricing-review.delivery-retried", null,
                 new { reviewId });
