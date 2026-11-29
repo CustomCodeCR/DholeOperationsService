@@ -1,5 +1,10 @@
 ## [0.40.0] - 2026-11-28 (unpublished candidate)
 
+## [0.41.0] - 2026-11-28 (candidate)
+
+- Manual origin coordination references with profile authorization, partial versioned persistence, audit and existing outbox.
+- No production authorization; the master Operations contract remains incomplete.
+
 - Origin profiles, scoped documents, cost projection, transfer rules, carrier observation core, itinerary and realtime hardening. Additive migrations; candidate flags remain off.
 - QA, tag verification, staging and scope acceptance pending; production not authorized.
 
