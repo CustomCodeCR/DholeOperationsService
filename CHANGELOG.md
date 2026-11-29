@@ -1,3 +1,7 @@
+## [0.43.1] - 2026-11-29
+
+- Permitir conciliación de todos los rubros válidos del expediente abierto para jefe, gerente y superadmin sin depender de etapa; preservar ACL de operativos y auditoría. CI/staging pendientes; producción no autorizada.
+
 ## [0.43.0] - 2026-11-29
 
 - Persistir validaciones de costos por revisión y rubro, ACL por etapa, auditoría, diferencia e invalidación realtime; migración aditiva. Envío a Pricing y rubros nuevos excluidos. CI/staging pendientes; producción no autorizada.
