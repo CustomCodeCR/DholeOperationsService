@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Dhole.Operations.Domain.Models;
 using CustomCodeFramework.Messaging.Outbox;
 
 namespace Dhole.Operations.Persistence.Messaging;
@@ -75,7 +76,19 @@ public static class OperationsOutboxFactory
         }));
     }
 
-    public static OutboxMessage Create(string eventName, string payloadJson)
+    public static OutboxMessage CreateQuoteDiscrepancyReview(OperationsCase operation, OperationsQuoteDiscrepancyReview review)
+    {
+        if (operation.Id != review.CaseId) throw new ArgumentException("Review belongs to another case.");
+        return Create("operations.pricing-review.requested.v1", JsonSerializer.Serialize(new
+        {
+            caseId = operation.Id, operation.Idtra, operation.CompanyId, reviewRequestId = review.Id,
+            serviceId = review.Id, serviceCode = "QUOTE_DISCREPANCY", review.Reason,
+            requestedBy = review.RequestedBy, requestedAtUtc = review.RequestedAtUtc,
+            quoteId = review.QuoteId, acceptedOptionId = review.AcceptedOptionId
+        }), review.Id.ToString("D"));
+    }
+
+    public static OutboxMessage Create(string eventName, string payloadJson, string? correlationId = null)
     {
         if (string.IsNullOrWhiteSpace(eventName))
             throw new ArgumentException("Event name is required.", nameof(eventName));
@@ -87,6 +100,7 @@ public static class OperationsOutboxFactory
             EventName = eventName,
             SourceService = "DholeOperationsService",
             PayloadJson = payloadJson,
+            CorrelationId = correlationId,
             Status = OutboxMessageStatus.Pending,
             RetryCount = 0,
             CreatedAtUtc = DateTime.UtcNow

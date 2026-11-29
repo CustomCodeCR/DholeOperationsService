@@ -80,6 +80,7 @@ public sealed class OperationsOutboxPublisher(
                                     new("message_type", entry.EventName),
                                     new("payload_json", entry.PayloadJson),
                                     new("header:source_service", "DholeOperationsService"),
+                                    new("header:message_id", entry.EventId.ToString("D")),
                                     new("header:event_id", entry.EventId.ToString("D"))
                                 });
                         }

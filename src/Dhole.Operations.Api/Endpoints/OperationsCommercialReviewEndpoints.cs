@@ -156,19 +156,52 @@ public static class OperationsCommercialReviewEndpoints
                 new { reviewId = review.Id, review.CommercialRevision, changes });
             // ServiceId is a legacy transport correlation field in Pricing's v1 contract.
             // For QUOTE_DISCREPANCY use the review ID, never create a fictional service.
-            db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.pricing-review.requested.v1",
-                JsonSerializer.Serialize(new {
-                    caseId, operation.Idtra, operation.CompanyId, reviewRequestId = review.Id,
-                    serviceId = review.Id, serviceCode = "QUOTE_DISCREPANCY", review.Reason,
-                    requestedBy = actor.Value, requestedAtUtc = review.RequestedAtUtc,
-                    quoteId = review.QuoteId, acceptedOptionId = review.AcceptedOptionId
-                })));
+            db.OutboxMessages.Add(OperationsOutboxFactory.CreateQuoteDiscrepancyReview(operation, review));
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.discrepancy.detected.v1",
                 JsonSerializer.Serialize(new { caseId, reviewRequestId = review.Id, severity = full ? "RED" : "YELLOW", version = operation.Version })));
             try { await db.SaveChangesAsync(ct); }
             catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" }); }
             await tx.CommitAsync(ct);
             return Results.Ok(new { reviewId = review.Id, review.Status, duplicate = false });
+        });
+
+        // Retry delivery, not the business request. Pricing's immutable request UUID
+        // deduplicates the replay even if the original was already consumed.
+        api.MapPost("/cases/{caseId:guid}/commercial/comparison/review/{reviewId:guid}/retry", async (
+            Guid caseId, Guid reviewId, HttpContext http, OperationsCaseAccess access,
+            OperationsDbContext db, CancellationToken ct) =>
+        {
+            var actor = OperationsCaseAccess.UserId(http.User);
+            if (actor is null || !await access.CanReadAsync(caseId, http.User, ct)) return Results.Forbid();
+            await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+            var key = "operations-quote-discrepancy:" + caseId.ToString("N");
+            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0));", ct);
+            var operation = await db.Cases.SingleOrDefaultAsync(x => x.Id == caseId, ct);
+            if (operation is null) return Results.NotFound();
+            if (!await CanRequestDiscrepancyAsync(operation, http, access, db, ct) ||
+                !OperationsCaseAccess.HasScope(http.User, "operations.cost.read")) return Results.Forbid();
+            var review = await db.QuoteDiscrepancyReviews.AsNoTracking().SingleOrDefaultAsync(x =>
+                x.Id == reviewId && x.CaseId == caseId, ct);
+            if (review is null) return Results.NotFound();
+            if (review.Status != "PENDING_PRICING") return Results.Conflict(new { code = "OPERATIONS_REVIEW_NOT_PENDING" });
+            var reviewKey = review.Id.ToString("D");
+            var events = db.OutboxMessages.Where(x => x.EventName == "operations.pricing-review.requested.v1" &&
+                x.PayloadJson.Contains(reviewKey));
+            var cutoff = DateTime.UtcNow.AddMinutes(-1);
+            if (await events.AnyAsync(x => x.Status == CustomCodeFramework.Messaging.Outbox.OutboxMessageStatus.Pending ||
+                x.CreatedAtUtc >= cutoff, ct))
+                return Results.Ok(new { reviewId, status = "ALREADY_QUEUED", duplicate = true });
+            var originalPayload = await events.AsNoTracking().OrderBy(x => x.CreatedAtUtc)
+                .Select(x => x.PayloadJson).FirstOrDefaultAsync(ct);
+            var replay = originalPayload is null
+                ? OperationsOutboxFactory.CreateQuoteDiscrepancyReview(operation, review)
+                : OperationsOutboxFactory.Create("operations.pricing-review.requested.v1", originalPayload, reviewKey);
+            db.OutboxMessages.Add(replay);
+            OperationsAuditWriter.Case(db, caseId, null, actor.Value, "operations.pricing-review.delivery-retried", null,
+                new { reviewId });
+            await db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+            return Results.Ok(new { reviewId, status = "QUEUED", duplicate = false });
         });
 
         api.MapGet("/cases/{caseId:guid}/services-and-reviews", async (
