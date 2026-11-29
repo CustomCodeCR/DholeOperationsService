@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Dhole.Operations.Domain.Models;
 using CustomCodeFramework.Messaging.Outbox;
 
 namespace Dhole.Operations.Persistence.Messaging;
@@ -73,6 +74,20 @@ public static class OperationsOutboxFactory
             recipients = new[] { new { userId = userId.ToString("D"), address = email } },
             payload = new { caseId, action, route = $"/operations/cases/{caseId:D}" }
         }));
+    }
+
+    public static OutboxMessage CreateQuoteDiscrepancyReview(OperationsCase operation, OperationsQuoteDiscrepancyReview review)
+    {
+        if (operation.Id != review.CaseId) throw new ArgumentException("Review belongs to another case.");
+        var message = Create("operations.pricing-review.requested.v1", JsonSerializer.Serialize(new
+        {
+            caseId = operation.Id, operation.Idtra, operation.CompanyId, reviewRequestId = review.Id,
+            serviceId = review.Id, serviceCode = "QUOTE_DISCREPANCY", review.Reason,
+            requestedBy = review.RequestedBy, requestedAtUtc = review.RequestedAtUtc,
+            quoteId = review.QuoteId, acceptedOptionId = review.AcceptedOptionId
+        }));
+        message.CorrelationId = review.Id.ToString("D");
+        return message;
     }
 
     public static OutboxMessage Create(string eventName, string payloadJson)
