@@ -137,6 +137,25 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
                     a.UserId == actor.Value && a.ReleasedAtUtc == null))))), ct);
     }
 
+    // Legacy notes have no owner team column; they belong exclusively to Origin.
+    // A personal stage assignment is not a leadership authorization.
+    public async Task<bool> CanAccessLegacyOriginNotesAsync(Guid caseId, ClaimsPrincipal user, CancellationToken ct)
+    {
+        var actor = UserId(user);
+        if (actor is null || !await CanReadAsync(caseId, user, ct)) return false;
+        var origin = db.CaseStages.AsNoTracking().Where(s => s.CaseId == caseId &&
+            s.DepartmentCode == "COORDINACION_ORIGEN" && s.Status != "SKIPPED");
+        if (IsSystemAdministrator(user)) return await origin.AnyAsync(ct);
+        return await origin.AnyAsync(s => db.TeamMembers.Any(m =>
+            m.UserId == actor.Value && m.Team.IsActive && m.Team.CompanyId == s.Case.CompanyId &&
+            (m.RoleCode == OperationsTeamResponsibility.LogisticsManager ||
+             m.RoleCode == OperationsTeamResponsibility.OperationsHead ||
+             (m.RoleCode == OperationsTeamResponsibility.OriginSupervisor &&
+              m.Team.DepartmentCode == "COORDINACION_ORIGEN") ||
+             (m.RoleCode == OperationsTeamResponsibility.LegacyTeamSupervisor &&
+              m.TeamId == s.TeamId && m.Team.DepartmentCode == "COORDINACION_ORIGEN"))), ct);
+    }
+
     public async Task<Guid[]> AccessibleCaseIdsAsync(Guid[] caseIds, ClaimsPrincipal user, CancellationToken ct)
     {
         var company = IsSystemAdministrator(user) ? null : await ResolveCompanyIdAsync(user, ct);

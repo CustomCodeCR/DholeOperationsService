@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using Dhole.Operations.Api.Security;
 using Dhole.Operations.Domain.Models;
+using Dhole.Operations.Domain.Services;
 using Dhole.Operations.Persistence;
 using Microsoft.EntityFrameworkCore;
 
@@ -54,6 +55,16 @@ public sealed class OperationsStageAccessPostgresTests
         var access = new OperationsCaseAccess(db);
         var user = User(actor, company);
         Assert.IsTrue(await access.CanEditAssignedStageAsync(origin.Id, user, CancellationToken.None));
+        Assert.IsFalse(await access.CanAccessLegacyOriginNotesAsync(operation.Id, user, CancellationToken.None),
+            "An assigned operator must not read leadership-only Origin notes.");
+        originMember.RoleCode = OperationsTeamResponsibility.OriginSupervisor;
+        originMember.IsSupervisor = true;
+        await db.SaveChangesAsync();
+        Assert.IsTrue(await access.CanAccessLegacyOriginNotesAsync(operation.Id, user, CancellationToken.None));
+        Assert.IsFalse(await access.CanAccessLegacyOriginNotesAsync(operation.Id, User(actor, Guid.NewGuid()), CancellationToken.None));
+        originMember.RoleCode = OperationsTeamResponsibility.Operator;
+        originMember.IsSupervisor = false;
+        await db.SaveChangesAsync();
         Assert.IsFalse(await access.CanEditAssignedStageAsync(origin.Id, User(actor, Guid.NewGuid()), CancellationToken.None));
         Assert.IsFalse(await access.CanEditAssignedStageAsync(origin.Id, User(actor, company, "operations.origin.update"), CancellationToken.None));
         Assert.IsFalse(await access.CanEditAssignedStageAsync(Guid.NewGuid(), user, CancellationToken.None));

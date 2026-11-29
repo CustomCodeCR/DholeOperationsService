@@ -1,3 +1,7 @@
+## [0.42.0] - 2026-11-28 (incomplete candidate)
+
+- Restrict legacy Origin notes to authorized leadership and resolve authors after case authorization. Add PostgreSQL authorization regression coverage. Department notes, attachments and remaining collaboration features pending; not released.
+
 ## [0.40.0] - 2026-11-28 (unpublished candidate)
 
 ## [0.41.0] - 2026-11-28

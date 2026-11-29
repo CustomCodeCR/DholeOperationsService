@@ -235,16 +235,20 @@ public static class OperationsPreparationEndpoints
         });
 
         api.MapGet("/cases/{id:guid}/internal-notes", async (Guid id, HttpContext http,
-            OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
+            OperationsCaseAccess access, OperationsDbContext db, OperationsAssignedUserLabels labels, CancellationToken ct) =>
         {
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null || !OperationsCaseAccess.HasScope(http.User, "operations.internal-note.read") ||
-                !await CanModifyOriginAsync(id, actor.Value, http, access, db, ct))
+                !await access.CanAccessLegacyOriginNotesAsync(id, http.User, ct))
                 return Results.Forbid();
-            return Results.Ok(await db.InternalNotes.AsNoTracking().Where(x => x.CaseId == id)
+            var notes = await db.InternalNotes.AsNoTracking().Where(x => x.CaseId == id)
                 .OrderByDescending(x => x.CreatedAtUtc).Take(100)
                 .Select(x => new { x.Id, x.Body, x.CreatedBy, x.CreatedAtUtc, x.UpdatedAtUtc, x.Version })
-                .ToArrayAsync(ct));
+                .ToArrayAsync(ct);
+            var names = await labels.ReadAsync(notes.Select(x => x.CreatedBy), ct);
+            return Results.Ok(notes.Select(x => new { x.Id, x.Body, x.CreatedBy,
+                x.CreatedAtUtc, x.UpdatedAtUtc, x.Version,
+                CreatedByName = names.GetValueOrDefault(x.CreatedBy) }));
         });
 
         api.MapPost("/cases/{id:guid}/internal-notes", async (Guid id,
@@ -253,7 +257,7 @@ public static class OperationsPreparationEndpoints
         {
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null || !OperationsCaseAccess.HasScope(http.User, "operations.internal-note.create") ||
-                !await CanModifyOriginAsync(id, actor.Value, http, access, db, ct))
+                !await access.CanAccessLegacyOriginNotesAsync(id, http.User, ct))
                 return Results.Forbid();
             if (string.IsNullOrWhiteSpace(input.Body) || input.Body.Length > 10000)
                 return Results.BadRequest(new { code = "INVALID_INTERNAL_NOTE" });
