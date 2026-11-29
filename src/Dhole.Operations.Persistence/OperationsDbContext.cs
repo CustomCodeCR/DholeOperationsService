@@ -491,6 +491,20 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
             e.HasIndex(x => new { x.TeamId, x.OccurredAtUtc });
         });
 
+        m.Entity<OperationsCostCheck>(e =>
+        {
+            e.ToTable("operations_cost_checks");
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => new { x.SnapshotId, x.CommercialRevision, x.LineId }).IsUnique();
+            e.Property(x => x.LineId).HasMaxLength(36).IsRequired();
+            e.Property(x => x.Status).HasMaxLength(20).IsRequired();
+            e.Property(x => x.CurrencyCode).HasMaxLength(60).IsRequired();
+            e.Property(x => x.Reason).HasMaxLength(2000);
+            e.Property(x => x.QuotedAmount).HasColumnType("numeric");
+            e.Property(x => x.ActualAmount).HasColumnType("numeric");
+            e.Property(x => x.Difference).HasColumnType("numeric");
+        });
+
         // Business entities use the established snake_case convention from Config.
         // Messaging columns are mapped by CustomCodeFramework configurations.
         foreach (var entity in m.Model.GetEntityTypes().Where(e =>
