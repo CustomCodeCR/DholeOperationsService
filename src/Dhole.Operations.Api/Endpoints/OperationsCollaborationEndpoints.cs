@@ -16,8 +16,8 @@ public static class OperationsCollaborationEndpoints
     public sealed record NoteAttachmentInput(Guid StorageFileId);
     public sealed record InstructionInput(Guid RequestId, Guid[] TeamIds, string Body);
     public sealed record FollowupInput(Guid RequestId, long ExpectedVersion, string Body, string Status);
-    public sealed record TaskInput(Guid RequestId, Guid StageId, string Title, string? Details);
-    public sealed record TaskEdit(long ExpectedVersion, string Title, string? Details);
+    public sealed record TaskInput(Guid RequestId, Guid StageId, string Title, string? Details, string? AutomaticTrigger = null);
+    public sealed record TaskEdit(long ExpectedVersion, string Title, string? Details, string? AutomaticTrigger = null);
     public sealed record TaskComplete(long ExpectedVersion, bool Completed);
     private sealed record TeamAccess(Guid Id, string Name, string DepartmentCode, bool CanNote, bool CanManage, bool CanFollow, Guid[] StageIds);
 
@@ -88,7 +88,7 @@ public static class OperationsCollaborationEndpoints
                 .OrderByDescending(n => n.CreatedAtUtc).Select(n => new { n.Id, n.GroupId, n.TeamId, n.Body, n.Status, n.CreatedBy, n.CreatedAtUtc, n.Version,
                     Followups = n.Followups.OrderBy(f => f.CreatedAtUtc).Select(f => new { f.Id, f.Body, f.Status, f.CreatedBy, f.CreatedAtUtc }).ToArray() }).ToArrayAsync(ct);
             var tasks = await db.CaseTasks.AsNoTracking().Where(t => t.CaseId == id && t.CaseStageId.HasValue && followStages.Contains(t.CaseStageId.Value))
-                .OrderBy(t => t.CreatedAtUtc).Select(t => new { t.Id, t.CaseStageId, t.Title, t.Details, t.Status, t.CompletedAtUtc, t.CompletedBy, t.CompletionSource, t.Version }).ToArrayAsync(ct);
+                .OrderBy(t => t.CreatedAtUtc).Select(t => new { t.Id, t.CaseStageId, t.Title, t.Details, t.Status, t.CompletedAtUtc, t.CompletedBy, t.CompletionSource, t.AutomaticTrigger, t.RuleCode, t.Version }).ToArrayAsync(ct);
             var people = await labels.ReadAsync(notes.Select(n => n.CreatedBy).Concat(notes.SelectMany(n => n.Attachments.Select(a => a.UploadedBy))).Concat(instructions.Select(n => n.CreatedBy))
                 .Concat(instructions.SelectMany(n => n.Followups.Select(f => f.CreatedBy))).Concat(tasks.Where(t => t.CompletedBy.HasValue).Select(t => t.CompletedBy!.Value)), ct);
             return Results.Ok(new { caseId = id, teams = permissions, editableStages, notes, instructions, tasks, people, attachmentsEnabled = bool.TryParse(config["OperationsDocuments:Enabled"],out var enabled) && enabled, writable = await Writable(db,id,ct) });
@@ -163,26 +163,28 @@ public static class OperationsCollaborationEndpoints
         api.MapPost("/tasks", async (Guid id, TaskInput input, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
         {
             var actor = OperationsCaseAccess.UserId(http.User);
-            if (actor is null || input.RequestId == Guid.Empty || !Valid(input.Title,200) || input.Details?.Length > 10000) return Results.BadRequest();
+            if (actor is null || input.RequestId == Guid.Empty || !Valid(input.Title,200) || input.Details?.Length > 10000 || !OperationsChecklistPolicy.SupportsTrigger(input.AutomaticTrigger)) return Results.BadRequest();
             await using var tx = await db.Database.BeginTransactionAsync(ct); await Lock(db,id,ct);
             var teams = await Permissions(id,http,access,db,ct);
             if (!teams.Any(t => t.CanManage && t.StageIds.Contains(input.StageId)) || !await Writable(db,id,ct)) return Results.Forbid();
+            if (input.AutomaticTrigger != null && !teams.Any(t => t.DepartmentCode == "COORDINACION_ORIGEN" && t.StageIds.Contains(input.StageId))) return Results.BadRequest();
             var old = await db.CaseTasks.AsNoTracking().SingleOrDefaultAsync(t => t.Id == input.RequestId,ct);
             if (old is not null) return old.CaseId == id && old.CaseStageId == input.StageId && old.CreatedBy == actor && old.Title == input.Title.Trim() ? Results.Ok(new { old.Id }) : Results.Conflict();
-            var task = new OperationsCaseTask { Id = input.RequestId, CaseId = id, CaseStageId = input.StageId, Title = input.Title.Trim(), Details = input.Details?.Trim(), CreatedBy = actor.Value };
+            var task = new OperationsCaseTask { Id = input.RequestId, CaseId = id, CaseStageId = input.StageId, Title = input.Title.Trim(), Details = input.Details?.Trim(), AutomaticTrigger = input.AutomaticTrigger, CreatedBy = actor.Value };
             db.CaseTasks.Add(task); OperationsAuditWriter.Case(db,id,input.StageId,actor.Value,"operations.checklist.created",null,new { task.Id }); Changed(db,id);
             await db.SaveChangesAsync(ct); await tx.CommitAsync(ct); return Results.Ok(new { task.Id });
         });
         api.MapPut("/tasks/{taskId:guid}", async (Guid id, Guid taskId, TaskEdit input, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
         {
             var actor = OperationsCaseAccess.UserId(http.User);
-            if (actor is null || !Valid(input.Title,200) || input.Details?.Length > 10000) return Results.BadRequest();
+            if (actor is null || !Valid(input.Title,200) || input.Details?.Length > 10000 || !OperationsChecklistPolicy.SupportsTrigger(input.AutomaticTrigger)) return Results.BadRequest();
             await using var tx = await db.Database.BeginTransactionAsync(ct); await Lock(db,id,ct);
             var teams = await Permissions(id,http,access,db,ct);
             var task = await db.CaseTasks.SingleOrDefaultAsync(t => t.CaseId == id && t.Id == taskId,ct);
             if (task?.CaseStageId is not Guid stage || !teams.Any(t => t.CanManage && t.StageIds.Contains(stage)) || !await Writable(db,id,ct)) return Results.Forbid();
             if (task.Version != input.ExpectedVersion || task.Status != "PENDING") return Results.Conflict();
-            task.Title = input.Title.Trim(); task.Details = input.Details?.Trim(); task.UpdatedAtUtc = DateTimeOffset.UtcNow; task.Version++;
+            if (input.AutomaticTrigger != null && !teams.Any(t => t.DepartmentCode == "COORDINACION_ORIGEN" && t.StageIds.Contains(stage))) return Results.BadRequest();
+            task.Title = input.Title.Trim(); task.Details = input.Details?.Trim(); task.AutomaticTrigger = input.AutomaticTrigger; task.UpdatedAtUtc = DateTimeOffset.UtcNow; task.Version++;
             OperationsAuditWriter.Case(db,id,stage,actor.Value,"operations.checklist.updated",null,new { task.Id,task.Version }); Changed(db,id);
             await db.SaveChangesAsync(ct); await tx.CommitAsync(ct); return Results.Ok(new { task.Version });
         });
@@ -208,6 +210,7 @@ public static class OperationsCollaborationEndpoints
             if (!teams.Any(t => t.CanManage && t.StageIds.Contains(stage)) && !await access.CanEditAssignedStageAsync(stage,http.User,ct)) return Results.Forbid();
             if (task.Version != input.ExpectedVersion || task.Status is not ("PENDING" or "IN_PROGRESS" or "COMPLETED")) return Results.Conflict();
             var before = new { task.Status,task.CompletedBy,task.CompletedAtUtc,task.CompletionSource };
+            if (!input.Completed) task.LastAutomaticEventId = task.LastAutomaticEventId ?? (await db.CaseAuditEntries.AsNoTracking().Where(a => a.CaseId == id && a.CaseStageId == stage && (a.ActionCode == "operations.origin.weight.confirmed" || a.ActionCode == "operations.origin.planning.updated" || a.ActionCode == "operations.origin.status.changed" || a.ActionCode == "operations.origin.departure.confirmed")).OrderByDescending(a => a.OccurredAtUtc).ToArrayAsync(ct)).FirstOrDefault(a => OperationsChecklistPolicy.MatchesEvidence(task.AutomaticTrigger,a.ActionCode,a.AfterJson))?.EventId;
             task.Status = input.Completed ? "COMPLETED" : "PENDING"; task.CompletedAtUtc = input.Completed ? DateTimeOffset.UtcNow : null;
             task.CompletedBy = input.Completed ? actor : null; task.CompletionSource = input.Completed ? "MANUAL" : null;
             task.UpdatedAtUtc = DateTimeOffset.UtcNow; task.Version++;

@@ -1,0 +1,73 @@
+using System.Text.Json;
+using Dhole.Operations.Domain.Models;
+using Dhole.Operations.Domain.Services;
+using Dhole.Operations.Persistence.Audit;
+using Dhole.Operations.Persistence.Messaging;
+using Microsoft.EntityFrameworkCore;
+
+namespace Dhole.Operations.Persistence.Cases;
+
+public static class OperationsChecklistSynchronizer
+{
+    /// <summary>Call in a transaction. Audit actor and timestamp are authoritative.
+    /// The same case lock is used by manual checklist commands.</summary>
+    public static async Task ReconcileAsync(OperationsDbContext db, Guid caseId, CancellationToken ct)
+    {
+        var key = "operations-collaboration:" + caseId.ToString("N");
+        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0));",ct);
+        var operation = await db.Cases.AsNoTracking().SingleOrDefaultAsync(c => c.Id == caseId && c.Status != "CANCELLED" && c.Status != "COMPLETED",ct);
+        if (operation is null) return;
+        var stages = await db.CaseStages.AsNoTracking().Where(s => s.CaseId == caseId && s.TeamId != null && s.Status != "SKIPPED").ToArrayAsync(ct);
+        var tasks = await db.CaseTasks.Where(t => t.CaseId == caseId && t.CaseStageId != null).ToListAsync(ct);
+        var serviceRows = await db.CaseServiceLines.AsNoTracking().Where(s => s.CaseId == caseId)
+            .Select(s => new OperationsChecklistPolicy.Service(s.ServiceCode,s.ServiceName)).ToArrayAsync(ct);
+        var evidence = await db.CaseAuditEntries.AsNoTracking().Where(a => a.CaseId == caseId && a.ActorUserId != null &&
+            (a.ActionCode == "operations.origin.weight.confirmed" || a.ActionCode == "operations.origin.planning.updated" ||
+             a.ActionCode == "operations.origin.status.changed" || a.ActionCode == "operations.origin.departure.confirmed"))
+            .OrderByDescending(a => a.OccurredAtUtc).ToArrayAsync(ct);
+        System.Text.Json.Nodes.JsonObject opening;
+        try { opening = OperationsCargoMeasurements.Parse(operation.OpeningDataJson); }
+        catch (Exception ex) when (ex is JsonException or ArgumentException) { return; }
+        var changed = false;
+        foreach (var stage in stages)
+        {
+            var rules = OperationsChecklistPolicy.Rules(stage.DepartmentCode,operation.ModalityCode,operation.DestinationCountryCode,operation.OpeningDataJson,serviceRows);
+            if (stage.Status != "COMPLETED")
+            {
+                foreach (var rule in rules)
+                {
+                    if (tasks.Any(t => t.CaseStageId == stage.Id && t.RuleCode == rule.Code)) continue;
+                    var task = new OperationsCaseTask { CaseId = caseId, CaseStageId = stage.Id, Title = rule.Title, RuleCode = rule.Code,
+                        AutomaticTrigger = rule.Trigger, CreatedBy = Guid.Empty };
+                    tasks.Add(task); db.CaseTasks.Add(task); changed = true;
+                }
+                // If the underlying condition disappears, cancel only untouched generated activities.
+                // Do not silently remove completed work or a user-edited activity.
+                foreach (var task in tasks.Where(t => t.CaseStageId == stage.Id && t.RuleCode != null && t.Status == "PENDING" && t.Version == 1 &&
+                    !rules.Any(r => r.Code == t.RuleCode)).ToArray())
+                {
+                    task.Status = "CANCELLED"; task.Version++; task.UpdatedAtUtc = DateTimeOffset.UtcNow; changed = true;
+                }
+            }
+            if (stage.DepartmentCode != "COORDINACION_ORIGEN") continue;
+            foreach (var task in tasks.Where(t => t.CaseStageId == stage.Id && t.AutomaticTrigger != null && t.Status is "PENDING" or "IN_PROGRESS"))
+            {
+                if (task.AutomaticTrigger == OperationsChecklistPolicy.Weight && OperationsCargoMeasurements.Positive(opening["actualWeightKg"]) is null) continue;
+                if (task.AutomaticTrigger == OperationsChecklistPolicy.Planning &&
+                    OperationsOriginTransitDuration.Calculate(opening["etm"]?.ToString(),opening["eta"]?.ToString()).State != "CALCULATED") continue;
+                if (task.AutomaticTrigger == OperationsChecklistPolicy.Departure &&
+                    !await db.OriginProgress.AnyAsync(p => p.CaseStageId == stage.Id && p.ActualDepartureAtUtc != null && p.EvidenceStorageFileId != null,ct)) continue;
+                var source = evidence.FirstOrDefault(a => a.CaseStageId == stage.Id &&
+                    OperationsChecklistPolicy.MatchesEvidence(task.AutomaticTrigger,a.ActionCode,a.AfterJson));
+                if (source?.ActorUserId is not Guid actor || actor == Guid.Empty || task.LastAutomaticEventId == source.EventId ||
+                    (task.RuleCode == null && source.OccurredAtUtc < task.CreatedAtUtc)) continue;
+                task.Status = "COMPLETED"; task.CompletedBy = actor; task.CompletedAtUtc = source.OccurredAtUtc;
+                task.CompletionSource = "AUTOMATIC"; task.LastAutomaticEventId = source.EventId;
+                task.UpdatedAtUtc = DateTimeOffset.UtcNow; task.Version++; changed = true;
+                OperationsAuditWriter.Case(db,caseId,stage.Id,actor,"operations.checklist.automatically-completed",null,
+                    new { task.Id, sourceEventId = source.EventId, source.ActionCode, task.CompletedAtUtc });
+            }
+        }
+        if (changed) db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.collaboration.changed.v1",JsonSerializer.Serialize(new { caseId })));
+    }
+}
