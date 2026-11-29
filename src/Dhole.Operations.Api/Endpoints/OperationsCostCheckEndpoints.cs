@@ -17,7 +17,7 @@ public static class OperationsCostCheckEndpoints
     private static bool HasRead(HttpContext http) => OperationsCaseAccess.HasScope(http.User, "operations.cost.read");
     private static bool HasWrite(HttpContext http) => OperationsCaseAccess.HasScope(http.User, "operations.cost.validate");
 
-    private static async Task<bool> Unambiguous(OperationsDbContext db, OperationsCase operation,
+    internal static async Task<bool> Unambiguous(OperationsDbContext db, OperationsCase operation,
         OperationsAcceptedQuoteSnapshot snapshot, CancellationToken ct) =>
         operation.SourceQuoteId == snapshot.QuoteId && operation.SourceQuoteOptionId == snapshot.AcceptedOptionId &&
         !operation.ModalityCode.Equals("MULTIMODAL", StringComparison.OrdinalIgnoreCase) &&
@@ -27,7 +27,7 @@ public static class OperationsCostCheckEndpoints
         !await db.CaseQuoteLinks.AsNoTracking().AnyAsync(l => l.CaseId != operation.Id &&
             (l.QuoteId == snapshot.QuoteId || l.QuoteOptionId == snapshot.AcceptedOptionId), ct);
 
-    private static async Task<Dictionary<string, Guid>> EditableAreas(OperationsDbContext db, OperationsCase operation,
+    internal static async Task<Dictionary<string, Guid>> EditableAreas(OperationsDbContext db, OperationsCase operation,
         HttpContext http, OperationsCaseAccess access, CancellationToken ct)
     {
         var result = new Dictionary<string, Guid>();

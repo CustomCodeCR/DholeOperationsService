@@ -90,10 +90,10 @@ public static class OperationsQuoteComparison
         var cargo = Get(quote, "cargo");
         var providers = Get(quote, "providers");
         var rows = new List<Row>();
-        void Add(string key, string label, string? quoted, string? actual, bool knownEqual = false)
+        void Add(string key, string label, string? quoted, string? actual, bool knownEqual = false, bool confirmedAddition = false)
         {
             quoted = Label(quoted); actual = Label(actual);
-            var status = knownEqual ? "MATCH" : quoted is null || actual is null ? "UNCONFIRMED" :
+            var status = knownEqual ? "MATCH" : confirmedAddition && quoted is null && actual is not null ? "CHANGED" : quoted is null || actual is null ? "UNCONFIRMED" :
                 string.Equals(quoted, actual, StringComparison.OrdinalIgnoreCase) ? "MATCH" : "CHANGED";
             rows.Add(new(key, label, quoted, actual, status));
         }
@@ -118,10 +118,19 @@ public static class OperationsQuoteComparison
             Equipment(Get(current, "equipment"), "equipmentName", "equipmentType"));
         Add("carrierReference", "Naviera", Text(providers, "carrierName"), Text(current, "carrierReference"));
         Add("agentReference", "Agente / co-loader", Text(providers, "agentName"), Text(current, "agentReference"));
-        Add("pickupAddress", "Dirección de recolecta", Text(quote, "pickupAddress"), Text(current, "pickupAddress"));
+        // A new pickup is confirmed only when explicitly required or when the confirmed
+        // operational Incoterm becomes EXW. Absent legacy information is not a change.
+        Add("pickupAddress", "Dirección de recolecta", Text(quote, "pickupAddress"), Text(current, "pickupAddress"),
+            confirmedAddition: Term(quote) is not null and not "EXW" &&
+                (Term(current) == "EXW" || Get(current, "requiresPickup").ValueKind == JsonValueKind.True));
         // Optional fields absent in both records are not a discrepancy.
         rows.RemoveAll(x => x.Quoted is null && x.Current is null && x.Status != "MATCH" &&
             x.Field is "pickupAddress" or "carrierReference" or "agentReference" or "equipment" or "cargoDescription");
+        return BuildResult(snapshot, rows);
+    }
+
+    private static Result BuildResult(OperationsAcceptedQuoteSnapshot snapshot, IReadOnlyList<Row> rows)
+    {
         var changes = rows.Where(x => x.Status == "CHANGED").ToArray();
         var fingerprint = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
             JsonSerializer.Serialize(new { snapshot.QuoteId, snapshot.AcceptedOptionId,
@@ -129,8 +138,47 @@ public static class OperationsQuoteComparison
         return new(true, fingerprint, rows);
     }
 
-    public static string Severity(Result comparison, string? reviewStatus) =>
+    // Costs are deliberately attached only by an authorized caller. Each check is
+    // bound to this exact immutable accepted snapshot and line, not to another IDTRA.
+    public static Result WithCostChecks(Result comparison, OperationsAcceptedQuoteSnapshot? snapshot,
+        IEnumerable<OperationsCostCheck> checks)
+    {
+        if (!comparison.HasSnapshot || snapshot is null) return comparison;
+        var byId = checks.Where(x => x.SnapshotId == snapshot.Id && x.CaseId == snapshot.CaseId &&
+            x.CommercialRevision == snapshot.CommercialRevision)
+            .GroupBy(x => x.LineId).Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => g.Single());
+        var rows = comparison.Rows.ToList();
+        foreach (var line in OperationsCommercialSnapshotReader.Costs(snapshot.SnapshotJson, false)
+            .GroupBy(x => x.Id).Where(g => g.Count() == 1).Select(g => g.Single()))
+        {
+            if (!Guid.TryParse(line.Id, out var id) || id == Guid.Empty || line.CostAmount is null ||
+                !byId.TryGetValue(line.Id, out var check) || check.Status is not ("MATCH" or "CHANGED") ||
+                check.QuotedAmount != line.CostAmount.Value ||
+                !string.Equals(check.CurrencyCode, line.CurrencyCode, StringComparison.OrdinalIgnoreCase) ||
+                check.Difference != check.ActualAmount - check.QuotedAmount ||
+                (check.Status == "MATCH" && check.Difference != 0) ||
+                (check.Status == "CHANGED" && check.Difference == 0)) continue;
+            var currency = Label(line.CurrencyName) ?? Label(line.CurrencyCode) ?? "Moneda registrada";
+            string Amount(decimal n) => currency + " " + n.ToString("0.####", CultureInfo.InvariantCulture);
+            var actual = Amount(check.ActualAmount);
+            if (check.Status == "CHANGED")
+                actual += " (diferencia " + check.Difference.ToString("+0.####;-0.####;0", CultureInfo.InvariantCulture) +
+                    "; motivo: " + check.Reason + ")";
+            rows.Add(new("cost:" + line.Id, "Costo · " + (Label(line.Description) ?? "Rubro"), Amount(check.QuotedAmount),
+                actual, check.Status));
+        }
+        return BuildResult(snapshot, rows);
+    }
+
+    public static bool RequiresFullRequotation(Result comparison, int changedCostThreshold = 6) =>
+        comparison.Differences.Any(x => x.Field is "shipmentType" or "incoterm" or "pol" or "poe" or "pod" or "pickupAddress" or "equipment") ||
+        comparison.Differences.Count(x => x.Field.StartsWith("cost:", StringComparison.Ordinal)) >= Math.Max(1, changedCostThreshold);
+
+    public static string Severity(Result comparison, string? reviewStatus, int changedCostThreshold = 6) =>
         !comparison.HasSnapshot ? "UNKNOWN" :
+        RequiresFullRequotation(comparison, changedCostThreshold) ? "RED" :
+        reviewStatus is null && comparison.Differences.Any() &&
+            comparison.Differences.All(x => x.Field.StartsWith("cost:", StringComparison.Ordinal)) ? "YELLOW" :
         comparison.Differences.Any() ? reviewStatus switch {
             "RESOLVED_NO_PRICE_CHANGE" => comparison.Rows.Any(x => x.Status == "UNCONFIRMED") ? "YELLOW" : "GREEN",
             "PENDING_PRICING" => "YELLOW",
