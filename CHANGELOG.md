@@ -1,3 +1,7 @@
+## [0.44.0] - 2026-11-29 (candidato incompleto; no integrar)
+
+- Candidato parcial: agregar costos validados a comparación, detectar recolecta nueva, semáforo estructural y umbral configurable de seis costos, revisión manual consolidada v1. Pendientes propuesta editable, contrato versionado, envío automático, HOLD y ciclo de aceptación. CI/staging pendientes; producción no autorizada.
+
 ## [0.43.1] - 2026-11-29
 
 - Permitir conciliación de todos los rubros válidos del expediente abierto para jefe, gerente y superadmin sin depender de etapa; preservar ACL de operativos y auditoría. CI/staging pendientes; producción no autorizada.
