@@ -37,6 +37,7 @@ public static class OperationsCaseWorkspaceEndpoints
     public static IEndpointRouteBuilder MapOperationsCaseWorkspaceEndpoints(this IEndpointRouteBuilder app)
     {
         var api = app.MapGroup("/api/operations").RequireAuthorization();
+        OperationsCostCheckEndpoints.Map(api);
 
         // The backend is authoritative for the visible access levels. An absent
         // department has not been activated; a SKIPPED department is not applicable.
