@@ -156,13 +156,7 @@ public static class OperationsCommercialReviewEndpoints
                 new { reviewId = review.Id, review.CommercialRevision, changes });
             // ServiceId is a legacy transport correlation field in Pricing's v1 contract.
             // For QUOTE_DISCREPANCY use the review ID, never create a fictional service.
-            db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.pricing-review.requested.v1",
-                JsonSerializer.Serialize(new {
-                    caseId, operation.Idtra, operation.CompanyId, reviewRequestId = review.Id,
-                    serviceId = review.Id, serviceCode = "QUOTE_DISCREPANCY", review.Reason,
-                    requestedBy = actor.Value, requestedAtUtc = review.RequestedAtUtc,
-                    quoteId = review.QuoteId, acceptedOptionId = review.AcceptedOptionId
-                })));
+            db.OutboxMessages.Add(OperationsOutboxFactory.CreateQuoteDiscrepancyReview(operation, review));
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.discrepancy.detected.v1",
                 JsonSerializer.Serialize(new { caseId, reviewRequestId = review.Id, severity = full ? "RED" : "YELLOW", version = operation.Version })));
             try { await db.SaveChangesAsync(ct); }
@@ -197,13 +191,13 @@ public static class OperationsCommercialReviewEndpoints
             if (await events.AnyAsync(x => x.Status == CustomCodeFramework.Messaging.Outbox.OutboxMessageStatus.Pending ||
                 x.CreatedAtUtc >= cutoff, ct))
                 return Results.Ok(new { reviewId, status = "ALREADY_QUEUED", duplicate = true });
-            db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.pricing-review.requested.v1",
-                JsonSerializer.Serialize(new {
-                    caseId, operation.Idtra, operation.CompanyId, reviewRequestId = review.Id,
-                    serviceId = review.Id, serviceCode = "QUOTE_DISCREPANCY", review.Reason,
-                    requestedBy = review.RequestedBy, requestedAtUtc = review.RequestedAtUtc,
-                    quoteId = review.QuoteId, acceptedOptionId = review.AcceptedOptionId
-                })));
+            var originalPayload = await events.AsNoTracking().OrderBy(x => x.CreatedAtUtc)
+                .Select(x => x.PayloadJson).FirstOrDefaultAsync(ct);
+            var replay = originalPayload is null
+                ? OperationsOutboxFactory.CreateQuoteDiscrepancyReview(operation, review)
+                : OperationsOutboxFactory.Create("operations.pricing-review.requested.v1", originalPayload);
+            replay.CorrelationId = reviewKey;
+            db.OutboxMessages.Add(replay);
             OperationsAuditWriter.Case(db, caseId, null, actor.Value, "operations.pricing-review.delivery-retried", null,
                 new { reviewId });
             await db.SaveChangesAsync(ct);
