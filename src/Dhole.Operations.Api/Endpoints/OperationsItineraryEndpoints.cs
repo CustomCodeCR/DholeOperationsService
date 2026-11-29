@@ -21,7 +21,7 @@ public static class OperationsItineraryEndpoints
     private static bool Has(HttpContext http, string scope) => OperationsCaseAccess.HasScope(http.User, scope);
     private static bool CountryGrant(HttpContext http, string country) =>
         Has(http, "operations.destination.all") ||
-        ((country is "PA" or "CR" or "US") && Has(http, "operations.destination." + country.ToLowerInvariant()));
+        ((country is "PA" or "CR" or "US" or "NI" or "HN" or "SV" or "GT") && Has(http, "operations.destination." + country.ToLowerInvariant()));
 
     public static IEndpointRouteBuilder MapOperationsItineraryEndpoints(this IEndpointRouteBuilder app)
     {

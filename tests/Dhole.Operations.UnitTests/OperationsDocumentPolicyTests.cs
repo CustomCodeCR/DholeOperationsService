@@ -17,6 +17,9 @@ public sealed class OperationsDocumentPolicyTests
         Assert.IsFalse(OperationsDocumentPolicy.CanReadTransversally(id, id, stage, id, null, "HBL", "COORDINACION_ORIGEN"));
         Assert.IsFalse(OperationsDocumentPolicy.CanReadTransversally(id, id, stage, id, "OPERATIONAL", "INVOICE", "COORDINACION_ORIGEN"));
         Assert.IsFalse(OperationsDocumentPolicy.CanReadTransversally(id, id, stage, id, "OPERATIONAL", "HBL", "FINANZAS"));
+        foreach (var department in new[] { "DOCUMENTACION", "DESTINO_NI", "DESTINO_HN", "DESTINO_SV", "DESTINO_GT" })
+            Assert.IsTrue(OperationsDocumentPolicy.CanReadTransversally(id, id, stage, id, "OPERATIONAL", "HBL", department));
+        Assert.IsFalse(OperationsDocumentPolicy.CanReadTransversally(id, id, stage, id, "OPERATIONAL", "HBL", "DESTINO_XX"));
     }
 
     [TestMethod]

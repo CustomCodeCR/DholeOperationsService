@@ -135,13 +135,20 @@ public static class OperationsCaseWorkspaceEndpoints
             // Legacy country-specific permissions retain their existing reach.
             // New grants require both the action scope and explicit country scope;
             // neither of them bypasses FilterVisibleCases / team membership.
-            bool CanReadCountry(string countryScope, string legacyScope) =>
-                Has(legacyScope) || (Has("operations.destination.read") &&
-                    (Has(countryScope) || Has("operations.destination.all")));
-            var panamaRead = await CanReadDepartment("PANAMA",
-                CanReadCountry("operations.destination.pa", "operations.panama.manage"));
-            var costaRicaRead = await CanReadDepartment("COSTA_RICA",
-                CanReadCountry("operations.destination.cr", "operations.costa-rica.manage"));
+            // Country sections are projected from actual authorized stages, not route labels.
+            var destinationStages = new List<object>();
+            foreach (var country in new[] { "CR", "PA", "NI", "HN", "SV", "GT", "US" })
+            {
+                var department = OperationsItineraryPolicy.DestinationDepartment(country);
+                var legacy = country == "CR" ? "operations.costa-rica.manage" :
+                    country == "PA" ? "operations.panama.manage" : null;
+                var permitted = legacy is not null && Has(legacy) ||
+                    Has("operations.destination.read") &&
+                    (Has("operations.destination." + country.ToLowerInvariant()) || Has("operations.destination.all"));
+                if (!await CanReadDepartment(department, permitted)) continue;
+                foreach (var stage in stages.Where(s => s.DepartmentCode == department))
+                    destinationStages.Add(new { stageId = stage.Id, countryCode = country, stageStatus = stage.Status });
+            }
 
             // No access to the legacy unfiltered commercial projection is implied.
             // The new QUO view is locked until its resource-scoped contract exists.
@@ -153,9 +160,9 @@ public static class OperationsCaseWorkspaceEndpoints
                 new { code = "DOCUMENTACION", accessLevel = "READ_ONLY" },
                 new { code = "COORDINACION_ORIGEN", accessLevel = originEdit ? "EDITABLE" : originRead ? "READ_ONLY" : "LOCKED" },
                 new { code = "TRANSITO", accessLevel = transitRead ? "READ_ONLY" : "LOCKED" },
-                new { code = "DESTINO", accessLevel = panamaRead || costaRicaRead ? "READ_ONLY" : "LOCKED" }
+                new { code = "DESTINO", accessLevel = destinationStages.Count > 0 ? "READ_ONLY" : "LOCKED" }
             };
-            return Results.Ok(new { caseId = id, contractVersion = 2, tabs });
+            return Results.Ok(new { caseId = id, contractVersion = 2, tabs, destinationStages });
         });
 
         // Existing persisted operations data only: no placeholder costs or dummy notes.
