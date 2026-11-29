@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "0.44.0",
-  "ecosystemVersion": "1.152.0",
-  "releaseId": "DH-20261129-OPERATIONS-COMMERCIAL-REQUOTATION",
+  "version": "0.44.1",
+  "ecosystemVersion": "1.152.1",
+  "releaseId": "DH-20261129-PRICING-OPERATIONS-REVIEW-REALTIME",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261129-OPERATIONS-COMMERCIAL-REQUOTATION"
+  "businessReleaseId": "DH-20261129-PRICING-OPERATIONS-REVIEW-REALTIME"
 }
