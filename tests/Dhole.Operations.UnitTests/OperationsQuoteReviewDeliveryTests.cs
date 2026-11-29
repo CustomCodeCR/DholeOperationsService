@@ -18,8 +18,7 @@ public sealed class OperationsQuoteReviewDeliveryTests
             CommercialRevision = 1
         };
         var initial = OperationsOutboxFactory.CreateQuoteDiscrepancyReview(operation, review);
-        var retry = OperationsOutboxFactory.Create(initial.EventName, initial.PayloadJson);
-        retry.CorrelationId = initial.CorrelationId;
+        var retry = OperationsOutboxFactory.Create(initial.EventName, initial.PayloadJson, initial.CorrelationId);
         Assert.AreNotEqual(initial.EventId, retry.EventId);
         Assert.AreEqual(initial.PayloadJson, retry.PayloadJson);
         Assert.AreEqual(review.Id.ToString("D"), retry.CorrelationId);
