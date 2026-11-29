@@ -17,7 +17,7 @@ public static class OperationsCostCheckEndpoints
     private static bool HasRead(HttpContext http) => OperationsCaseAccess.HasScope(http.User, "operations.cost.read");
     private static bool HasWrite(HttpContext http) => OperationsCaseAccess.HasScope(http.User, "operations.cost.validate");
 
-    private static async Task<bool> Unambiguous(OperationsDbContext db, OperationsCase operation,
+    internal static async Task<bool> Unambiguous(OperationsDbContext db, OperationsCase operation,
         OperationsAcceptedQuoteSnapshot snapshot, CancellationToken ct) =>
         operation.SourceQuoteId == snapshot.QuoteId && operation.SourceQuoteOptionId == snapshot.AcceptedOptionId &&
         !operation.ModalityCode.Equals("MULTIMODAL", StringComparison.OrdinalIgnoreCase) &&
