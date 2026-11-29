@@ -1,3 +1,7 @@
+## [0.43.0] - 2026-11-29
+
+- Persistir validaciones de costos por revisión y rubro, ACL por etapa, auditoría, diferencia e invalidación realtime; migración aditiva. Envío a Pricing y rubros nuevos excluidos. CI/staging pendientes; producción no autorizada.
+
 ## [0.42.1] - 2026-11-29
 
 - Fix collaboration team selection: include active authorized company teams before workflow assignment; persist explicit checklist ownership without fabricating stages, preserve stage authorization and tenant isolation. CI/staging pending.
