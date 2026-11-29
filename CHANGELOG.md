@@ -1,5 +1,10 @@
 ## [0.40.0] - 2026-11-28 (unpublished candidate)
 
+## [0.41.0] - 2026-11-28
+
+- Proyección autorizada de etapas de destino por país y catálogo de equipos centroamericanos; documentos operativos agrupables por propietario. Candidato pendiente de CI y staging.
+
+
 - Origin profiles, scoped documents, cost projection, transfer rules, carrier observation core, itinerary and realtime hardening. Additive migrations; candidate flags remain off.
 - QA, tag verification, staging and scope acceptance pending; production not authorized.
 

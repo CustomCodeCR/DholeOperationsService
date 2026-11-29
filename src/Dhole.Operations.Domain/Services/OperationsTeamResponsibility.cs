@@ -12,7 +12,7 @@ public static class OperationsTeamResponsibility
     public static bool IsValid(string? role, string department) => role switch
     {
         Operator or LegacyTeamSupervisor => true,
-        LogisticsManager or OperationsHead => department is "APERTURAS" or "COORDINACION_ORIGEN" or "DOCUMENTACION" or "TRANSITO" or "PANAMA" or "COSTA_RICA",
+        LogisticsManager or OperationsHead => department is "APERTURAS" or "COORDINACION_ORIGEN" or "DOCUMENTACION" or "TRANSITO" or "PANAMA" or "COSTA_RICA" or "DESTINO_NI" or "DESTINO_HN" or "DESTINO_SV" or "DESTINO_GT",
         OriginSupervisor => department == "COORDINACION_ORIGEN",
         _ => false
     };

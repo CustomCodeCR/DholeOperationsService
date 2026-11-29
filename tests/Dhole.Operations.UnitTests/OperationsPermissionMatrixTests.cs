@@ -23,9 +23,19 @@ public sealed class OperationsPermissionMatrixTests
             CollectionAssert.DoesNotContain(supervisor, "operations.finance.manage");
             CollectionAssert.DoesNotContain(supervisor, "operations.team.manage");
         }
-        foreach (var (department, scope) in new[] { ("TRANSITO", "operations.transit.manage"), ("PANAMA", "operations.panama.manage"), ("COSTA_RICA", "operations.costa-rica.manage") })
-            CollectionAssert.AreEquivalent(new[] { "operations.case.read", "operations.realtime.read", scope },
-                OperationsTeamCatalogEndpoints.OperatorScopes(department));
+        CollectionAssert.AreEquivalent(new[] { "operations.case.read", "operations.realtime.read", "operations.transit.manage" },
+            OperationsTeamCatalogEndpoints.OperatorScopes("TRANSITO"));
+        foreach (var (department, country) in new[] { ("PANAMA", "pa"), ("COSTA_RICA", "cr"), ("DESTINO_NI", "ni"), ("DESTINO_HN", "hn"), ("DESTINO_SV", "sv"), ("DESTINO_GT", "gt") })
+        {
+            var scopes = OperationsTeamCatalogEndpoints.OperatorScopes(department);
+            CollectionAssert.Contains(scopes, "operations.destination.read");
+            CollectionAssert.Contains(scopes, "operations.destination." + country);
+            Assert.AreEqual(1, scopes.Count(scope => scope.StartsWith("operations.destination.") && scope != "operations.destination.read"));
+            CollectionAssert.DoesNotContain(scopes, "operations.destination.all");
+            CollectionAssert.DoesNotContain(scopes, "operations.finance.manage");
+        }
+        CollectionAssert.Contains(OperationsTeamCatalogEndpoints.OperatorScopes("PANAMA"), "operations.panama.manage");
+        CollectionAssert.Contains(OperationsTeamCatalogEndpoints.OperatorScopes("COSTA_RICA"), "operations.costa-rica.manage");
         CollectionAssert.Contains(OperationsTeamCatalogEndpoints.OperatorScopes("COORDINACION_ORIGEN", OperationsOriginRouting.CentralAmericaTeam), "operations.central-america.manage");
         CollectionAssert.Contains(OperationsTeamCatalogEndpoints.OperatorScopes("COORDINACION_ORIGEN", OperationsOriginRouting.FtlTeam), "operations.land.manage");
         CollectionAssert.AreEquivalent(new[] { "operations.case.read", "operations.document.manage", "operations.realtime.read" },

@@ -41,7 +41,10 @@ public static class OperationsDocumentEndpoints
              d.DocumentTypeCode == "BOOKING" || d.DocumentTypeCode == "SHIPPING_ORDER") &&
             (d.OwnerStage.DepartmentCode == "APERTURAS" || d.OwnerStage.DepartmentCode == "COORDINACION_ORIGEN" ||
              d.OwnerStage.DepartmentCode == "TRANSITO" || d.OwnerStage.DepartmentCode == "PANAMA" ||
-             d.OwnerStage.DepartmentCode == "COSTA_RICA"));
+             d.OwnerStage.DepartmentCode == "COSTA_RICA" || d.OwnerStage.DepartmentCode == "DOCUMENTACION" ||
+             d.OwnerStage.DepartmentCode == "DESTINO_NI" || d.OwnerStage.DepartmentCode == "DESTINO_HN" ||
+             d.OwnerStage.DepartmentCode == "DESTINO_SV" || d.OwnerStage.DepartmentCode == "DESTINO_GT" ||
+             d.OwnerStage.DepartmentCode == "DESTINO_US"));
 
     public static IEndpointRouteBuilder MapOperationsDocumentEndpoints(this IEndpointRouteBuilder app)
     {

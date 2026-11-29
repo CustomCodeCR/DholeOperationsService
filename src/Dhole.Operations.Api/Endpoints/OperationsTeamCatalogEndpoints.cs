@@ -31,6 +31,10 @@ public static class OperationsTeamCatalogEndpoints
         ("TRANSITO", "Tránsito"),
         ("PANAMA", "Operaciones Panamá"),
         ("COSTA_RICA", "Operaciones Costa Rica"),
+        ("DESTINO_NI", "Operaciones Nicaragua"),
+        ("DESTINO_HN", "Operaciones Honduras"),
+        ("DESTINO_SV", "Operaciones El Salvador"),
+        ("DESTINO_GT", "Operaciones Guatemala"),
         ("FINANZAS", "Finanzas")
     ];
 
@@ -47,14 +51,18 @@ public static class OperationsTeamCatalogEndpoints
                 teamName is "Origen · Transporte terrestre" or OperationsOriginRouting.FtlTeam or OperationsOriginRouting.LtlTeam ? new[] { "operations.land.manage" } : Array.Empty<string>())],
         "DOCUMENTACION" => ["operations.case.read", "operations.document.manage", "operations.realtime.read"],
         "TRANSITO" => ["operations.case.read", "operations.transit.manage", "operations.realtime.read"],
-        "PANAMA" => ["operations.case.read", "operations.panama.manage", "operations.realtime.read"],
-        "COSTA_RICA" => ["operations.case.read", "operations.costa-rica.manage", "operations.realtime.read"],
+        "PANAMA" => ["operations.case.read", "operations.panama.manage", "operations.destination.read", "operations.destination.pa", "operations.realtime.read"],
+        "COSTA_RICA" => ["operations.case.read", "operations.costa-rica.manage", "operations.destination.read", "operations.destination.cr", "operations.realtime.read"],
+        "DESTINO_NI" => ["operations.case.read", "operations.destination.read", "operations.destination.ni", "operations.realtime.read"],
+        "DESTINO_HN" => ["operations.case.read", "operations.destination.read", "operations.destination.hn", "operations.realtime.read"],
+        "DESTINO_SV" => ["operations.case.read", "operations.destination.read", "operations.destination.sv", "operations.realtime.read"],
+        "DESTINO_GT" => ["operations.case.read", "operations.destination.read", "operations.destination.gt", "operations.realtime.read"],
         _ => []
     };
 
     public static string[] SupervisorScopes(string department, string? teamName = null) => department switch
     {
-        "APERTURAS" or "COORDINACION_ORIGEN" or "DOCUMENTACION" or "TRANSITO" or "PANAMA" or "COSTA_RICA" => [.. OperatorScopes(department, teamName), "operations.audit.read"],
+        "APERTURAS" or "COORDINACION_ORIGEN" or "DOCUMENTACION" or "TRANSITO" or "PANAMA" or "COSTA_RICA" or "DESTINO_NI" or "DESTINO_HN" or "DESTINO_SV" or "DESTINO_GT" => [.. OperatorScopes(department, teamName), "operations.audit.read"],
         _ => []
     };
 
@@ -67,8 +75,8 @@ public static class OperationsTeamCatalogEndpoints
         };
         if (OperationsTeamResponsibility.IsValid(OperationsTeamResponsibility.LogisticsManager, department))
         {
-            profiles[OperationsTeamResponsibility.LogisticsManager] = ["operations.case.read", "operations.case.read-all", "operations.case.create", "operations.realtime.read", "operations.pricing.quote.read", "operations.pricing.quote.link", "operations.crm.account.select", "operations.crm.contact.read", "operations.catalog.cabys.read"];
-            profiles[OperationsTeamResponsibility.OperationsHead] = ["operations.case.read", "operations.case.read-all", "operations.case.create", "operations.realtime.read", "operations.pricing.quote.read", "operations.pricing.quote.link", "operations.crm.account.select", "operations.crm.contact.read", "operations.catalog.cabys.read"];
+            profiles[OperationsTeamResponsibility.LogisticsManager] = ["operations.case.read", "operations.case.read-all", "operations.destination.read", "operations.destination.all", "operations.case.create", "operations.realtime.read", "operations.pricing.quote.read", "operations.pricing.quote.link", "operations.crm.account.select", "operations.crm.contact.read", "operations.catalog.cabys.read"];
+            profiles[OperationsTeamResponsibility.OperationsHead] = ["operations.case.read", "operations.case.read-all", "operations.destination.read", "operations.destination.all", "operations.case.create", "operations.realtime.read", "operations.pricing.quote.read", "operations.pricing.quote.link", "operations.crm.account.select", "operations.crm.contact.read", "operations.catalog.cabys.read"];
         }
         if (department == "COORDINACION_ORIGEN")
             profiles[OperationsTeamResponsibility.OriginSupervisor] = ["operations.case.read", "operations.origin.read", "operations.origin.read-all", "operations.realtime.read"];

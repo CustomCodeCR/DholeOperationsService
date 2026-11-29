@@ -15,7 +15,7 @@ public static class OperationsDocumentPolicy
     }
 
     public static bool SupportsOwner(string? department) =>
-        department is "APERTURAS" or "COORDINACION_ORIGEN" or "TRANSITO" or "PANAMA" or "COSTA_RICA";
+        department is "APERTURAS" or "COORDINACION_ORIGEN" or "DOCUMENTACION" or "TRANSITO" or "PANAMA" or "COSTA_RICA" or "DESTINO_NI" or "DESTINO_HN" or "DESTINO_SV" or "DESTINO_GT" or "DESTINO_US";
 
     public static bool CanReadTransversally(Guid caseId, Guid documentCaseId, Guid? ownerStageId,
         Guid? ownerCaseId, string? accessClass, string? type, string? department) =>
