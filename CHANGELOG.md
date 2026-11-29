@@ -1,3 +1,7 @@
+## [0.44.1] - 2026-11-29
+
+- Incluir identificador de mensaje en eventos hacia Pricing; reintento autorizado de entrega con identidad comercial y payload original, sin duplicar solicitud. CI y validación de staging pendientes; no producción.
+
 ## [0.44.0] - 2026-11-29 
 
 Alcance autónomo para develop: comparación de costos y condiciones, semáforo informativo y envío manual consolidado mediante contrato v1. El flujo automático integral, edición de propuesta, nuevos rubros y HOLD efectivo quedan fuera del release; staging pendiente.
