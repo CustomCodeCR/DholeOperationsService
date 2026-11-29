@@ -36,7 +36,15 @@ public static class OperationsChecklistSynchronizer
             {
                 foreach (var rule in rules)
                 {
-                    if (tasks.Any(t => t.CaseStageId == stage.Id && t.RuleCode == rule.Code)) continue;
+                    var existing = tasks.SingleOrDefault(t => t.CaseStageId == stage.Id && t.RuleCode == rule.Code);
+                    if (existing is not null)
+                    {
+                        if (existing.Status == "SKIPPED" && existing.CompletedAtUtc is null)
+                        {
+                            existing.Status = "PENDING"; existing.Version++; existing.UpdatedAtUtc = DateTimeOffset.UtcNow; changed = true;
+                        }
+                        continue;
+                    }
                     var task = new OperationsCaseTask { CaseId = caseId, CaseStageId = stage.Id, Title = rule.Title, RuleCode = rule.Code,
                         AutomaticTrigger = rule.Trigger, CreatedBy = Guid.Empty };
                     tasks.Add(task); db.CaseTasks.Add(task); changed = true;
@@ -46,7 +54,7 @@ public static class OperationsChecklistSynchronizer
                 foreach (var task in tasks.Where(t => t.CaseStageId == stage.Id && t.RuleCode != null && t.Status == "PENDING" && t.Version == 1 &&
                     !rules.Any(r => r.Code == t.RuleCode)).ToArray())
                 {
-                    task.Status = "CANCELLED"; task.Version++; task.UpdatedAtUtc = DateTimeOffset.UtcNow; changed = true;
+                    task.Status = "SKIPPED"; task.Version++; task.UpdatedAtUtc = DateTimeOffset.UtcNow; changed = true;
                 }
             }
             if (stage.DepartmentCode != "COORDINACION_ORIGEN") continue;

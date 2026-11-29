@@ -13,6 +13,7 @@ env:
   COMPOSE_BASE: .dhole-system/deploy/docker-compose.services.yml
   COMPOSE_OPERATIONS: deploy/docker-compose.operations.yml
   DHOLE_IMAGE_TAG: staging
+  OPERATIONS_CHECKLIST_ENABLED: 'true'
   DHOLE_NETWORK: dhole-staging
   COMPOSE_PROJECT: dhole-staging
 jobs:

@@ -169,7 +169,7 @@ public static class OperationsCollaborationEndpoints
             if (!teams.Any(t => t.CanManage && t.StageIds.Contains(input.StageId)) || !await Writable(db,id,ct)) return Results.Forbid();
             if (input.AutomaticTrigger != null && !teams.Any(t => t.DepartmentCode == "COORDINACION_ORIGEN" && t.StageIds.Contains(input.StageId))) return Results.BadRequest();
             var old = await db.CaseTasks.AsNoTracking().SingleOrDefaultAsync(t => t.Id == input.RequestId,ct);
-            if (old is not null) return old.CaseId == id && old.CaseStageId == input.StageId && old.CreatedBy == actor && old.Title == input.Title.Trim() ? Results.Ok(new { old.Id }) : Results.Conflict();
+            if (old is not null) return old.CaseId == id && old.CaseStageId == input.StageId && old.CreatedBy == actor && old.Title == input.Title.Trim() && old.Details == input.Details?.Trim() && old.AutomaticTrigger == input.AutomaticTrigger ? Results.Ok(new { old.Id }) : Results.Conflict();
             var task = new OperationsCaseTask { Id = input.RequestId, CaseId = id, CaseStageId = input.StageId, Title = input.Title.Trim(), Details = input.Details?.Trim(), AutomaticTrigger = input.AutomaticTrigger, CreatedBy = actor.Value };
             db.CaseTasks.Add(task); OperationsAuditWriter.Case(db,id,input.StageId,actor.Value,"operations.checklist.created",null,new { task.Id }); Changed(db,id);
             await db.SaveChangesAsync(ct); await tx.CommitAsync(ct); return Results.Ok(new { task.Id });
@@ -184,7 +184,9 @@ public static class OperationsCollaborationEndpoints
             if (task?.CaseStageId is not Guid stage || !teams.Any(t => t.CanManage && t.StageIds.Contains(stage)) || !await Writable(db,id,ct)) return Results.Forbid();
             if (task.Version != input.ExpectedVersion || task.Status != "PENDING") return Results.Conflict();
             if (input.AutomaticTrigger != null && !teams.Any(t => t.DepartmentCode == "COORDINACION_ORIGEN" && t.StageIds.Contains(stage))) return Results.BadRequest();
-            task.Title = input.Title.Trim(); task.Details = input.Details?.Trim(); task.AutomaticTrigger = input.AutomaticTrigger; task.UpdatedAtUtc = DateTimeOffset.UtcNow; task.Version++;
+            task.Title = input.Title.Trim(); task.Details = input.Details?.Trim();
+            if (task.AutomaticTrigger != input.AutomaticTrigger) task.LastAutomaticEventId = null;
+            task.AutomaticTrigger = input.AutomaticTrigger; task.UpdatedAtUtc = DateTimeOffset.UtcNow; task.Version++;
             OperationsAuditWriter.Case(db,id,stage,actor.Value,"operations.checklist.updated",null,new { task.Id,task.Version }); Changed(db,id);
             await db.SaveChangesAsync(ct); await tx.CommitAsync(ct); return Results.Ok(new { task.Version });
         });
@@ -210,7 +212,7 @@ public static class OperationsCollaborationEndpoints
             if (!teams.Any(t => t.CanManage && t.StageIds.Contains(stage)) && !await access.CanEditAssignedStageAsync(stage,http.User,ct)) return Results.Forbid();
             if (task.Version != input.ExpectedVersion || task.Status is not ("PENDING" or "IN_PROGRESS" or "COMPLETED")) return Results.Conflict();
             var before = new { task.Status,task.CompletedBy,task.CompletedAtUtc,task.CompletionSource };
-            if (!input.Completed) task.LastAutomaticEventId = task.LastAutomaticEventId ?? (await db.CaseAuditEntries.AsNoTracking().Where(a => a.CaseId == id && a.CaseStageId == stage && (a.ActionCode == "operations.origin.weight.confirmed" || a.ActionCode == "operations.origin.planning.updated" || a.ActionCode == "operations.origin.status.changed" || a.ActionCode == "operations.origin.departure.confirmed")).OrderByDescending(a => a.OccurredAtUtc).ToArrayAsync(ct)).FirstOrDefault(a => OperationsChecklistPolicy.MatchesEvidence(task.AutomaticTrigger,a.ActionCode,a.AfterJson))?.EventId;
+            if (!input.Completed) task.LastAutomaticEventId = (await db.CaseAuditEntries.AsNoTracking().Where(a => a.CaseId == id && a.CaseStageId == stage && (a.ActionCode == "operations.origin.weight.confirmed" || a.ActionCode == "operations.origin.planning.updated" || a.ActionCode == "operations.origin.status.changed" || a.ActionCode == "operations.origin.departure.confirmed")).OrderByDescending(a => a.OccurredAtUtc).ToArrayAsync(ct)).FirstOrDefault(a => OperationsChecklistPolicy.MatchesEvidence(task.AutomaticTrigger,a.ActionCode,a.AfterJson))?.EventId;
             task.Status = input.Completed ? "COMPLETED" : "PENDING"; task.CompletedAtUtc = input.Completed ? DateTimeOffset.UtcNow : null;
             task.CompletedBy = input.Completed ? actor : null; task.CompletionSource = input.Completed ? "MANUAL" : null;
             task.UpdatedAtUtc = DateTimeOffset.UtcNow; task.Version++;
