@@ -5,6 +5,6 @@
   "version": "0.44.0",
   "ecosystemVersion": "1.152.0",
   "releaseId": "DH-20261129-OPERATIONS-COMMERCIAL-REQUOTATION",
-  "releaseStatus": "candidate-incomplete-no-merge",
+  "releaseStatus": "candidate-ci-staging-pending",
   "businessReleaseId": "DH-20261129-OPERATIONS-COMMERCIAL-REQUOTATION"
 }
