@@ -22,6 +22,7 @@ public sealed class OperationsInternalNote
     public Guid CaseId { get; set; }
     public OperationsCase Case { get; set; } = null!;
     public Guid? CaseStageId { get; set; }
+    public Guid? OwnerTeamId { get; set; }
     public string Body { get; set; } = string.Empty;
     public Guid CreatedBy { get; set; }
     public DateTimeOffset CreatedAtUtc { get; set; } = DateTimeOffset.UtcNow;

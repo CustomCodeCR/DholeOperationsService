@@ -241,7 +241,7 @@ public static class OperationsPreparationEndpoints
             if (actor is null || !OperationsCaseAccess.HasScope(http.User, "operations.internal-note.read") ||
                 !await access.CanAccessLegacyOriginNotesAsync(id, http.User, ct))
                 return Results.Forbid();
-            var notes = await db.InternalNotes.AsNoTracking().Where(x => x.CaseId == id)
+            var notes = await db.InternalNotes.AsNoTracking().Where(x => x.CaseId == id && x.OwnerTeamId == null)
                 .OrderByDescending(x => x.CreatedAtUtc).Take(100)
                 .Select(x => new { x.Id, x.Body, x.CreatedBy, x.CreatedAtUtc, x.UpdatedAtUtc, x.Version })
                 .ToArrayAsync(ct);
@@ -269,6 +269,8 @@ public static class OperationsPreparationEndpoints
             // Never send confidential note content through central AuditLogs, SignalR or customer email.
             OperationsAuditWriter.Case(db, id, null, actor.Value,
                 "operations.internal-note.created", null, new { note.Id });
+            db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.collaboration.changed.v1",
+                JsonSerializer.Serialize(new { caseId = id })));
             await db.SaveChangesAsync(ct);
             return Results.Created($"/api/operations/cases/{id}/internal-notes/{note.Id}",
                 new { note.Id, note.CreatedAtUtc });

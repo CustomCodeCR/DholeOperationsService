@@ -37,6 +37,8 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
     public DbSet<OperationsOriginProgress> OriginProgress => Set<OperationsOriginProgress>();
     public DbSet<OperationsOriginTransfer> OriginTransfers => Set<OperationsOriginTransfer>();
     public DbSet<OperationsItineraryLeg> ItineraryLegs => Set<OperationsItineraryLeg>();
+    public DbSet<OperationsSpecialInstruction> SpecialInstructions => Set<OperationsSpecialInstruction>();
+    public DbSet<OperationsInstructionFollowup> InstructionFollowups => Set<OperationsInstructionFollowup>();
     public DbSet<OperationsInternalNote> InternalNotes => Set<OperationsInternalNote>();
     public DbSet<OperationsCarrierConnection> CarrierConnections => Set<OperationsCarrierConnection>();
     public DbSet<OperationsCarrierCapability> CarrierCapabilities => Set<OperationsCarrierCapability>();
@@ -391,12 +393,30 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
             e.Property(x => x.DepartureSource).HasMaxLength(40);
             e.Property(x => x.Version).IsConcurrencyToken();
         });
+        m.Entity<OperationsSpecialInstruction>(e =>
+        {
+            e.ToTable("operations_special_instructions");
+            e.HasKey(x => x.Id);
+            e.HasOne(x => x.Case).WithMany().HasForeignKey(x => x.CaseId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne(x => x.Team).WithMany().HasForeignKey(x => x.TeamId).OnDelete(DeleteBehavior.Restrict);
+            e.Property(x => x.Version).IsConcurrencyToken();
+            e.HasIndex(x => new { x.GroupId, x.TeamId }).IsUnique();
+            e.HasIndex(x => new { x.CaseId, x.TeamId });
+        });
+        m.Entity<OperationsInstructionFollowup>(e =>
+        {
+            e.ToTable("operations_instruction_followups");
+            e.HasKey(x => x.Id);
+            e.HasOne(x => x.Instruction).WithMany(x => x.Followups).HasForeignKey(x => x.InstructionId).OnDelete(DeleteBehavior.Cascade);
+            e.HasIndex(x => new { x.InstructionId, x.CreatedAtUtc });
+        });
         m.Entity<OperationsInternalNote>(e =>
         {
             e.ToTable("operations_internal_notes");
             e.HasKey(x => x.Id);
             e.HasOne(x => x.Case).WithMany().HasForeignKey(x => x.CaseId).OnDelete(DeleteBehavior.Cascade);
             e.HasOne<OperationsCaseStage>().WithMany().HasForeignKey(x => x.CaseStageId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<OperationsTeam>().WithMany().HasForeignKey(x => x.OwnerTeamId).OnDelete(DeleteBehavior.Restrict);
             e.Property(x => x.Body).HasColumnType("text").IsRequired();
             e.Property(x => x.Version).IsConcurrencyToken();
             e.HasIndex(x => new { x.CaseId, x.CreatedAtUtc });
