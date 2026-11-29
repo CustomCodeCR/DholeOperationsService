@@ -45,6 +45,8 @@ public static class OperationsCollaborationEndpoints
             return new TeamAccess(t.Id, t.Name, t.DepartmentCode, manage || supervise, manage, global || member || manage, t.StageIds);
         }).ToArray();
     }
+    internal static async Task<bool> CanManageCustomerNotificationAsync(Guid caseId, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct)
+        => (await Permissions(caseId,http,access,db,ct)).Any(t => t.CanManage) && await Writable(db,caseId,ct);
     private static async Task<bool> Writable(OperationsDbContext db, Guid id, CancellationToken ct) =>
         await db.Cases.AnyAsync(c => c.Id == id && c.Status != "CANCELLED" && c.Status != "COMPLETED", ct);
     private static async Task Lock(OperationsDbContext db, Guid id, CancellationToken ct)

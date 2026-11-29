@@ -37,6 +37,7 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
     public DbSet<OperationsOriginProgress> OriginProgress => Set<OperationsOriginProgress>();
     public DbSet<OperationsOriginTransfer> OriginTransfers => Set<OperationsOriginTransfer>();
     public DbSet<OperationsItineraryLeg> ItineraryLegs => Set<OperationsItineraryLeg>();
+    public DbSet<OperationsCustomerNotification> CustomerNotifications => Set<OperationsCustomerNotification>();
     public DbSet<OperationsSpecialInstruction> SpecialInstructions => Set<OperationsSpecialInstruction>();
     public DbSet<OperationsInstructionFollowup> InstructionFollowups => Set<OperationsInstructionFollowup>();
     public DbSet<OperationsNoteAttachment> NoteAttachments => Set<OperationsNoteAttachment>();
@@ -394,6 +395,14 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
             e.Property(x => x.StatusCode).HasMaxLength(40).IsRequired();
             e.Property(x => x.DepartureSource).HasMaxLength(40);
             e.Property(x => x.Version).IsConcurrencyToken();
+        });
+        m.Entity<OperationsCustomerNotification>(e =>
+        {
+            e.ToTable("operations_customer_notifications");
+            e.HasKey(x => x.Id);
+            e.HasOne(x => x.Case).WithMany().HasForeignKey(x => x.CaseId).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x => x.NotificationId).IsUnique();
+            e.HasIndex(x => new { x.CaseId,x.CreatedAtUtc });
         });
         m.Entity<OperationsSpecialInstruction>(e =>
         {
