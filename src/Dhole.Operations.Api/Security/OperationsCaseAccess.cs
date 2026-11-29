@@ -113,6 +113,23 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
             user, company).AnyAsync(ct);
     }
 
+    /// <summary>Case-wide cost reconciliation is a leadership responsibility, not a stage assignment.
+    /// Keep tenant, active membership, explicit action scope and open-case checks.</summary>
+    public async Task<bool> CanValidateAllCostsAsync(Guid caseId, ClaimsPrincipal user, CancellationToken ct)
+    {
+        var actor = UserId(user);
+        if (actor is null || !HasScope(user, "operations.cost.read") ||
+            !HasScope(user, "operations.cost.validate") || !await CanReadAsync(caseId, user, ct))
+            return false;
+        var admin = IsSystemAdministrator(user);
+        return await db.Cases.AsNoTracking().AnyAsync(c => c.Id == caseId &&
+            c.Status != "CANCELLED" && c.Status != "COMPLETED" &&
+            (admin || db.TeamMembers.Any(m => m.UserId == actor.Value && m.Team.IsActive &&
+                m.Team.CompanyId == c.CompanyId &&
+                (m.RoleCode == OperationsTeamResponsibility.LogisticsManager ||
+                 m.RoleCode == OperationsTeamResponsibility.OperationsHead))), ct);
+    }
+
     /// <summary>Checks the current stage/team and membership in one SQL query.
     /// An old assignment alone never grants edit access. Callers must separately
     /// enforce the action scope and permitted workflow status.</summary>

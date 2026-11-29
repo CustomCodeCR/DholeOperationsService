@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "0.43.0",
-  "ecosystemVersion": "1.151.0",
-  "releaseId": "DH-20261129-OPERATIONS-QUO-COST-VALIDATION",
+  "version": "0.43.1",
+  "ecosystemVersion": "1.151.1",
+  "releaseId": "DH-20261129-OPERATIONS-QUO-CURRENCY-LEADERSHIP",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261129-OPERATIONS-QUO-COST-VALIDATION"
+  "businessReleaseId": "DH-20261129-OPERATIONS-QUO-CURRENCY-LEADERSHIP"
 }
