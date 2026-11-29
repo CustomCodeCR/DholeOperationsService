@@ -74,7 +74,8 @@ public static class OperationsCostCheckEndpoints
                 .OrderByDescending(s => s.CommercialRevision).FirstOrDefaultAsync(ct);
             if (snapshot is null) return Results.Ok(new { caseId = id, state = "NO_SNAPSHOT", items = Array.Empty<object>() });
             var eligible = await Unambiguous(db, operation, snapshot, ct);
-            var areas = eligible ? await EditableAreas(db, operation, http, access, ct) : new Dictionary<string, Guid>();
+            var allCosts = eligible && await access.CanValidateAllCostsAsync(id, http.User, ct);
+            var areas = eligible && !allCosts ? await EditableAreas(db, operation, http, access, ct) : new Dictionary<string, Guid>();
             var checks = await db.Set<OperationsCostCheck>().AsNoTracking().Where(x => x.CaseId == id &&
                 x.SnapshotId == snapshot.Id && x.CommercialRevision == snapshot.CommercialRevision).ToDictionaryAsync(x => x.LineId, ct);
             var lines = OperationsCommercialSnapshotReader.Costs(snapshot.SnapshotJson, false);
@@ -82,7 +83,7 @@ public static class OperationsCostCheckEndpoints
             {
                 checks.TryGetValue(row.Id, out var check);
                 var area = OperationsCostOwnership.Area(row.CostDetailType);
-                return new { lineId = row.Id, area, canValidate = ValidLine(row) && area is not null && areas.ContainsKey(area),
+                return new { lineId = row.Id, area, canValidate = ValidLine(row) && (allCosts || (area is not null && areas.ContainsKey(area))),
                     status = check?.Status ?? "PENDING", actualAmount = check?.ActualAmount,
                     difference = check?.Difference, reason = check?.Reason, checkedAtUtc = check?.CheckedAtUtc };
             }).ToArray();
@@ -107,8 +108,14 @@ public static class OperationsCostCheckEndpoints
             if (lines.Length != 1 || !ValidLine(lines[0])) return Results.BadRequest(new { code = "OPERATIONS_COST_LINE_INVALID" });
             var row = lines[0];
             var area = OperationsCostOwnership.Area(row.CostDetailType);
-            var areas = await EditableAreas(db, operation, http, access, ct);
-            if (area is null || !areas.TryGetValue(area, out var stageId)) return Results.Forbid();
+            var allCosts = await access.CanValidateAllCostsAsync(id, http.User, ct);
+            Guid? stageId = null;
+            if (!allCosts)
+            {
+                var areas = await EditableAreas(db, operation, http, access, ct);
+                if (area is null || !areas.TryGetValue(area, out var assignedStageId)) return Results.Forbid();
+                stageId = assignedStageId;
+            }
             if (input.Status is not ("MATCH" or "CHANGED")) return Results.BadRequest(new { code = "OPERATIONS_COST_STATUS_INVALID" });
             var amount = input.Status == "MATCH" ? row.CostAmount : input.ActualAmount;
             var baseline = new OperationsCostReconciliation.Baseline(row.CostAmount, row.CurrencyCode, row.ChargeBasis, row.Quantity);
@@ -134,7 +141,7 @@ public static class OperationsCostCheckEndpoints
             check.CheckedBy = actor.Value; check.CheckedAtUtc = DateTimeOffset.UtcNow;
             operation.Version++; operation.UpdatedAtUtc = check.CheckedAtUtc;
             OperationsAuditWriter.Case(db, id, stageId, actor.Value, "operations.cost.checked", before,
-                new { snapshotId = snapshot.Id, snapshot.CommercialRevision, check.LineId, check.Status, check.CurrencyCode,
+                new { snapshotId = snapshot.Id, snapshot.CommercialRevision, area, caseWideLeadership = allCosts, check.LineId, check.Status, check.CurrencyCode,
                     check.QuotedAmount, check.ActualAmount, check.Difference, check.Reason });
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
                 JsonSerializer.Serialize(new { caseId = id, version = operation.Version })));
