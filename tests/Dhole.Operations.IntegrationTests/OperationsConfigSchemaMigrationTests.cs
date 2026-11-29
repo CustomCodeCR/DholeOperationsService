@@ -102,7 +102,7 @@ public sealed class OperationsConfigSchemaMigrationTests
                 {
                     await using var createTable = new NpgsqlCommand(
                         name == "operations_case_tasks"
-                            ? "CREATE TABLE public.operations_case_tasks (id uuid PRIMARY KEY, case_stage_id uuid NULL REFERENCES public.operations_case_stages(id))"
+                            ? "CREATE TABLE public.operations_case_tasks (id uuid PRIMARY KEY, case_id uuid NULL REFERENCES public.operations_cases(id), case_stage_id uuid NULL REFERENCES public.operations_case_stages(id))"
                             : $"CREATE TABLE public.{name} (id uuid PRIMARY KEY)", connection);
                     await createTable.ExecuteNonQueryAsync();
                 }

@@ -18,7 +18,7 @@ public static class OperationsChecklistSynchronizer
         var operation = await db.Cases.AsNoTracking().SingleOrDefaultAsync(c => c.Id == caseId && c.Status != "CANCELLED" && c.Status != "COMPLETED",ct);
         if (operation is null) return;
         var stages = await db.CaseStages.AsNoTracking().Where(s => s.CaseId == caseId && s.TeamId != null && s.Status != "SKIPPED").ToArrayAsync(ct);
-        var tasks = await db.CaseTasks.Where(t => t.CaseId == caseId && t.CaseStageId != null).ToListAsync(ct);
+        var tasks = await db.CaseTasks.Where(t => t.CaseId == caseId && (t.CaseStageId != null || t.OwnerTeamId != null)).ToListAsync(ct);
         var serviceRows = await db.CaseServiceLines.AsNoTracking().Where(s => s.CaseId == caseId)
             .Select(s => new OperationsChecklistPolicy.Service(s.ServiceCode,s.ServiceName)).ToArrayAsync(ct);
         var evidence = await db.CaseAuditEntries.AsNoTracking().Where(a => a.CaseId == caseId && a.ActorUserId != null &&
@@ -29,6 +29,16 @@ public static class OperationsChecklistSynchronizer
         try { opening = OperationsCargoMeasurements.Parse(operation.OpeningDataJson); }
         catch (Exception ex) when (ex is JsonException or ArgumentException) { return; }
         var changed = false;
+        // Bind pending team-owned work only to an actual, unambiguous stage for that owner.
+        // Reassignment must not transfer ownership to the new team.
+        foreach (var task in tasks.Where(t => t.OwnerTeamId.HasValue && t.Status is "PENDING" or "IN_PROGRESS"))
+        {
+            var matching = stages.Where(s => s.TeamId == task.OwnerTeamId && s.Status != "COMPLETED").ToArray();
+            if (matching.Any(s => s.Id == task.CaseStageId)) continue;
+            var target = matching.Length == 1 ? matching[0].Id : (Guid?)null;
+            if (task.CaseStageId == target) continue;
+            task.CaseStageId = target; task.Version++; task.UpdatedAtUtc = DateTimeOffset.UtcNow; changed = true;
+        }
         foreach (var stage in stages)
         {
             var rules = OperationsChecklistPolicy.Rules(stage.DepartmentCode,operation.ModalityCode,operation.DestinationCountryCode,operation.OpeningDataJson,serviceRows);
@@ -58,7 +68,7 @@ public static class OperationsChecklistSynchronizer
                 }
             }
             if (stage.DepartmentCode != "COORDINACION_ORIGEN") continue;
-            foreach (var task in tasks.Where(t => t.CaseStageId == stage.Id && t.AutomaticTrigger != null && t.Status is "PENDING" or "IN_PROGRESS"))
+            foreach (var task in tasks.Where(t => t.CaseStageId == stage.Id && (t.OwnerTeamId == null || t.OwnerTeamId == stage.TeamId) && t.AutomaticTrigger != null && t.Status is "PENDING" or "IN_PROGRESS"))
             {
                 if (task.AutomaticTrigger == OperationsChecklistPolicy.Weight && OperationsCargoMeasurements.Positive(opening["actualWeightKg"]) is null) continue;
                 if (task.AutomaticTrigger == OperationsChecklistPolicy.Planning &&
