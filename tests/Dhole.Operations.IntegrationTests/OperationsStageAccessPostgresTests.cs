@@ -131,4 +131,48 @@ public sealed class OperationsStageAccessPostgresTests
         await tx.RollbackAsync();
     }
 
+    [TestMethod]
+    public async Task CostLeadershipAccessDoesNotRequireStageButRequiresActiveCompanyResponsibility()
+    {
+        var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
+        if (string.IsNullOrWhiteSpace(connection)) Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
+        await using var db = new OperationsDbContext(new DbContextOptionsBuilder<OperationsDbContext>().UseNpgsql(connection!).Options);
+        await db.Database.MigrateAsync();
+        await using var tx = await db.Database.BeginTransactionAsync();
+        var actor = Guid.NewGuid(); var company = Guid.NewGuid();
+        var team = new OperationsTeam { CompanyId = company, DepartmentCode = "APERTURAS", Name = "Cost-lead-" + Guid.NewGuid() };
+        var member = new OperationsTeamMember { UserId = actor, Team = team, TeamId = team.Id,
+            RoleCode = OperationsTeamResponsibility.LogisticsManager, IsSupervisor = true };
+        var operation = new OperationsCase { CompanyId = company, AccountId = Guid.NewGuid(), ExecutiveUserId = actor,
+            Idtra = "IDTRA" + Guid.NewGuid().ToString("N")[..24], SeriesCode = "IDTRA", ModalityCode = "FCL",
+            Status = "APERTURA_VALIDADA", CreatedBy = actor };
+        db.AddRange(team, member, operation); await db.SaveChangesAsync();
+        var access = new OperationsCaseAccess(db);
+        const string scopes = "operations.case.read operations.case.read-all operations.cost.read operations.cost.validate";
+        var user = User(actor, company, scopes);
+        var ct = CancellationToken.None;
+        Assert.IsTrue(await access.CanValidateAllCostsAsync(operation.Id, user, ct));
+        Assert.IsFalse(await db.CaseStages.AnyAsync(s => s.CaseId == operation.Id));
+        member.RoleCode = OperationsTeamResponsibility.OperationsHead;
+        await db.SaveChangesAsync();
+        Assert.IsTrue(await access.CanValidateAllCostsAsync(operation.Id, user, ct));
+        Assert.IsFalse(await access.CanValidateAllCostsAsync(operation.Id, User(actor, Guid.NewGuid(), scopes), ct));
+        Assert.IsFalse(await access.CanValidateAllCostsAsync(operation.Id, User(actor, company, "operations.case.read operations.case.read-all operations.cost.read"), ct));
+        member.RoleCode = OperationsTeamResponsibility.Operator;
+        await db.SaveChangesAsync();
+        Assert.IsFalse(await access.CanValidateAllCostsAsync(operation.Id, user, ct));
+        member.RoleCode = OperationsTeamResponsibility.OriginSupervisor;
+        await db.SaveChangesAsync();
+        Assert.IsFalse(await access.CanValidateAllCostsAsync(operation.Id, user, ct));
+        member.RoleCode = OperationsTeamResponsibility.OperationsHead; team.IsActive = false;
+        await db.SaveChangesAsync();
+        Assert.IsFalse(await access.CanValidateAllCostsAsync(operation.Id, user, ct));
+        var admin = User(actor, company);
+        ((ClaimsIdentity)admin.Identity!).AddClaim(new Claim(ClaimTypes.Role, "SuperAdmin"));
+        Assert.IsTrue(await access.CanValidateAllCostsAsync(operation.Id, admin, ct));
+        operation.Status = "COMPLETED"; await db.SaveChangesAsync();
+        Assert.IsFalse(await access.CanValidateAllCostsAsync(operation.Id, admin, ct));
+        await tx.RollbackAsync();
+    }
+
 }
