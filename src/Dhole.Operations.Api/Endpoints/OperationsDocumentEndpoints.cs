@@ -17,7 +17,7 @@ public static class OperationsDocumentEndpoints
 {
     public sealed record RegisterRequest(Guid OwnerStageId, Guid StorageFileId, string DocumentTypeCode, long ExpectedVersion);
     public sealed record ReviewRequest(long ExpectedVersion, string Decision, string Reason);
-    private sealed record StorageMetadata(Guid Id, string FileName, string MimeType, string? Sha256, long SizeInBytes);
+    internal sealed record StorageMetadata(Guid Id, string FileName, string MimeType, string? Sha256, long SizeInBytes);
 
     private static bool Enabled(IConfiguration config) =>
         bool.TryParse(config["OperationsDocuments:Enabled"], out var enabled) && enabled;
@@ -52,14 +52,24 @@ public static class OperationsDocumentEndpoints
         api.MapGet("/document-stages/{stageId:guid}/upload-access", async (
             Guid stageId, HttpContext http, OperationsCaseAccess access, OperationsDbContext db,
             IConfiguration config, CancellationToken ct) =>
-            Enabled(config) && await CanUpload(stageId, http, access, db, ct)
-                ? Results.NoContent() : Results.StatusCode(403));
+        {
+            if (!Enabled(config)) return Results.StatusCode(403);
+            // Storage's protected owner locator is also used for private notes.
+            // Always resolve a note before a stage; a note can never become transversal.
+            if (await db.InternalNotes.AsNoTracking().AnyAsync(n => n.Id == stageId, ct))
+                return await OperationsCollaborationEndpoints.CanAccessNoteAsync(stageId, null, true, http, access, db, ct)
+                    ? Results.NoContent() : Results.StatusCode(403);
+            return await CanUpload(stageId, http, access, db, ct) ? Results.NoContent() : Results.StatusCode(403);
+        });
 
         api.MapGet("/document-stages/{stageId:guid}/files/{fileId:guid}/read-access", async (
             Guid stageId, Guid fileId, HttpContext http, OperationsCaseAccess access, OperationsDbContext db,
             IConfiguration config, CancellationToken ct) =>
         {
             if (!Enabled(config) || fileId == Guid.Empty) return Results.StatusCode(403);
+            if (await db.InternalNotes.AsNoTracking().AnyAsync(n => n.Id == stageId, ct))
+                return await OperationsCollaborationEndpoints.CanAccessNoteAsync(stageId, fileId, false, http, access, db, ct)
+                    ? Results.NoContent() : Results.StatusCode(403);
             var caseId = await db.CaseStages.AsNoTracking().Where(s => s.Id == stageId)
                 .Select(s => (Guid?)s.CaseId).SingleOrDefaultAsync(ct);
             if (!caseId.HasValue || !await access.CanReadAsync(caseId.Value, http.User, ct))
@@ -182,7 +192,7 @@ public static class OperationsDocumentEndpoints
         return app;
     }
 
-    private static async Task<StorageMetadata?> ReadStorageMetadata(RegisterRequest input, HttpContext http,
+    internal static async Task<StorageMetadata?> ReadStorageMetadata(RegisterRequest input, HttpContext http,
         IHttpClientFactory factory, IConfiguration config, CancellationToken ct)
     {
         if (!Uri.TryCreate(config["OperationsDocuments:StorageBaseUrl"], UriKind.Absolute, out var baseUri) ||

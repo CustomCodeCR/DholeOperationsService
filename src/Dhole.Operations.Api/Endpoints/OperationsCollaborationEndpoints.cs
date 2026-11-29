@@ -13,6 +13,7 @@ namespace Dhole.Operations.Api.Endpoints;
 public static class OperationsCollaborationEndpoints
 {
     public sealed record NoteInput(Guid RequestId, Guid TeamId, string Body);
+    public sealed record NoteAttachmentInput(Guid StorageFileId);
     public sealed record InstructionInput(Guid RequestId, Guid[] TeamIds, string Body);
     public sealed record FollowupInput(Guid RequestId, long ExpectedVersion, string Body, string Status);
     public sealed record TaskInput(Guid RequestId, Guid StageId, string Title, string? Details);
@@ -51,10 +52,23 @@ public static class OperationsCollaborationEndpoints
         var key = "operations-collaboration:" + id.ToString("N");
         await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0));", ct);
     }
+    // Storage delegates authorization back to the owner resource on every request.
+    // A UUID alone never authorizes an attachment.
+    internal static async Task<bool> CanAccessNoteAsync(Guid noteId, Guid? fileId, bool write, HttpContext http,
+        OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct)
+    {
+        var note = await db.InternalNotes.AsNoTracking().Where(n => n.Id == noteId)
+            .Select(n => new { n.CaseId, n.OwnerTeamId }).SingleOrDefaultAsync(ct);
+        if (note?.OwnerTeamId is not Guid teamId) return false;
+        var permissions = await Permissions(note.CaseId,http,access,db,ct);
+        if (!permissions.Any(t => t.Id == teamId && t.CanNote)) return false;
+        if (write && !await Writable(db,note.CaseId,ct)) return false;
+        return !fileId.HasValue || await db.NoteAttachments.AsNoTracking().AnyAsync(a => a.NoteId == noteId && a.StorageFileId == fileId.Value,ct);
+    }
     public static IEndpointRouteBuilder MapOperationsCollaborationEndpoints(this IEndpointRouteBuilder app)
     {
         var api = app.MapGroup("/api/operations/cases/{id:guid}/collaboration").RequireAuthorization();
-        api.MapGet("", async (Guid id, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, OperationsAssignedUserLabels labels, CancellationToken ct) =>
+        api.MapGet("", async (Guid id, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, OperationsAssignedUserLabels labels, IConfiguration config, CancellationToken ct) =>
         {
             if (!await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
             var permissions = await Permissions(id, http, access, db, ct);
@@ -65,16 +79,19 @@ public static class OperationsCollaborationEndpoints
             var editableStages = new List<Guid>();
             foreach (var stage in followStages)
                 if (manageStages.Contains(stage) || await access.CanEditAssignedStageAsync(stage, http.User, ct)) editableStages.Add(stage);
-            var notes = await db.InternalNotes.AsNoTracking().Where(n => n.CaseId == id && n.OwnerTeamId.HasValue && noteTeams.Contains(n.OwnerTeamId.Value))
-                .OrderByDescending(n => n.CreatedAtUtc).Select(n => new { n.Id, n.OwnerTeamId, n.Body, n.CreatedBy, n.CreatedAtUtc }).ToArrayAsync(ct);
+            var legacy = await access.CanAccessLegacyOriginNotesAsync(id,http.User,ct);
+            var notes = await db.InternalNotes.AsNoTracking().Where(n => n.CaseId == id &&
+                    (n.OwnerTeamId.HasValue && noteTeams.Contains(n.OwnerTeamId.Value) || legacy && n.OwnerTeamId == null))
+                .OrderByDescending(n => n.CreatedAtUtc).Select(n => new { n.Id, n.OwnerTeamId, n.Body, n.CreatedBy, n.CreatedAtUtc,
+                    Attachments = n.Attachments.OrderBy(a => a.UploadedAtUtc).Select(a => new { a.Id,a.StorageFileId,a.FileName,a.UploadedBy,a.UploadedAtUtc }).ToArray() }).ToArrayAsync(ct);
             var instructions = await db.SpecialInstructions.AsNoTracking().Where(n => n.CaseId == id && followTeams.Contains(n.TeamId))
                 .OrderByDescending(n => n.CreatedAtUtc).Select(n => new { n.Id, n.GroupId, n.TeamId, n.Body, n.Status, n.CreatedBy, n.CreatedAtUtc, n.Version,
                     Followups = n.Followups.OrderBy(f => f.CreatedAtUtc).Select(f => new { f.Id, f.Body, f.Status, f.CreatedBy, f.CreatedAtUtc }).ToArray() }).ToArrayAsync(ct);
             var tasks = await db.CaseTasks.AsNoTracking().Where(t => t.CaseId == id && t.CaseStageId.HasValue && followStages.Contains(t.CaseStageId.Value))
                 .OrderBy(t => t.CreatedAtUtc).Select(t => new { t.Id, t.CaseStageId, t.Title, t.Details, t.Status, t.CompletedAtUtc, t.CompletedBy, t.CompletionSource, t.Version }).ToArrayAsync(ct);
-            var people = await labels.ReadAsync(notes.Select(n => n.CreatedBy).Concat(instructions.Select(n => n.CreatedBy))
+            var people = await labels.ReadAsync(notes.Select(n => n.CreatedBy).Concat(notes.SelectMany(n => n.Attachments.Select(a => a.UploadedBy))).Concat(instructions.Select(n => n.CreatedBy))
                 .Concat(instructions.SelectMany(n => n.Followups.Select(f => f.CreatedBy))).Concat(tasks.Where(t => t.CompletedBy.HasValue).Select(t => t.CompletedBy!.Value)), ct);
-            return Results.Ok(new { caseId = id, teams = permissions, editableStages, notes, instructions, tasks, people, writable = await Writable(db,id,ct) });
+            return Results.Ok(new { caseId = id, teams = permissions, editableStages, notes, instructions, tasks, people, attachmentsEnabled = bool.TryParse(config["OperationsDocuments:Enabled"],out var enabled) && enabled, writable = await Writable(db,id,ct) });
         });
         api.MapPost("/notes", async (Guid id, NoteInput input, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
         {
@@ -86,10 +103,32 @@ public static class OperationsCollaborationEndpoints
             if (team is null || !await Writable(db,id,ct)) return Results.Forbid();
             var old = await db.InternalNotes.AsNoTracking().SingleOrDefaultAsync(n => n.Id == input.RequestId,ct);
             if (old is not null) return old.CaseId == id && old.OwnerTeamId == team.Id && old.CreatedBy == actor && old.Body == input.Body.Trim() ? Results.Ok(new { old.Id }) : Results.Conflict();
+            if (await db.CaseStages.AsNoTracking().AnyAsync(stage => stage.Id == input.RequestId,ct)) return Results.Conflict();
             var note = new OperationsInternalNote { Id = input.RequestId, CaseId = id, OwnerTeamId = team.Id, CreatedBy = actor.Value, Body = input.Body.Trim() };
             db.InternalNotes.Add(note); Changed(db,id);
             await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
             return Results.Ok(new { note.Id });
+        });
+        api.MapPost("/notes/{noteId:guid}/attachments", async (Guid id, Guid noteId, NoteAttachmentInput input, HttpContext http, OperationsCaseAccess access,
+            OperationsDbContext db, IConfiguration config, IHttpClientFactory factory, CancellationToken ct) =>
+        {
+            var actor = OperationsCaseAccess.UserId(http.User);
+            if (actor is null || input.StorageFileId == Guid.Empty ||
+                !bool.TryParse(config["OperationsDocuments:Enabled"],out var enabled) || !enabled) return Results.Forbid();
+            if (!await db.InternalNotes.AnyAsync(n => n.Id == noteId && n.CaseId == id,ct) ||
+                !await CanAccessNoteAsync(noteId,null,true,http,access,db,ct)) return Results.Forbid();
+            var metadata = await OperationsDocumentEndpoints.ReadStorageMetadata(
+                new OperationsDocumentEndpoints.RegisterRequest(noteId,input.StorageFileId,"PRIVATE_NOTE",1),http,factory,config,ct);
+            if (metadata is null) return Results.Conflict(new { code = "OPERATIONS_NOTE_ATTACHMENT_UNVERIFIED" });
+            await using var tx = await db.Database.BeginTransactionAsync(ct); await Lock(db,id,ct);
+            if (!await CanAccessNoteAsync(noteId,null,true,http,access,db,ct)) return Results.Forbid();
+            var existing = await db.NoteAttachments.AsNoTracking().SingleOrDefaultAsync(a => a.StorageFileId == input.StorageFileId,ct);
+            if (existing is not null) return existing.NoteId == noteId ? Results.Ok(new { existing.Id }) : Results.Conflict();
+            if (await db.DocumentVersions.AsNoTracking().AnyAsync(v => v.StorageFileId == input.StorageFileId,ct)) return Results.Conflict();
+            if (await db.NoteAttachments.CountAsync(a => a.NoteId == noteId,ct) >= 50) return Results.Conflict(new { code = "OPERATIONS_NOTE_ATTACHMENT_LIMIT" });
+            var attachment = new OperationsNoteAttachment { NoteId = noteId, StorageFileId = metadata.Id, FileName = metadata.FileName, UploadedBy = actor.Value };
+            db.NoteAttachments.Add(attachment); Changed(db,id);
+            await db.SaveChangesAsync(ct); await tx.CommitAsync(ct); return Results.Ok(new { attachment.Id });
         });
         api.MapPost("/instructions", async (Guid id, InstructionInput input, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
         {

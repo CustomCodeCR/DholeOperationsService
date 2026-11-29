@@ -28,6 +28,18 @@ public sealed class OperationsInternalNote
     public DateTimeOffset CreatedAtUtc { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset UpdatedAtUtc { get; set; } = DateTimeOffset.UtcNow;
     public long Version { get; set; } = 1;
+    public List<OperationsNoteAttachment> Attachments { get; set; } = [];
+}
+
+public sealed class OperationsNoteAttachment
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid NoteId { get; set; }
+    public OperationsInternalNote Note { get; set; } = null!;
+    public Guid StorageFileId { get; set; }
+    public string FileName { get; set; } = string.Empty;
+    public Guid UploadedBy { get; set; }
+    public DateTimeOffset UploadedAtUtc { get; set; } = DateTimeOffset.UtcNow;
 }
 
 /// <summary>Connection registration is not approval or proof that an external API works.</summary>

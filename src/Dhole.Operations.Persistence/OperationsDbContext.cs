@@ -39,6 +39,7 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
     public DbSet<OperationsItineraryLeg> ItineraryLegs => Set<OperationsItineraryLeg>();
     public DbSet<OperationsSpecialInstruction> SpecialInstructions => Set<OperationsSpecialInstruction>();
     public DbSet<OperationsInstructionFollowup> InstructionFollowups => Set<OperationsInstructionFollowup>();
+    public DbSet<OperationsNoteAttachment> NoteAttachments => Set<OperationsNoteAttachment>();
     public DbSet<OperationsInternalNote> InternalNotes => Set<OperationsInternalNote>();
     public DbSet<OperationsCarrierConnection> CarrierConnections => Set<OperationsCarrierConnection>();
     public DbSet<OperationsCarrierCapability> CarrierCapabilities => Set<OperationsCarrierCapability>();
@@ -409,6 +410,14 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
             e.HasKey(x => x.Id);
             e.HasOne(x => x.Instruction).WithMany(x => x.Followups).HasForeignKey(x => x.InstructionId).OnDelete(DeleteBehavior.Cascade);
             e.HasIndex(x => new { x.InstructionId, x.CreatedAtUtc });
+        });
+        m.Entity<OperationsNoteAttachment>(e =>
+        {
+            e.ToTable("operations_note_attachments");
+            e.HasKey(x => x.Id);
+            e.HasOne(x => x.Note).WithMany(n => n.Attachments).HasForeignKey(x => x.NoteId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.FileName).HasMaxLength(255).IsRequired();
+            e.HasIndex(x => x.StorageFileId).IsUnique();
         });
         m.Entity<OperationsInternalNote>(e =>
         {

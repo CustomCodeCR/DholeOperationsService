@@ -1,6 +1,6 @@
 ## [0.42.0] - 2026-11-28 (incomplete candidate)
 
-- Restrict legacy Origin notes to authorized leadership and resolve authors after case authorization. Add PostgreSQL authorization regression coverage. Add team-owned notes, team-scoped instructions with follow-up history, and versioned manual checklist CRUD/completion. Private attachments, automatic rules and customer notification integration pending; not released.
+- Restrict legacy Origin notes to authorized leadership and resolve authors after case authorization. Add PostgreSQL authorization regression coverage. Add team-owned notes, team-scoped instructions with follow-up history, and versioned manual checklist CRUD/completion. Register private PDF note attachments using the existing protected Storage authorization handshake; legacy notes remain read-only in the new projection. Automatic rules and customer notification integration pending; not released.
 
 ## [0.40.0] - 2026-11-28 (unpublished candidate)
 
