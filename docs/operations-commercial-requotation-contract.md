@@ -33,7 +33,7 @@ Pricing usa el wizard de modificación existente. Si el cambio es integral, reca
 
 Implementado en rama: comparación de costos persistidos junto a datos del trámite; reconocimiento de recolecta nueva confirmada; clasificación de cambio estructural y seis costos; alerta roja durante revisión; envío consolidado manual usando contrato v1 existente (límite de razón, no duplicar solicitudes abiertas). Los casos ambiguos siguen protegidos.
 
-Pendiente obligatorio antes de merge de este candidato: editor de propuesta independiente (tras apertura validada), alta de rubros adicionales y recolecta, contrato estructurado versionado Pricing/Operations, actualización automática de solicitud pendiente, notificaciones de Pricing, HOLD server-side y resolución tras aprobación/aceptación; pruebas de integración, migración si aplica, CI, staging, ACL, dos sesiones SignalR, regresiones y auditoría. No liberar como funcionalidad terminada.
+Pendiente obligatorio antes de habilitar el flujo integral (fuera del release autónomo de comparación y revisión manual): editor de propuesta independiente (tras apertura validada), alta de rubros adicionales y recolecta, contrato estructurado versionado Pricing/Operations, actualización automática de solicitud pendiente, notificaciones de Pricing, HOLD server-side y resolución tras aprobación/aceptación; pruebas de integración, migración si aplica, CI, staging, ACL, dos sesiones SignalR, regresiones y auditoría. No presentar el release autónomo como recotización integral automática terminada. El semáforo es informativo hasta implementar HOLD server-side. El envío manual v1 tiene límite de 2000 caracteres y no admite enmiendas a solicitudes abiertas.
 
 ## Aceptación
 
