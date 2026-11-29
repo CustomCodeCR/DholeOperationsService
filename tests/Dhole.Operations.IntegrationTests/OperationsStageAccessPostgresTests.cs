@@ -1,4 +1,6 @@
 using System.Security.Claims;
+using Dhole.Operations.Api.Endpoints;
+using Microsoft.AspNetCore.Http;
 using Dhole.Operations.Api.Security;
 using Dhole.Operations.Domain.Models;
 using Dhole.Operations.Domain.Services;
@@ -94,4 +96,39 @@ public sealed class OperationsStageAccessPostgresTests
 
         await tx.RollbackAsync();
     }
+    [TestMethod]
+    public async Task CollaborationCatalogIncludesFutureTeamsWithoutExpandingCaseOrTenantAccess()
+    {
+        var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
+        if (string.IsNullOrWhiteSpace(connection)) Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
+        await using var db = new OperationsDbContext(new DbContextOptionsBuilder<OperationsDbContext>().UseNpgsql(connection!).Options);
+        await db.Database.MigrateAsync();
+        await using var tx = await db.Database.BeginTransactionAsync();
+        var company = Guid.NewGuid(); var actor = Guid.NewGuid();
+        var opening = new OperationsTeam { CompanyId = company, DepartmentCode = "APERTURAS", Name = "Aperturas" };
+        var future = new OperationsTeam { CompanyId = company, DepartmentCode = "COORDINACION_ORIGEN", Name = "Origen" };
+        var disabled = new OperationsTeam { CompanyId = company, DepartmentCode = "TRANSITO", Name = "Disabled", IsActive = false };
+        var foreign = new OperationsTeam { CompanyId = Guid.NewGuid(), DepartmentCode = "TRANSITO", Name = "Foreign" };
+        var operation = new OperationsCase { CompanyId = company, AccountId = Guid.NewGuid(), ExecutiveUserId = actor,
+            Idtra = "IDTRA" + Guid.NewGuid().ToString("N")[..24], SeriesCode = "IDTRA", ModalityCode = "FCL", Status = "APERTURA_VALIDADA", CreatedBy = actor };
+        var stage = new OperationsCaseStage { Case = operation, CaseId = operation.Id, TeamId = opening.Id, DepartmentCode = "APERTURAS", Status = "READY" };
+        var member = new OperationsTeamMember { UserId = actor, Team = opening, TeamId = opening.Id, IsSupervisor = true, RoleCode = OperationsTeamResponsibility.LogisticsManager };
+        db.AddRange(opening, future, disabled, foreign, operation, stage, member);
+        await db.SaveChangesAsync();
+        var access = new OperationsCaseAccess(db);
+        var http = new DefaultHttpContext { User = User(actor,company,"operations.case.read operations.case.read-all") };
+        var catalog = await OperationsCollaborationEndpoints.Permissions(operation.Id,http,access,db,CancellationToken.None);
+        CollectionAssert.AreEquivalent(new[] {opening.Id,future.Id},catalog.Select(t => t.Id).ToArray());
+        var origin = catalog.Single(t => t.Id == future.Id);
+        Assert.IsTrue(origin.CanManage && origin.CanNote && origin.CanFollow);
+        Assert.AreEqual(0,origin.StageIds.Length);
+        var task = new OperationsCaseTask { CaseId = operation.Id, OwnerTeamId = future.Id, Title = "Future team task", CreatedBy = actor };
+        db.CaseTasks.Add(task); await db.SaveChangesAsync();
+        Assert.IsNull(task.CaseStageId);
+        Assert.AreEqual(1,await db.CaseStages.CountAsync(t => t.CaseId == operation.Id));
+        http.User = User(actor,Guid.NewGuid(),"operations.case.read operations.case.read-all");
+        Assert.AreEqual(0,(await OperationsCollaborationEndpoints.Permissions(operation.Id,http,access,db,CancellationToken.None)).Length);
+        await tx.RollbackAsync();
+    }
+
 }

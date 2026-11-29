@@ -1,3 +1,7 @@
+## [0.42.1] - 2026-11-29
+
+- Fix collaboration team selection: include active authorized company teams before workflow assignment; persist explicit checklist ownership without fabricating stages, preserve stage authorization and tenant isolation. CI/staging pending.
+
 ## [0.42.0] - 2026-11-28 (incomplete candidate)
 
 - Restrict legacy Origin notes to authorized leadership and resolve authors after case authorization. Add PostgreSQL authorization regression coverage. Add team-owned notes, team-scoped instructions with follow-up history, and versioned manual checklist CRUD/completion. Register private PDF note attachments using the existing protected Storage authorization handshake; legacy notes remain read-only in the new projection. Add non-blocking dimension/service/cargo-aware starter checklist rules, audited automatic completion via durable events and periodic reconciliation, and per-case custom triggers. Automatic rule worker is gated by OperationsChecklist:Enabled; Add immutable customer-status communication snapshots, CRM recipient verification, PDF email attachments and idempotent Notifications outbox requests; explicit sending is gated by OperationsCustomerNotifications:Enabled and no automatic external sending is enabled. Not released.

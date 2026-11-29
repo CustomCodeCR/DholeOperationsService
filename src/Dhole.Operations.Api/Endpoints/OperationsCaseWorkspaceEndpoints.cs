@@ -207,7 +207,10 @@ public static class OperationsCaseWorkspaceEndpoints
                 .Where(m => m.CaseId == id).OrderBy(m => m.PlannedAtUtc)
                 .Select(m => new { m.Id, m.CaseStageId, m.MilestoneCode, m.Title,
                     m.Status, m.PlannedAtUtc, m.ActualAtUtc }).ToArrayAsync(ct);
-            var tasks = await db.CaseTasks.AsNoTracking().Where(t => t.CaseId == id)
+            var taskTeamIds = (await OperationsCollaborationEndpoints.Permissions(id,http,access,db,ct))
+                .Where(t => t.CanFollow).Select(t => t.Id).ToArray();
+            var tasks = await db.CaseTasks.AsNoTracking().Where(t => t.CaseId == id &&
+                    (!t.OwnerTeamId.HasValue || taskTeamIds.Contains(t.OwnerTeamId.Value)))
                 .OrderBy(t => t.DueAtUtc)
                 .Select(t => new { t.Id, t.CaseStageId, t.Title, t.Details,
                     t.Status, t.Priority, t.AssignedUserId, t.DueAtUtc,

@@ -354,6 +354,8 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
             e.Property(x => x.Details).HasColumnType("text");
             e.Property(x => x.Status).HasMaxLength(30).IsRequired();
             e.Property(x => x.Version).IsConcurrencyToken();
+            e.HasOne<OperationsTeam>().WithMany().HasForeignKey(x => x.OwnerTeamId).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x => new { x.CaseId, x.OwnerTeamId });
             e.HasIndex(x => new { x.CaseStageId, x.RuleCode }).IsUnique();
             e.HasIndex(x => new { x.CaseId, x.Status, x.DueAtUtc });
             e.HasIndex(x => new { x.AssignedUserId, x.Status, x.DueAtUtc });
