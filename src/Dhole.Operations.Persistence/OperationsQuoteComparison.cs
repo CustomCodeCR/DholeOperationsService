@@ -177,6 +177,8 @@ public static class OperationsQuoteComparison
     public static string Severity(Result comparison, string? reviewStatus, int changedCostThreshold = 6) =>
         !comparison.HasSnapshot ? "UNKNOWN" :
         RequiresFullRequotation(comparison, changedCostThreshold) ? "RED" :
+        reviewStatus is null && comparison.Differences.Any() &&
+            comparison.Differences.All(x => x.Field.StartsWith("cost:", StringComparison.Ordinal)) ? "YELLOW" :
         comparison.Differences.Any() ? reviewStatus switch {
             "RESOLVED_NO_PRICE_CHANGE" => comparison.Rows.Any(x => x.Status == "UNCONFIRMED") ? "YELLOW" : "GREEN",
             "PENDING_PRICING" => "YELLOW",
