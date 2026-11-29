@@ -27,7 +27,7 @@ public static class OperationsCaseWorkspaceEndpoints
 
     public sealed record UpdateOriginStatusRequest(long ExpectedVersion, string StatusCode);
     public sealed record ConfirmOriginWeightRequest(long ExpectedVersion, decimal Value, string Unit);
-    public sealed record UpdateOriginPlanningRequest(long ExpectedVersion, string? Etd, string? Eta, string? ConsolidationReference, string? ClientPoReference = null, string? InvoiceReference = null, string? ConsolidationId = null, int? ConsolidationNumber = null);
+    public sealed record UpdateOriginPlanningRequest(long ExpectedVersion, string? Etd, string? Eta, string? ConsolidationReference, string? ClientPoReference = null, string? InvoiceReference = null, string? ConsolidationId = null, int? ConsolidationNumber = null, Dictionary<string, string?>? Coordination = null);
 
     private static readonly string[] DepartmentTabs =
     [
@@ -439,13 +439,13 @@ public static class OperationsCaseWorkspaceEndpoints
             var profile = OperationsOriginProfile.Resolve(operation.ModalityCode, data["transportType"]?.ToString(),
                 usTeam, OperationsOriginProfile.IsCaldera(data, portIds), airPreview);
             var duration = OperationsOriginTransitDuration.Calculate(data["etm"]?.ToString(), data["eta"]?.ToString());
-            return Results.Ok(new { caseId = id, version = operation.Version, profile, estimatedTransit = duration });
+            return Results.Ok(new { caseId = id, version = operation.Version, profile, estimatedTransit = duration, coordination = OperationsOriginCoordination.Read(data, profile) });
         });
 
         // Operational dates and consolidation are controlled by the Origin stage.
         api.MapPost("/cases/{id:guid}/origin/planning", async (
             Guid id, UpdateOriginPlanningRequest input, HttpContext http,
-            OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
+            OperationsCaseAccess access, OperationsDbContext db, IConfiguration configuration, CancellationToken ct) =>
         {
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null || !OperationsCaseAccess.HasScope(http.User, "operations.origin.update") ||
@@ -466,8 +466,17 @@ public static class OperationsCaseWorkspaceEndpoints
             if (input.ConsolidationReference is not null && (consolidation.Length > 250 ||
                 (consolidation.Length > 0 && operation.ModalityCode is not ("LCL" or "LTL"))))
                 return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_PLANNING_INVALID" });
-            var before = new { etd = data["etm"]?.DeepClone(), eta = data["eta"]?.DeepClone(), consolidation = data["consolidationReference"]?.DeepClone(), po = data["clientPoReference"]?.DeepClone(), invoice = data["invoiceReference"]?.DeepClone() };
-            try { OperationsCargoMeasurements.SetOriginReferences(data, input.ClientPoReference, input.InvoiceReference); }
+            var before = new { etd = data["etm"]?.DeepClone(), eta = data["eta"]?.DeepClone(), consolidation = data["consolidationReference"]?.DeepClone(), po = data["clientPoReference"]?.DeepClone(), invoice = data["invoiceReference"]?.DeepClone(), coordination = data[OperationsOriginCoordination.StorageKey]?.DeepClone() };
+            try
+            {
+                OperationsCargoMeasurements.SetOriginReferences(data, input.ClientPoReference, input.InvoiceReference);
+                if (input.Coordination is { Count: > 0 })
+                {
+                    var profile = OperationsOriginProfile.Resolve(operation.ModalityCode, data["transportType"]?.ToString(),
+                        false, false, configuration.GetValue<bool>("Operations:OriginProfiles:AirPreviewEnabled"));
+                    OperationsOriginCoordination.Apply(data, profile, input.Coordination);
+                }
+            }
             catch (ArgumentException) { return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_PLANNING_INVALID" }); }
             if (input.Etd is not null) data["etm"] = etd;
             if (input.Eta is not null) data["eta"] = eta;
@@ -490,7 +499,7 @@ public static class OperationsCaseWorkspaceEndpoints
             operation.Version++;
             operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
             OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.origin.planning.updated",
-                before, new { etd, eta, consolidation, po = data["clientPoReference"], invoice = data["invoiceReference"] });
+                before, new { etd, eta, consolidation, po = data["clientPoReference"], invoice = data["invoiceReference"], coordination = data[OperationsOriginCoordination.StorageKey]?.DeepClone() });
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
                 JsonSerializer.Serialize(new { caseId = id, stageId = stage.Id, version = operation.Version })));
             try { await db.SaveChangesAsync(ct); }
