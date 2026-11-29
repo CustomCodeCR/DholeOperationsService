@@ -321,8 +321,8 @@ public static class OperationsCommercialReviewEndpoints
         {
             using var doc = JsonDocument.Parse(json);
             return doc.RootElement.ValueKind != JsonValueKind.Array || doc.RootElement.EnumerateArray().Any(row =>
-                (row.TryGetProperty("Field", out var field) || row.TryGetProperty("field", out field)) &&
-                field.ValueKind == JsonValueKind.String && field.GetString()!.StartsWith("cost:", StringComparison.Ordinal));
+                row.ValueKind != JsonValueKind.Object || ((row.TryGetProperty("Field", out var field) || row.TryGetProperty("field", out field)) &&
+                field.ValueKind == JsonValueKind.String && field.GetString()!.StartsWith("cost:", StringComparison.Ordinal)));
         }
         catch (JsonException) { return true; } // do not expose malformed legacy evidence
     }
@@ -331,7 +331,8 @@ public static class OperationsCommercialReviewEndpoints
         OperationsAcceptedQuoteSnapshot? snapshot, HttpContext http, OperationsDbContext db, CancellationToken ct)
     {
         var comparison = OperationsQuoteComparison.Compare(operation, snapshot);
-        if (snapshot is null || !OperationsCaseAccess.HasScope(http.User, "operations.cost.read")) return comparison;
+        if (snapshot is null || !OperationsCaseAccess.HasScope(http.User, "operations.cost.read") ||
+            !await OperationsCostCheckEndpoints.Unambiguous(db, operation, snapshot, ct)) return comparison;
         var checks = await db.Set<OperationsCostCheck>().AsNoTracking().Where(x => x.CaseId == operation.Id &&
             x.SnapshotId == snapshot.Id && x.CommercialRevision == snapshot.CommercialRevision).ToArrayAsync(ct);
         return OperationsQuoteComparison.WithCostChecks(comparison, snapshot, checks);
