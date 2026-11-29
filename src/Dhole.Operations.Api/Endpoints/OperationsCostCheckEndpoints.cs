@@ -27,7 +27,7 @@ public static class OperationsCostCheckEndpoints
         !await db.CaseQuoteLinks.AsNoTracking().AnyAsync(l => l.CaseId != operation.Id &&
             (l.QuoteId == snapshot.QuoteId || l.QuoteOptionId == snapshot.AcceptedOptionId), ct);
 
-    private static async Task<Dictionary<string, Guid>> EditableAreas(OperationsDbContext db, OperationsCase operation,
+    internal static async Task<Dictionary<string, Guid>> EditableAreas(OperationsDbContext db, OperationsCase operation,
         HttpContext http, OperationsCaseAccess access, CancellationToken ct)
     {
         var result = new Dictionary<string, Guid>();
