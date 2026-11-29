@@ -106,6 +106,7 @@ public sealed class OperationsQuoteComparisonTests
         Assert.AreEqual("RED", OperationsQuoteComparison.Severity(six, "PENDING_PRICING"));
         var five = OperationsQuoteComparison.WithCostChecks(baseline, snapshot, checks.Take(5));
         Assert.IsFalse(OperationsQuoteComparison.RequiresFullRequotation(five));
+        Assert.AreEqual("YELLOW", OperationsQuoteComparison.Severity(five, null));
         checks[5].CommercialRevision = 1;
         var stale = OperationsQuoteComparison.WithCostChecks(baseline, snapshot, checks);
         Assert.AreEqual(five.Fingerprint, stale.Fingerprint);
