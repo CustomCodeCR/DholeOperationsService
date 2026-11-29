@@ -1,0 +1,226 @@
+using System.Text.Json;
+using Dhole.Operations.Api.Integrations;
+using Dhole.Operations.Api.Security;
+using Dhole.Operations.Domain.Models;
+using Dhole.Operations.Domain.Services;
+using Dhole.Operations.Persistence;
+using Dhole.Operations.Persistence.Audit;
+using Dhole.Operations.Persistence.Messaging;
+using Microsoft.EntityFrameworkCore;
+
+namespace Dhole.Operations.Api.Endpoints;
+
+public static class OperationsCollaborationEndpoints
+{
+    public sealed record NoteInput(Guid RequestId, Guid TeamId, string Body);
+    public sealed record NoteAttachmentInput(Guid StorageFileId);
+    public sealed record InstructionInput(Guid RequestId, Guid[] TeamIds, string Body);
+    public sealed record FollowupInput(Guid RequestId, long ExpectedVersion, string Body, string Status);
+    public sealed record TaskInput(Guid RequestId, Guid StageId, string Title, string? Details, string? AutomaticTrigger = null);
+    public sealed record TaskEdit(long ExpectedVersion, string Title, string? Details, string? AutomaticTrigger = null);
+    public sealed record TaskComplete(long ExpectedVersion, bool Completed);
+    private sealed record TeamAccess(Guid Id, string Name, string DepartmentCode, bool CanNote, bool CanManage, bool CanFollow, Guid[] StageIds);
+
+    private static bool Valid(string? value, int max) => !string.IsNullOrWhiteSpace(value) && value.Trim().Length <= max;
+    private static void Changed(OperationsDbContext db, Guid caseId) =>
+        db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.collaboration.changed.v1", JsonSerializer.Serialize(new { caseId })));
+    private static async Task<TeamAccess[]> Permissions(Guid caseId, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct)
+    {
+        var actor = OperationsCaseAccess.UserId(http.User);
+        if (actor is null || !await access.CanReadAsync(caseId, http.User, ct)) return [];
+        var company = await db.Cases.Where(c => c.Id == caseId).Select(c => c.CompanyId).SingleAsync(ct);
+        var admin = OperationsCaseAccess.IsSystemAdministrator(http.User);
+        var memberships = await db.TeamMembers.AsNoTracking().Where(m => m.UserId == actor.Value && m.Team.IsActive && m.Team.CompanyId == company)
+            .Select(m => new { m.TeamId, m.RoleCode, m.Team.DepartmentCode, m.IsSupervisor }).ToArrayAsync(ct);
+        var global = admin || memberships.Any(m => m.RoleCode is OperationsTeamResponsibility.LogisticsManager or OperationsTeamResponsibility.OperationsHead);
+        var origin = memberships.Any(m => m.RoleCode == OperationsTeamResponsibility.OriginSupervisor && m.DepartmentCode == "COORDINACION_ORIGEN");
+        var teams = await db.Teams.AsNoTracking().Where(t => t.CompanyId == company && t.IsActive &&
+            db.CaseStages.Any(s => s.CaseId == caseId && s.TeamId == t.Id && s.Status != "SKIPPED"))
+            .Select(t => new { t.Id, t.Name, t.DepartmentCode,
+                StageIds = db.CaseStages.Where(s => s.CaseId == caseId && s.TeamId == t.Id && s.Status != "SKIPPED").Select(s => s.Id).ToArray() }).ToArrayAsync(ct);
+        return teams.Select(t => {
+            var member = memberships.Any(m => m.TeamId == t.Id);
+            var supervise = memberships.Any(m => m.TeamId == t.Id && m.IsSupervisor && m.RoleCode != OperationsTeamResponsibility.Operator);
+            var manage = global || (origin && t.DepartmentCode == "COORDINACION_ORIGEN");
+            return new TeamAccess(t.Id, t.Name, t.DepartmentCode, manage || supervise, manage, global || member || manage, t.StageIds);
+        }).ToArray();
+    }
+    internal static async Task<bool> CanManageCustomerNotificationAsync(Guid caseId, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct)
+        => (await Permissions(caseId,http,access,db,ct)).Any(t => t.CanManage) && await Writable(db,caseId,ct);
+    private static async Task<bool> Writable(OperationsDbContext db, Guid id, CancellationToken ct) =>
+        await db.Cases.AnyAsync(c => c.Id == id && c.Status != "CANCELLED" && c.Status != "COMPLETED", ct);
+    private static async Task Lock(OperationsDbContext db, Guid id, CancellationToken ct)
+    {
+        var key = "operations-collaboration:" + id.ToString("N");
+        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0));", ct);
+    }
+    // Storage delegates authorization back to the owner resource on every request.
+    // A UUID alone never authorizes an attachment.
+    internal static async Task<bool> CanAccessNoteAsync(Guid noteId, Guid? fileId, bool write, HttpContext http,
+        OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct)
+    {
+        var note = await db.InternalNotes.AsNoTracking().Where(n => n.Id == noteId)
+            .Select(n => new { n.CaseId, n.OwnerTeamId }).SingleOrDefaultAsync(ct);
+        if (note?.OwnerTeamId is not Guid teamId) return false;
+        var permissions = await Permissions(note.CaseId,http,access,db,ct);
+        if (!permissions.Any(t => t.Id == teamId && t.CanNote)) return false;
+        if (write && !await Writable(db,note.CaseId,ct)) return false;
+        return !fileId.HasValue || await db.NoteAttachments.AsNoTracking().AnyAsync(a => a.NoteId == noteId && a.StorageFileId == fileId.Value,ct);
+    }
+    public static IEndpointRouteBuilder MapOperationsCollaborationEndpoints(this IEndpointRouteBuilder app)
+    {
+        var api = app.MapGroup("/api/operations/cases/{id:guid}/collaboration").RequireAuthorization();
+        api.MapGet("", async (Guid id, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, OperationsAssignedUserLabels labels, IConfiguration config, CancellationToken ct) =>
+        {
+            if (!await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
+            var permissions = await Permissions(id, http, access, db, ct);
+            var noteTeams = permissions.Where(t => t.CanNote).Select(t => t.Id).ToArray();
+            var followTeams = permissions.Where(t => t.CanFollow).Select(t => t.Id).ToArray();
+            var manageStages = permissions.Where(t => t.CanManage).SelectMany(t => t.StageIds).ToArray();
+            var followStages = permissions.Where(t => t.CanFollow).SelectMany(t => t.StageIds).ToArray();
+            var editableStages = new List<Guid>();
+            foreach (var stage in followStages)
+                if (manageStages.Contains(stage) || await access.CanEditAssignedStageAsync(stage, http.User, ct)) editableStages.Add(stage);
+            var legacy = await access.CanAccessLegacyOriginNotesAsync(id,http.User,ct);
+            var notes = await db.InternalNotes.AsNoTracking().Where(n => n.CaseId == id &&
+                    (n.OwnerTeamId.HasValue && noteTeams.Contains(n.OwnerTeamId.Value) || legacy && n.OwnerTeamId == null))
+                .OrderByDescending(n => n.CreatedAtUtc).Select(n => new { n.Id, n.OwnerTeamId, n.Body, n.CreatedBy, n.CreatedAtUtc,
+                    Attachments = n.Attachments.OrderBy(a => a.UploadedAtUtc).Select(a => new { a.Id,a.StorageFileId,a.FileName,a.UploadedBy,a.UploadedAtUtc }).ToArray() }).ToArrayAsync(ct);
+            var instructions = await db.SpecialInstructions.AsNoTracking().Where(n => n.CaseId == id && followTeams.Contains(n.TeamId))
+                .OrderByDescending(n => n.CreatedAtUtc).Select(n => new { n.Id, n.GroupId, n.TeamId, n.Body, n.Status, n.CreatedBy, n.CreatedAtUtc, n.Version,
+                    Followups = n.Followups.OrderBy(f => f.CreatedAtUtc).Select(f => new { f.Id, f.Body, f.Status, f.CreatedBy, f.CreatedAtUtc }).ToArray() }).ToArrayAsync(ct);
+            var tasks = await db.CaseTasks.AsNoTracking().Where(t => t.CaseId == id && t.CaseStageId.HasValue && followStages.Contains(t.CaseStageId.Value))
+                .OrderBy(t => t.CreatedAtUtc).Select(t => new { t.Id, t.CaseStageId, t.Title, t.Details, t.Status, t.CompletedAtUtc, t.CompletedBy, t.CompletionSource, t.AutomaticTrigger, t.RuleCode, t.Version }).ToArrayAsync(ct);
+            var people = await labels.ReadAsync(notes.Select(n => n.CreatedBy).Concat(notes.SelectMany(n => n.Attachments.Select(a => a.UploadedBy))).Concat(instructions.Select(n => n.CreatedBy))
+                .Concat(instructions.SelectMany(n => n.Followups.Select(f => f.CreatedBy))).Concat(tasks.Where(t => t.CompletedBy.HasValue).Select(t => t.CompletedBy!.Value)), ct);
+            return Results.Ok(new { caseId = id, teams = permissions, editableStages, notes, instructions, tasks, people, attachmentsEnabled = bool.TryParse(config["OperationsDocuments:Enabled"],out var enabled) && enabled, writable = await Writable(db,id,ct) });
+        });
+        api.MapPost("/notes", async (Guid id, NoteInput input, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
+        {
+            var actor = OperationsCaseAccess.UserId(http.User);
+            if (actor is null || !Valid(input.Body,10000) || input.RequestId == Guid.Empty) return Results.BadRequest();
+            await using var tx = await db.Database.BeginTransactionAsync(ct); await Lock(db,id,ct);
+            var teams = await Permissions(id,http,access,db,ct);
+            var team = teams.SingleOrDefault(t => t.Id == input.TeamId && t.CanNote);
+            if (team is null || !await Writable(db,id,ct)) return Results.Forbid();
+            var old = await db.InternalNotes.AsNoTracking().SingleOrDefaultAsync(n => n.Id == input.RequestId,ct);
+            if (old is not null) return old.CaseId == id && old.OwnerTeamId == team.Id && old.CreatedBy == actor && old.Body == input.Body.Trim() ? Results.Ok(new { old.Id }) : Results.Conflict();
+            if (await db.CaseStages.AsNoTracking().AnyAsync(stage => stage.Id == input.RequestId,ct)) return Results.Conflict();
+            var note = new OperationsInternalNote { Id = input.RequestId, CaseId = id, OwnerTeamId = team.Id, CreatedBy = actor.Value, Body = input.Body.Trim() };
+            db.InternalNotes.Add(note); Changed(db,id);
+            await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
+            return Results.Ok(new { note.Id });
+        });
+        api.MapPost("/notes/{noteId:guid}/attachments", async (Guid id, Guid noteId, NoteAttachmentInput input, HttpContext http, OperationsCaseAccess access,
+            OperationsDbContext db, IConfiguration config, IHttpClientFactory factory, CancellationToken ct) =>
+        {
+            var actor = OperationsCaseAccess.UserId(http.User);
+            if (actor is null || input.StorageFileId == Guid.Empty ||
+                !bool.TryParse(config["OperationsDocuments:Enabled"],out var enabled) || !enabled) return Results.Forbid();
+            if (!await db.InternalNotes.AnyAsync(n => n.Id == noteId && n.CaseId == id,ct) ||
+                !await CanAccessNoteAsync(noteId,null,true,http,access,db,ct)) return Results.Forbid();
+            var metadata = await OperationsDocumentEndpoints.ReadStorageMetadata(
+                new OperationsDocumentEndpoints.RegisterRequest(noteId,input.StorageFileId,"PRIVATE_NOTE",1),http,factory,config,ct);
+            if (metadata is null) return Results.Conflict(new { code = "OPERATIONS_NOTE_ATTACHMENT_UNVERIFIED" });
+            await using var tx = await db.Database.BeginTransactionAsync(ct); await Lock(db,id,ct);
+            if (!await CanAccessNoteAsync(noteId,null,true,http,access,db,ct)) return Results.Forbid();
+            var existing = await db.NoteAttachments.AsNoTracking().SingleOrDefaultAsync(a => a.StorageFileId == input.StorageFileId,ct);
+            if (existing is not null) return existing.NoteId == noteId ? Results.Ok(new { existing.Id }) : Results.Conflict();
+            if (await db.DocumentVersions.AsNoTracking().AnyAsync(v => v.StorageFileId == input.StorageFileId,ct)) return Results.Conflict();
+            if (await db.NoteAttachments.CountAsync(a => a.NoteId == noteId,ct) >= 50) return Results.Conflict(new { code = "OPERATIONS_NOTE_ATTACHMENT_LIMIT" });
+            var attachment = new OperationsNoteAttachment { NoteId = noteId, StorageFileId = metadata.Id, FileName = metadata.FileName, UploadedBy = actor.Value };
+            db.NoteAttachments.Add(attachment); Changed(db,id);
+            await db.SaveChangesAsync(ct); await tx.CommitAsync(ct); return Results.Ok(new { attachment.Id });
+        });
+        api.MapPost("/instructions", async (Guid id, InstructionInput input, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
+        {
+            var actor = OperationsCaseAccess.UserId(http.User);
+            if (actor is null || input.RequestId == Guid.Empty || !Valid(input.Body,10000) || input.TeamIds is null || input.TeamIds.Length is < 1 or > 30) return Results.BadRequest();
+            await using var tx = await db.Database.BeginTransactionAsync(ct); await Lock(db,id,ct);
+            var teams = await Permissions(id,http,access,db,ct);
+            var ids = input.TeamIds.Distinct().ToArray();
+            if (!teams.Any(t => t.CanManage) || ids.Any(team => !teams.Any(t => t.Id == team && t.CanManage)) || !await Writable(db,id,ct)) return Results.Forbid();
+            var old = await db.SpecialInstructions.AsNoTracking().Where(n => n.GroupId == input.RequestId).ToArrayAsync(ct);
+            if (old.Length > 0) return old.All(n => n.CaseId == id && n.CreatedBy == actor && n.Body == input.Body.Trim()) && old.Select(n => n.TeamId).ToHashSet().SetEquals(ids) ? Results.Ok(new { groupId = input.RequestId }) : Results.Conflict();
+            foreach (var team in ids) db.SpecialInstructions.Add(new OperationsSpecialInstruction { GroupId = input.RequestId, CaseId = id, TeamId = team, Body = input.Body.Trim(), CreatedBy = actor.Value });
+            Changed(db,id); await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
+            return Results.Ok(new { groupId = input.RequestId });
+        });
+        api.MapPost("/instructions/{instructionId:guid}/followups", async (Guid id, Guid instructionId, FollowupInput input, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
+        {
+            var actor = OperationsCaseAccess.UserId(http.User);
+            if (actor is null || input.RequestId == Guid.Empty || !Valid(input.Body,10000) || input.Status is not ("PENDING" or "IN_PROGRESS" or "COMPLETED")) return Results.BadRequest();
+            await using var tx = await db.Database.BeginTransactionAsync(ct); await Lock(db,id,ct);
+            var teams = await Permissions(id,http,access,db,ct);
+            var instruction = await db.SpecialInstructions.SingleOrDefaultAsync(n => n.Id == instructionId && n.CaseId == id,ct);
+            if (instruction is null || !teams.Any(t => t.Id == instruction.TeamId && t.CanFollow) || !await Writable(db,id,ct)) return Results.Forbid();
+            var old = await db.InstructionFollowups.AsNoTracking().SingleOrDefaultAsync(f => f.Id == input.RequestId,ct);
+            if (old is not null) return old.InstructionId == instructionId && old.CreatedBy == actor && old.Body == input.Body.Trim() && old.Status == input.Status ? Results.Ok(new { instruction.Version }) : Results.Conflict();
+            if (instruction.Version != input.ExpectedVersion) return Results.Conflict();
+            instruction.Status = input.Status; instruction.Version++;
+            db.InstructionFollowups.Add(new OperationsInstructionFollowup { Id = input.RequestId, InstructionId = instructionId, Body = input.Body.Trim(), Status = input.Status, CreatedBy = actor.Value });
+            Changed(db,id); await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
+            return Results.Ok(new { instruction.Version });
+        });
+        api.MapPost("/tasks", async (Guid id, TaskInput input, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
+        {
+            var actor = OperationsCaseAccess.UserId(http.User);
+            if (actor is null || input.RequestId == Guid.Empty || !Valid(input.Title,200) || input.Details?.Length > 10000 || !OperationsChecklistPolicy.SupportsTrigger(input.AutomaticTrigger)) return Results.BadRequest();
+            await using var tx = await db.Database.BeginTransactionAsync(ct); await Lock(db,id,ct);
+            var teams = await Permissions(id,http,access,db,ct);
+            if (!teams.Any(t => t.CanManage && t.StageIds.Contains(input.StageId)) || !await Writable(db,id,ct)) return Results.Forbid();
+            if (input.AutomaticTrigger != null && !teams.Any(t => t.DepartmentCode == "COORDINACION_ORIGEN" && t.StageIds.Contains(input.StageId))) return Results.BadRequest();
+            var old = await db.CaseTasks.AsNoTracking().SingleOrDefaultAsync(t => t.Id == input.RequestId,ct);
+            if (old is not null) return old.CaseId == id && old.CaseStageId == input.StageId && old.CreatedBy == actor && old.Title == input.Title.Trim() && old.Details == input.Details?.Trim() && old.AutomaticTrigger == input.AutomaticTrigger ? Results.Ok(new { old.Id }) : Results.Conflict();
+            var task = new OperationsCaseTask { Id = input.RequestId, CaseId = id, CaseStageId = input.StageId, Title = input.Title.Trim(), Details = input.Details?.Trim(), AutomaticTrigger = input.AutomaticTrigger, CreatedBy = actor.Value };
+            db.CaseTasks.Add(task); OperationsAuditWriter.Case(db,id,input.StageId,actor.Value,"operations.checklist.created",null,new { task.Id }); Changed(db,id);
+            await db.SaveChangesAsync(ct); await tx.CommitAsync(ct); return Results.Ok(new { task.Id });
+        });
+        api.MapPut("/tasks/{taskId:guid}", async (Guid id, Guid taskId, TaskEdit input, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
+        {
+            var actor = OperationsCaseAccess.UserId(http.User);
+            if (actor is null || !Valid(input.Title,200) || input.Details?.Length > 10000 || !OperationsChecklistPolicy.SupportsTrigger(input.AutomaticTrigger)) return Results.BadRequest();
+            await using var tx = await db.Database.BeginTransactionAsync(ct); await Lock(db,id,ct);
+            var teams = await Permissions(id,http,access,db,ct);
+            var task = await db.CaseTasks.SingleOrDefaultAsync(t => t.CaseId == id && t.Id == taskId,ct);
+            if (task?.CaseStageId is not Guid stage || !teams.Any(t => t.CanManage && t.StageIds.Contains(stage)) || !await Writable(db,id,ct)) return Results.Forbid();
+            if (task.Version != input.ExpectedVersion || task.Status != "PENDING") return Results.Conflict();
+            if (input.AutomaticTrigger != null && !teams.Any(t => t.DepartmentCode == "COORDINACION_ORIGEN" && t.StageIds.Contains(stage))) return Results.BadRequest();
+            task.Title = input.Title.Trim(); task.Details = input.Details?.Trim();
+            if (task.AutomaticTrigger != input.AutomaticTrigger) task.LastAutomaticEventId = null;
+            task.AutomaticTrigger = input.AutomaticTrigger; task.UpdatedAtUtc = DateTimeOffset.UtcNow; task.Version++;
+            OperationsAuditWriter.Case(db,id,stage,actor.Value,"operations.checklist.updated",null,new { task.Id,task.Version }); Changed(db,id);
+            await db.SaveChangesAsync(ct); await tx.CommitAsync(ct); return Results.Ok(new { task.Version });
+        });
+        api.MapDelete("/tasks/{taskId:guid}/{expectedVersion:long}", async (Guid id, Guid taskId, long expectedVersion, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
+        {
+            var actor = OperationsCaseAccess.UserId(http.User);
+            await using var tx = await db.Database.BeginTransactionAsync(ct); await Lock(db,id,ct);
+            var teams = await Permissions(id,http,access,db,ct);
+            var task = await db.CaseTasks.SingleOrDefaultAsync(t => t.CaseId == id && t.Id == taskId,ct);
+            if (actor is null || task?.CaseStageId is not Guid stage || !teams.Any(t => t.CanManage && t.StageIds.Contains(stage)) || !await Writable(db,id,ct)) return Results.Forbid();
+            if (task.Version != expectedVersion || task.Status != "PENDING") return Results.Conflict();
+            task.Status = "CANCELLED"; task.UpdatedAtUtc = DateTimeOffset.UtcNow; task.Version++;
+            OperationsAuditWriter.Case(db,id,stage,actor.Value,"operations.checklist.cancelled",null,new { task.Id,task.Version }); Changed(db,id);
+            await db.SaveChangesAsync(ct); await tx.CommitAsync(ct); return Results.Ok(new { task.Version });
+        });
+        api.MapPost("/tasks/{taskId:guid}/completion", async (Guid id, Guid taskId, TaskComplete input, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
+        {
+            var actor = OperationsCaseAccess.UserId(http.User);
+            await using var tx = await db.Database.BeginTransactionAsync(ct); await Lock(db,id,ct);
+            var teams = await Permissions(id,http,access,db,ct);
+            var task = await db.CaseTasks.SingleOrDefaultAsync(t => t.CaseId == id && t.Id == taskId,ct);
+            if (actor is null || task?.CaseStageId is not Guid stage || !teams.Any(t => t.CanFollow && t.StageIds.Contains(stage)) || !await Writable(db,id,ct)) return Results.Forbid();
+            if (!teams.Any(t => t.CanManage && t.StageIds.Contains(stage)) && !await access.CanEditAssignedStageAsync(stage,http.User,ct)) return Results.Forbid();
+            if (task.Version != input.ExpectedVersion || task.Status is not ("PENDING" or "IN_PROGRESS" or "COMPLETED")) return Results.Conflict();
+            var before = new { task.Status,task.CompletedBy,task.CompletedAtUtc,task.CompletionSource };
+            if (!input.Completed) task.LastAutomaticEventId = (await db.CaseAuditEntries.AsNoTracking().Where(a => a.CaseId == id && a.CaseStageId == stage && (a.ActionCode == "operations.origin.weight.confirmed" || a.ActionCode == "operations.origin.planning.updated" || a.ActionCode == "operations.origin.status.changed" || a.ActionCode == "operations.origin.departure.confirmed")).OrderByDescending(a => a.OccurredAtUtc).ToArrayAsync(ct)).FirstOrDefault(a => OperationsChecklistPolicy.MatchesEvidence(task.AutomaticTrigger,a.ActionCode,a.AfterJson))?.EventId;
+            task.Status = input.Completed ? "COMPLETED" : "PENDING"; task.CompletedAtUtc = input.Completed ? DateTimeOffset.UtcNow : null;
+            task.CompletedBy = input.Completed ? actor : null; task.CompletionSource = input.Completed ? "MANUAL" : null;
+            task.UpdatedAtUtc = DateTimeOffset.UtcNow; task.Version++;
+            OperationsAuditWriter.Case(db,id,stage,actor.Value,"operations.checklist.completion.changed",before,new { task.Id,task.Status,task.CompletedBy,task.CompletedAtUtc,task.CompletionSource }); Changed(db,id);
+            await db.SaveChangesAsync(ct); await tx.CommitAsync(ct); return Results.Ok(new { task.Version });
+        });
+        return app;
+    }
+}

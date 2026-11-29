@@ -4,6 +4,7 @@ using System.Text.Json;
 using CustomCodeFramework.Messaging.Inbox;
 using Dhole.Operations.Domain.Services;
 using Dhole.Operations.Persistence;
+using Dhole.Operations.Persistence.Cases;
 using Microsoft.EntityFrameworkCore;
 using StackExchange.Redis;
 
@@ -127,6 +128,10 @@ public sealed class OperationsInboxConsumer(
             }
             else
             {
+                // Reconcile on durable case events before acknowledging the Redis message.
+                // Collaboration invalidations do not recursively regenerate work.
+                if (projection.CaseId is Guid caseId && type != "operations.case.collaboration.changed.v1" && config.GetValue<bool>("OperationsChecklist:Enabled"))
+                    await OperationsChecklistSynchronizer.ReconcileAsync(db,caseId,ct);
                 var safePayload = JsonSerializer.Serialize(new { projectionVersion = 1, caseId = projection.CaseId, teamId = projection.TeamId,
                     version = projection.Version, fingerprint = projection.Fingerprint });
                 var message = new InboxMessage {

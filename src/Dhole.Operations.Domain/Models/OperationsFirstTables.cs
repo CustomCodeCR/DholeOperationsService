@@ -65,6 +65,11 @@ public sealed class OperationsCaseTask
     public Guid? AssignedUserId { get; set; }
     public DateTimeOffset? DueAtUtc { get; set; }
     public DateTimeOffset? CompletedAtUtc { get; set; }
+    public Guid? CompletedBy { get; set; }
+    public string? CompletionSource { get; set; }
+    public string? RuleCode { get; set; }
+    public string? AutomaticTrigger { get; set; }
+    public Guid? LastAutomaticEventId { get; set; }
     public Guid CreatedBy { get; set; }
     public DateTimeOffset CreatedAtUtc { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset UpdatedAtUtc { get; set; } = DateTimeOffset.UtcNow;

@@ -15,6 +15,7 @@ builder.Services.AddHttpClient("auth-operations-team-permissions", client => cli
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddHostedService<OperationsTeamPermissionSyncWorker>();
 builder.Services.AddHostedService<OperationsInboxConsumer>();
+builder.Services.AddHostedService<OperationsChecklistBackfillWorker>();
 builder.Services.AddHttpClient("auth-operations-pool", client => client.Timeout = TimeSpan.FromSeconds(8));
 builder.Services.AddHostedService<OperationsAutomaticAperturePoolWorker>();
 builder.Services.AddHostedService<OperationsOriginAssignmentWorker>();

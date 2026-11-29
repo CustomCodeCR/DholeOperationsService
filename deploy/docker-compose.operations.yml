@@ -38,6 +38,7 @@ services:
       Auth__OperationsPool__BaseAddress: ${AUTH_HTTP_URL:-http://auth-api:8080}
       Auth__OperationsPool__InternalServiceKey: ${INTERNAL_SERVICE_KEY}
       PricingAcceptance__CompanyId: ${OPERATIONS_ACCEPTANCE_COMPANY_ID:-}
+      OperationsChecklist__Enabled: ${OPERATIONS_CHECKLIST_ENABLED:-false}
     networks: [dhole-runtime]
 networks:
   dhole-runtime:

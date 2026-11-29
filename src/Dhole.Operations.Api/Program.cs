@@ -121,6 +121,8 @@ app.MapOperationsApertureCompletenessEndpoints();
 app.MapOperationsManualOpeningDraftEndpoints();
 app.MapOperationsCommercialReviewEndpoints();
 app.MapOperationsPreparationEndpoints();
+app.MapOperationsCollaborationEndpoints();
+app.MapOperationsCustomerNotificationEndpoints();
 app.MapOperationsTransitionEndpoints();
 app.MapOperationsItineraryEndpoints();
 app.MapOperationsTeamValidationEndpoints();
