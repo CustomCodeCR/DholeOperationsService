@@ -121,13 +121,13 @@ public sealed class OperationsStageAccessPostgresTests
         CollectionAssert.AreEquivalent(new[] {opening.Id,future.Id},catalog.Select(t => t.Id).ToArray());
         var origin = catalog.Single(t => t.Id == future.Id);
         Assert.IsTrue(origin.CanManage && origin.CanNote && origin.CanFollow);
-        Assert.AreEqual(0,origin.StageIds.Length);
+        Assert.IsEmpty(origin.StageIds);
         var task = new OperationsCaseTask { CaseId = operation.Id, OwnerTeamId = future.Id, Title = "Future team task", CreatedBy = actor };
         db.CaseTasks.Add(task); await db.SaveChangesAsync();
         Assert.IsNull(task.CaseStageId);
         Assert.AreEqual(1,await db.CaseStages.CountAsync(t => t.CaseId == operation.Id));
         http.User = User(actor,Guid.NewGuid(),"operations.case.read operations.case.read-all");
-        Assert.AreEqual(0,(await OperationsCollaborationEndpoints.Permissions(operation.Id,http,access,db,CancellationToken.None)).Length);
+        Assert.IsEmpty(await OperationsCollaborationEndpoints.Permissions(operation.Id,http,access,db,CancellationToken.None));
         await tx.RollbackAsync();
     }
 
