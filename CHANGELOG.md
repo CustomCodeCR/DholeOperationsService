@@ -1,3 +1,7 @@
+## [0.44.4] - 2026-11-30
+
+- PATCH DH-20261130-OPERATIONS-REAL-CURRENCY: resolver código histórico de moneda mediante identidad del catálogo Config, conciliar costos persistidos sin convertir ni modificar la aceptación original, recuperar moneda y revisión histórica verificables en Pricing y mostrar moneda real en Operations. Evitar abrir automáticamente otra edición cuando ya existe una revisión guardada. Pruebas y staging pendientes.
+
 ## [0.44.3] - 2026-11-30
 
 - PATCH DH-20261130-OPERATIONS-SAVED-REVISION: retorno al IDTRA tras guardar una revisión operativa persistida, entrega durable y conciliación de costos verificables por identidad, revisión, rubro, moneda, cantidad e importe. Conserva aceptación comercial original, historial, permisos y estados de aprobación. Reintentos sin guardar otra revisión. CI, migración y staging pendientes.
