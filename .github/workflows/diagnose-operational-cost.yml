@@ -1,0 +1,46 @@
+name: Diagnose saved operational cost reconciliation
+on:
+  push:
+    branches: [fix/operations-real-currency-reconciliation]
+    paths: ['.github/workflows/diagnose-operational-cost.yml']
+permissions:
+  contents: read
+jobs:
+  read-staging:
+    runs-on: [self-hosted, linux, x64, dhole]
+    timeout-minutes: 3
+    steps:
+      - name: Read only the reported case and rate (no credentials printed)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import subprocess,json,re
+          def cmd(*a): return subprocess.check_output(a,text=True).strip()
+          def container(service):
+              ids=cmd("docker","ps","--filter","label=com.docker.compose.project=dhole-staging","--filter","label=com.docker.compose.service="+service,"--format","{{.ID}}").splitlines()
+              assert len(ids)==1, service+" not unique"
+              return ids[0]
+          def conn(service):
+              e=dict(x.split("=",1) for x in json.loads(cmd("docker","inspect",container(service)))[0]["Config"]["Env"] if "=" in x)
+              s=e.get("ConnectionStrings__Postgres") or e.get("Postgres__ConnectionString")
+              if not s: raise RuntimeError("Missing postgres connection config")
+              return dict(x.split("=",1) for x in s.split(";") if "=" in x)
+          def query(service,sql):
+              c={k.lower():v for k,v in conn(service).items()}
+              pg=container("postgres")
+              # credentials remain in subprocess arguments and are never printed
+              args=["docker","exec","-e","PGOPTIONS=-c default_transaction_read_only=on","-e","PGPASSWORD="+c["password"],pg,"psql","-X","-v","ON_ERROR_STOP=1","-h",c.get("host","localhost"),"-p",c.get("port","5432"),"-U",c.get("username",c.get("user id","postgres")),"-d",c["database"],"-At","-c",sql]
+              r=subprocess.run(args,text=True,capture_output=True)
+              if r.returncode: print("Query failed:",service,re.sub(r"(?i)password[^ ]*","[redacted]",r.stderr)[:300]);return
+              print(r.stdout[:16000])
+          case="89e649c3-c3bd-46e5-bfe8-f13c8b1315ba"
+          rate="368188ec-0f5b-4d59-a9e4-15294a0811ca"
+          review="fc8bad72-1d49-4044-839b-ca367ea35c9d"
+          query("operations-api",f"SELECT json_build_object('snapshot',id,'rev',commercial_revision,'lines',snapshot_json->'costLines','historicalIdtra',snapshot_json->'historicalIdtra','historicalIdtras',snapshot_json->'historicalIdtras') FROM operations.operations_accepted_quote_snapshots WHERE case_id='{case}'")
+          query("operations-api",f"SELECT json_build_object('line',line_id,'rev',commercial_revision,'status',status,'currency',currency_code,'quoted',quoted_amount,'actual',actual_amount,'difference',difference) FROM operations.operations_cost_checks WHERE case_id='{case}'")
+          query("operations-api",f"SELECT json_build_object('id',id,'status',status,'version',latest_pricing_version,'revision',commercial_revision,'reason',decision_reason,'fingerprint',fingerprint,'differences',differences_json) FROM operations.operations_quote_discrepancy_reviews WHERE case_id='{case}'")
+          query("pricing-api",f"SELECT json_build_object('status',status,'version',version,'decision',decision_reason,'evidence',evidence_json) FROM pricing.pricing_operations_review_requests WHERE id='{review}'")
+          query("pricing-api",f"SELECT json_build_object('id',id,'revision',revision_number,'reason',reapproval_reason) FROM pricing.\"RateHeaders\" WHERE id='{rate}'")
+          query("pricing-api",f"SELECT jsonb_build_object('id',to_jsonb(d)->'id','currency',to_jsonb(d)->'currency_code','currencyName',to_jsonb(d)->'currency_name','description',to_jsonb(d)->'description','cost',to_jsonb(d)->'cost_value','quantity',to_jsonb(d)->'quantity','costDetailType',to_jsonb(d)->'cost_detail_type','chargeBasis',to_jsonb(d)->'charge_basis','unitCost',to_jsonb(d)->'unit_cost') FROM pricing.\"RateDetails\" d WHERE rate_header_id='{rate}'")
+          PY
