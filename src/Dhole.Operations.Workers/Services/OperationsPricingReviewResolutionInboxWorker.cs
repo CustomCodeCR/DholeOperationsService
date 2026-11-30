@@ -273,13 +273,13 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                     check.QuotedAmount != oldCost.CostAmount ||
                     check.Difference != check.ActualAmount - check.QuotedAmount ||
                     check.ActualAmount != newCost.CostAmount ||
-                    !string.Equals(check.CurrencyCode, newCost.CurrencyCode, StringComparison.OrdinalIgnoreCase)) continue;
+                    !string.Equals(check.CurrencyCode, oldCost.CurrencyCode, StringComparison.OrdinalIgnoreCase)) continue;
                 // Keep the old independent validation untouched and project a new
                 // exact match bound to the new cost-reference revision.
                 db.Set<OperationsCostCheck>().Add(new OperationsCostCheck {
                     CaseId = operation.Id, SnapshotId = snapshot.Id, CommercialRevision = revision,
                     LineId = check.LineId, StageId = check.StageId, Status = "MATCH",
-                    CurrencyCode = check.CurrencyCode, QuotedAmount = check.ActualAmount,
+                    CurrencyCode = newCost.CurrencyCode!, QuotedAmount = check.ActualAmount,
                     ActualAmount = check.ActualAmount, Difference = 0m,
                     CheckedBy = check.CheckedBy, CheckedAtUtc = check.CheckedAtUtc
                 });
