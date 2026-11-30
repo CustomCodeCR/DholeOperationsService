@@ -49,10 +49,7 @@ jobs:
           case="89e649c3-c3bd-46e5-bfe8-f13c8b1315ba"
           rate="368188ec-0f5b-4d59-a9e4-15294a0811ca"
           review="fc8bad72-1d49-4044-839b-ca367ea35c9d"
-          query("operations-api",f"SELECT json_build_object('snapshot',id,'rev',commercial_revision,'lines',snapshot_json->'costLines','historicalIdtra',snapshot_json->'historicalIdtra','historicalIdtras',snapshot_json->'historicalIdtras') FROM operations.operations_accepted_quote_snapshots WHERE case_id='{case}'")
-          query("operations-api",f"SELECT json_build_object('line',line_id,'rev',commercial_revision,'status',status,'currency',currency_code,'quoted',quoted_amount,'actual',actual_amount,'difference',difference) FROM operations.operations_cost_checks WHERE case_id='{case}'")
-          query("operations-api",f"SELECT json_build_object('id',id,'status',status,'version',latest_pricing_version,'revision',commercial_revision,'reason',decision_reason,'fingerprint',fingerprint,'differences',differences_json) FROM operations.operations_quote_discrepancy_reviews WHERE case_id='{case}'")
-          query("pricing-api",f"SELECT json_build_object('status',status,'version',version,'decision',decision_reason,'evidence',evidence_json) FROM pricing.pricing_operations_review_requests WHERE id='{review}'")
-          query("pricing-api",f"SELECT json_build_object('id',id,'revision',revision_number,'reason',reapproval_reason) FROM pricing.\"RateHeaders\" WHERE id='{rate}'")
-          query("pricing-api",f"SELECT jsonb_build_object('id',to_jsonb(d)->'id','currency',to_jsonb(d)->'currency_code','currencyName',to_jsonb(d)->'currency_name','description',to_jsonb(d)->'description','cost',to_jsonb(d)->'cost_value','quantity',to_jsonb(d)->'quantity','costDetailType',to_jsonb(d)->'cost_detail_type','chargeBasis',to_jsonb(d)->'charge_basis','unitCost',to_jsonb(d)->'unit_cost') FROM pricing.\"RateDetails\" d WHERE rate_header_id='{rate}'")
+          query("pricing-api",f"SELECT jsonb_build_object('id',id,'name',name,'currency',currency_code,'currencyName',currency_name,'currencyId',currency_id,'cost',cost_amount,'quantity',quantity) FROM pricing.\"RateDetails\" WHERE rate_header_id='{rate}'")
+          query("pricing-api",f"SELECT jsonb_build_object('revision',revision_number,'status',status,'currencies',(SELECT jsonb_agg(jsonb_build_object('id',x->'Id','name',x->'Name','cost',x->'CostAmount','currency',x->'CurrencyCode','currencyId',x->'CurrencyId')) FROM jsonb_array_elements(snapshot_json->'Details') x)) FROM pricing.\"RateRevisions\" WHERE rate_header_id='{rate}' AND revision_number=1")
+          query("config-api","SELECT table_schema,table_name FROM information_schema.tables WHERE table_name ILIKE '%catalog%item%'")
           PY
