@@ -156,7 +156,7 @@ public static class OperationsCommercialReviewEndpoints
                 new { reviewId = review.Id, review.CommercialRevision, changes });
             // ServiceId is a legacy transport correlation field in Pricing's v1 contract.
             // For QUOTE_DISCREPANCY use the review ID, never create a fictional service.
-            db.OutboxMessages.Add(OperationsOutboxFactory.CreateQuoteDiscrepancyReview(operation, review));
+            db.OutboxMessages.Add(OperationsOutboxFactory.CreateQuoteDiscrepancyReview(operation, review, snapshot));
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.discrepancy.detected.v1",
                 JsonSerializer.Serialize(new { caseId, reviewRequestId = review.Id, severity = full ? "RED" : "YELLOW", version = operation.Version })));
             try { await db.SaveChangesAsync(ct); }
@@ -193,9 +193,10 @@ public static class OperationsCommercialReviewEndpoints
                 return Results.Ok(new { reviewId, status = "ALREADY_QUEUED", duplicate = true });
             var originalPayload = await events.AsNoTracking().OrderBy(x => x.CreatedAtUtc)
                 .Select(x => x.PayloadJson).FirstOrDefaultAsync(ct);
-            var replay = originalPayload is null
-                ? OperationsOutboxFactory.CreateQuoteDiscrepancyReview(operation, review)
-                : OperationsOutboxFactory.Create("operations.pricing-review.requested.v1", originalPayload, reviewKey);
+            var originalSnapshot = await db.AcceptedQuoteSnapshots.AsNoTracking().SingleOrDefaultAsync(x =>
+                x.CaseId == caseId && x.CommercialRevision == review.CommercialRevision &&
+                x.QuoteId == review.QuoteId && x.AcceptedOptionId == review.AcceptedOptionId, ct);
+            var replay = OperationsOutboxFactory.ReplayQuoteDiscrepancyReview(operation, review, originalSnapshot, originalPayload);
             db.OutboxMessages.Add(replay);
             OperationsAuditWriter.Case(db, caseId, null, actor.Value, "operations.pricing-review.delivery-retried", null,
                 new { reviewId });

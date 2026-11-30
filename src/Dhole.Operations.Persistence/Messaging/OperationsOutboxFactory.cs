@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Dhole.Operations.Domain.Models;
 using CustomCodeFramework.Messaging.Outbox;
 
@@ -76,7 +77,8 @@ public static class OperationsOutboxFactory
         }));
     }
 
-    public static OutboxMessage CreateQuoteDiscrepancyReview(OperationsCase operation, OperationsQuoteDiscrepancyReview review)
+    public static OutboxMessage CreateQuoteDiscrepancyReview(OperationsCase operation, OperationsQuoteDiscrepancyReview review,
+        OperationsAcceptedQuoteSnapshot? snapshot = null)
     {
         if (operation.Id != review.CaseId) throw new ArgumentException("Review belongs to another case.");
         return Create("operations.pricing-review.requested.v1", JsonSerializer.Serialize(new
@@ -84,8 +86,38 @@ public static class OperationsOutboxFactory
             caseId = operation.Id, operation.Idtra, operation.CompanyId, reviewRequestId = review.Id,
             serviceId = review.Id, serviceCode = "QUOTE_DISCREPANCY", review.Reason,
             requestedBy = review.RequestedBy, requestedAtUtc = review.RequestedAtUtc,
-            quoteId = review.QuoteId, acceptedOptionId = review.AcceptedOptionId
+            quoteId = review.QuoteId, acceptedOptionId = review.AcceptedOptionId,
+            evidenceJson = QuoteReviewEvidence(review, snapshot)
         }), review.Id.ToString("D"));
+    }
+
+    // Only immutable evidence from the original request and exact accepted snapshot.
+    // Never rebuild it from the current (possibly changed) operational cost checks.
+    private static string QuoteReviewEvidence(OperationsQuoteDiscrepancyReview review, OperationsAcceptedQuoteSnapshot? snapshot)
+    {
+        using var rows = JsonDocument.Parse(review.DifferencesJson ?? "[]");
+        var costs = snapshot is not null && snapshot.CaseId == review.CaseId &&
+            snapshot.CommercialRevision == review.CommercialRevision && snapshot.QuoteId == review.QuoteId &&
+            snapshot.AcceptedOptionId == review.AcceptedOptionId
+            ? OperationsCommercialSnapshotReader.Costs(snapshot.SnapshotJson, false)
+                .GroupBy(x => x.Id).Where(g => g.Count() == 1).Select(g => g.Single())
+                .Select(x => new { lineId = x.Id, x.CurrencyCode, x.CurrencyName, x.Quantity, x.ChargeBasis, x.UnitCost, x.CostDetailType, x.SupplierName }).ToArray()
+            : null;
+        return JsonSerializer.Serialize(new { schemaVersion = 1, commercialRevision = review.CommercialRevision,
+            rows = rows.RootElement, costs });
+    }
+
+    public static OutboxMessage ReplayQuoteDiscrepancyReview(OperationsCase operation, OperationsQuoteDiscrepancyReview review,
+        OperationsAcceptedQuoteSnapshot? snapshot, string? originalPayload)
+    {
+        if (originalPayload is null) return CreateQuoteDiscrepancyReview(operation, review, snapshot);
+        if (operation.Id != review.CaseId) throw new ArgumentException("Review belongs to another case.");
+        var payload = JsonNode.Parse(originalPayload)?.AsObject() ?? throw new InvalidOperationException("Invalid original review event.");
+        // Old events may not contain evidence. Preserve original business fields and
+        // existing evidence exactly. Enrich only from the immutable stored request.
+        if (payload["evidenceJson"] is null)
+            payload["evidenceJson"] = QuoteReviewEvidence(review, snapshot);
+        return Create("operations.pricing-review.requested.v1", payload.ToJsonString(), review.Id.ToString("D"));
     }
 
     public static OutboxMessage Create(string eventName, string payloadJson, string? correlationId = null)

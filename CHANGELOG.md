@@ -1,3 +1,7 @@
+## [0.44.2] - 2026-11-30
+
+- Transportar evidencia original estructurada y contexto de costos de revisión aceptada; recuperar evidencia mediante reintento de la misma solicitud sin duplicarla. CI y staging pendientes; producción no autorizada.
+
 ## [0.44.1] - 2026-11-29
 
 - Incluir identificador de mensaje en eventos hacia Pricing; reintento autorizado de entrega con identidad comercial y payload original, sin duplicar solicitud. CI y validación de staging pendientes; no producción.
