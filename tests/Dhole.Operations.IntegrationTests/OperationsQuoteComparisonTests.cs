@@ -167,4 +167,64 @@ public sealed class OperationsQuoteComparisonTests
         Assert.IsFalse(OperationsCostRevisionReference.TryBuild(operation, snapshot, review, 2, costs, checks, out _, out _));
     }
 
+    [TestMethod]
+    public void SavedRevisionRecognizesVerifiedCatalogAliasButNeverConvertsCurrency()
+    {
+        var first = Guid.NewGuid();
+        var second = Guid.NewGuid();
+        var snapshot = new OperationsAcceptedQuoteSnapshot {
+            CaseId = Guid.NewGuid(), QuoteId = Guid.NewGuid(), AcceptedOptionId = Guid.NewGuid(),
+            CommercialRevision = 1,
+            SnapshotJson = System.Text.Json.JsonSerializer.Serialize(new {
+                shipmentMode = "Fcl",
+                costLines = new[] {
+                    new { rateDetailId = first.ToString(), description = "Carrusel", currencyCode = "CUR-2026-001",
+                        quantity = 1m, unitCost = 250m, unitSale = 300m, chargeBasis = "PerShipment", costDetailType = "OriginCharge" },
+                    new { rateDetailId = second.ToString(), description = "Flete", currencyCode = "CUR-2026-001",
+                        quantity = 1m, unitCost = 5803m, unitSale = 6500m, chargeBasis = "PerShipment", costDetailType = "Freight" }
+                }
+            })
+        };
+        var operation = new OperationsCase { Id = snapshot.CaseId, ModalityCode = "FCL" };
+        var checks = new[] {
+            new OperationsCostCheck { CaseId = snapshot.CaseId, SnapshotId = snapshot.Id, CommercialRevision = 1,
+                LineId = first.ToString(), CurrencyCode = "CUR-2026-001", Status = "CHANGED", QuotedAmount = 250m,
+                ActualAmount = 150m, Difference = -100m, Reason = "Carrusel más barato" },
+            new OperationsCostCheck { CaseId = snapshot.CaseId, SnapshotId = snapshot.Id, CommercialRevision = 1,
+                LineId = second.ToString(), CurrencyCode = "CUR-2026-001", Status = "CHANGED", QuotedAmount = 5803m,
+                ActualAmount = 5850m, Difference = 47m, Reason = "Ajuste por booking" }
+        };
+        var comparison = OperationsQuoteComparison.WithCostChecks(OperationsQuoteComparison.Compare(operation, snapshot), snapshot, checks);
+        var review = new OperationsQuoteDiscrepancyReview { CaseId = snapshot.CaseId, QuoteId = snapshot.QuoteId,
+            AcceptedOptionId = snapshot.AcceptedOptionId, CommercialRevision = 1, Fingerprint = comparison.Fingerprint };
+        OperationsCostRevisionReference.SavedCost[] costs = [
+            new(first, "USD", "PerShipment", "OriginCharge", 1m, 150m, 150m, "USD", "CUR-2026-001"),
+            new(second, "USD", "PerShipment", "Freight", 1m, 5850m, 5850m, "USD", "CUR-2026-001")
+        ];
+        var original = snapshot.SnapshotJson;
+        Assert.IsTrue(OperationsCostRevisionReference.TryBuild(operation, snapshot, review, 2, costs, checks,
+            out var revised, out var reason));
+        Assert.IsNotNull(revised);
+        Assert.AreEqual(original, snapshot.SnapshotJson);
+        var projected = OperationsCommercialSnapshotReader.Costs(revised, true);
+        Assert.AreEqual("USD", projected[0].CurrencyCode);
+        Assert.AreEqual("USD", projected[1].CurrencyCode);
+        Assert.AreEqual(150m, projected[0].CostAmount);
+        Assert.AreEqual(5850m, projected[1].CostAmount);
+        Assert.AreEqual(300m, projected[0].SaleAmount);
+        Assert.AreEqual(6500m, projected[1].SaleAmount);
+        Assert.IsTrue(reason.Contains("coinciden", StringComparison.Ordinal));
+        costs[0] = costs[0] with { CurrencyIso = null, CurrencyCatalogCode = null };
+        Assert.IsFalse(OperationsCostRevisionReference.TryBuild(operation, snapshot, review, 2, costs, checks, out _, out _));
+        costs[0] = costs[0] with { CurrencyIso = "USD", CurrencyCatalogCode = "CUR-2026-001" };
+        costs[1] = costs[1] with { CostAmount = 5849m, UnitCost = 5849m };
+        Assert.IsFalse(OperationsCostRevisionReference.TryBuild(operation, snapshot, review, 2, costs, checks, out _, out _));
+        costs[1] = costs[1] with { CostAmount = 5850m, UnitCost = 5850m, CurrencyCode = "CRC" };
+        Assert.IsFalse(OperationsCostRevisionReference.TryBuild(operation, snapshot, review, 2, costs, checks, out _, out _));
+        costs[1] = costs[1] with { CurrencyCode = "USD" };
+        Assert.IsFalse(OperationsCostRevisionReference.TryBuild(operation, snapshot, review, 1, costs, checks, out _, out _));
+        checks[1].ActualAmount = 5900m; checks[1].Difference = 97m;
+        Assert.IsFalse(OperationsCostRevisionReference.TryBuild(operation, snapshot, review, 2, costs, checks, out _, out _));
+    }
+
 }
