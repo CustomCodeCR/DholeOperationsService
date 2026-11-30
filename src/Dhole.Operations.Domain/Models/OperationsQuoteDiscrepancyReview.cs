@@ -19,4 +19,7 @@ public sealed class OperationsQuoteDiscrepancyReview
     public long LatestPricingVersion { get; set; }
     public DateTimeOffset? ResolvedAtUtc { get; set; }
     public string? DecisionReason { get; set; }
+    // Operational cost reference only; never changes the original accepted snapshot or sale.
+    public int? ReconciledRevision { get; set; }
+    public string? ReconciledSnapshotJson { get; set; }
 }

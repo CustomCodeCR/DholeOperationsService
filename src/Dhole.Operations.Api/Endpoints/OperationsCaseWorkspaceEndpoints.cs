@@ -260,8 +260,7 @@ public static class OperationsCaseWorkspaceEndpoints
 
             var operation = await cases.SingleOrDefaultAsync(ct);
             if (operation is null) return Results.NotFound();
-            var snapshot = await db.AcceptedQuoteSnapshots.AsNoTracking().Where(x => x.CaseId == id)
-                .OrderByDescending(x => x.CommercialRevision).FirstOrDefaultAsync(ct);
+            var snapshot = await OperationsCostRevisionReference.LoadAsync(db, id, ct);
             if (snapshot is null)
                 return Results.Ok(new { caseId = id, state = "NO_SNAPSHOT",
                     items = Array.Empty<OperationsCommercialSnapshotReader.OperationalCost>() });
@@ -305,10 +304,11 @@ public static class OperationsCaseWorkspaceEndpoints
                     c.SupplierName, c.CurrencyCode, c.CostAmount,
                     SaleAmount = canSeeSale ? (decimal?)c.SaleAmount : null,
                     c.CapturedAtUtc }).ToArrayAsync(ct);
-            var snapshotJson = await db.AcceptedQuoteSnapshots.AsNoTracking().Where(x => x.CaseId == id)
-                .OrderByDescending(x => x.CommercialRevision).Select(x => x.SnapshotJson).FirstOrDefaultAsync(ct);
+            var costReference = await OperationsCostRevisionReference.LoadAsync(db, id, ct);
+            var snapshotJson = costReference?.SnapshotJson;
             var snapshotItems = OperationsCommercialSnapshotReader.Costs(snapshotJson, canSeeSale);
             return Results.Ok(new { caseId = id, items = costs, snapshotItems,
+                costReferenceRevision = costReference?.CommercialRevision,
                 conditions = canSeeSale ? OperationsCommercialSnapshotReader.Conditions(snapshotJson) : null });
         });
 

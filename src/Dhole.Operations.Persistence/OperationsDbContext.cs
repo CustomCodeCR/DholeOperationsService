@@ -294,6 +294,7 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
             e.HasKey(x => x.Id);
             e.Property(x => x.Fingerprint).HasMaxLength(64).IsRequired();
             e.Property(x => x.DifferencesJson).HasColumnType("jsonb").IsRequired();
+            e.Property(x => x.ReconciledSnapshotJson).HasColumnType("jsonb");
             e.Property(x => x.Reason).HasColumnType("text").IsRequired();
             e.Property(x => x.Status).HasMaxLength(40);
             e.HasOne<OperationsCase>().WithMany().HasForeignKey(x => x.CaseId).OnDelete(DeleteBehavior.Cascade);

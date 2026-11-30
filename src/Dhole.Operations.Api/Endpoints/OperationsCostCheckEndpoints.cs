@@ -70,8 +70,7 @@ public static class OperationsCostCheckEndpoints
             if (!HasRead(http) || !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
             var operation = await db.Cases.AsNoTracking().SingleOrDefaultAsync(c => c.Id == id, ct);
             if (operation is null) return Results.NotFound();
-            var snapshot = await db.AcceptedQuoteSnapshots.AsNoTracking().Where(s => s.CaseId == id)
-                .OrderByDescending(s => s.CommercialRevision).FirstOrDefaultAsync(ct);
+            var snapshot = await OperationsCostRevisionReference.LoadAsync(db, id, ct);
             if (snapshot is null) return Results.Ok(new { caseId = id, state = "NO_SNAPSHOT", items = Array.Empty<object>() });
             var eligible = await Unambiguous(db, operation, snapshot, ct);
             var allCosts = eligible && await access.CanValidateAllCostsAsync(id, http.User, ct);
@@ -98,8 +97,7 @@ public static class OperationsCostCheckEndpoints
             if (actor is null || !HasRead(http) || !HasWrite(http) || !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
             var operation = await db.Cases.SingleOrDefaultAsync(c => c.Id == id, ct);
             if (operation is null) return Results.NotFound();
-            var snapshot = await db.AcceptedQuoteSnapshots.AsNoTracking().Where(s => s.CaseId == id)
-                .OrderByDescending(s => s.CommercialRevision).FirstOrDefaultAsync(ct);
+            var snapshot = await OperationsCostRevisionReference.LoadAsync(db, id, ct);
             if (snapshot is null || snapshot.Id != input.SnapshotId || snapshot.CommercialRevision != input.CommercialRevision ||
                 !await Unambiguous(db, operation, snapshot, ct))
                 return Results.Conflict(new { code = "OPERATIONS_COST_SNAPSHOT_OR_ALLOCATION_INVALID" });

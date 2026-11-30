@@ -84,13 +84,12 @@ public static class OperationsCommercialReviewEndpoints
             if (!await access.CanReadAsync(caseId, http.User, ct)) return Results.Forbid();
             var operation = await db.Cases.AsNoTracking().SingleOrDefaultAsync(x => x.Id == caseId, ct);
             if (operation is null) return Results.NotFound();
-            var snapshot = await db.AcceptedQuoteSnapshots.AsNoTracking().Where(x => x.CaseId == caseId)
-                .OrderByDescending(x => x.CommercialRevision).FirstOrDefaultAsync(ct);
+            var snapshot = await OperationsCostRevisionReference.LoadAsync(db, caseId, ct);
             var comparison = await CompareAuthorizedAsync(operation, snapshot, http, db, ct);
             var history = await db.QuoteDiscrepancyReviews.AsNoTracking().Where(x => x.CaseId == caseId)
                 .OrderByDescending(x => x.RequestedAtUtc).Take(50)
                 .Select(x => new { x.Id, x.Fingerprint, x.Status, x.Reason, x.RequestedAtUtc, x.ResolvedAtUtc,
-                    x.DecisionReason, x.CommercialRevision, x.DifferencesJson }).ToArrayAsync(ct);
+                    x.DecisionReason, x.CommercialRevision, x.DifferencesJson, x.ReconciledRevision }).ToArrayAsync(ct);
             // The historical payload may contain operational cost amounts. A case-read
             // grant alone does not confer the independent commercial-cost permission.
             if (!OperationsCaseAccess.HasScope(http.User, "operations.cost.read"))
@@ -101,7 +100,10 @@ public static class OperationsCommercialReviewEndpoints
                 comparison.HasSnapshot, comparison.Fingerprint, comparison.Rows, operation.Version,
                 severity = OperationsQuoteComparison.Severity(comparison, current?.Status, CostThreshold(configuration)),
                 requiresFullRequotation = OperationsQuoteComparison.RequiresFullRequotation(comparison, CostThreshold(configuration)),
-                currentReview = current, history, canRequest
+                currentReview = current, history, canRequest,
+                costReferenceRevision = snapshot?.CommercialRevision,
+                lastReconciledReview = history.FirstOrDefault(x => x.Status == "RESOLVED_MODIFIED" &&
+                    x.ReconciledRevision == snapshot?.CommercialRevision)
             });
         });
 
@@ -120,8 +122,7 @@ public static class OperationsCommercialReviewEndpoints
             var operation = await db.Cases.SingleOrDefaultAsync(x => x.Id == caseId, ct);
             if (operation is null) return Results.NotFound();
             if (!await CanRequestDiscrepancyAsync(operation, http, access, db, ct)) return Results.Forbid();
-            var snapshot = await db.AcceptedQuoteSnapshots.AsNoTracking().Where(x => x.CaseId == caseId)
-                .OrderByDescending(x => x.CommercialRevision).FirstOrDefaultAsync(ct);
+            var snapshot = await OperationsCostRevisionReference.LoadAsync(db, caseId, ct);
             var comparison = await CompareAuthorizedAsync(operation, snapshot, http, db, ct);
             if (snapshot is null || !comparison.Differences.Any() || input.Fingerprint != comparison.Fingerprint)
                 return Results.Conflict(new { code = "OPERATIONS_DISCREPANCY_CHANGED" });
@@ -193,9 +194,9 @@ public static class OperationsCommercialReviewEndpoints
                 return Results.Ok(new { reviewId, status = "ALREADY_QUEUED", duplicate = true });
             var originalPayload = await events.AsNoTracking().OrderBy(x => x.CreatedAtUtc)
                 .Select(x => x.PayloadJson).FirstOrDefaultAsync(ct);
-            var originalSnapshot = await db.AcceptedQuoteSnapshots.AsNoTracking().SingleOrDefaultAsync(x =>
-                x.CaseId == caseId && x.CommercialRevision == review.CommercialRevision &&
-                x.QuoteId == review.QuoteId && x.AcceptedOptionId == review.AcceptedOptionId, ct);
+            var originalSnapshot = await OperationsCostRevisionReference.LoadAsync(db, caseId, ct, review.CommercialRevision);
+            if (originalSnapshot?.QuoteId != review.QuoteId || originalSnapshot?.AcceptedOptionId != review.AcceptedOptionId)
+                originalSnapshot = null;
             var replay = OperationsOutboxFactory.ReplayQuoteDiscrepancyReview(operation, review, originalSnapshot, originalPayload);
             db.OutboxMessages.Add(replay);
             OperationsAuditWriter.Case(db, caseId, null, actor.Value, "operations.pricing-review.delivery-retried", null,
