@@ -3,7 +3,7 @@
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
   "version": "0.44.4",
-  "ecosystemVersion": "1.152.16",
+  "ecosystemVersion": "1.152.17",
   "releaseId": "DH-20261130-OPERATIONS-REAL-CURRENCY",
   "releaseStatus": "candidate-ci-staging-pending",
   "businessReleaseId": "DH-20261130-OPERATIONS-REAL-CURRENCY"
