@@ -28,9 +28,21 @@ jobs:
               return dict(x.split("=",1) for x in s.split(";") if "=" in x)
           def query(service,sql):
               c={k.lower():v for k,v in conn(service).items()}
-              pg=container("postgres")
+              # The database is shared infrastructure, not in the staging compose project.
+              svc=json.loads(cmd("docker","inspect",container(service)))[0]
+              networks=set(svc["NetworkSettings"]["Networks"])
+              ids=cmd("docker","ps","--format","{{.ID}}").splitlines()
+              candidates=[]
+              for cid in ids:
+                  d=json.loads(cmd("docker","inspect",cid))[0]
+                  if "postgres" in d["Config"]["Image"].lower() and networks.intersection(d["NetworkSettings"]["Networks"]):
+                      candidates.append(cid)
+              if len(candidates)!=1:
+                  candidates=[cid for cid in ids if "postgres" in json.loads(cmd("docker","inspect",cid))[0]["Config"]["Image"].lower()]
+              assert len(candidates)==1, "Postgres container not uniquely identified"
+              pg=candidates[0]
               # credentials remain in subprocess arguments and are never printed
-              args=["docker","exec","-e","PGOPTIONS=-c default_transaction_read_only=on","-e","PGPASSWORD="+c["password"],pg,"psql","-X","-v","ON_ERROR_STOP=1","-h",c.get("host","localhost"),"-p",c.get("port","5432"),"-U",c.get("username",c.get("user id","postgres")),"-d",c["database"],"-At","-c",sql]
+              args=["docker","exec","-e","PGOPTIONS=-c default_transaction_read_only=on","-e","PGPASSWORD="+c["password"],pg,"psql","-X","-v","ON_ERROR_STOP=1","-h","127.0.0.1","-p",c.get("port","5432"),"-U",c.get("username",c.get("user id","postgres")),"-d",c["database"],"-At","-c",sql]
               r=subprocess.run(args,text=True,capture_output=True)
               if r.returncode: print("Query failed:",service,re.sub(r"(?i)password[^ ]*","[redacted]",r.stderr)[:300]);return
               print(r.stdout[:16000])
