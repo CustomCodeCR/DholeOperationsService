@@ -10,7 +10,23 @@ namespace Dhole.Operations.Persistence;
 public static class OperationsCostRevisionReference
 {
     public sealed record SavedCost(Guid LineId, string CurrencyCode, string ChargeBasis, string CostDetailType,
-        decimal Quantity, decimal UnitCost, decimal CostAmount);
+        decimal Quantity, decimal UnitCost, decimal CostAmount, string? CurrencyIso = null, string? CurrencyCatalogCode = null);
+
+    // Alias is supplied by Pricing from the active Config catalog item for the
+    // persisted detail CurrencyId. Never accept a guessed ISO or convert amounts.
+    private static bool SameCode(string? a, string? b) =>
+        !string.IsNullOrWhiteSpace(a) && !string.IsNullOrWhiteSpace(b) &&
+        string.Equals(a.Trim(), b.Trim(), StringComparison.OrdinalIgnoreCase);
+
+    private static string? VerifiedIso(SavedCost saved) =>
+        saved.CurrencyIso is { Length: 3 } iso && iso.All(c => c is >= 'A' and <= 'Z') &&
+        (SameCode(saved.CurrencyCode, iso) || SameCode(saved.CurrencyCode, saved.CurrencyCatalogCode))
+            ? iso : null;
+
+    private static bool SameCurrency(string? historical, SavedCost saved) =>
+        SameCode(historical, saved.CurrencyCode) ||
+        (VerifiedIso(saved) is { } iso && (SameCode(historical, iso) ||
+            SameCode(historical, saved.CurrencyCatalogCode)));
 
     public static async Task<OperationsAcceptedQuoteSnapshot?> LoadAsync(OperationsDbContext db, Guid caseId,
         CancellationToken ct, int? revision = null)
@@ -70,14 +86,14 @@ public static class OperationsCostRevisionReference
         {
             if (!proposed.TryGetValue(original.Id, out var saved) || original.Quantity != saved.Quantity ||
                 saved.UnitCost < 0m || saved.CostAmount < 0m || saved.UnitCost * saved.Quantity != saved.CostAmount ||
-                !string.Equals(original.CurrencyCode, saved.CurrencyCode, StringComparison.OrdinalIgnoreCase) ||
+                !SameCurrency(original.CurrencyCode, saved) ||
                 !string.Equals(original.ChargeBasis, saved.ChargeBasis, StringComparison.OrdinalIgnoreCase) ||
                 !string.Equals(original.CostDetailType, saved.CostDetailType, StringComparison.OrdinalIgnoreCase)) return false;
             if (changedIds.Contains(original.Id))
             {
                 if (!confirmed.TryGetValue(original.Id, out var check) || check.Status != "CHANGED" ||
                     check.QuotedAmount != original.CostAmount || check.ActualAmount != saved.CostAmount ||
-                    !string.Equals(check.CurrencyCode, saved.CurrencyCode, StringComparison.OrdinalIgnoreCase)) return false;
+                    !SameCode(check.CurrencyCode, original.CurrencyCode) || !SameCurrency(check.CurrencyCode, saved)) return false;
             }
             else if (original.CostAmount != saved.CostAmount || original.UnitCost != saved.UnitCost) return false;
         }
@@ -87,6 +103,13 @@ public static class OperationsCostRevisionReference
         {
             if (line is not JsonObject item || item["rateDetailId"] is null ||
                 !proposed.TryGetValue(item["rateDetailId"]!.ToString(), out var saved)) return false;
+            // Normalize the projected currency for every verified line, including
+            // unchanged costs. The accepted original remains byte-for-byte intact.
+            if (VerifiedIso(saved) is { } iso)
+            {
+                item["currencyCode"] = iso;
+                item["currencyName"] = iso;
+            }
             if (!changedIds.Contains(saved.LineId.ToString("D"))) continue;
             item["commercialUnitCost"] = saved.UnitCost;
             item["commercialCostSubtotal"] = saved.CostAmount;
