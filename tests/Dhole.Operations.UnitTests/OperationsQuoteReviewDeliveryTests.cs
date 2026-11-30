@@ -29,4 +29,28 @@ public sealed class OperationsQuoteReviewDeliveryTests
         Assert.ThrowsExactly<ArgumentException>(() =>
             OperationsOutboxFactory.CreateQuoteDiscrepancyReview(new OperationsCase(), review));
     }
+    [TestMethod]
+    public void HistoricalReplayEnrichesOriginalRowsWithoutChangingTheBusinessRequest()
+    {
+        var operation = new OperationsCase { Idtra = "IDTRA123", CompanyId = Guid.NewGuid() };
+        var review = new OperationsQuoteDiscrepancyReview
+        {
+            CaseId = operation.Id, QuoteId = Guid.NewGuid(), AcceptedOptionId = Guid.NewGuid(),
+            RequestedBy = Guid.NewGuid(), Reason = "Requested change to freight", CommercialRevision = 3,
+            DifferencesJson = """[{"Field":"incoterm","Label":"Incoterm","Quoted":"FOB","Current":"EXW","Status":"CHANGED"}]"""
+        };
+        var first = OperationsOutboxFactory.CreateQuoteDiscrepancyReview(operation, review);
+        var legacy = System.Text.Json.Nodes.JsonNode.Parse(first.PayloadJson)!.AsObject();
+        legacy.Remove("evidenceJson");
+        var retry = OperationsOutboxFactory.ReplayQuoteDiscrepancyReview(operation, review, null, legacy.ToJsonString());
+        using var payload = JsonDocument.Parse(retry.PayloadJson);
+        Assert.AreEqual(review.Id, payload.RootElement.GetProperty("reviewRequestId").GetGuid());
+        using var evidence = JsonDocument.Parse(payload.RootElement.GetProperty("evidenceJson").GetString()!);
+        Assert.AreEqual(3, evidence.RootElement.GetProperty("commercialRevision").GetInt32());
+        Assert.AreEqual("EXW", evidence.RootElement.GetProperty("rows")[0].GetProperty("Current").GetString());
+        var again = OperationsOutboxFactory.ReplayQuoteDiscrepancyReview(operation, review, null, retry.PayloadJson);
+        Assert.AreEqual(retry.PayloadJson, again.PayloadJson);
+        Assert.AreNotEqual(retry.EventId, again.EventId);
+    }
+
 }
