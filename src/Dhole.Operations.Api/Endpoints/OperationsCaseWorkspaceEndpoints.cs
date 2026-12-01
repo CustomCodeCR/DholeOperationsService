@@ -81,7 +81,7 @@ public static class OperationsCaseWorkspaceEndpoints
                         await access.CanEditAssignedStageAsync(stage.Id, http.User, ct))
                         level = "EDITABLE";
                 }
-                if (code == "DOCUMENTACION" && bool.TryParse(configuration["OperationsDocuments:Enabled"], out var documentEnabled) && documentEnabled)
+                if (code == "DOCUMENTACION")
                     level = "READ_ONLY";
                 tabs.Add(new { code, accessLevel = level });
             }

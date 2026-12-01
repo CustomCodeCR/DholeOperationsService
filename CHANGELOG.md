@@ -1,3 +1,8 @@
+## [0.47.0] - 2026-12-01
+
+- Documentación transversal visible para cualquier usuario con acceso al expediente; catálogo ampliado de tipos operativos y propietarios de carga autorizados por el servidor.
+- Conserva autorización de Storage, aislamiento de notas privadas, control de concurrencia y outbox existentes. Separa borradores generados de documentos originales mediante tipos DRAFT_*; habilita registro en Operations staging y conserva producción deshabilitada por defecto. Formatos adicionales y validación staging pendientes.
+
 ## [0.46.0] - 2026-11-30
 
 - MINOR candidato: amplía la proyección autorizada de la QUO aceptada con códigos de ruta, consolidado, sobrepeso, comentarios de naviera, puntos de recolecta/entrega y líneas de mercancía. No cambia el snapshot histórico ni expone importes de venta. CI y staging pendientes.

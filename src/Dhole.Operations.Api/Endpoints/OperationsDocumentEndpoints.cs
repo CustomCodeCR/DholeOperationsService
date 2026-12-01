@@ -37,8 +37,7 @@ public static class OperationsDocumentEndpoints
     private static IQueryable<OperationsDocument> Transversal(OperationsDbContext db, Guid caseId) =>
         db.Documents.AsNoTracking().Where(d => d.CaseId == caseId && d.OwnerStageId != null &&
             d.OwnerStage != null && d.OwnerStage.CaseId == caseId && d.AccessClass == "OPERATIONAL" &&
-            (d.DocumentTypeCode == "HBL" || d.DocumentTypeCode == "MBL" ||
-             d.DocumentTypeCode == "BOOKING" || d.DocumentTypeCode == "SHIPPING_ORDER") &&
+            OperationsDocumentPolicy.DocumentTypes.Contains(d.DocumentTypeCode) &&
             (d.OwnerStage.DepartmentCode == "APERTURAS" || d.OwnerStage.DepartmentCode == "COORDINACION_ORIGEN" ||
              d.OwnerStage.DepartmentCode == "TRANSITO" || d.OwnerStage.DepartmentCode == "PANAMA" ||
              d.OwnerStage.DepartmentCode == "COSTA_RICA" || d.OwnerStage.DepartmentCode == "DOCUMENTACION" ||
@@ -84,13 +83,24 @@ public static class OperationsDocumentEndpoints
             IConfiguration config, CancellationToken ct) =>
         {
             if (!await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
-            if (!Enabled(config)) return Results.Ok(new { caseId = id, enabled = false, items = Array.Empty<object>() });
+            if (!Enabled(config)) return Results.Ok(new { caseId = id, enabled = false, items = Array.Empty<object>(), uploadOwners = Array.Empty<object>(), documentTypes = Array.Empty<string>() });
             var items = await Transversal(db, id).OrderBy(d => d.CreatedAtUtc)
                 .Select(d => new { d.Id, d.DocumentTypeCode, d.OwnerStageId, departmentCode = d.OwnerStage!.DepartmentCode,
                     d.Status, d.Version, d.CreatedAtUtc, versions = d.Versions.OrderByDescending(v => v.VersionNumber)
                         .Select(v => new { v.Id, v.VersionNumber, v.StorageFileId, v.FileName, v.MimeType, v.UploadedBy,
                             v.UploadedAtUtc, v.ReviewStatus }).ToArray() }).ToArrayAsync(ct);
-            return Results.Ok(new { caseId = id, enabled = true, items });
+            // The selected UI tab never confers write access. Return only owners the server authorizes.
+            var uploadOwners = new List<object>();
+            if (OperationsCaseAccess.HasScope(http.User, "operations.document.upload"))
+            {
+                var candidates = await db.CaseStages.AsNoTracking().Where(s => s.CaseId == id &&
+                    (s.Status == "READY" || s.Status == "IN_PROGRESS"))
+                    .Select(s => new { s.Id, s.DepartmentCode }).ToArrayAsync(ct);
+                foreach (var candidate in candidates)
+                    if (await CanUpload(candidate.Id, http, access, db, ct))
+                        uploadOwners.Add(new { stageId = candidate.Id, departmentCode = candidate.DepartmentCode });
+            }
+            return Results.Ok(new { caseId = id, enabled = true, items, uploadOwners, documentTypes = OperationsDocumentPolicy.DocumentTypes });
         });
 
         api.MapPost("/cases/{id:guid}/documents/v2", async (

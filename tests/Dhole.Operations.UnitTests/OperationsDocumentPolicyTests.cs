@@ -23,6 +23,23 @@ public sealed class OperationsDocumentPolicyTests
     }
 
     [TestMethod]
+    public void ExpandedTypesRemainExplicitAndOwnerBound()
+    {
+        var id = Guid.NewGuid();
+        var stage = Guid.NewGuid();
+        foreach (var type in new[] { "COMMERCIAL_INVOICE", "PACKING_LIST", "CUSTOMS_DECLARATION", "OTHER", "SHIPPING_INSTRUCTIONS" })
+        {
+            Assert.AreEqual(type, OperationsDocumentPolicy.NormalizeType(type));
+            Assert.IsTrue(OperationsDocumentPolicy.CanReadTransversally(id, id, stage, id, "OPERATIONAL", type, "DOCUMENTACION"));
+            Assert.IsFalse(OperationsDocumentPolicy.CanReadTransversally(id, id, stage, Guid.NewGuid(), "OPERATIONAL", type, "DOCUMENTACION"));
+            Assert.IsFalse(OperationsDocumentPolicy.CanReadTransversally(id, id, stage, id, "PRIVATE", type, "DOCUMENTACION"));
+        }
+        Assert.IsNull(OperationsDocumentPolicy.NormalizeType("UNRECOGNIZED"));
+        Assert.AreEqual("DRAFT_HBL", OperationsDocumentPolicy.NormalizeType("draft_hbl"));
+        Assert.IsNull(OperationsDocumentPolicy.NormalizeType("DRAFT_MBL"));
+    }
+
+    [TestMethod]
     public void RegisterRejectsClosedCaseAndWrongStage()
     {
         var id = Guid.NewGuid();
