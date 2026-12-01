@@ -1,0 +1,50 @@
+using System.Text.Json;
+using Dhole.Operations.Domain.Services;
+namespace Dhole.Operations.UnitTests;
+
+[TestClass]
+public sealed class OperationsOriginDetailsTests
+{
+    private static Dictionary<string, JsonElement> Patch(string json) =>
+        JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(json)!;
+
+    [TestMethod]
+    public void PersistsOperationalFactsWithoutOverwritingCommercialData()
+    {
+        var opening = OperationsCargoMeasurements.Parse("""{"packageCount":10,"cargoDescription":"quoted"}""");
+        var profile = OperationsOriginProfile.Resolve("FCL", "SEA", false, false);
+        Assert.IsTrue(OperationsOriginDetails.TryApply(opening, profile,
+            Patch("""{"packageCount":12,"imo":false,"volumeValue":20.5,"volumeUnit":"CBM","departureVessel":"Vessel"}"""), out _));
+        Assert.AreEqual("10", opening["packageCount"]!.ToString());
+        Assert.AreEqual("12", opening["originDetails"]!["packageCount"]!.ToString());
+        Assert.IsTrue(OperationsOriginDetails.TryApply(opening, profile, Patch("""{"departureVessel":null}"""), out _));
+        Assert.IsNull(opening["originDetails"]!["departureVessel"]);
+        Assert.IsNotNull(opening["originDetails"]!["packageCount"]);
+    }
+
+    [TestMethod]
+    public void RejectsCrossModalityAndInvalidValuesAtomically()
+    {
+        var opening = OperationsCargoMeasurements.Parse("{}");
+        var fcl = OperationsOriginProfile.Resolve("FCL", "SEA", false, false);
+        Assert.IsFalse(OperationsOriginDetails.TryApply(opening, fcl, Patch("""{"cargoReadyDate":"2026-12-01","warehouseEntryNumber":"X"}"""), out _));
+        Assert.IsNull(opening["originDetails"]);
+        Assert.IsFalse(OperationsOriginDetails.TryApply(opening, fcl, Patch("""{"cargoReadyDate":"2026-02-30"}"""), out _));
+        Assert.IsFalse(OperationsOriginDetails.TryApply(opening, fcl, Patch("""{"imo":"false"}"""), out _));
+        Assert.IsFalse(OperationsOriginDetails.TryApply(opening, fcl, Patch("""{"volumeValue":1}"""), out _));
+        Assert.IsFalse(OperationsOriginDetails.TryApply(opening, fcl, Patch("""{"gcf":"X"}"""), out _));
+        Assert.IsFalse(OperationsOriginDetails.TryApply(opening, fcl, Patch("""{"shippers":["fake"]}"""), out _));
+    }
+
+    [TestMethod]
+    public void EquipmentAndUnitedStatesApplicability()
+    {
+        var opening = OperationsCargoMeasurements.Parse("{}");
+        var fcl = OperationsOriginProfile.Resolve("FCL", "SEA", true, false);
+        Assert.IsTrue(OperationsOriginDetails.TryApply(opening, fcl, Patch("""{"equipment":[{"containerNumber":"ABCD1234567","sealNumber":"S1","equipmentLoadedDate":"2026-12-01"},{"containerNumber":"ABCD1234568"}],"tracking":"T1"}"""), out _));
+        Assert.IsFalse(OperationsOriginDetails.TryApply(opening, fcl, Patch("""{"equipment":[{"containerNumber":"A"},{"containerNumber":"a"}]}"""), out _));
+        var lcl = OperationsOriginProfile.Resolve("LCL", "SEA", false, false);
+        Assert.IsFalse(OperationsOriginDetails.TryApply(opening, lcl, Patch("""{"equipment":[]}"""), out _));
+        Assert.IsTrue(OperationsOriginDetails.TryApply(opening, lcl, Patch("""{"warehouseEntryNumber":"W1","cargoValue":100,"cargoValueCurrency":"USD","overweight":false}"""), out _));
+    }
+}
