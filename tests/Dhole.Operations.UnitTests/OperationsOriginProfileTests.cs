@@ -30,7 +30,7 @@ public sealed class OperationsOriginProfileTests
             "hbl", "booking", "mbl", "departureVessel", "departureVoyage", "imo", "packageCount",
             "volume", "weight", "cargoDescription", "shippers", "consignee", "notify", "stackable",
             "warehouseEntryNumber", "warehouseEntryDate", "estimatedWarehouseEntryDate", "cargoValue",
-            "consolidationType", "consolidationId", "whs", "gcf"
+            "consolidationType", "consolidationId", "whs", "gcf", "bookingConfirmedDate"
         }, Codes(profile));
     }
 
