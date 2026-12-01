@@ -13,17 +13,45 @@ namespace Dhole.Operations.Api.Endpoints;
 public static class OperationsAnalyticsEndpoints
 {
     public sealed record Audience(string Kind,string Key,string Label);
-    public sealed record StageFact(Guid Id,Guid CaseId,string Idtra,string DepartmentCode,string Status,string CaseStatus,
-        string ModalityCode,string ApertureType,string? TeamName,string? OriginCountryCode,string? DestinationCountryCode,
-        DateTimeOffset? StartedAtUtc,DateTimeOffset? CompletedAtUtc,decimal? DurationHours);
+    public sealed class StageFact
+    {
+        public Guid Id {get;init;}
+        public Guid CaseId {get;init;}
+        public string Idtra {get;init;}="";
+        public string DepartmentCode {get;init;}="";
+        public string Status {get;init;}="";
+        public string CaseStatus {get;init;}="";
+        public string ModalityCode {get;init;}="";
+        public string ApertureType {get;init;}="";
+        public string? TeamName {get;init;}
+        public string? OriginCountryCode {get;init;}
+        public string? DestinationCountryCode {get;init;}
+        public DateTimeOffset? StartedAtUtc {get;init;}
+        public DateTimeOffset? CompletedAtUtc {get;init;}
+        public decimal? DurationHours {get;init;}
+    }
     public sealed record Measure(string Label,string Expression,string? Window=null,int? WindowSize=null);
     public sealed record Filter(string Field,string Value);
     public sealed record StageQuery(string Dataset,string[] Dimensions,Measure[] Measures,Filter[]? Filters=null,
         int Limit=100,string? Sort=null,string? From=null,string? To=null,string[]? Relations=null);
     public sealed record StageResultRow(string Label,decimal?[] Values,string[] Dimensions);
     public sealed record StageResult(string[] Labels,string?[] Units,StageResultRow[] Rows,int SourceRows,int MatchedRows,bool GroupsLimited);
-    private sealed record AggregateRow(string D1,string D2,string D3,string D4,string D5,string D6,
-        int Count,int DistinctCases,int DurationCount,decimal? DurationSum,decimal? DurationAverage,decimal? DurationMin,decimal? DurationMax);
+    private sealed class AggregateRow
+    {
+        public string D1 {get;init;}="";
+        public string D2 {get;init;}="";
+        public string D3 {get;init;}="";
+        public string D4 {get;init;}="";
+        public string D5 {get;init;}="";
+        public string D6 {get;init;}="";
+        public int Count {get;init;}
+        public int DistinctCases {get;init;}
+        public int DurationCount {get;init;}
+        public decimal? DurationSum {get;init;}
+        public decimal? DurationAverage {get;init;}
+        public decimal? DurationMin {get;init;}
+        public decimal? DurationMax {get;init;}
+    }
     private static readonly string[] Dimensions=["id","caseId","idtra","departmentCode","status","caseStatus","modalityCode","apertureType","teamName","originCountryCode","destinationCountryCode","year","month","day"];
     private static readonly string[] Measures=["COUNT()","COUNT(id)","COUNT(caseId)","COUNT_DISTINCT(id)","COUNT_DISTINCT(caseId)",
         "COUNT(duration_hours)","SUM(duration_hours)","AVG(duration_hours)","MIN(duration_hours)","MAX(duration_hours)"];
@@ -87,11 +115,16 @@ public static class OperationsAnalyticsEndpoints
         var cases=access.FilterVisibleCases(db.Cases.AsNoTracking(),user,company);
         return from stage in db.CaseStages.AsNoTracking()
                join c in cases on stage.CaseId equals c.Id
-               select new StageFact(stage.Id,c.Id,c.Idtra,stage.DepartmentCode,stage.Status,c.Status,c.ModalityCode,c.ApertureType,
-                   db.Teams.Where(t=>t.Id==stage.TeamId&&t.CompanyId==c.CompanyId).Select(t=>t.Name).FirstOrDefault(),
-                   c.OriginCountryCode,c.DestinationCountryCode,stage.StartedAtUtc,stage.CompletedAtUtc,
-                   stage.StartedAtUtc.HasValue&&stage.CompletedAtUtc.HasValue&&stage.CompletedAtUtc>=stage.StartedAtUtc
-                       ?(decimal?)(stage.CompletedAtUtc.Value-stage.StartedAtUtc.Value).TotalHours:null);
+               select new StageFact
+               {
+                   Id=stage.Id,CaseId=c.Id,Idtra=c.Idtra,DepartmentCode=stage.DepartmentCode,Status=stage.Status,
+                   CaseStatus=c.Status,ModalityCode=c.ModalityCode,ApertureType=c.ApertureType,
+                   TeamName=db.Teams.Where(t=>t.Id==stage.TeamId&&t.CompanyId==c.CompanyId).Select(t=>t.Name).FirstOrDefault(),
+                   OriginCountryCode=c.OriginCountryCode,DestinationCountryCode=c.DestinationCountryCode,
+                   StartedAtUtc=stage.StartedAtUtc,CompletedAtUtc=stage.CompletedAtUtc,
+                   DurationHours=stage.StartedAtUtc.HasValue&&stage.CompletedAtUtc.HasValue&&stage.CompletedAtUtc>=stage.StartedAtUtc
+                       ?(decimal?)(stage.CompletedAtUtc.Value-stage.StartedAtUtc.Value).TotalHours:null
+               };
     }
     private static IQueryable<StageFact> ApplyDates(IQueryable<StageFact> rows,DateTimeOffset? from,DateTimeOffset? to)
     {
@@ -177,10 +210,12 @@ public static class OperationsAnalyticsEndpoints
                 D4=(d4=="id"?(x.Id.ToString()):d4=="caseId"?(x.CaseId.ToString()):d4=="idtra"?(x.Idtra):d4=="departmentCode"?(x.DepartmentCode):d4=="status"?(x.Status):d4=="caseStatus"?(x.CaseStatus):d4=="modalityCode"?(x.ModalityCode):d4=="apertureType"?(x.ApertureType):d4=="teamName"?(x.TeamName):d4=="originCountryCode"?(x.OriginCountryCode):d4=="destinationCountryCode"?(x.DestinationCountryCode):d4=="year"?(x.StartedAtUtc.HasValue?x.StartedAtUtc.Value.UtcDateTime.AddHours(-6).Year.ToString():null):d4=="month"?(x.StartedAtUtc.HasValue?x.StartedAtUtc.Value.UtcDateTime.AddHours(-6).Year.ToString()+"-"+x.StartedAtUtc.Value.UtcDateTime.AddHours(-6).Month.ToString().PadLeft(2,'0'):null):d4=="day"?(x.StartedAtUtc.HasValue?x.StartedAtUtc.Value.UtcDateTime.AddHours(-6).Year.ToString()+"-"+x.StartedAtUtc.Value.UtcDateTime.AddHours(-6).Month.ToString().PadLeft(2,'0')+"-"+x.StartedAtUtc.Value.UtcDateTime.AddHours(-6).Day.ToString().PadLeft(2,'0'):null):null)??"—",
                 D5=(d5=="id"?(x.Id.ToString()):d5=="caseId"?(x.CaseId.ToString()):d5=="idtra"?(x.Idtra):d5=="departmentCode"?(x.DepartmentCode):d5=="status"?(x.Status):d5=="caseStatus"?(x.CaseStatus):d5=="modalityCode"?(x.ModalityCode):d5=="apertureType"?(x.ApertureType):d5=="teamName"?(x.TeamName):d5=="originCountryCode"?(x.OriginCountryCode):d5=="destinationCountryCode"?(x.DestinationCountryCode):d5=="year"?(x.StartedAtUtc.HasValue?x.StartedAtUtc.Value.UtcDateTime.AddHours(-6).Year.ToString():null):d5=="month"?(x.StartedAtUtc.HasValue?x.StartedAtUtc.Value.UtcDateTime.AddHours(-6).Year.ToString()+"-"+x.StartedAtUtc.Value.UtcDateTime.AddHours(-6).Month.ToString().PadLeft(2,'0'):null):d5=="day"?(x.StartedAtUtc.HasValue?x.StartedAtUtc.Value.UtcDateTime.AddHours(-6).Year.ToString()+"-"+x.StartedAtUtc.Value.UtcDateTime.AddHours(-6).Month.ToString().PadLeft(2,'0')+"-"+x.StartedAtUtc.Value.UtcDateTime.AddHours(-6).Day.ToString().PadLeft(2,'0'):null):null)??"—",
                 D6=(d6=="id"?(x.Id.ToString()):d6=="caseId"?(x.CaseId.ToString()):d6=="idtra"?(x.Idtra):d6=="departmentCode"?(x.DepartmentCode):d6=="status"?(x.Status):d6=="caseStatus"?(x.CaseStatus):d6=="modalityCode"?(x.ModalityCode):d6=="apertureType"?(x.ApertureType):d6=="teamName"?(x.TeamName):d6=="originCountryCode"?(x.OriginCountryCode):d6=="destinationCountryCode"?(x.DestinationCountryCode):d6=="year"?(x.StartedAtUtc.HasValue?x.StartedAtUtc.Value.UtcDateTime.AddHours(-6).Year.ToString():null):d6=="month"?(x.StartedAtUtc.HasValue?x.StartedAtUtc.Value.UtcDateTime.AddHours(-6).Year.ToString()+"-"+x.StartedAtUtc.Value.UtcDateTime.AddHours(-6).Month.ToString().PadLeft(2,'0'):null):d6=="day"?(x.StartedAtUtc.HasValue?x.StartedAtUtc.Value.UtcDateTime.AddHours(-6).Year.ToString()+"-"+x.StartedAtUtc.Value.UtcDateTime.AddHours(-6).Month.ToString().PadLeft(2,'0')+"-"+x.StartedAtUtc.Value.UtcDateTime.AddHours(-6).Day.ToString().PadLeft(2,'0'):null):null)??"—"
-            }).Select(g=>new AggregateRow(g.Key.D1,g.Key.D2,g.Key.D3,g.Key.D4,g.Key.D5,g.Key.D6,
-                g.Count(),g.Select(x=>x.CaseId).Distinct().Count(),g.Count(x=>x.DurationHours.HasValue),
-                g.Count(x=>x.DurationHours.HasValue)==0?null:g.Sum(x=>x.DurationHours),g.Average(x=>x.DurationHours),
-                g.Min(x=>x.DurationHours),g.Max(x=>x.DurationHours)));
+            }).Select(g=>new AggregateRow {
+                D1=g.Key.D1,D2=g.Key.D2,D3=g.Key.D3,D4=g.Key.D4,D5=g.Key.D5,D6=g.Key.D6,
+                Count=g.Count(),DistinctCases=g.Select(x=>x.CaseId).Distinct().Count(),DurationCount=g.Count(x=>x.DurationHours.HasValue),
+                DurationSum=g.Count(x=>x.DurationHours.HasValue)==0?null:g.Sum(x=>x.DurationHours),DurationAverage=g.Average(x=>x.DurationHours),
+                DurationMin=g.Min(x=>x.DurationHours),DurationMax=g.Max(x=>x.DurationHours)
+            });
         // Order and TOP N execute in PostgreSQL; never fetch the underlying stages
         // or silently calculate over a 5,000-row sample.
         IOrderedQueryable<AggregateRow> sorted;
