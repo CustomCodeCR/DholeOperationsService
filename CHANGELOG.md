@@ -1,3 +1,7 @@
+## [0.48.0] - 2026-12-01
+
+- Clasificación documental transversal independiente de la etapa propietaria de seguridad, con catálogo de todas las áreas operativas, tipos GENERATED_* y MIME de PDF e imágenes rasterizadas. Conserva permisos, versiones, auditoría y Outbox; migración aditiva.
+
 ## [0.47.0] - 2026-12-01
 
 - Documentación transversal visible para cualquier usuario con acceso al expediente; catálogo ampliado de tipos operativos y propietarios de carga autorizados por el servidor.

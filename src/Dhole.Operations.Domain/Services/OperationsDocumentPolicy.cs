@@ -8,13 +8,19 @@ public static class OperationsDocumentPolicy
     public const string StorageSource = "DholeOperationsService";
     public const string StorageEntityType = "OperationsCaseStageDocument";
 
-    public static readonly string[] DocumentTypes = ["HBL", "MBL", "BOOKING", "SHIPPING_ORDER", "BOOKING_REQUEST", "SHIPPING_INSTRUCTIONS", "COMMERCIAL_INVOICE", "PACKING_LIST", "CERTIFICATE_OF_ORIGIN", "CUSTOMS_DECLARATION", "DELIVERY_ORDER", "ARRIVAL_NOTICE", "PRE_ALERT", "PROOF_OF_DELIVERY", "INSURANCE_CERTIFICATE", "TRANSPORT_INSTRUCTIONS", "CARGO_MANIFEST", "OTHER", "DRAFT_BOOKING_REQUEST", "DRAFT_SHIPPING_ORDER", "DRAFT_SHIPPING_INSTRUCTIONS", "DRAFT_HBL", "DRAFT_PACKING_LIST", "DRAFT_PRE_ALERT", "DRAFT_ARRIVAL_NOTICE", "DRAFT_DELIVERY_ORDER", "DRAFT_TRANSPORT_INSTRUCTIONS", "DRAFT_CARGO_MANIFEST"];
+    public static readonly string[] DocumentTypes = ["HBL", "MBL", "BOOKING", "SHIPPING_ORDER", "BOOKING_REQUEST", "SHIPPING_INSTRUCTIONS", "COMMERCIAL_INVOICE", "PACKING_LIST", "CERTIFICATE_OF_ORIGIN", "CUSTOMS_DECLARATION", "DELIVERY_ORDER", "ARRIVAL_NOTICE", "PRE_ALERT", "PROOF_OF_DELIVERY", "INSURANCE_CERTIFICATE", "TRANSPORT_INSTRUCTIONS", "CARGO_MANIFEST", "OTHER", "DRAFT_BOOKING_REQUEST", "DRAFT_SHIPPING_ORDER", "DRAFT_SHIPPING_INSTRUCTIONS", "DRAFT_HBL", "DRAFT_PACKING_LIST", "DRAFT_PRE_ALERT", "DRAFT_ARRIVAL_NOTICE", "DRAFT_DELIVERY_ORDER", "DRAFT_TRANSPORT_INSTRUCTIONS", "DRAFT_CARGO_MANIFEST", "GENERATED_BOOKING_REQUEST", "GENERATED_SHIPPING_ORDER", "GENERATED_SHIPPING_INSTRUCTIONS", "GENERATED_HBL", "GENERATED_PACKING_LIST", "GENERATED_PRE_ALERT", "GENERATED_ARRIVAL_NOTICE", "GENERATED_DELIVERY_ORDER", "GENERATED_TRANSPORT_INSTRUCTIONS", "GENERATED_CARGO_MANIFEST"];
 
     public static string? NormalizeType(string? value)
     {
         var code = value?.Trim().ToUpperInvariant();
         return code is not null && DocumentTypes.Contains(code, StringComparer.Ordinal) ? code : null;
     }
+
+    public static readonly string[] DocumentDepartments = ["APERTURAS", "DOCUMENTACION", "COORDINACION_ORIGEN", "TRANSITO", "PANAMA", "COSTA_RICA", "DESTINO_NI", "DESTINO_HN", "DESTINO_SV", "DESTINO_GT", "DESTINO_US"];
+
+    public static string? NormalizeDepartment(string? value) => value?.Trim().ToUpperInvariant() is { } code && DocumentDepartments.Contains(code, StringComparer.Ordinal) ? code : null;
+
+    public static bool SupportsMime(string? mime) => mime is "application/pdf" or "image/png" or "image/jpeg" or "image/webp" or "image/gif";
 
     public static bool SupportsOwner(string? department) =>
         department is "APERTURAS" or "COORDINACION_ORIGEN" or "DOCUMENTACION" or "TRANSITO" or "PANAMA" or "COSTA_RICA" or "DESTINO_NI" or "DESTINO_HN" or "DESTINO_SV" or "DESTINO_GT" or "DESTINO_US";
