@@ -15,7 +15,7 @@ namespace Dhole.Operations.Api.Endpoints;
 /// cannot enter the transversal projection until ownership is verified.</summary>
 public static class OperationsDocumentEndpoints
 {
-    public sealed record RegisterRequest(Guid OwnerStageId, Guid StorageFileId, string DocumentTypeCode, long ExpectedVersion);
+    public sealed record RegisterRequest(Guid OwnerStageId, Guid StorageFileId, string DocumentTypeCode, long ExpectedVersion, string? DocumentDepartmentCode = null);
     public sealed record ReviewRequest(long ExpectedVersion, string Decision, string Reason);
     internal sealed record StorageMetadata(Guid Id, string FileName, string MimeType, string? Sha256, long SizeInBytes);
 
@@ -83,9 +83,9 @@ public static class OperationsDocumentEndpoints
             IConfiguration config, CancellationToken ct) =>
         {
             if (!await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
-            if (!Enabled(config)) return Results.Ok(new { caseId = id, enabled = false, items = Array.Empty<object>(), uploadOwners = Array.Empty<object>(), documentTypes = Array.Empty<string>() });
+            if (!Enabled(config)) return Results.Ok(new { caseId = id, enabled = false, items = Array.Empty<object>(), uploadOwners = Array.Empty<object>(), documentTypes = Array.Empty<string>(), documentDepartments = Array.Empty<string>() });
             var items = await Transversal(db, id).OrderBy(d => d.CreatedAtUtc)
-                .Select(d => new { d.Id, d.DocumentTypeCode, d.OwnerStageId, departmentCode = d.OwnerStage!.DepartmentCode,
+                .Select(d => new { d.Id, d.DocumentTypeCode, d.OwnerStageId, departmentCode = d.DocumentDepartmentCode ?? d.OwnerStage!.DepartmentCode,
                     d.Status, d.Version, d.CreatedAtUtc, versions = d.Versions.OrderByDescending(v => v.VersionNumber)
                         .Select(v => new { v.Id, v.VersionNumber, v.StorageFileId, v.FileName, v.MimeType, v.UploadedBy,
                             v.UploadedAtUtc, v.ReviewStatus }).ToArray() }).ToArrayAsync(ct);
@@ -100,7 +100,7 @@ public static class OperationsDocumentEndpoints
                     if (await CanUpload(candidate.Id, http, access, db, ct))
                         uploadOwners.Add(new { stageId = candidate.Id, departmentCode = candidate.DepartmentCode });
             }
-            return Results.Ok(new { caseId = id, enabled = true, items, uploadOwners, documentTypes = OperationsDocumentPolicy.DocumentTypes });
+            return Results.Ok(new { caseId = id, enabled = true, items, uploadOwners, documentTypes = OperationsDocumentPolicy.DocumentTypes, documentDepartments = OperationsDocumentPolicy.DocumentDepartments });
         });
 
         api.MapPost("/cases/{id:guid}/documents/v2", async (
@@ -113,8 +113,11 @@ public static class OperationsDocumentEndpoints
             var type = OperationsDocumentPolicy.NormalizeType(input.DocumentTypeCode);
             if (type is null || input.StorageFileId == Guid.Empty || input.ExpectedVersion < 1)
                 return Results.BadRequest(new { code = "OPERATIONS_DOCUMENT_INVALID" });
-            if (!await db.CaseStages.AsNoTracking().AnyAsync(s => s.Id == input.OwnerStageId && s.CaseId == id, ct))
-                return Results.Forbid();
+            var ownerDepartment = await db.CaseStages.AsNoTracking().Where(s => s.Id == input.OwnerStageId && s.CaseId == id)
+                .Select(s => s.DepartmentCode).SingleOrDefaultAsync(ct);
+            if (ownerDepartment is null) return Results.Forbid();
+            var department = OperationsDocumentPolicy.NormalizeDepartment(input.DocumentDepartmentCode ?? ownerDepartment);
+            if (department is null) return Results.BadRequest(new { code = "OPERATIONS_DOCUMENT_DEPARTMENT_INVALID" });
             var metadata = await ReadStorageMetadata(input, http, factory, config, ct);
             if (metadata is null) return Results.Conflict(new { code = "OPERATIONS_DOCUMENT_STORAGE_UNVERIFIED" });
 
@@ -124,11 +127,11 @@ public static class OperationsDocumentEndpoints
             if (!await CanUpload(input.OwnerStageId, http, access, db, ct)) return Results.Forbid();
             var previous = await db.DocumentVersions.AsNoTracking().Where(v => v.StorageFileId == input.StorageFileId)
                 .Select(v => new { v.Id, v.DocumentId, v.Document.CaseId, v.Document.OwnerStageId,
-                    v.Document.DocumentTypeCode, v.Document.AccessClass }).SingleOrDefaultAsync(ct);
+                    v.Document.DocumentTypeCode, v.Document.AccessClass, Department = v.Document.DocumentDepartmentCode ?? v.Document.OwnerStage!.DepartmentCode }).SingleOrDefaultAsync(ct);
             if (previous is not null)
             {
                 if (previous.CaseId != id || previous.OwnerStageId != input.OwnerStageId ||
-                    previous.DocumentTypeCode != type || previous.AccessClass != OperationsDocumentPolicy.Operational)
+                    previous.DocumentTypeCode != type || previous.Department != department || previous.AccessClass != OperationsDocumentPolicy.Operational)
                     return Results.Conflict(new { code = "OPERATIONS_DOCUMENT_ALREADY_REGISTERED" });
                 await tx.CommitAsync(ct);
                 return Results.Ok(new { documentId = previous.DocumentId, versionId = previous.Id, duplicate = true });
@@ -138,7 +141,7 @@ public static class OperationsDocumentEndpoints
             if (operation.Version != input.ExpectedVersion)
                 return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT", currentVersion = operation.Version });
             var doc = new OperationsDocument { CaseId = id, OwnerStageId = input.OwnerStageId,
-                AccessClass = OperationsDocumentPolicy.Operational, DocumentTypeCode = type };
+                AccessClass = OperationsDocumentPolicy.Operational, DocumentTypeCode = type, DocumentDepartmentCode = department };
             var version = new OperationsDocumentVersion { DocumentId = doc.Id, StorageFileId = metadata.Id,
                 VersionNumber = 1, FileName = metadata.FileName, MimeType = metadata.MimeType,
                 Sha256 = metadata.Sha256, UploadedBy = actor.Value };
@@ -147,7 +150,7 @@ public static class OperationsDocumentEndpoints
             operation.Version++;
             operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
             OperationsAuditWriter.Case(db, id, input.OwnerStageId, actor.Value, "operations.document.registered", null,
-                new { documentId = doc.Id, versionId = version.Id, documentTypeCode = type });
+                new { documentId = doc.Id, versionId = version.Id, documentTypeCode = type, documentDepartmentCode = department });
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.document.registered.v1",
                 JsonSerializer.Serialize(new { caseId = id, documentId = doc.Id, versionId = version.Id })));
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
@@ -221,7 +224,7 @@ public static class OperationsDocumentEndpoints
             var value = await response.Content.ReadFromJsonAsync<StorageMetadata>(cancellationToken: ct);
             return value is not null && value.Id == input.StorageFileId && value.SizeInBytes > 0 &&
                 !string.IsNullOrWhiteSpace(value.FileName) && value.FileName.Length <= 255 &&
-                value.MimeType == "application/pdf" && value.Sha256 is { Length: 64 } &&
+                OperationsDocumentPolicy.SupportsMime(value.MimeType) && value.Sha256 is { Length: 64 } &&
                 value.Sha256.All(Uri.IsHexDigit) ? value : null;
         }
         catch (HttpRequestException) { return null; }

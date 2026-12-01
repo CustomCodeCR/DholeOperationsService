@@ -40,6 +40,19 @@ public sealed class OperationsDocumentPolicyTests
     }
 
     [TestMethod]
+    public void DocumentaryClassificationIsIndependentOfStageAndMimeIsAllowlisted()
+    {
+        foreach (var area in OperationsDocumentPolicy.DocumentDepartments)
+            Assert.AreEqual(area, OperationsDocumentPolicy.NormalizeDepartment(area.ToLowerInvariant()));
+        Assert.IsNull(OperationsDocumentPolicy.NormalizeDepartment("FINANZAS"));
+        Assert.IsNull(OperationsDocumentPolicy.NormalizeDepartment("UNKNOWN"));
+        Assert.IsTrue(OperationsDocumentPolicy.SupportsMime("image/png"));
+        Assert.IsTrue(OperationsDocumentPolicy.SupportsMime("image/jpeg"));
+        Assert.IsFalse(OperationsDocumentPolicy.SupportsMime("image/svg+xml"));
+        Assert.AreEqual("GENERATED_PRE_ALERT", OperationsDocumentPolicy.NormalizeType("generated_pre_alert"));
+    }
+
+    [TestMethod]
     public void RegisterRejectsClosedCaseAndWrongStage()
     {
         var id = Guid.NewGuid();

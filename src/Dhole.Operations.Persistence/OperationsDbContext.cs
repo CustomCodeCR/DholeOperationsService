@@ -191,6 +191,7 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
             e.Property(x => x.DocumentTypeCode).HasMaxLength(60);
             e.Property(x => x.Status).HasMaxLength(30);
             e.Property(x => x.AccessClass).HasMaxLength(30);
+            e.Property(x => x.DocumentDepartmentCode).HasColumnName("document_department_code").HasMaxLength(40);
             e.Property(x => x.Version).IsConcurrencyToken();
             e.HasOne(x => x.OwnerStage).WithMany().HasForeignKey(x => x.OwnerStageId).OnDelete(DeleteBehavior.Restrict);
             e.HasIndex(x => x.OwnerStageId);
