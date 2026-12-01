@@ -27,7 +27,7 @@ public static class OperationsCaseWorkspaceEndpoints
 
     public sealed record UpdateOriginStatusRequest(long ExpectedVersion, string StatusCode);
     public sealed record ConfirmOriginWeightRequest(long ExpectedVersion, decimal Value, string Unit);
-    public sealed record UpdateOriginPlanningRequest(long ExpectedVersion, string? Etd, string? Eta, string? ConsolidationReference, string? ClientPoReference = null, string? InvoiceReference = null, string? ConsolidationId = null, int? ConsolidationNumber = null);
+    public sealed record UpdateOriginPlanningRequest(long ExpectedVersion, string? Etd, string? Eta, string? ConsolidationReference, string? ClientPoReference = null, string? InvoiceReference = null, string? ConsolidationId = null, int? ConsolidationNumber = null, string? BookingNumber = null, string? BookingConfirmedDate = null, string? ShippingOrderDate = null);
 
     private static readonly string[] DepartmentTabs =
     [
@@ -497,9 +497,25 @@ public static class OperationsCaseWorkspaceEndpoints
                     data["consolidationReference"] = consolidation;
             }
             else if (operation.ModalityCode == "LTL" && input.ConsolidationReference is not null) data["consolidationReference"] = consolidation;
+            var bookingChanged = input.BookingNumber is not null || input.BookingConfirmedDate is not null || input.ShippingOrderDate is not null;
+            if (bookingChanged && (!OperationsOriginBookingPolicy.Applies(operation.ModalityCode, data["transportType"]?.ToString()) ||
+                !OperationsOriginBookingPolicy.ValidReference(input.BookingNumber) ||
+                !OperationsOriginBookingPolicy.ValidOptionalDate(input.BookingConfirmedDate) ||
+                !OperationsOriginBookingPolicy.ValidOptionalDate(input.ShippingOrderDate)))
+                return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_BOOKING_INVALID" });
+            var previousBooking = new { number = data["bookingNumber"]?.DeepClone(), confirmedDate = data["bookingConfirmedDate"]?.DeepClone(), shippingOrderDate = data["shippingOrderDate"]?.DeepClone() };
+            if (input.BookingNumber is not null) data["bookingNumber"] = input.BookingNumber.Trim();
+            if (input.BookingConfirmedDate is not null) data["bookingConfirmedDate"] = input.BookingConfirmedDate.Trim();
+            if (input.ShippingOrderDate is not null) data["shippingOrderDate"] = input.ShippingOrderDate.Trim();
             operation.OpeningDataJson = data.ToJsonString();
             operation.Version++;
             operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
+            if (bookingChanged)
+            {
+                OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.origin.booking.updated", previousBooking,
+                    new { number = data["bookingNumber"], confirmedDate = data["bookingConfirmedDate"], shippingOrderDate = data["shippingOrderDate"] });
+                await TryAdvanceBookingAsync(operation, actor.Value, db, false, ct);
+            }
             OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.origin.planning.updated",
                 before, new { etd, eta, consolidation, po = data["clientPoReference"], invoice = data["invoiceReference"] });
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
@@ -572,6 +588,48 @@ public static class OperationsCaseWorkspaceEndpoints
         });
 
         return app;
+    }
+
+    // Case revision belongs to the caller; booking and document writes are atomic with status and outbox.
+    internal static async Task TryAdvanceBookingAsync(OperationsCase operation, Guid actor,
+        OperationsDbContext db, bool incomingShippingOrder, CancellationToken ct)
+    {
+        if (operation.Status is "CANCELLED" or "COMPLETED") return;
+        var data = OperationsCargoMeasurements.Parse(operation.OpeningDataJson);
+        if (!OperationsOriginBookingPolicy.Applies(operation.ModalityCode, data["transportType"]?.ToString()) ||
+            !OperationsOriginBookingPolicy.HasBookingData(data["bookingNumber"]?.ToString(), data["bookingConfirmedDate"]?.ToString())) return;
+        var stage = await db.CaseStages.SingleOrDefaultAsync(s => s.CaseId == operation.Id &&
+            s.DepartmentCode == "COORDINACION_ORIGEN", ct);
+        if (stage is null || stage.Status is not ("READY" or "IN_PROGRESS")) return;
+        var progress = await db.OriginProgress.SingleOrDefaultAsync(x => x.CaseStageId == stage.Id, ct);
+        if (!OperationsOriginBookingPolicy.CanAdvance(progress?.StatusCode, progress?.ActualDepartureAtUtc is not null)) return;
+        var hasShippingOrder = incomingShippingOrder || await db.Documents.AsNoTracking().AnyAsync(d =>
+            d.CaseId == operation.Id && d.OwnerStageId != null && d.OwnerStage != null &&
+            d.OwnerStage.CaseId == operation.Id && d.AccessClass == OperationsDocumentPolicy.Operational &&
+            (d.DocumentDepartmentCode ?? d.OwnerStage.DepartmentCode) == "COORDINACION_ORIGEN" &&
+            (d.DocumentTypeCode == "SHIPPING_ORDER" || d.DocumentTypeCode == "GENERATED_SHIPPING_ORDER") &&
+            d.Status != "REJECTED" && d.Versions.Any(v => v.ReviewStatus != "REJECTED"), ct);
+        if (!hasShippingOrder) return;
+        if (progress is null)
+        {
+            progress = new OperationsOriginProgress { CaseStageId = stage.Id, Version = 0 };
+            db.OriginProgress.Add(progress);
+        }
+        var before = progress.StatusCode;
+        progress.StatusCode = "BOOKING_READY";
+        progress.UpdatedAtUtc = DateTimeOffset.UtcNow;
+        progress.Version++;
+        if (stage.Status == "READY")
+        {
+            stage.Status = "IN_PROGRESS";
+            stage.StartedAtUtc ??= DateTimeOffset.UtcNow;
+            stage.Version++;
+        }
+        OperationsAuditWriter.Case(db, operation.Id, stage.Id, actor, "operations.origin.status.changed",
+            new { status = before }, new { status = progress.StatusCode, progress.Version, source = "BOOKING_EVIDENCE" });
+        db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.origin.status-changed.v1",
+            JsonSerializer.Serialize(new { caseId = operation.Id, stageId = stage.Id,
+                statusCode = progress.StatusCode, version = operation.Version })));
     }
 
     private static string? NormalizeIso(string? value) =>
