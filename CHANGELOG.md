@@ -1,3 +1,7 @@
+## [0.49.1] - 2026-12-01
+
+- Reapply bounded artifact retry, SHA256 image validation preservation and queue-inclusive deployment SLO to the current Operations baseline. Preserve existing hosted builds, readiness and schema verification; staging validation pending.
+
 ## [0.49.0] - 2026-12-01
 
 - Candidato parcial: persistencia de datos de booking con control de versión, avance automático con Shipping Order registrado, número y fecha, auditoría y Outbox. Pruebas unitarias añadidas, ejecución CI y staging pendientes.
