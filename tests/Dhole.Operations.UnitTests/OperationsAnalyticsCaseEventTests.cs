@@ -33,7 +33,7 @@ public sealed class OperationsAnalyticsCaseEventTests
         Assert.IsFalse(snapshot.TryGetProperty("openingDataJson",out _));
         Assert.IsFalse(snapshot.TryGetProperty("executiveUserId",out _));
         Assert.IsFalse(first.PayloadJson.Contains("secret"));
-        Assert.AreEqual(13, snapshot.EnumerateObject().Count());
+        Assert.AreEqual(14, snapshot.EnumerateObject().Count());
         item.Version++;
         Assert.AreNotEqual(first.EventId, OperationsAnalyticsCaseEvent.Create(item).EventId);
         item.Version--;
