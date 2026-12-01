@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "0.17.0",
-  "ecosystemVersion": "1.119.0",
-  "releaseId": "DH-20261122-OPS-CASE-OVERVIEW-414",
-  "releaseStatus": "candidate-master-ci-pending",
-  "businessReleaseId": "DH-20261122-OPS-CASE-OVERVIEW-414"
+  "version": "0.49.3",
+  "ecosystemVersion": "1.162.5",
+  "releaseId": "DH-20261201-DEPLOY-OPTIMIZATION-MASTER",
+  "releaseStatus": "master-candidate-ci-staging-pending",
+  "businessReleaseId": "DH-20261201-DEPLOY-OPTIMIZATION-MASTER"
 }
