@@ -12,6 +12,7 @@ namespace Dhole.Operations.Api.Endpoints;
 /// case or assignment; never aggregate private notes, documents or commercial values.</summary>
 public static class OperationsAnalyticsEndpoints
 {
+    public sealed record Audience(string Kind,string Key,string Label);
     public sealed record StageFact(Guid Id,Guid CaseId,string Idtra,string DepartmentCode,string Status,string CaseStatus,
         string ModalityCode,string ApertureType,string? TeamName,string? OriginCountryCode,string? DestinationCountryCode,
         DateTimeOffset? StartedAtUtc,DateTimeOffset? CompletedAtUtc,decimal? DurationHours);
@@ -29,6 +30,13 @@ public static class OperationsAnalyticsEndpoints
 
     public static IEndpointRouteBuilder MapOperationsAnalyticsEndpoints(this IEndpointRouteBuilder app)
     {
+        app.MapGet("/api/operations/analytics/audiences",async (HttpContext http,OperationsCaseAccess access,OperationsDbContext db,CancellationToken ct)=>
+        {
+            if(!Allowed(http.User))return Results.Forbid();
+            var company=await access.ResolveCompanyIdAsync(http.User,ct);
+            if(company is null)return Results.Forbid();
+            return Results.Ok(await OwnAudiencesAsync(db,http.User,company.Value,ct));
+        }).RequireAuthorization();
         var route=app.MapGroup("/api/operations/analytics/stages").RequireAuthorization();
         route.MapGet("",async (int? page,int? pageSize,DateTimeOffset? fromUtc,DateTimeOffset? toUtc,HttpContext http,
             OperationsCaseAccess access,OperationsDbContext db,CancellationToken ct)=>
@@ -62,6 +70,18 @@ public static class OperationsAnalyticsEndpoints
     private static bool Allowed(ClaimsPrincipal user)=>OperationsCaseAccess.UserId(user) is not null&&
         OperationsCaseAccess.HasScope(user,"operations.case.read")&&OperationsCaseAccess.HasScope(user,"analytics.datasource.query")&&
         OperationsCaseAccess.HasScope(user,"analytics.dashboard.view");
+    // Team/department grants are company-qualified and based on active membership,
+    // never on broad case visibility or a caller-provided team.
+    public static async Task<Audience[]> OwnAudiencesAsync(OperationsDbContext db,ClaimsPrincipal user,Guid company,CancellationToken ct)
+    {
+        var actor=OperationsCaseAccess.UserId(user);
+        if(!Allowed(user)||actor is null||company==Guid.Empty)return [];
+        var teams=await db.TeamMembers.AsNoTracking().Where(m=>m.UserId==actor.Value&&m.Team.IsActive&&m.Team.CompanyId==company)
+            .Select(m=>new {m.TeamId,m.Team.Name,m.Team.DepartmentCode}).OrderBy(m=>m.Name).ToArrayAsync(ct);
+        return teams.Select(t=>new Audience("team",company.ToString()+"/"+t.TeamId.ToString(),t.Name))
+            .Concat(teams.Select(t=>t.DepartmentCode.Trim().ToUpperInvariant()).Where(d=>d.Length>0&&d.Length<=80)
+                .Distinct(StringComparer.Ordinal).Select(d=>new Audience("department",company.ToString()+"/"+d,d))).ToArray();
+    }
     public static IQueryable<StageFact> VisibleRows(OperationsDbContext db,OperationsCaseAccess access,ClaimsPrincipal user,Guid? company)
     {
         var cases=access.FilterVisibleCases(db.Cases.AsNoTracking(),user,company);

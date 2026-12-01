@@ -1,6 +1,6 @@
 ## [0.50.0] - 2026-12-01
 
-- Owner-authorized historical stage facts and database aggregation for guided Analytics queries. Preserve case/company membership ACL, exact stage grain, date range and bounded top-N results; no raw row truncation for supported aggregations. Candidate only.
+- Owner-authorized historical stage facts and database aggregation for guided Analytics queries. Preserve case/company membership ACL, exact stage grain, date range and bounded top-N results; no raw row truncation for supported aggregations. Expose caller's active company-qualified Operations team/department audiences for Analytics sharing. Candidate only.
 
 ## [0.49.1] - 2026-12-01
 

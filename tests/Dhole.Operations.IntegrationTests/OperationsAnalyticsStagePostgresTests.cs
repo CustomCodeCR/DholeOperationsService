@@ -29,6 +29,10 @@ public sealed class OperationsAnalyticsStagePostgresTests
         }
         await db.SaveChangesAsync();
         var user=new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier,actor.ToString()),new Claim("company_id",company.ToString()),new Claim("scope","operations.case.read operations.case.read-all analytics.datasource.query analytics.dashboard.view")],"test"));
+        var audiences=await OperationsAnalyticsEndpoints.OwnAudiencesAsync(db,user,company,default);
+        Assert.HasCount(2,audiences);
+        Assert.IsTrue(audiences.Any(a=>a.Kind=="team"&&a.Key==company.ToString()+"/"+team.Id.ToString()));
+        Assert.IsTrue(audiences.Any(a=>a.Kind=="department"&&a.Key==company.ToString()+"/APERTURAS"));
         var rows=OperationsAnalyticsEndpoints.VisibleRows(db,new OperationsCaseAccess(db),user,company);
         var q=new OperationsAnalyticsEndpoints.StageQuery("operations.stages",["departmentCode","month"],[new("Stages","COUNT()"),new("Hours","SUM(duration_hours)")],Sort:"desc");
         var result=await OperationsAnalyticsEndpoints.AggregateAsync(rows,q,default);
@@ -36,6 +40,8 @@ public sealed class OperationsAnalyticsStagePostgresTests
         Assert.AreEqual("2026-11",result.Rows[0].Dimensions[1]);Assert.AreEqual(1m,result.Rows[0].Values[0]);Assert.AreEqual(3m,result.Rows[0].Values[1]);
         var empty=await OperationsAnalyticsEndpoints.AggregateAsync(rows,q with {Dimensions=[],Filters=[new("departmentCode","NO-MATCH")]},default);
         Assert.AreEqual(0m,empty.Rows[0].Values[0]);Assert.IsNull(empty.Rows[0].Values[1]);
+        team.IsActive=false;await db.SaveChangesAsync();
+        Assert.IsEmpty(await OperationsAnalyticsEndpoints.OwnAudiencesAsync(db,user,company,default));
         await tx.RollbackAsync();
     }
 }
