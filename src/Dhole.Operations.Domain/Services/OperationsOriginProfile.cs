@@ -25,11 +25,11 @@ public static class OperationsOriginProfile
     private static readonly Field[] Maritime = [
         F("shippingOrder", "DOCUMENTS", "DATE_DOCUMENT"), F("hbl", "DOCUMENTS", "REFERENCE_DOCUMENT"),
         F("booking", "DOCUMENTS", "REFERENCE_DOCUMENT", true), F("mbl", "DOCUMENTS", "REFERENCE_DOCUMENT", true),
+        F("bookingConfirmedDate", "COORDINATION", "TEMPORAL", true),
         F("departureVessel", "COORDINATION", "VESSEL", true), F("departureVoyage", "COORDINATION", "REFERENCE", true),
         F("imo", "CARGO", "BOOLEAN")
     ];
     private static readonly Field[] Fcl = [
-        F("bookingConfirmedDate", "COORDINATION", "TEMPORAL", true),
         F("estimatedLoadingDate", "EQUIPMENT", "TEMPORAL"),
         F("equipmentLoadedDate", "EQUIPMENT", "PER_EQUIPMENT_TEMPORAL", true),
         F("containerNumber", "EQUIPMENT", "EQUIPMENT_REFERENCE", true),
