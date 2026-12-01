@@ -1,7 +1,7 @@
 ## [0.47.0] - 2026-12-01
 
 - Documentación transversal visible para cualquier usuario con acceso al expediente; catálogo ampliado de tipos operativos y propietarios de carga autorizados por el servidor.
-- Conserva autorización de Storage, aislamiento de notas privadas, control de concurrencia y outbox existentes. Candidato parcial: generación, formatos adicionales y validación staging pendientes.
+- Conserva autorización de Storage, aislamiento de notas privadas, control de concurrencia y outbox existentes. Separa borradores generados de documentos originales mediante tipos DRAFT_*; habilita registro en Operations staging y conserva producción deshabilitada por defecto. Formatos adicionales y validación staging pendientes.
 
 ## [0.46.0] - 2026-11-30
 

@@ -35,6 +35,8 @@ public sealed class OperationsDocumentPolicyTests
             Assert.IsFalse(OperationsDocumentPolicy.CanReadTransversally(id, id, stage, id, "PRIVATE", type, "DOCUMENTACION"));
         }
         Assert.IsNull(OperationsDocumentPolicy.NormalizeType("UNRECOGNIZED"));
+        Assert.AreEqual("DRAFT_HBL", OperationsDocumentPolicy.NormalizeType("draft_hbl"));
+        Assert.IsNull(OperationsDocumentPolicy.NormalizeType("DRAFT_MBL"));
     }
 
     [TestMethod]
