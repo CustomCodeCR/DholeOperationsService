@@ -1,3 +1,7 @@
+## [0.49.3] - 2026-12-01
+
+- Selectively backport hosted exact-image builds, verified artifact download with retry, host lease, dedicated runner and SLO telemetry. Preserve master business baseline and runtime gates.
+
 ## [0.17.0] - 2026-11-22 · DH-20261122-OPS-CASE-OVERVIEW-414
 
 - MINOR: GET /api/operations/cases incorpora departamento/estado, equipo, responsable y estado de Origen; detalle incluye usuario creador y workspace devuelve ambos validadores de Aperturas.
