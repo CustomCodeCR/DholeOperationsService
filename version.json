@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "0.49.1",
-  "ecosystemVersion": "1.162.1",
-  "releaseId": "DH-20261201-DEPLOYMENT-SLO-RECONCILE",
+  "version": "0.50.0",
+  "ecosystemVersion": "1.163.0",
+  "releaseId": "DH-20261201-ANALYTICS-CROSS-DOMAIN",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261201-DEPLOYMENT-SLO-RECONCILE"
+  "businessReleaseId": "DH-20261201-ANALYTICS-CROSS-DOMAIN"
 }
