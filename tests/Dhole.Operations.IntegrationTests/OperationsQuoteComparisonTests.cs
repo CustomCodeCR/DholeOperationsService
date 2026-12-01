@@ -264,7 +264,9 @@ public sealed class OperationsQuoteComparisonTests
         Assert.IsNull(rows.Single().SaleAmount);
         Assert.IsFalse(OperationsCostRevisionReference.TryBuildSavedSnapshot(operation, snapshot, review, 2,
             costs.Select(x => x with { CostAmount = 151m, UnitCost = 151m }).ToArray(), new[] { check }, saved, out _, out _));
+        var wrongAddress = System.Text.Json.Nodes.JsonNode.Parse(saved)!.AsObject();
+        wrongAddress["pickupAddress"] = "Otra dirección";
         Assert.IsFalse(OperationsCostRevisionReference.TryBuildSavedSnapshot(operation, snapshot, review, 2,
-            costs, new[] { check }, saved.Replace("Fábrica", "Otra"), out _, out _));
+            costs, new[] { check }, wrongAddress.ToJsonString(), out _, out _));
     }
 }
