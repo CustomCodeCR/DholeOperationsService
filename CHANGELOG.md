@@ -1,3 +1,7 @@
+## [0.48.1] - 2026-12-01
+
+- Remove staging Docker artifact transfers and use cached exact-commit local image builds with revision verification and a pre-deployment build limit. Preserve migration and runtime readiness checks; Pricing retains hosted EF verification and PR image build checks. Measure 300-second SLO including queue.
+
 ## [0.48.0] - 2026-12-01
 
 - Clasificación documental transversal independiente de la etapa propietaria de seguridad, con catálogo de todas las áreas operativas, tipos GENERATED_* y MIME de PDF e imágenes rasterizadas. Conserva permisos, versiones, auditoría y Outbox; migración aditiva.

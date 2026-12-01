@@ -5,11 +5,13 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
   packages: read
 concurrency:
   group: dhole-operations-staging
   cancel-in-progress: false
 env:
+  DHOLE_REFRESH_BASE_IMAGES: ${{ github.event_name == 'workflow_dispatch' && 'true' || 'false' }}
   COMPOSE_BASE: .dhole-system/deploy/docker-compose.services.yml
   COMPOSE_OPERATIONS: deploy/docker-compose.operations.yml
   DHOLE_IMAGE_TAG: staging
@@ -18,37 +20,14 @@ env:
   DHOLE_NETWORK: dhole-staging
   COMPOSE_PROJECT: dhole-staging
 jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Build Operations images
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          SHA_TAG="${GITHUB_SHA::12}"
-          docker build --pull --build-arg GITHUB_ACTOR="$GITHUB_ACTOR" --secret id=github_token,env=GITHUB_TOKEN -f src/Dhole.Operations.Api/Dockerfile -t dhole/operations-api:staging -t "dhole/operations-api:staging-$SHA_TAG" .
-          docker build --pull --build-arg GITHUB_ACTOR="$GITHUB_ACTOR" --secret id=github_token,env=GITHUB_TOKEN -f src/Dhole.Operations.Workers/Dockerfile -t dhole/operations-workers:staging -t "dhole/operations-workers:staging-$SHA_TAG" .
-      - name: Export exact staging images
-        run: |
-          set -euo pipefail
-          mkdir -p image-bundle
-          docker save dhole/operations-api:staging "dhole/operations-api:staging-${GITHUB_SHA::12}" dhole/operations-workers:staging "dhole/operations-workers:staging-${GITHUB_SHA::12}" | gzip -1 > image-bundle/images.tar.gz
-          (cd image-bundle && sha256sum images.tar.gz > SHA256SUMS)
-      - uses: actions/upload-artifact@v4
-        with:
-          name: operations-images-${{ github.sha }}
-          path: image-bundle/
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 3
   deploy:
     runs-on: [self-hosted, linux, x64, dhole]
-    needs: build
     steps:
+      - name: Record deploy start
+        run: echo "DHOLE_DEPLOY_STARTED=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
       - name: Load Dhole deployment infrastructure
+        timeout-minutes: 1
         run: |
           set -euo pipefail
           rm -rf .dhole-system
@@ -66,19 +45,20 @@ jobs:
         run: |
           set -euo pipefail
           docker compose --env-file "$DHOLE_ENV_FILE" -f "$COMPOSE_BASE" -f "$COMPOSE_OPERATIONS" -p "$COMPOSE_PROJECT" config -q
-      - uses: actions/download-artifact@v4
-        with:
-          name: operations-images-${{ github.sha }}
-          path: image-bundle
-      - name: Load verified staging images
+      - name: Build Operations images
+        timeout-minutes: 3
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          (cd image-bundle && sha256sum -c SHA256SUMS)
-          docker load -i image-bundle/images.tar.gz
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          SHA_TAG="${GITHUB_SHA::12}"
+          docker build --pull="$DHOLE_REFRESH_BASE_IMAGES" --label "org.opencontainers.image.revision=$GITHUB_SHA" --build-arg GITHUB_ACTOR="$GITHUB_ACTOR" --secret id=github_token,env=GITHUB_TOKEN -f src/Dhole.Operations.Api/Dockerfile -t dhole/operations-api:staging -t "dhole/operations-api:staging-$SHA_TAG" .
+          docker build --pull="$DHOLE_REFRESH_BASE_IMAGES" --label "org.opencontainers.image.revision=$GITHUB_SHA" --build-arg GITHUB_ACTOR="$GITHUB_ACTOR" --secret id=github_token,env=GITHUB_TOKEN -f src/Dhole.Operations.Workers/Dockerfile -t dhole/operations-workers:staging -t "dhole/operations-workers:staging-$SHA_TAG" .
           for image in dhole/operations-api dhole/operations-workers; do
+            test "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image:staging")" = "$GITHUB_SHA"
             test "$(docker image inspect -f '{{.Id}}' "$image:staging")" = "$(docker image inspect -f '{{.Id}}' "$image:staging-${GITHUB_SHA::12}")"
           done
-          rm -rf image-bundle
       - name: Deploy Operations
         run: |
           set -euo pipefail
@@ -112,3 +92,24 @@ jobs:
           docker logs --since 3m "$WORKER_ID" 2>&1 | grep -E 'Pricing acceptance|Accepted quotation|Definitive quote acceptance|CRM account|Inbox poll failed|CRM acceptance' | tail -n 20 || true
       - name: Verify Operations SQL tables and migration history
         run: bash scripts/verify_operations_schema.sh
+
+      - name: Record 300 second deployment SLO
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB_RESULT: ${{ job.status }}
+        shell: bash
+        run: |
+          set -eu
+          now=$(date +%s)
+          created=$(curl -fsS --max-time 5 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" | python3 -c 'import json,sys; print(json.load(sys.stdin)["created_at"])' 2>/dev/null || true)
+          if [[ -n "$created" ]]; then
+            elapsed=$((now - $(date -d "$created" +%s)))
+            scope="workflow (includes queue)"
+          else
+            elapsed=$((now - ${DHOLE_DEPLOY_STARTED:-$now}))
+            scope="job only (workflow timestamp unavailable)"
+          fi
+          printf '### Deployment SLO\n- Result: %s\n- Elapsed: %ss (%s)\n- Target: <300s\n' "$JOB_RESULT" "$elapsed" "$scope" >> "$GITHUB_STEP_SUMMARY"
+          if (( elapsed >= 300 )); then echo "::warning::Deployment SLO exceeded: ${elapsed}s"; fi
