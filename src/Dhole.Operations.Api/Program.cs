@@ -127,6 +127,7 @@ app.MapOperationsTransitionEndpoints();
 app.MapOperationsItineraryEndpoints();
 app.MapOperationsTeamValidationEndpoints();
 app.MapOperationsDashboardEndpoints();
+app.MapOperationsAnalyticsEndpoints();
 app.MapOperationsTeamCatalogEndpoints();
 app.MapHub<OperationsHub>("/hubs/operations", options => options.CloseOnAuthenticationExpiration = true);
 app.MapGrpcService<OperationsHealthGrpcService>();
