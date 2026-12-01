@@ -232,6 +232,15 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
     {
         if (decision.Version < discrepancy.LatestPricingVersion) return;
         var revision = decision.SavedRevision!.Value;
+        // The browser callback, server save and legacy recovery may deliver the
+        // same persisted revision with different review versions. Re-acknowledge
+        // a verified match rather than leaving Pricing waiting on an older ACK.
+        if (discrepancy.Status == "RESOLVED_MODIFIED" && discrepancy.ReconciledRevision == revision)
+        {
+            EnqueueResult(db, discrepancy, decision, true,
+                discrepancy.DecisionReason ?? $"Tarifa modificada (revisión {revision}).");
+            return;
+        }
         if (decision.Version == discrepancy.LatestPricingVersion &&
             (discrepancy.Status == "RESOLVED_MODIFIED" || string.IsNullOrWhiteSpace(decision.SavedSnapshotJson)))
         {
