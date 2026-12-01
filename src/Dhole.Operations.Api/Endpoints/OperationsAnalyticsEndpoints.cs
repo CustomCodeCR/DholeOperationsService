@@ -31,7 +31,7 @@ public static class OperationsAnalyticsEndpoints
         public decimal? DurationHours {get;init;}
     }
     public sealed record Measure(string Label,string Expression,string? Window=null,int? WindowSize=null);
-    public sealed record Filter(string Field,string Value);
+    public sealed record Filter(string Field,string Value,string? Op=null);
     public sealed record StageQuery(string Dataset,string[] Dimensions,Measure[] Measures,Filter[]? Filters=null,
         int Limit=100,string? Sort=null,string? From=null,string? To=null,string[]? Relations=null);
     public sealed record StageResultRow(string Label,decimal?[] Values,string[] Dimensions);
@@ -136,8 +136,17 @@ public static class OperationsAnalyticsEndpoints
         q.Dimensions is {Length:<=6}&&q.Dimensions.Distinct(StringComparer.Ordinal).Count()==q.Dimensions.Length&&q.Dimensions.All(Dimensions.Contains)&&
         q.Measures is {Length:>=1 and <=12}&&q.Measures.All(m=>m is not null&&!string.IsNullOrWhiteSpace(m.Label)&&m.Label.Length<=120&&
             Measures.Contains(m.Expression)&&m.Window is null&&m.WindowSize is null)&&
-        (q.Filters is null||q.Filters.Length<=10&&q.Filters.All(f=>f is not null&&Dimensions.Contains(f.Field)&&f.Value is {Length:<=512}))&&
+        (q.Filters is null||q.Filters.Length<=10&&q.Filters.All(f=>f is not null&&ValidFilter(f)))&&
         (q.Relations is null||q.Relations.Length==0)&&q.Limit is >=1 and <=500&&q.Sort is null or "asc" or "desc" or "label";
+    private static bool TryDuration(string value,out decimal duration)=>decimal.TryParse(value,NumberStyles.AllowLeadingSign|NumberStyles.AllowDecimalPoint,CultureInfo.InvariantCulture,out duration);
+    private static bool ValidFilter(Filter filter)
+    {
+        if(filter.Value is not {Length:<=512})return false;
+        if(filter.Field=="duration_hours")
+            return filter.Op is "isNull" or "notNull"?filter.Value.Length==0:
+                (filter.Op is "gt" or "gte" or "lt" or "lte")&&TryDuration(filter.Value,out _);
+        return Dimensions.Contains(filter.Field)&&(filter.Op is null or "eq");
+    }
     private static bool TryRange(StageQuery query,out DateTimeOffset? from,out DateTimeOffset? to)
     {
         from=null;to=null;
@@ -158,6 +167,20 @@ public static class OperationsAnalyticsEndpoints
     private static IQueryable<StageFact> FilterRows(IQueryable<StageFact> rows,Filter filter)
     {
         var value=filter.Value;
+        if(filter.Field=="duration_hours")
+        {
+            if(filter.Op=="isNull")return rows.Where(x=>!x.DurationHours.HasValue);
+            if(filter.Op=="notNull")return rows.Where(x=>x.DurationHours.HasValue);
+            if(!TryDuration(value,out var expected))throw new ArgumentException("Unsupported duration filter");
+            return filter.Op switch
+            {
+                "gt"=>rows.Where(x=>x.DurationHours.HasValue&&x.DurationHours.Value>expected),
+                "gte"=>rows.Where(x=>x.DurationHours.HasValue&&x.DurationHours.Value>=expected),
+                "lt"=>rows.Where(x=>x.DurationHours.HasValue&&x.DurationHours.Value<expected),
+                "lte"=>rows.Where(x=>x.DurationHours.HasValue&&x.DurationHours.Value<=expected),
+                _=>throw new ArgumentException("Unsupported duration filter")
+            };
+        }
         return filter.Field switch
         {
             "id"=>rows.Where(x=>((x.Id.ToString())??"—")==value),

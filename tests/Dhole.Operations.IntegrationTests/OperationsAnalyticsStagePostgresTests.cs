@@ -40,6 +40,14 @@ public sealed class OperationsAnalyticsStagePostgresTests
         Assert.AreEqual("2026-11",result.Rows[0].Dimensions[1]);Assert.AreEqual(1m,result.Rows[0].Values[0]);Assert.AreEqual(3m,result.Rows[0].Values[1]);
         var empty=await OperationsAnalyticsEndpoints.AggregateAsync(rows,q with {Dimensions=[],Filters=[new("departmentCode","NO-MATCH")]},default);
         Assert.AreEqual(0m,empty.Rows[0].Values[0]);Assert.IsNull(empty.Rows[0].Values[1]);
+        var longer=await OperationsAnalyticsEndpoints.AggregateAsync(rows,q with {Dimensions=[],Filters=[new("duration_hours","2","gt")]},default);
+        Assert.AreEqual(1,longer.MatchedRows);Assert.AreEqual(3m,longer.Rows[0].Values[1]);
+        var shorter=await OperationsAnalyticsEndpoints.AggregateAsync(rows,q with {Dimensions=[],Filters=[new("duration_hours","3","lt")]},default);
+        Assert.AreEqual(0,shorter.MatchedRows);Assert.AreEqual(0m,shorter.Rows[0].Values[0]);
+        var missing=await OperationsAnalyticsEndpoints.AggregateAsync(rows,q with {Dimensions=[],Filters=[new("duration_hours","","isNull")]},default);
+        Assert.AreEqual(0,missing.MatchedRows);
+        Assert.IsFalse(OperationsAnalyticsEndpoints.Supports(q with {Filters=[new("departmentCode","AP","contains")]}));
+        Assert.IsFalse(OperationsAnalyticsEndpoints.Supports(q with {Filters=[new("duration_hours","NaN","gt")]}));
         team.IsActive=false;await db.SaveChangesAsync();
         Assert.IsEmpty(await OperationsAnalyticsEndpoints.OwnAudiencesAsync(db,user,company,default));
         await tx.RollbackAsync();
