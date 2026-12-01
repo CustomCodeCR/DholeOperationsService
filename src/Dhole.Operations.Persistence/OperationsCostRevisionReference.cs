@@ -12,6 +12,29 @@ public static class OperationsCostRevisionReference
     public sealed record SavedCost(Guid LineId, string CurrencyCode, string ChargeBasis, string CostDetailType,
         decimal Quantity, decimal UnitCost, decimal CostAmount, string? CurrencyIso = null, string? CurrencyCatalogCode = null);
 
+    public const string UnquotedPickupLine = "pickup:unquoted";
+
+    public static bool IsPickup(OperationsCommercialSnapshotReader.SnapshotCost row) =>
+        (row.CostDetailType is "InlandTransport" or "OriginCharge" or "Pickup" or "PickupCharge") &&
+        row.Description is { } description && System.Text.RegularExpressions.Regex.IsMatch(
+            description.Trim(), @"^(recolecta|recolecci[oó]n|pickup|pick[ -]up|transporte de recolecta)\b",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+    public static bool RequiresPickup(OperationsCase operation)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(operation.OpeningDataJson ?? "{}");
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return false;
+            if (root.TryGetProperty("requiresPickup", out var requires) && requires.ValueKind == JsonValueKind.True) return true;
+            return new[] { "incoterm", "incotermName" }.Any(key => root.TryGetProperty(key, out var term) &&
+                term.ValueKind == JsonValueKind.String && System.Text.RegularExpressions.Regex.IsMatch(
+                    term.GetString() ?? "", @"\bEXW\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase));
+        }
+        catch (JsonException) { return false; }
+    }
+
     // Alias is supplied by Pricing from the active Config catalog item for the
     // persisted detail CurrencyId. Never accept a guessed ISO or convert amounts.
     private static bool SameCode(string? a, string? b) =>
@@ -120,5 +143,125 @@ public static class OperationsCostRevisionReference
         referenceJson = root.ToJsonString();
         reason = $"Tarifa modificada (revisión {savedRevision}). Los costos solicitados coinciden con Operations.";
         return true;
+    }
+
+    // Only requested fields and verified costs are projected. Original acceptance
+    // and its sales remain immutable; extra unrelated changes are not approved.
+    public static bool TryBuildSavedSnapshot(OperationsCase operation, OperationsAcceptedQuoteSnapshot snapshot,
+        OperationsQuoteDiscrepancyReview review, int savedRevision, IReadOnlyList<SavedCost> savedCosts,
+        IReadOnlyList<OperationsCostCheck> checks, string savedSnapshotJson, out string? referenceJson, out string reason)
+    {
+        referenceJson = null;
+        reason = "La revisión guardada no coincide con la identidad de la solicitud.";
+        if (savedRevision <= snapshot.CommercialRevision || review.CommercialRevision != snapshot.CommercialRevision ||
+            review.CaseId != snapshot.CaseId || review.QuoteId != snapshot.QuoteId ||
+            review.AcceptedOptionId != snapshot.AcceptedOptionId) return false;
+        try
+        {
+            var source = JsonNode.Parse(savedSnapshotJson)?.AsObject();
+            var root = JsonNode.Parse(snapshot.SnapshotJson)?.AsObject();
+            if (source is null || root is null ||
+                !Guid.TryParse(source["quoteId"]?.ToString(), out var quoteId) || quoteId != snapshot.QuoteId ||
+                !Guid.TryParse(source["acceptedOptionId"]?.ToString(), out var optionId) || optionId != snapshot.AcceptedOptionId ||
+                source["commercialRevision"]?.GetValue<int>() != savedRevision ||
+                root["costLines"] is not JsonArray lines || source["costLines"] is not JsonArray proposedLines) return false;
+            var comparison = OperationsQuoteComparison.WithCostChecks(
+                OperationsQuoteComparison.Compare(operation, snapshot), snapshot, checks);
+            var differences = comparison.Differences.ToArray();
+            if (comparison.Fingerprint != review.Fingerprint || differences.Length == 0)
+            {
+                reason = "La revisión fue guardada, pero el trámite cambió desde la solicitud. Revise las diferencias actuales.";
+                return false;
+            }
+            var savedReference = new OperationsAcceptedQuoteSnapshot { Id = snapshot.Id, CaseId = snapshot.CaseId,
+                QuoteId = snapshot.QuoteId, AcceptedOptionId = snapshot.AcceptedOptionId, CommercialRevision = savedRevision,
+                SnapshotJson = savedSnapshotJson };
+            var savedComparison = OperationsQuoteComparison.Compare(operation, savedReference);
+            void Copy(string key) => root[key] = source[key]?.DeepClone();
+            void CopyNested(string section, params string[] keys)
+            {
+                if (root[section] is not JsonObject target) { target = new JsonObject(); root[section] = target; }
+                foreach (var key in keys) target[key] = source[section]?[key]?.DeepClone();
+            }
+            foreach (var field in differences.Where(x => !x.Field.StartsWith("cost:", StringComparison.Ordinal)))
+            {
+                if (!savedComparison.Rows.Any(x => x.Field == field.Field && x.Status == "MATCH"))
+                {
+                    reason = "La revisión fue guardada, pero no coincide: " + field.Label + ".";
+                    return false;
+                }
+                switch (field.Field)
+                {
+                    case "shipmentType": Copy("shipmentMode"); break;
+                    case "incoterm": Copy("incoterm"); Copy("incotermName"); break;
+                    case "pol": CopyNested("route", "polId", "polName", "polCode"); break;
+                    case "poe": CopyNested("route", "poeId", "poeName", "poeCode"); break;
+                    case "pod": CopyNested("route", "podId", "podName", "podCode"); break;
+                    case "pickupAddress": Copy("pickupAddress"); Copy("pickupLocationsJson"); break;
+                    case "equipment": Copy("equipment"); break;
+                    case "cargoDescription": CopyNested("cargo", "cargoLinesJson"); break;
+                    case "packageCount": CopyNested("cargo", "packages"); break;
+                    case "weightValue": CopyNested("cargo", "weightKg"); break;
+                    case "volumeValue": CopyNested("cargo", "volumeCbm"); break;
+                    case "carrierReference": CopyNested("providers", "carrierId", "carrierName", "carrierCode"); break;
+                    case "agentReference": CopyNested("providers", "agentId", "agentName", "agentCode"); break;
+                    default: reason = "Campo operativo no conciliable: " + field.Label; return false;
+                }
+            }
+            var originalCosts = OperationsCommercialSnapshotReader.Costs(snapshot.SnapshotJson, false);
+            var savedRows = OperationsCommercialSnapshotReader.Costs(savedSnapshotJson, false);
+            if (savedCosts.Select(x => x.LineId).Distinct().Count() != savedCosts.Count ||
+                savedRows.Select(x => x.Id).Distinct(StringComparer.OrdinalIgnoreCase).Count() != savedRows.Count ||
+                originalCosts.Select(x => x.Id).Distinct(StringComparer.OrdinalIgnoreCase).Count() != originalCosts.Count)
+                return false;
+            var proposed = savedCosts.ToDictionary(x => x.LineId.ToString("D"), StringComparer.OrdinalIgnoreCase);
+            var validChecks = checks.Where(x => x.CaseId == snapshot.CaseId && x.SnapshotId == snapshot.Id &&
+                x.CommercialRevision == snapshot.CommercialRevision).GroupBy(x => x.LineId, StringComparer.OrdinalIgnoreCase)
+                .Where(x => x.Count() == 1).ToDictionary(x => x.Key, x => x.Single(), StringComparer.OrdinalIgnoreCase);
+            bool ValidSaved(SavedCost cost) => cost.LineId != Guid.Empty && cost.Quantity > 0 &&
+                cost.UnitCost >= 0 && cost.CostAmount >= 0 && cost.UnitCost * cost.Quantity == cost.CostAmount;
+            foreach (var change in differences.Where(x => x.Field.StartsWith("cost:", StringComparison.Ordinal)))
+            {
+                var id = change.Field[5..];
+                reason = "La revisión fue guardada, pero no coincide el costo solicitado: " + change.Label + ".";
+                if (!validChecks.TryGetValue(id, out var check)) return false;
+                if (id == UnquotedPickupLine)
+                {
+                    if (check.Status != "ADDITIONAL" || check.ActualAmount <= 0 || originalCosts.Any(IsPickup)) return false;
+                    var candidates = savedRows.Where(IsPickup).Where(x => !originalCosts.Any(o => SameCode(o.Id, x.Id))).ToArray();
+                    if (candidates.Length != 1 || !proposed.TryGetValue(candidates[0].Id, out var pickup) ||
+                        !ValidSaved(pickup) || !SameCurrency(check.CurrencyCode, pickup) ||
+                        pickup.CostAmount != check.ActualAmount) return false;
+                    var newLine = proposedLines.OfType<JsonObject>().SingleOrDefault(x => SameCode(x["rateDetailId"]?.ToString(), candidates[0].Id));
+                    if (newLine is null) return false;
+                    var added = newLine.DeepClone().AsObject();
+                    foreach (var key in new[] { "unitSale", "commercialUnitSale", "commercialSaleSubtotal", "commercialSaleTotal", "commercialTaxAmount", "destinationTaxRate", "applyDestinationTax" })
+                        added.Remove(key);
+                    if (VerifiedIso(pickup) is { } pickupIso) { added["currencyCode"] = pickupIso; added["currencyName"] = pickupIso; }
+                    lines.Add(added);
+                    continue;
+                }
+                var original = originalCosts.SingleOrDefault(x => SameCode(x.Id, id));
+                if (original is null || !proposed.TryGetValue(id, out var saved) || !ValidSaved(saved) ||
+                    check.Status != "CHANGED" || check.QuotedAmount != original.CostAmount ||
+                    check.ActualAmount != saved.CostAmount || !SameCode(check.CurrencyCode, original.CurrencyCode) ||
+                    !SameCurrency(original.CurrencyCode, saved) || original.Quantity != saved.Quantity ||
+                    !SameCode(original.ChargeBasis, saved.ChargeBasis) || !SameCode(original.CostDetailType, saved.CostDetailType)) return false;
+                var item = lines.OfType<JsonObject>().SingleOrDefault(x => SameCode(x["rateDetailId"]?.ToString(), id));
+                if (item is null) return false;
+                item["commercialUnitCost"] = saved.UnitCost;
+                item["commercialCostSubtotal"] = saved.CostAmount;
+                if (VerifiedIso(saved) is { } iso) { item["currencyCode"] = iso; item["currencyName"] = iso; }
+            }
+            root["operationsCostRevision"] = savedRevision;
+            referenceJson = root.ToJsonString();
+            reason = $"Tarifa modificada (revisión {savedRevision}). Los cambios solicitados coinciden con Operations.";
+            return true;
+        }
+        catch (Exception error) when (error is JsonException or InvalidOperationException or FormatException)
+        {
+            reason = "La revisión guardada contiene una referencia operativa inválida o ambigua.";
+            return false;
+        }
     }
 }

@@ -28,7 +28,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
         Guid ServiceId, Guid? QuoteId, Guid? AcceptedOptionId,
         string Status, Guid? DecidedBy, DateTimeOffset? DecidedAtUtc,
         string? DecisionReason, long Version, int? SavedRevision = null,
-        OperationsCostRevisionReference.SavedCost[]? Costs = null);
+        OperationsCostRevisionReference.SavedCost[]? Costs = null, string? SavedSnapshotJson = null);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -232,7 +232,17 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
     {
         if (decision.Version < discrepancy.LatestPricingVersion) return;
         var revision = decision.SavedRevision!.Value;
-        if (decision.Version == discrepancy.LatestPricingVersion)
+        // The browser callback, server save and legacy recovery may deliver the
+        // same persisted revision with different review versions. Re-acknowledge
+        // a verified match rather than leaving Pricing waiting on an older ACK.
+        if (discrepancy.Status == "RESOLVED_MODIFIED" && discrepancy.ReconciledRevision == revision)
+        {
+            EnqueueResult(db, discrepancy, decision, true,
+                discrepancy.DecisionReason ?? $"Tarifa modificada (revisión {revision}).");
+            return;
+        }
+        if (decision.Version == discrepancy.LatestPricingVersion &&
+            (discrepancy.Status == "RESOLVED_MODIFIED" || string.IsNullOrWhiteSpace(decision.SavedSnapshotJson)))
         {
             // A requeued handoff with a new EventId returns the already committed
             // result without duplicating checks, history or case updates.
@@ -249,8 +259,11 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
         var reason = $"Revisión {revision} guardada; conciliación pendiente por diferencias o asignación no verificadas.";
         var matched = snapshot is not null && operation.Status is not ("CANCELLED" or "COMPLETED") &&
             await OperationsCostRevisionReference.HasUnambiguousAllocationAsync(db, operation, snapshot, ct) &&
-            OperationsCostRevisionReference.TryBuild(operation, snapshot, discrepancy, revision,
-                decision.Costs!, checks, out referenceJson, out reason);
+            (string.IsNullOrWhiteSpace(decision.SavedSnapshotJson)
+                ? OperationsCostRevisionReference.TryBuild(operation, snapshot, discrepancy, revision,
+                    decision.Costs!, checks, out referenceJson, out reason)
+                : OperationsCostRevisionReference.TryBuildSavedSnapshot(operation, snapshot, discrepancy, revision,
+                    decision.Costs!, checks, decision.SavedSnapshotJson, out referenceJson, out reason));
 
         discrepancy.LatestPricingVersion = decision.Version;
         discrepancy.PricingRequestId = decision.PricingReviewId;
@@ -267,6 +280,20 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                 .ToDictionary(x => x.Id, StringComparer.OrdinalIgnoreCase);
             foreach (var check in checks)
             {
+                if (check.LineId == OperationsCostRevisionReference.UnquotedPickupLine && check.Status == "ADDITIONAL")
+                {
+                    var pickup = newCosts.Values.Where(OperationsCostRevisionReference.IsPickup)
+                        .Where(x => !oldCosts.ContainsKey(x.Id) && x.CostAmount == check.ActualAmount).ToArray();
+                    if (pickup.Length == 1)
+                        db.Set<OperationsCostCheck>().Add(new OperationsCostCheck {
+                            CaseId = operation.Id, SnapshotId = snapshot.Id, CommercialRevision = revision,
+                            LineId = pickup[0].Id, StageId = check.StageId, Status = "MATCH",
+                            CurrencyCode = pickup[0].CurrencyCode!, QuotedAmount = check.ActualAmount,
+                            ActualAmount = check.ActualAmount, Difference = 0m,
+                            CheckedBy = check.CheckedBy, CheckedAtUtc = check.CheckedAtUtc
+                        });
+                    continue;
+                }
                 if (check.Status is not ("MATCH" or "CHANGED") ||
                     !oldCosts.TryGetValue(check.LineId, out var oldCost) ||
                     !newCosts.TryGetValue(check.LineId, out var newCost) ||

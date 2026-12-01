@@ -1,3 +1,7 @@
+## [0.45.0] - 2026-11-30
+
+- MINOR: registra costo adicional de recolecta no cotizada con permisos de origen, y concilia cambios de Incoterm, ruta, recolecta y costos contra la revisión guardada sin alterar la aceptación original. CI y staging pendientes.
+
 ## [0.44.4] - 2026-11-30
 
 - PATCH DH-20261130-OPERATIONS-REAL-CURRENCY: resolver código histórico de moneda mediante identidad del catálogo Config, conciliar costos persistidos sin convertir ni modificar la aceptación original, recuperar moneda y revisión histórica verificables en Pricing y mostrar moneda real en Operations. Evitar abrir automáticamente otra edición cuando ya existe una revisión guardada. Pruebas y staging pendientes.
