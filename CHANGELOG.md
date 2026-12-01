@@ -1,6 +1,6 @@
 ## [0.48.1] - 2026-12-01
 
-- Remove staging Docker artifact transfers and use cached exact-commit local image builds with revision verification and a pre-deployment build limit. Preserve migration and runtime readiness checks; Pricing retains hosted EF verification and PR image build checks. Measure 300-second SLO including queue.
+- Preserve GitHub-hosted builds and exact SHA-verified Docker image transfer; limit the primary artifact download to one minute and retry once with a clean destination. Fail before changing containers if transfer/integrity checks fail. Measure the 300-second end-to-end SLO including runner queue.
 
 ## [0.48.0] - 2026-12-01
 
