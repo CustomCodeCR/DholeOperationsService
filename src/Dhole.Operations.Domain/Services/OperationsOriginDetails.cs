@@ -42,9 +42,39 @@ public static class OperationsOriginDetails
         return true;
     }
 
+    public static bool TryPartyIds(string key, JsonElement value, out Guid[] ids)
+    {
+        ids = [];
+        if (key is not ("shippers" or "consignee" or "notify")) return false;
+        if (value.ValueKind == JsonValueKind.Null) return true;
+        if (key != "shippers")
+        {
+            if (value.ValueKind != JsonValueKind.String || !value.TryGetGuid(out var id) || id == Guid.Empty) return false;
+            ids = [id]; return true;
+        }
+        if (value.ValueKind != JsonValueKind.Array || value.GetArrayLength() > 25) return false;
+        var selected = new HashSet<Guid>();
+        foreach (var item in value.EnumerateArray())
+            if (item.ValueKind != JsonValueKind.String || !item.TryGetGuid(out var id) || id == Guid.Empty || !selected.Add(id)) return false;
+        ids = selected.OrderBy(id => id).ToArray(); return true;
+    }
+
     private static bool TryValue(string key, JsonElement value, out JsonNode? node)
     {
         node = null;
+        if (key is "shippers" or "consignee" or "notify")
+        {
+            if (!TryPartyIds(key, value, out var ids)) return false;
+            if (ids.Length == 0) return true;
+            if (key == "shippers")
+            {
+                var array = new JsonArray();
+                foreach (var id in ids) array.Add(JsonValue.Create(id.ToString("D")));
+                node = array;
+            }
+            else node = JsonValue.Create(ids[0].ToString("D"));
+            return true;
+        }
         if (!Dates.Contains(key) && !Flags.Contains(key) && !Text.Contains(key) && !Units.Contains(key)
             && key is not ("packageCount" or "volumeValue" or "cargoValue" or "equipment")) return false;
         if (value.ValueKind == JsonValueKind.Null) return true;

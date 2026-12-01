@@ -47,4 +47,16 @@ public sealed class OperationsOriginDetailsTests
         Assert.IsFalse(OperationsOriginDetails.TryApply(opening, lcl, Patch("""{"equipment":[]}"""), out _));
         Assert.IsTrue(OperationsOriginDetails.TryApply(opening, lcl, Patch("""{"warehouseEntryNumber":"W1","cargoValue":100,"cargoValueCurrency":"USD","overweight":false}"""), out _));
     }
+    [TestMethod]
+    public void PartiesRequireCrmIdentitiesAndUniqueShippers()
+    {
+        var opening = OperationsCargoMeasurements.Parse("{}");
+        var profile = OperationsOriginProfile.Resolve("FCL", "SEA", false, false);
+        var id = Guid.NewGuid();
+        Assert.IsTrue(OperationsOriginDetails.TryApply(opening, profile, Patch(JsonSerializer.Serialize(new { shippers = new[] { id }, consignee = id })), out _));
+        Assert.IsFalse(OperationsOriginDetails.TryApply(opening, profile, Patch(JsonSerializer.Serialize(new { shippers = new[] { id, id } })), out _));
+        Assert.IsFalse(OperationsOriginDetails.TryApply(opening, profile, Patch("""{"notify":"Free text"}"""), out _));
+        Assert.IsTrue(OperationsOriginDetails.TryApply(opening, profile, Patch("""{"shippers":[],"consignee":null}"""), out _));
+        Assert.IsNull(opening["originDetails"]!["shippers"]);
+    }
 }

@@ -56,6 +56,52 @@ public sealed class OperationsCrmAccountResolver(IHttpClientFactory factory, ICo
     }
     public sealed record DivisionResolution(string? ErrorCode, int StatusCode);
 
+    // The role-filtered CRM endpoint must explicitly attest its role; an older
+    // CRM version that ignores the query parameter must never authorize writes.
+    public async Task<DivisionResolution> ValidateOriginPartiesAsync(string role, Guid[] ids, string authorization, CancellationToken ct)
+    {
+        if (ids.Length == 0) return new(null, 200);
+        if (role is not ("shipper" or "consignee" or "notify") || ids.Length > 25) return new("CRM_ORIGIN_PARTY_INVALID", 400);
+        if (!Uri.TryCreate(configuration["Crm:ApiBaseUrl"], UriKind.Absolute, out var baseUrl) ||
+            baseUrl.Scheme is not ("http" or "https") || !string.IsNullOrEmpty(baseUrl.UserInfo))
+            return new("CRM_NOT_CONFIGURED", 503);
+        if (!AuthenticationHeaderValue.TryParse(authorization, out var bearer) ||
+            !string.Equals(bearer.Scheme, "Bearer", StringComparison.OrdinalIgnoreCase))
+            return new("AUTHORIZATION_REQUIRED", 401);
+        var selected = Uri.EscapeDataString(string.Join(",", ids.Select(id => id.ToString("D"))));
+        var relative = $"api/crm/pricing-client-options?mode=operations&originPartyRole={role}&selectedPartyIds={selected}&pageSize=25";
+        using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(new Uri(baseUrl.ToString().TrimEnd('/') + "/"), relative));
+        request.Headers.Authorization = bearer;
+        try
+        {
+            using var response = await factory.CreateClient("crm-operations-contacts")
+                .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+            if (response.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized)
+                return new("CRM_ACCESS_DENIED", (int)response.StatusCode);
+            if (!response.IsSuccessStatusCode) return new("CRM_UNAVAILABLE", 503);
+            using var json = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
+            var root = json.RootElement;
+            if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("originPartyRole", out var verifiedRole) ||
+                verifiedRole.ValueKind != JsonValueKind.String || verifiedRole.GetString() != role ||
+                !root.TryGetProperty("items", out var items) || items.ValueKind != JsonValueKind.Array)
+                return new("CRM_ORIGIN_ROLE_CONTRACT_UNAVAILABLE", 503);
+            var verified = new HashSet<Guid>();
+            foreach (var item in items.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object || !item.TryGetProperty("kind", out var kind) ||
+                    kind.ValueKind != JsonValueKind.String || kind.GetString() != "account" ||
+                    !item.TryGetProperty("id", out var key) || key.ValueKind != JsonValueKind.String ||
+                    !key.TryGetGuid(out var id) || !verified.Add(id))
+                    return new("CRM_ORIGIN_ROLE_CONTRACT_UNAVAILABLE", 503);
+            }
+            return verified.SetEquals(ids) ? new(null, 200) : new("CRM_ORIGIN_PARTY_ROLE_INVALID", 400);
+        }
+        catch (HttpRequestException) { return new("CRM_UNAVAILABLE", 503); }
+        catch (TaskCanceledException) when (!ct.IsCancellationRequested) { return new("CRM_TIMEOUT", 503); }
+        catch (JsonException) { return new("CRM_INVALID_CONTRACT", 503); }
+    }
+
+
     // Only existing case callers may supply a trusted actor; creation uses the user's scoped CRM token.
     public async Task<DivisionResolution> ValidateDivisionAsync(Guid accountId, JsonObject data,
         string authorization, Guid? trustedActor, CancellationToken ct)
