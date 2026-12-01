@@ -23,6 +23,20 @@ public sealed class OperationsDocumentPolicyTests
     }
 
     [TestMethod]
+    public void AdditionalOperationalTypesRequireExplicitVerifiedClassification()
+    {
+        var id = Guid.NewGuid();
+        var stage = Guid.NewGuid();
+        foreach (var type in new[] { "PACKING_LIST", "AIR_WAYBILL", "CERTIFICATE_OF_ORIGIN", "DELIVERY_ORDER", "PROOF_OF_DELIVERY", "CUSTOMS_DECLARATION", "OPERATIONAL_OTHER" })
+        {
+            Assert.AreEqual(type, OperationsDocumentPolicy.NormalizeType(type));
+            Assert.IsTrue(OperationsDocumentPolicy.CanReadTransversally(id, id, stage, id, "OPERATIONAL", type, "TRANSITO"));
+            Assert.IsFalse(OperationsDocumentPolicy.CanReadTransversally(id, id, stage, id, null, type, "TRANSITO"));
+        }
+        Assert.IsNull(OperationsDocumentPolicy.NormalizeType("INVOICE"));
+    }
+
+    [TestMethod]
     public void RegisterRejectsClosedCaseAndWrongStage()
     {
         var id = Guid.NewGuid();

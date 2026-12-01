@@ -38,7 +38,14 @@ public static class OperationsDocumentEndpoints
         db.Documents.AsNoTracking().Where(d => d.CaseId == caseId && d.OwnerStageId != null &&
             d.OwnerStage != null && d.OwnerStage.CaseId == caseId && d.AccessClass == "OPERATIONAL" &&
             (d.DocumentTypeCode == "HBL" || d.DocumentTypeCode == "MBL" ||
-             d.DocumentTypeCode == "BOOKING" || d.DocumentTypeCode == "SHIPPING_ORDER") &&
+             d.DocumentTypeCode == "BOOKING" || d.DocumentTypeCode == "SHIPPING_ORDER" ||
+             d.DocumentTypeCode == "PACKING_LIST" ||
+             d.DocumentTypeCode == "AIR_WAYBILL" ||
+             d.DocumentTypeCode == "CERTIFICATE_OF_ORIGIN" ||
+             d.DocumentTypeCode == "DELIVERY_ORDER" ||
+             d.DocumentTypeCode == "PROOF_OF_DELIVERY" ||
+             d.DocumentTypeCode == "CUSTOMS_DECLARATION" ||
+             d.DocumentTypeCode == "OPERATIONAL_OTHER") &&
             (d.OwnerStage.DepartmentCode == "APERTURAS" || d.OwnerStage.DepartmentCode == "COORDINACION_ORIGEN" ||
              d.OwnerStage.DepartmentCode == "TRANSITO" || d.OwnerStage.DepartmentCode == "PANAMA" ||
              d.OwnerStage.DepartmentCode == "COSTA_RICA" || d.OwnerStage.DepartmentCode == "DOCUMENTACION" ||
@@ -90,7 +97,13 @@ public static class OperationsDocumentEndpoints
                     d.Status, d.Version, d.CreatedAtUtc, versions = d.Versions.OrderByDescending(v => v.VersionNumber)
                         .Select(v => new { v.Id, v.VersionNumber, v.StorageFileId, v.FileName, v.MimeType, v.UploadedBy,
                             v.UploadedAtUtc, v.ReviewStatus }).ToArray() }).ToArrayAsync(ct);
-            return Results.Ok(new { caseId = id, enabled = true, items });
+            var stages = await db.CaseStages.AsNoTracking().Where(s => s.CaseId == id)
+                .Select(s => new { s.Id, s.DepartmentCode }).ToArrayAsync(ct);
+            var uploadStages = new List<object>();
+            foreach (var stage in stages)
+                if (await CanUpload(stage.Id, http, access, db, ct))
+                    uploadStages.Add(new { id = stage.Id, departmentCode = stage.DepartmentCode });
+            return Results.Ok(new { caseId = id, enabled = true, items, uploadStages });
         });
 
         api.MapPost("/cases/{id:guid}/documents/v2", async (

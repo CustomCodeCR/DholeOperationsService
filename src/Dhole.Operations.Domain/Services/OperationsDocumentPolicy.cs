@@ -11,7 +11,7 @@ public static class OperationsDocumentPolicy
     public static string? NormalizeType(string? value)
     {
         var code = value?.Trim().ToUpperInvariant();
-        return code is "HBL" or "MBL" or "BOOKING" or "SHIPPING_ORDER" ? code : null;
+        return code is "HBL" or "MBL" or "BOOKING" or "SHIPPING_ORDER" or "PACKING_LIST" or "AIR_WAYBILL" or "CERTIFICATE_OF_ORIGIN" or "DELIVERY_ORDER" or "PROOF_OF_DELIVERY" or "CUSTOMS_DECLARATION" or "OPERATIONAL_OTHER" ? code : null;
     }
 
     public static bool SupportsOwner(string? department) =>
