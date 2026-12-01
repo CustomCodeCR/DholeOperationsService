@@ -1,3 +1,7 @@
+## [0.49.2] - 2026-12-01
+
+- Route staging/production jobs to dedicated runner pools, coordinate shared host deployment leases and remove per-deploy image pruning. Preserve health checks, migrations and runtime contracts.
+
 ## [0.49.1] - 2026-12-01
 
 - Reapply bounded artifact retry, SHA256 image validation preservation and queue-inclusive deployment SLO to the current Operations baseline. Preserve existing hosted builds, readiness and schema verification; staging validation pending.
