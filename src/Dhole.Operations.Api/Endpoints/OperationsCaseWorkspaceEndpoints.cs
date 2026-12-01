@@ -456,7 +456,7 @@ public static class OperationsCaseWorkspaceEndpoints
         // Operational dates and consolidation are controlled by the Origin stage.
         api.MapPost("/cases/{id:guid}/origin/planning", async (
             Guid id, UpdateOriginPlanningRequest input, HttpContext http,
-            OperationsCaseAccess access, OperationsDbContext db, IConfiguration configuration, OperationsCrmAccountResolver crm, CancellationToken ct) =>
+            OperationsCaseAccess access, OperationsDbContext db, IConfiguration configuration, OperationsCrmAccountResolver crm, OperationsOpeningCatalogValidator catalog, CancellationToken ct) =>
         {
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null || !OperationsCaseAccess.HasScope(http.User, "operations.origin.update") ||
@@ -530,6 +530,15 @@ public static class OperationsCaseWorkspaceEndpoints
                         return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_FIELD_INVALID", field = key });
                     var validation = await crm.ValidateOriginPartiesAsync(key == "shippers" ? "shipper" : key, ids,
                         http.Request.Headers.Authorization.ToString(), ct);
+                    if (validation.ErrorCode is not null)
+                        return Results.Json(new { code = validation.ErrorCode, field = key }, statusCode: validation.StatusCode);
+                }
+                foreach (var key in new[] { "whs", "carrier" })
+                {
+                    if (!input.OriginDetails.TryGetValue(key, out var reference) || reference.ValueKind == JsonValueKind.Null) continue;
+                    if (!reference.TryGetGuid(out var catalogId))
+                        return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_FIELD_INVALID", field = key });
+                    var validation = await catalog.ValidateOriginReferenceAsync(key, catalogId, http.Request.Headers.Authorization.ToString(), ct);
                     if (validation.ErrorCode is not null)
                         return Results.Json(new { code = validation.ErrorCode, field = key }, statusCode: validation.StatusCode);
                 }

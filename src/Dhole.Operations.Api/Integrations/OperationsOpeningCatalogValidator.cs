@@ -248,6 +248,64 @@ public sealed class OperationsOpeningCatalogValidator(IHttpClientFactory factory
         return root;
     }
 
+    /// <summary>Check active reference identities through the same authenticated Config select contract used by opening.</summary>
+    public async Task<Resolution> ValidateOriginReferenceAsync(string field, Guid id, string authorization, CancellationToken ct)
+    {
+        var groups = field switch
+        {
+            "whs" => new[] { "pricing-warehouses", "warehouses", "whs", "fca-warehouses" },
+            "carrier" => new[] { "carriers" },
+            _ => Array.Empty<string>()
+        };
+        if (groups.Length == 0 || id == Guid.Empty) return new("OPERATIONS_ORIGIN_CATALOG_INVALID", 400, [field]);
+        if (!Uri.TryCreate(configuration["Config:ApiBaseUrl"], UriKind.Absolute, out var baseUrl) ||
+            baseUrl.Scheme is not ("http" or "https") || !string.IsNullOrEmpty(baseUrl.UserInfo))
+            return new("CONFIG_NOT_CONFIGURED", 503, []);
+        if (!AuthenticationHeaderValue.TryParse(authorization, out var bearer) ||
+            !string.Equals(bearer.Scheme, "Bearer", StringComparison.OrdinalIgnoreCase))
+            return new("AUTHORIZATION_REQUIRED", 401, []);
+        try
+        {
+            var client = factory.CreateClient("config-operations-opening");
+            foreach (var group in groups)
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(new Uri(baseUrl.ToString().TrimEnd('/') + "/"),
+                    $"api/config/catalog-items/select?catalogGroupSlug={Uri.EscapeDataString(group)}"));
+                request.Headers.Authorization = bearer;
+                using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+                if (!response.IsSuccessStatusCode) return new("CONFIG_UNAVAILABLE", 503, []);
+                using var json = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
+                var list = Unwrap(json.RootElement);
+                if (list.ValueKind != JsonValueKind.Array) return new("CONFIG_INVALID_CONTRACT", 503, []);
+                var selected = list.EnumerateArray().FirstOrDefault(item => Guid.TryParse(Text(item, "id"), out var actualId) &&
+                    actualId == id && item.TryGetProperty("isActive", out var active) && active.ValueKind == JsonValueKind.True &&
+                    Text(item, "value").Length > 0);
+                if (selected.ValueKind != JsonValueKind.Undefined)
+                {
+                    // Re-query by canonical code to bypass cached select snapshots.
+                    var code = Text(selected, "code");
+                    if (code.Length == 0) return new("CONFIG_INVALID_CONTRACT", 503, []);
+                    using var freshRequest = new HttpRequestMessage(HttpMethod.Get, new Uri(new Uri(baseUrl.ToString().TrimEnd('/') + "/"),
+                        $"api/config/catalog-items/select?catalogGroupSlug={Uri.EscapeDataString(group)}&search={Uri.EscapeDataString(code)}"));
+                    freshRequest.Headers.Authorization = bearer;
+                    using var freshResponse = await client.SendAsync(freshRequest, HttpCompletionOption.ResponseHeadersRead, ct);
+                    if (!freshResponse.IsSuccessStatusCode) return new("CONFIG_UNAVAILABLE", 503, []);
+                    using var freshJson = await JsonDocument.ParseAsync(await freshResponse.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
+                    var fresh = Unwrap(freshJson.RootElement);
+                    if (fresh.ValueKind != JsonValueKind.Array) return new("CONFIG_INVALID_CONTRACT", 503, []);
+                    if (fresh.EnumerateArray().Any(item => Guid.TryParse(Text(item, "id"), out var actualId) &&
+                        actualId == id && item.TryGetProperty("isActive", out var active) && active.ValueKind == JsonValueKind.True &&
+                        Text(item, "value").Length > 0))
+                        return new(null, 200, []);
+                }
+            }
+            return new("OPERATIONS_ORIGIN_CATALOG_INVALID", 400, [field]);
+        }
+        catch (HttpRequestException) { return new("CONFIG_UNAVAILABLE", 503, []); }
+        catch (TaskCanceledException) when (!ct.IsCancellationRequested) { return new("CONFIG_TIMEOUT", 503, []); }
+        catch (JsonException) { return new("CONFIG_INVALID_CONTRACT", 503, []); }
+    }
+
     private static bool Matches(JsonElement item, Selection selection)
     {
         if (!Guid.TryParse(Text(item, "id"), out var itemId) || !Guid.TryParse(selection.Id, out var selectedId) || itemId != selectedId ||

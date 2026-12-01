@@ -59,4 +59,17 @@ public sealed class OperationsOriginDetailsTests
         Assert.IsTrue(OperationsOriginDetails.TryApply(opening, profile, Patch("""{"shippers":[],"consignee":null}"""), out _));
         Assert.IsNull(opening["originDetails"]!["shippers"]);
     }
+    [TestMethod]
+    public void WarehouseAndConsolidationFieldsRespectProfile()
+    {
+        var opening = OperationsCargoMeasurements.Parse("{}");
+        var lcl = OperationsOriginProfile.Resolve("LCL", "SEA", false, false);
+        var fcl = OperationsOriginProfile.Resolve("FCL", "SEA", false, false);
+        var id = Guid.NewGuid();
+        Assert.IsTrue(OperationsOriginDetails.TryApply(opening, lcl, Patch(JsonSerializer.Serialize(new { whs = id, consolidationType = "EXTERNAL", externalConsolidationReference = "EXT-1" })), out _));
+        Assert.IsFalse(OperationsOriginDetails.TryApply(opening, lcl, Patch("""{"consolidationType":"UNKNOWN"}"""), out _));
+        Assert.IsFalse(OperationsOriginDetails.TryApply(opening, fcl, Patch(JsonSerializer.Serialize(new { whs = id })), out _));
+        Assert.IsFalse(OperationsOriginDetails.TryApply(opening, lcl, Patch(JsonSerializer.Serialize(new { carrier = id })), out _));
+        Assert.IsTrue(OperationsOriginDetails.TryApply(opening, OperationsOriginProfile.Resolve("LCL", "SEA", true, false), Patch(JsonSerializer.Serialize(new { carrier = id })), out _));
+    }
 }

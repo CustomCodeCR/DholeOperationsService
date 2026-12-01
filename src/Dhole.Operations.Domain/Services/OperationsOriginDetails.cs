@@ -9,7 +9,7 @@ public static class OperationsOriginDetails
 {
     private static readonly HashSet<string> Dates = ["cargoReadyDate", "estimatedLoadingDate", "warehouseEntryDate", "estimatedWarehouseEntryDate"];
     private static readonly HashSet<string> Flags = ["imo", "overweight", "stackable"];
-    private static readonly HashSet<string> Text = ["hblNumber", "mblNumber", "departureVessel", "departureVoyage", "cargoDescription", "warehouseEntryNumber", "gcf", "tracking", "clientPoReference", "invoiceReference"];
+    private static readonly HashSet<string> Text = ["hblNumber", "mblNumber", "departureVessel", "departureVoyage", "cargoDescription", "warehouseEntryNumber", "gcf", "tracking", "clientPoReference", "invoiceReference", "externalConsolidationReference"];
     private static readonly HashSet<string> Units = ["volumeUnit", "cargoValueCurrency"];
 
     public static bool TryApply(JsonObject opening, OperationsOriginProfile.Profile profile,
@@ -25,6 +25,7 @@ public static class OperationsOriginDetails
             var mapped = key switch {
                 "hblNumber" => "hbl", "mblNumber" => "mbl", "volumeValue" or "volumeUnit" => "volume",
                 "cargoValueCurrency" => "cargoValue", "equipment" => "containerNumber",
+                "externalConsolidationReference" => "consolidationType",
                 "clientPoReference" or "invoiceReference" when profile.Code == "LCL" => "hbl",
                 "overweight" when profile.Code == "LCL" => "weight", _ => key
             };
@@ -74,6 +75,19 @@ public static class OperationsOriginDetails
             }
             else node = JsonValue.Create(ids[0].ToString("D"));
             return true;
+        }
+        if (key is "whs" or "carrier")
+        {
+            if (value.ValueKind == JsonValueKind.Null) return true;
+            if (value.ValueKind != JsonValueKind.String || !value.TryGetGuid(out var catalogId) || catalogId == Guid.Empty) return false;
+            node = JsonValue.Create(catalogId.ToString("D"));
+            return true;
+        }
+        if (key == "consolidationType")
+        {
+            if (value.ValueKind == JsonValueKind.Null) return true;
+            if (value.ValueKind != JsonValueKind.String || value.GetString() is not ("OWN" or "EXTERNAL")) return false;
+            node = JsonValue.Create(value.GetString()); return true;
         }
         if (!Dates.Contains(key) && !Flags.Contains(key) && !Text.Contains(key) && !Units.Contains(key)
             && key is not ("packageCount" or "volumeValue" or "cargoValue" or "equipment")) return false;
