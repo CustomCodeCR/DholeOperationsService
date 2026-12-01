@@ -149,6 +149,8 @@ public static class OperationsDocumentEndpoints
             db.Documents.Add(doc);
             operation.Version++;
             operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
+            if (department == "COORDINACION_ORIGEN" && OperationsOriginBookingPolicy.IsShippingOrder(type))
+                await OperationsCaseWorkspaceEndpoints.TryAdvanceBookingAsync(operation, actor.Value, db, true, ct);
             OperationsAuditWriter.Case(db, id, input.OwnerStageId, actor.Value, "operations.document.registered", null,
                 new { documentId = doc.Id, versionId = version.Id, documentTypeCode = type, documentDepartmentCode = department });
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.document.registered.v1",
