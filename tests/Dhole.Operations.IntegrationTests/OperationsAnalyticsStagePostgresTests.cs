@@ -32,7 +32,7 @@ public sealed class OperationsAnalyticsStagePostgresTests
         var rows=OperationsAnalyticsEndpoints.VisibleRows(db,new OperationsCaseAccess(db),user,company);
         var q=new OperationsAnalyticsEndpoints.StageQuery("operations.stages",["departmentCode","month"],[new("Stages","COUNT()"),new("Hours","SUM(duration_hours)")],Sort:"desc");
         var result=await OperationsAnalyticsEndpoints.AggregateAsync(rows,q,default);
-        Assert.AreEqual(1,result.SourceRows);Assert.AreEqual(1,result.Rows.Length);
+        Assert.AreEqual(1,result.SourceRows);Assert.HasCount(1,result.Rows);
         Assert.AreEqual("2026-11",result.Rows[0].Dimensions[1]);Assert.AreEqual(1m,result.Rows[0].Values[0]);Assert.AreEqual(3m,result.Rows[0].Values[1]);
         var empty=await OperationsAnalyticsEndpoints.AggregateAsync(rows,q with {Dimensions=[],Filters=[new("departmentCode","NO-MATCH")]},default);
         Assert.AreEqual(0m,empty.Rows[0].Values[0]);Assert.IsNull(empty.Rows[0].Values[1]);
