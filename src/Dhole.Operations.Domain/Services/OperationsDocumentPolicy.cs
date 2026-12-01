@@ -8,10 +8,12 @@ public static class OperationsDocumentPolicy
     public const string StorageSource = "DholeOperationsService";
     public const string StorageEntityType = "OperationsCaseStageDocument";
 
+    public static readonly string[] DocumentTypes = ["HBL", "MBL", "BOOKING", "SHIPPING_ORDER", "BOOKING_REQUEST", "SHIPPING_INSTRUCTIONS", "COMMERCIAL_INVOICE", "PACKING_LIST", "CERTIFICATE_OF_ORIGIN", "CUSTOMS_DECLARATION", "DELIVERY_ORDER", "ARRIVAL_NOTICE", "PRE_ALERT", "PROOF_OF_DELIVERY", "INSURANCE_CERTIFICATE", "TRANSPORT_INSTRUCTIONS", "CARGO_MANIFEST", "OTHER"];
+
     public static string? NormalizeType(string? value)
     {
         var code = value?.Trim().ToUpperInvariant();
-        return code is "HBL" or "MBL" or "BOOKING" or "SHIPPING_ORDER" ? code : null;
+        return code is not null && DocumentTypes.Contains(code, StringComparer.Ordinal) ? code : null;
     }
 
     public static bool SupportsOwner(string? department) =>
