@@ -227,4 +227,44 @@ public sealed class OperationsQuoteComparisonTests
         Assert.IsFalse(OperationsCostRevisionReference.TryBuild(operation, snapshot, review, 2, costs, checks, out _, out _));
     }
 
+
+    [TestMethod]
+    public void SavedExwRevisionReconcilesPickupAndPreservesOriginalAcceptance()
+    {
+        var pickupId = Guid.NewGuid();
+        var snapshot = new OperationsAcceptedQuoteSnapshot {
+            CaseId = Guid.NewGuid(), QuoteId = Guid.NewGuid(), AcceptedOptionId = Guid.NewGuid(), CommercialRevision = 1,
+            SnapshotJson = """{"shipmentMode":"Fcl","incoterm":"FOB","costLines":[]}"""
+        };
+        var operation = new OperationsCase { Id = snapshot.CaseId, ModalityCode = "FCL",
+            OpeningDataJson = """{"incoterm":"EXW","requiresPickup":true,"pickupAddress":"Fábrica A"}""" };
+        var check = new OperationsCostCheck { CaseId = snapshot.CaseId, SnapshotId = snapshot.Id, CommercialRevision = 1,
+            LineId = OperationsCostRevisionReference.UnquotedPickupLine, Status = "ADDITIONAL", CurrencyCode = "USD",
+            QuotedAmount = 0m, ActualAmount = 150m, Difference = 150m, Reason = "Recolecta no cotizada" };
+        var comparison = OperationsQuoteComparison.WithCostChecks(OperationsQuoteComparison.Compare(operation, snapshot), snapshot, new[] { check });
+        Assert.IsTrue(OperationsCostRevisionReference.RequiresPickup(operation));
+        Assert.IsTrue(comparison.Differences.Any(x => x.Field == "cost:pickup:unquoted" && x.Quoted is null));
+        var review = new OperationsQuoteDiscrepancyReview { CaseId = snapshot.CaseId, QuoteId = snapshot.QuoteId,
+            AcceptedOptionId = snapshot.AcceptedOptionId, CommercialRevision = 1, Fingerprint = comparison.Fingerprint };
+        var saved = System.Text.Json.JsonSerializer.Serialize(new {
+            quoteId = snapshot.QuoteId, acceptedOptionId = snapshot.AcceptedOptionId, commercialRevision = 2,
+            shipmentMode = "Fcl", incoterm = "EXW", pickupAddress = "Fábrica A",
+            costLines = new[] { new { rateDetailId = pickupId, description = "Recolecta", currencyCode = "USD",
+                quantity = 1m, unitCost = 150m, unitSale = 190m, chargeBasis = "PerShipment", costDetailType = "InlandTransport" } }
+        });
+        OperationsCostRevisionReference.SavedCost[] costs = [
+            new(pickupId, "USD", "PerShipment", "InlandTransport", 1m, 150m, 150m)
+        ];
+        var original = snapshot.SnapshotJson;
+        Assert.IsTrue(OperationsCostRevisionReference.TryBuildSavedSnapshot(operation, snapshot, review, 2, costs, new[] { check }, saved,
+            out var revised, out var reason), reason);
+        Assert.AreEqual(original, snapshot.SnapshotJson);
+        var rows = OperationsCommercialSnapshotReader.Costs(revised, true);
+        Assert.AreEqual(150m, rows.Single().CostAmount);
+        Assert.IsNull(rows.Single().SaleAmount);
+        Assert.IsFalse(OperationsCostRevisionReference.TryBuildSavedSnapshot(operation, snapshot, review, 2,
+            costs.Select(x => x with { CostAmount = 151m, UnitCost = 151m }).ToArray(), new[] { check }, saved, out _, out _));
+        Assert.IsFalse(OperationsCostRevisionReference.TryBuildSavedSnapshot(operation, snapshot, review, 2,
+            costs, new[] { check }, saved.Replace("Fábrica", "Otra"), out _, out _));
+    }
 }

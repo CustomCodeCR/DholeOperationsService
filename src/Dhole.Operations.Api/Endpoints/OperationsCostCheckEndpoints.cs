@@ -14,6 +14,9 @@ public static class OperationsCostCheckEndpoints
     public sealed record CheckInput(long ExpectedVersion, Guid SnapshotId, int CommercialRevision,
         string Status, decimal? ActualAmount, string? Reason);
 
+    public sealed record PickupCostInput(long ExpectedVersion, Guid SnapshotId, int CommercialRevision,
+        decimal Amount, string CurrencyCode, string Reason);
+
     private static bool HasRead(HttpContext http) => OperationsCaseAccess.HasScope(http.User, "operations.cost.read");
     private static bool HasWrite(HttpContext http) => OperationsCaseAccess.HasScope(http.User, "operations.cost.validate");
 
@@ -81,13 +84,72 @@ public static class OperationsCostCheckEndpoints
             var items = lines.GroupBy(x => x.Id).Where(g => g.Count() == 1).Select(g => g.Single()).Select(row =>
             {
                 checks.TryGetValue(row.Id, out var check);
-                var area = OperationsCostOwnership.Area(row.CostDetailType);
+                var area = OperationsCostRevisionReference.IsPickup(row) ? "ORIGIN" : OperationsCostOwnership.Area(row.CostDetailType);
                 return new { lineId = row.Id, area, canValidate = ValidLine(row) && (allCosts || (area is not null && areas.ContainsKey(area))),
                     status = check?.Status ?? "PENDING", actualAmount = check?.ActualAmount,
                     difference = check?.Difference, reason = check?.Reason, checkedAtUtc = check?.CheckedAtUtc };
             }).ToArray();
+            checks.TryGetValue(OperationsCostRevisionReference.UnquotedPickupLine, out var pickup);
+            var canAddPickup = eligible && HasWrite(http) && operation.Status is not ("CANCELLED" or "COMPLETED") &&
+                OperationsCostRevisionReference.RequiresPickup(operation) && !lines.Any(OperationsCostRevisionReference.IsPickup) &&
+                (allCosts || areas.ContainsKey("ORIGIN"));
             return Results.Ok(new { caseId = id, snapshotId = snapshot.Id, snapshot.CommercialRevision,
-                state = eligible ? "AVAILABLE" : "ALLOCATION_REVIEW_REQUIRED", items });
+                state = eligible ? "AVAILABLE" : "ALLOCATION_REVIEW_REQUIRED", items, canAddPickup,
+                pickup = pickup is null ? null : new { amount = pickup.ActualAmount, pickup.CurrencyCode, pickup.Reason } });
+        });
+
+        api.MapPut("/cases/{id:guid}/commercial/cost-checks/pickup", async (Guid id, PickupCostInput input,
+            HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
+        {
+            var actor = OperationsCaseAccess.UserId(http.User);
+            if (actor is null || !HasRead(http) || !HasWrite(http) || !await access.CanReadAsync(id, http.User, ct))
+                return Results.Forbid();
+            var operation = await db.Cases.SingleOrDefaultAsync(c => c.Id == id, ct);
+            if (operation is null) return Results.NotFound();
+            var snapshot = await OperationsCostRevisionReference.LoadAsync(db, id, ct);
+            if (snapshot is null || snapshot.Id != input.SnapshotId || snapshot.CommercialRevision != input.CommercialRevision ||
+                !await Unambiguous(db, operation, snapshot, ct) || operation.Status is "CANCELLED" or "COMPLETED" ||
+                !OperationsCostRevisionReference.RequiresPickup(operation) ||
+                OperationsCommercialSnapshotReader.Costs(snapshot.SnapshotJson, false).Any(OperationsCostRevisionReference.IsPickup))
+                return Results.Conflict(new { code = "OPERATIONS_PICKUP_COST_NOT_ELIGIBLE" });
+            var allCosts = await access.CanValidateAllCostsAsync(id, http.User, ct);
+            Guid? stageId = null;
+            if (!allCosts)
+            {
+                var areas = await EditableAreas(db, operation, http, access, ct);
+                if (!areas.TryGetValue("ORIGIN", out var origin)) return Results.Forbid();
+                stageId = origin;
+            }
+            var currency = input.CurrencyCode?.Trim().ToUpperInvariant();
+            var reason = input.Reason?.Trim();
+            if (currency is not { Length: 3 } || !currency.All(c => c is >= 'A' and <= 'Z') ||
+                input.Amount <= 0 || input.Amount > 1000000000m || string.IsNullOrWhiteSpace(reason) || reason.Length > 1000)
+                return Results.BadRequest(new { code = "OPERATIONS_PICKUP_COST_INVALID" });
+            var check = await db.Set<OperationsCostCheck>().SingleOrDefaultAsync(x => x.SnapshotId == snapshot.Id &&
+                x.CommercialRevision == snapshot.CommercialRevision && x.LineId == OperationsCostRevisionReference.UnquotedPickupLine, ct);
+            if (check is not null && check.ActualAmount == input.Amount && check.CurrencyCode == currency && check.Reason == reason)
+                return Results.Ok(new { operation.Version, duplicate = true });
+            if (operation.Version != input.ExpectedVersion) return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" });
+            if (await db.QuoteDiscrepancyReviews.AsNoTracking().AnyAsync(x => x.CaseId == id &&
+                x.CommercialRevision == snapshot.CommercialRevision && (x.Status == "PENDING_PRICING" || x.Status == "REVIEWING"), ct))
+                return Results.Conflict(new { code = "OPERATIONS_PRICING_REVIEW_ALREADY_OPEN" });
+            if (check is null)
+            {
+                check = new OperationsCostCheck { CaseId = id, SnapshotId = snapshot.Id, CommercialRevision = snapshot.CommercialRevision,
+                    LineId = OperationsCostRevisionReference.UnquotedPickupLine };
+                db.Set<OperationsCostCheck>().Add(check);
+            }
+            check.StageId = stageId; check.Status = "ADDITIONAL"; check.CurrencyCode = currency;
+            check.QuotedAmount = 0; check.ActualAmount = input.Amount; check.Difference = input.Amount;
+            check.Reason = reason; check.CheckedBy = actor.Value; check.CheckedAtUtc = DateTimeOffset.UtcNow;
+            operation.Version++; operation.UpdatedAtUtc = check.CheckedAtUtc;
+            OperationsAuditWriter.Case(db, id, stageId, actor.Value, "operations.pickup-cost.recorded", null,
+                new { snapshotId = snapshot.Id, snapshot.CommercialRevision, check.ActualAmount, check.CurrencyCode, check.Reason });
+            db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
+                JsonSerializer.Serialize(new { caseId = id, version = operation.Version })));
+            try { await db.SaveChangesAsync(ct); }
+            catch (DbUpdateException) { return Results.Conflict(new { code = "OPERATIONS_COST_CONCURRENT_UPDATE" }); }
+            return Results.Ok(new { operation.Version, duplicate = false });
         });
 
         api.MapPut("/cases/{id:guid}/commercial/cost-checks/{lineId:guid}", async (Guid id, Guid lineId,
@@ -105,7 +167,7 @@ public static class OperationsCostCheckEndpoints
                 .Where(row => Guid.TryParse(row.Id, out var parsed) && parsed == lineId).ToArray();
             if (lines.Length != 1 || !ValidLine(lines[0])) return Results.BadRequest(new { code = "OPERATIONS_COST_LINE_INVALID" });
             var row = lines[0];
-            var area = OperationsCostOwnership.Area(row.CostDetailType);
+            var area = OperationsCostRevisionReference.IsPickup(row) ? "ORIGIN" : OperationsCostOwnership.Area(row.CostDetailType);
             var allCosts = await access.CanValidateAllCostsAsync(id, http.User, ct);
             Guid? stageId = null;
             if (!allCosts)

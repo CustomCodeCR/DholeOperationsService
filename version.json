@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "0.44.4",
-  "ecosystemVersion": "1.152.17",
-  "releaseId": "DH-20261130-OPERATIONS-REAL-CURRENCY",
+  "version": "0.45.0",
+  "ecosystemVersion": "1.154.0",
+  "releaseId": "DH-20261130-OPERATIONS-RECONCILIATION-PICKUP",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261130-OPERATIONS-REAL-CURRENCY"
+  "businessReleaseId": "DH-20261130-OPERATIONS-RECONCILIATION-PICKUP"
 }
