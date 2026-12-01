@@ -167,6 +167,15 @@ public static class OperationsQuoteComparison
             rows.Add(new("cost:" + line.Id, "Costo · " + (Label(line.Description) ?? "Rubro"), Amount(check.QuotedAmount),
                 actual, check.Status));
         }
+        if (!OperationsCommercialSnapshotReader.Costs(snapshot.SnapshotJson, false).Any(OperationsCostRevisionReference.IsPickup) &&
+            byId.TryGetValue(OperationsCostRevisionReference.UnquotedPickupLine, out var pickup) &&
+            pickup.Status == "ADDITIONAL" && pickup.QuotedAmount == 0 && pickup.ActualAmount > 0 &&
+            pickup.Difference == pickup.ActualAmount && !string.IsNullOrWhiteSpace(pickup.CurrencyCode))
+        {
+            var amount = pickup.ActualAmount.ToString("0.####", CultureInfo.InvariantCulture);
+            rows.Add(new("cost:" + OperationsCostRevisionReference.UnquotedPickupLine, "Costo · Recolecta",
+                null, pickup.CurrencyCode + " " + amount + " (diferencia +" + amount + "; motivo: " + pickup.Reason + ")", "CHANGED"));
+        }
         return BuildResult(snapshot, rows);
     }
 
