@@ -1,3 +1,7 @@
+## [0.48.1] - 2026-12-01
+
+- Preserve GitHub-hosted builds and exact SHA-verified Docker image transfer; limit the primary artifact download to one minute and retry once with a clean destination. Fail before changing containers if transfer/integrity checks fail. Measure the 300-second end-to-end SLO including runner queue.
+
 ## [0.48.0] - 2026-12-01
 
 - Clasificación documental transversal independiente de la etapa propietaria de seguridad, con catálogo de todas las áreas operativas, tipos GENERATED_* y MIME de PDF e imágenes rasterizadas. Conserva permisos, versiones, auditoría y Outbox; migración aditiva.
