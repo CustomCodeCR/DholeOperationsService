@@ -1,3 +1,7 @@
+## [0.52.0] - 2026-12-01
+
+- Add opt-in transactional Operations case analytics snapshot producer with stable tenant/case/version event identity, allowlisted payload and isolated Redis ingestion routing. Disabled by default; consumer, historical backfill, deletion handling, owner ACL, broader entity coverage, CI and staging acceptance remain pending. Add unit and PostgreSQL rollback/version tests.
+
 ## [0.51.0] - 2026-12-01
 
 - Analytics stage SQL queries: numeric duration and null predicates with explicit operator allowlist, preserve source authorization and repeatable-read aggregation; reject unsupported predicates rather than ignoring them. PostgreSQL integration coverage added; candidate pending validation.

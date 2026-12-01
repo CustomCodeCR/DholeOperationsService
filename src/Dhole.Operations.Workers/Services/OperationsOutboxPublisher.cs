@@ -58,6 +58,25 @@ public sealed class OperationsOutboxPublisher(
                                     new("header:message_id", entry.EventId.ToString("D"))
                                 });
                         }
+                        else if (entry.EventName == Dhole.Operations.Persistence.Messaging.OperationsAnalyticsCaseEvent.EventName)
+                        {
+                            // Never send warehouse snapshots to the realtime/user-facing stream.
+                            var ingestionStream = config["Redis:AnalyticsIngestion:StreamName"] ??
+                                Dhole.Operations.Persistence.Messaging.OperationsAnalyticsCaseEvent.StreamName;
+                            if (string.IsNullOrWhiteSpace(ingestionStream) ||
+                                ingestionStream == stream ||
+                                ingestionStream == (config["Redis:Streams:AuditStreamName"] ?? "dhole.audit.events") ||
+                                ingestionStream == (config["Redis:Streams:NotificationsStreamName"] ?? "dhole.notifications.events") ||
+                                ingestionStream == (config["Redis:PricingAcceptance:StreamName"] ?? "dhole.pricing.events"))
+                                throw new InvalidOperationException("Analytics ingestion requires an isolated stream.");
+                            await redis.GetDatabase().StreamAddAsync(ingestionStream, new NameValueEntry[] {
+                                new("message_type", entry.EventName),
+                                new("payload_json", entry.PayloadJson),
+                                new("header:source_service", "DholeOperationsService"),
+                                new("header:message_id", entry.EventId.ToString("D")),
+                                new("header:event_id", entry.EventId.ToString("D"))
+                            });
+                        }
                         else if (entry.EventName == Dhole.Operations.Persistence.Messaging.OperationsOutboxFactory.NotificationRequested)
                         {
                             await redis.GetDatabase().StreamAddAsync(
