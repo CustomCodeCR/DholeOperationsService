@@ -1,3 +1,7 @@
+## [0.49.0] - 2026-12-01
+
+- Candidato parcial: persistencia de datos de booking con control de versión, avance automático con Shipping Order registrado, número y fecha, auditoría y Outbox. Pruebas unitarias añadidas, ejecución CI y staging pendientes.
+
 ## [0.48.0] - 2026-12-01
 
 - Clasificación documental transversal independiente de la etapa propietaria de seguridad, con catálogo de todas las áreas operativas, tipos GENERATED_* y MIME de PDF e imágenes rasterizadas. Conserva permisos, versiones, auditoría y Outbox; migración aditiva.
