@@ -1,3 +1,7 @@
+## [0.46.0] - 2026-11-30
+
+- MINOR candidato: amplía la proyección autorizada de la QUO aceptada con códigos de ruta, consolidado, sobrepeso, comentarios de naviera, puntos de recolecta/entrega y líneas de mercancía. No cambia el snapshot histórico ni expone importes de venta. CI y staging pendientes.
+
 ## [0.45.0] - 2026-11-30
 
 - MINOR: registra costo adicional de recolecta no cotizada con permisos de origen, y concilia cambios de Incoterm, ruta, recolecta y costos contra la revisión guardada sin alterar la aceptación original. CI y staging pendientes.

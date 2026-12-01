@@ -22,6 +22,40 @@ public static class OperationsCommercialSnapshotReader
         try { using var doc = JsonDocument.Parse(json); return doc.RootElement.Clone(); }
         catch (JsonException) { return default; }
     }
+    private static string? LineText(JsonElement e, string camel, string pascal) => Text(e, camel) ?? Text(e, pascal);
+    private static decimal? LineNumber(JsonElement e, string camel, string pascal) => Number(e, camel) ?? Number(e, pascal);
+    private static bool? LineBool(JsonElement e, string camel, string pascal)
+    {
+        var value = Get(e, camel);
+        if (value.ValueKind == JsonValueKind.Undefined) value = Get(e, pascal);
+        return value.ValueKind switch { JsonValueKind.True => true, JsonValueKind.False => false, _ => (bool?)null };
+    }
+    private static string[] Addresses(JsonElement values)
+    {
+        if (values.ValueKind == JsonValueKind.Object) values = JsonSerializer.SerializeToElement(new[] { values });
+        if (values.ValueKind != JsonValueKind.Array) return [];
+        return values.EnumerateArray().Select(x => LineText(x, "address", "Address"))
+            .OfType<string>().Where(x => !string.IsNullOrWhiteSpace(x)).Distinct().ToArray();
+    }
+    private static string[] InlandAddresses(JsonElement inland, string plural, string singular)
+    {
+        var points = Get(inland, plural);
+        return Addresses(points.ValueKind == JsonValueKind.Array ? points : Get(inland, singular));
+    }
+    private static object[] CargoLines(JsonElement cargo)
+    {
+        var lines = Read(Text(cargo, "cargoLinesJson"));
+        if (lines.ValueKind != JsonValueKind.Array) return [];
+        return lines.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.Object).Select(x => (object)new {
+            description = LineText(x, "description", "Description"),
+            packages = LineNumber(x, "packages", "Packages"), pallets = LineNumber(x, "pallets", "Pallets"),
+            weightKg = LineNumber(x, "weightKg", "WeightKg"), volumeCbm = LineNumber(x, "volumeCbm", "VolumeCbm"),
+            lengthCm = LineNumber(x, "lengthCm", "LengthCm"), widthCm = LineNumber(x, "widthCm", "WidthCm"), heightCm = LineNumber(x, "heightCm", "HeightCm"),
+            billableVolumeCbm = LineNumber(x, "billableVolumeCbm", "BillableVolumeCbm"),
+            deadSpaceCbm = LineNumber(x, "deadSpaceCbm", "DeadSpaceCbm"),
+            isStackable = LineBool(x, "isStackable", "IsStackable"), unitType = LineText(x, "unitType", "UnitType")
+        }).ToArray();
+    }
     public static string? ClientName(string? json) => Text(Read(json), "clientName");
     public static object? Summary(string? json)
     {
@@ -30,11 +64,19 @@ public static class OperationsCommercialSnapshotReader
         var route = Get(e, "route");
         var providers = Get(e, "providers");
         var cargo = Get(e, "cargo");
+        var inland = Read(Text(e, "inlandServiceLocationsJson"));
+        var pickup = InlandAddresses(inland, "pickups", "pickup").Concat(Addresses(Read(Text(e, "pickupLocationsJson")))).Distinct().ToArray();
+        var delivery = InlandAddresses(inland, "deliveries", "delivery");
         return new {
             incoterm = Text(e, "incoterm"), incotermName = Text(e, "incotermName"),
             provenance = Text(e, "operationType"), shipmentType = Text(e, "shipmentMode"),
             pol = Text(route, "polName"), poe = Text(route, "poeName"), pod = Text(route, "podName"),
-            pickupAddress = Text(e, "pickupAddress"), transitTime = Text(e, "transitTime"),
+            polCode = Text(route, "polCode"), poeCode = Text(route, "poeCode"), podCode = Text(route, "podCode"),
+            pickupAddress = pickup.Length > 0 ? string.Join(" · ", pickup) : Text(e, "pickupAddress"),
+            destinationAddress = delivery.Length > 0 ? string.Join(" · ", delivery) : null,
+            cargoLines = CargoLines(cargo), transitTime = Text(e, "transitTime"),
+            consolidationNumber = Number(e, "consolidationNumber"), carrierComments = Text(e, "carrierComments"),
+            overweight = Get(cargo, "overweight").ValueKind switch { JsonValueKind.True => (bool?)true, JsonValueKind.False => false, _ => null },
             quoteReferences = Text(e, "otherReferences"),
             executiveName = Text(e, "commercialExecutiveName"), clientName = Text(e, "clientName"),
             carrierReference = Text(providers, "carrierName"), agentReference = Text(providers, "agentName"),

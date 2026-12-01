@@ -107,4 +107,25 @@ public sealed class OperationsCommercialSnapshotReaderTests
             """{"historicalIdtras":[]}""", idtra));
         Assert.IsFalse(OperationsCommercialSnapshotReader.HasUnambiguousHistoricalIdtra("{", idtra));
     }
+    [TestMethod]
+    public void HistoricalProjectionPreservesCargoAndInlandLocationsWithoutExposingSales()
+    {
+        var snapshot = JsonSerializer.Serialize(new {
+            route = new { polCode = "USMIA", podCode = "CRCAL" },
+            consolidationNumber = 123, carrierComments = "Confirmar salida",
+            inlandServiceLocationsJson = "{\"pickups\":[{\"Address\":\"Miami 1\"},{\"address\":\"Miami 2\"}],\"delivery\":{\"address\":\"Alajuela\"}}",
+            cargo = new { overweight = false, cargoLinesJson = "[{\"Description\":\"Cajas\",\"Packages\":4,\"IsStackable\":false,\"UnitSale\":900}]" }
+        });
+        using var doc = JsonDocument.Parse(JsonSerializer.Serialize(OperationsCommercialSnapshotReader.Summary(snapshot)));
+        var root = doc.RootElement;
+        Assert.AreEqual("Miami 1 · Miami 2", root.GetProperty("pickupAddress").GetString());
+        Assert.AreEqual("Alajuela", root.GetProperty("destinationAddress").GetString());
+        Assert.AreEqual("USMIA", root.GetProperty("polCode").GetString());
+        Assert.IsFalse(root.GetProperty("overweight").GetBoolean());
+        var line = root.GetProperty("cargoLines")[0];
+        Assert.AreEqual("Cajas", line.GetProperty("description").GetString());
+        Assert.AreEqual(4m, line.GetProperty("packages").GetDecimal());
+        Assert.IsFalse(line.GetProperty("isStackable").GetBoolean());
+        Assert.IsFalse(line.TryGetProperty("UnitSale", out _));
+    }
 }
