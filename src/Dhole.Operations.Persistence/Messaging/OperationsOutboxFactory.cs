@@ -104,6 +104,7 @@ public static class OperationsOutboxFactory
                 .Select(x => new { lineId = x.Id, x.CurrencyCode, x.CurrencyName, x.Quantity, x.ChargeBasis, x.UnitCost, x.CostDetailType, x.SupplierName }).ToArray()
             : null;
         return JsonSerializer.Serialize(new { schemaVersion = 1, commercialRevision = review.CommercialRevision,
+            amendmentVersion = review.AmendmentVersion, amendedAtUtc = review.AmendedAtUtc,
             rows = rows.RootElement, costs });
     }
 

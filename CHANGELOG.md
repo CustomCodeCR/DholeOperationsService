@@ -1,3 +1,7 @@
+## [0.53.3] - 2026-12-02
+
+- PATCH candidate: versioned amendment of the same open Pricing review; prior evidence in audit/outbox, optimistic concurrency and stale decision guard. Do not merge independently: coordinated consumer, tests and staging required.
+
 ## [0.53.2] - 2026-12-02
 
 - PATCH candidate: compare confirmed route/provider and warehouse catalog IDs instead of relying on labels alone, preserve legacy unconfirmed data, and compare explicit overweight flags. Add regression tests; CI not yet verified.
