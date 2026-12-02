@@ -318,6 +318,32 @@ public sealed class OperationsQuoteComparisonTests
     }
 
     [TestMethod]
+    public void SharedCommercialFieldsDetectConfirmedDifferencesByIdentity()
+    {
+        var account = Guid.NewGuid();
+        var service = Guid.NewGuid();
+        var snapshot = new OperationsAcceptedQuoteSnapshot {
+            SnapshotJson = System.Text.Json.JsonSerializer.Serialize(new {
+                crmAccountId = account, clientName = "Cuenta",
+                shipmentMode = "Lcl", services = new[] { new { serviceId = service, serviceName = "Flete" } },
+                consolidationNumber = 123, portHandlingMode = "Redestino",
+                cargo = new { isImo = false, stackable = true }
+            })
+        };
+        var operation = new OperationsCase { AccountId = Guid.NewGuid(), ModalityCode = "LCL",
+            OpeningDataJson = System.Text.Json.JsonSerializer.Serialize(new {
+                clientName = "Cuenta", services = new[] { new { serviceId = Guid.NewGuid(), serviceName = "Flete" } },
+                shipmentType = "LCL", consolidationNumber = 124, portHandlingMode = "Anticipado",
+                isImo = true, stackable = false
+            })
+        };
+        var result = OperationsQuoteComparison.Compare(operation, snapshot);
+        foreach (var field in new[] { "accountId", "services", "consolidation", "portHandlingMode", "isImo", "stackable" })
+            Assert.AreEqual("CHANGED", result.Rows.Single(x => x.Field == field).Status, field);
+        Assert.IsTrue(OperationsQuoteComparison.RequiresFullRequotation(result));
+    }
+
+    [TestMethod]
     public void AcceptedWeightRevisionCarriesNewOverweightCostWithoutChangingOriginal()
     {
         var surchargeId = Guid.NewGuid();
@@ -348,5 +374,35 @@ public sealed class OperationsQuoteComparisonTests
         var line = OperationsCommercialSnapshotReader.Costs(revised, true).Single();
         Assert.AreEqual(100m, line.CostAmount);
         Assert.IsNull(line.SaleAmount);
+    }
+    [TestMethod]
+    public void AdditionalDestinationCostIsEvidenceAndNotASecondQuote()
+    {
+        var snapshot = new OperationsAcceptedQuoteSnapshot { CaseId = Guid.NewGuid(), CommercialRevision = 1, SnapshotJson = """{"costLines":[]}""" };
+        var operation = new OperationsCase { Id = snapshot.CaseId, OpeningDataJson = """{"portHandlingMode":"Redestino"}""" };
+        Assert.IsTrue(OperationsCostRevisionReference.RequiresAdditional(operation, "redestino"));
+        Assert.IsFalse(OperationsCostRevisionReference.RequiresAdditional(operation, "anticipado"));
+        var checks = new[] { new OperationsCostCheck { CaseId = snapshot.CaseId, SnapshotId = snapshot.Id, CommercialRevision = 1,
+            LineId = "redestino:unquoted", Status = "ADDITIONAL", CurrencyCode = "USD", ActualAmount = 80, Difference = 80 } };
+        var result = OperationsQuoteComparison.WithCostChecks(OperationsQuoteComparison.Compare(operation, snapshot), snapshot, checks);
+        Assert.IsTrue(result.Differences.Any(x => x.Field == "cost:redestino:unquoted"));
+    }
+
+    [TestMethod]
+    public void GenericChargeCarriesExactSectionBasisAndUnknownCostWithoutGuessing()
+    {
+        var snapshot = new OperationsAcceptedQuoteSnapshot { CaseId = Guid.NewGuid(), CommercialRevision = 1, SnapshotJson = """{"costLines":[]}""" };
+        var operation = new OperationsCase { Id = snapshot.CaseId };
+        var check = new OperationsCostCheck { CaseId = snapshot.CaseId, SnapshotId = snapshot.Id, CommercialRevision = 1,
+            LineId = Guid.NewGuid().ToString("D"), Status = "ADDITIONAL_PENDING", CurrencyCode = "PENDING",
+            AdditionalName = "Picking y embalaje", AdditionalSection = "origin_charges", AdditionalChargeBasis = "PerPackage", Reason = "Proveedor pendiente" };
+        var result = OperationsQuoteComparison.WithCostChecks(OperationsQuoteComparison.Compare(operation, snapshot), snapshot, new[] { check });
+        var added = result.Differences.Single(row => row.Field == "cost:" + check.LineId).Additional!;
+        Assert.AreEqual("Picking y embalaje", added.Name);
+        Assert.AreEqual("PerPackage", added.ChargeBasis);
+        Assert.IsTrue(added.PendingCost);
+        Assert.IsNull(added.TotalCost);
+        Assert.IsNull(added.CurrencyCode);
+        Assert.AreEqual("ORIGIN", OperationsCostRevisionReference.ManualArea(added.Section));
     }
 }

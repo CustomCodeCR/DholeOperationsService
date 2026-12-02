@@ -20,6 +20,62 @@ public static class OperationsCostRevisionReference
             description.Trim(), @"^(recolecta|recolecci[oó]n|pickup|pick[ -]up|transporte de recolecta)\b",
             System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 
+    // The same manual sections and charge bases offered by the Pricing wizard.
+    public static readonly string[] ManualSections = ["pickup_origin", "origin_charges", "international_freight", "destination_charges", "delivery_destination"];
+    public static readonly string[] ManualChargeBases = ["PerShipment", "PerService", "PerContainer", "PerTruck", "PerTeu", "PerPickup", "PerCbm", "PerChargeableCbm", "PerCft", "PerChargeableCft", "PerKg", "PerLb", "Per100Kg", "PerTon", "PerPallet", "PerPackage", "PerDocument"];
+    public static string ManualArea(string section) => section is "destination_charges" or "delivery_destination" ? "DESTINATION" : "ORIGIN";
+    public static string ManualDetailType(string section) => section switch {
+        "pickup_origin" or "delivery_destination" => "InlandTransport",
+        "origin_charges" => "OriginCharge", "international_freight" => "Freight",
+        "destination_charges" => "DestinationCharge", _ => throw new ArgumentException("Invalid section")
+    };
+    public static readonly string[] CatalogDetailTypes = ["Freight", "OriginCharge", "DestinationCharge", "PortCharge", "CustomsCharge", "InlandTransport", "AgentCharge", "Documentation", "Insurance", "Other"];
+    public static bool CatalogSectionAllowed(string type, string section) => type switch
+    {
+        "Freight" => section == "international_freight",
+        "OriginCharge" => section == "origin_charges",
+        "DestinationCharge" => section == "destination_charges",
+        "InlandTransport" => section is "pickup_origin" or "delivery_destination",
+        "Documentation" => section is "origin_charges" or "international_freight" or "destination_charges",
+        "Insurance" => section is "international_freight" or "destination_charges",
+        _ => CatalogDetailTypes.Contains(type) && section is ("origin_charges" or "destination_charges")
+    };
+    public static bool IsGenericAdditional(OperationsCostCheck check) =>
+        Guid.TryParse(check.LineId, out var id) && id != Guid.Empty && !string.IsNullOrWhiteSpace(check.AdditionalName) &&
+        check.AdditionalName.Length <= 200 && ManualSections.Contains(check.AdditionalSection ?? "") &&
+        ManualChargeBases.Contains(check.AdditionalChargeBasis ?? "") &&
+        (check.AdditionalCatalogItemId is null || (check.AdditionalCatalogItemId != Guid.Empty &&
+            CatalogSectionAllowed(check.AdditionalDetailType ?? "", check.AdditionalSection!)));
+    public static bool MatchesGenericAdditional(OperationsCostCheck check, OperationsCommercialSnapshotReader.SnapshotCost row) =>
+        IsGenericAdditional(check) && SameCode(check.AdditionalName, row.Description) &&
+        SameCode(check.AdditionalDetailType ?? ManualDetailType(check.AdditionalSection!), row.CostDetailType) &&
+        SameCode(check.AdditionalChargeBasis, row.ChargeBasis) &&
+        row.Notes?.Contains("OperationsAdditional:" + check.LineId + ":" + check.AdditionalSection, StringComparison.OrdinalIgnoreCase) == true;
+
+    public static readonly string[] AdditionalKinds = ["pickup", "redestino", "anticipado", "overweight"];
+    public static string AdditionalId(string kind) => kind + ":unquoted";
+    public static string AdditionalLabel(string kind) => kind switch {
+        "pickup" => "Recolecta", "redestino" => "Redestino", "anticipado" => "Anticipado", "overweight" => "Sobrepeso", _ => throw new ArgumentException("Unknown additional charge")
+    };
+    public static string AdditionalArea(string kind) => kind == "pickup" ? "ORIGIN" : "DESTINATION";
+    public static bool MatchesAdditional(string kind, OperationsCommercialSnapshotReader.SnapshotCost row) =>
+        kind == "pickup" ? IsPickup(row) :
+        row.CostDetailType == "DestinationCharge" && row.Description is { } label &&
+        System.Text.RegularExpressions.Regex.IsMatch(label.Trim(), "^" + AdditionalLabel(kind) + @"\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+    public static bool RequiresAdditional(OperationsCase operation, string kind)
+    {
+        if (kind == "pickup") return RequiresPickup(operation);
+        if (!AdditionalKinds.Contains(kind)) return false;
+        try
+        {
+            var data = Dhole.Operations.Domain.Services.OperationsOriginDetails.ReadShared(
+                Dhole.Operations.Domain.Services.OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
+            if (kind == "overweight") return data["overweight"]?.ToString().Equals("true", StringComparison.OrdinalIgnoreCase) == true;
+            return string.Equals(data["portHandlingMode"]?.ToString(), AdditionalLabel(kind), StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception e) when (e is JsonException or ArgumentException) { return false; }
+    }
+
     public static bool RequiresPickup(OperationsCase operation)
     {
         try
@@ -193,6 +249,12 @@ public static class OperationsCostRevisionReference
                 }
                 switch (field.Field)
                 {
+                    case "accountId": Copy("crmAccountId"); Copy("clientName"); break;
+                    case "services": Copy("services"); break;
+                    case "consolidation": Copy("consolidationId"); Copy("consolidationNumber"); Copy("consolidationReference"); break;
+                    case "portHandlingMode": Copy("portHandlingMode"); break;
+                    case "isImo": CopyNested("cargo", "isImo", "cargoLinesJson"); break;
+                    case "stackable": CopyNested("cargo", "stackable", "cargoLinesJson"); break;
                     case "shipmentType": Copy("shipmentMode"); break;
                     case "transportType": Copy("transportType"); break;
                     case "overweight": CopyNested("cargo", "overweight"); break;
@@ -232,13 +294,18 @@ public static class OperationsCostRevisionReference
                 var id = change.Field[5..];
                 reason = "La revisión fue guardada, pero no coincide el costo solicitado: " + change.Label + ".";
                 if (!validChecks.TryGetValue(id, out var check)) return false;
-                if (id == UnquotedPickupLine)
+                var additionalKind = AdditionalKinds.SingleOrDefault(kind => AdditionalId(kind) == id);
+                var generic = IsGenericAdditional(check);
+                if (generic || additionalKind is not null)
                 {
-                    if (check.Status != "ADDITIONAL" || check.ActualAmount <= 0 || originalCosts.Any(IsPickup)) return false;
-                    var candidates = savedRows.Where(IsPickup).Where(x => !originalCosts.Any(o => SameCode(o.Id, x.Id))).ToArray();
+                    bool Match(OperationsCommercialSnapshotReader.SnapshotCost row) => generic ?
+                        MatchesGenericAdditional(check, row) : MatchesAdditional(additionalKind!, row);
+                    if (check.Status is not ("ADDITIONAL" or "ADDITIONAL_PENDING") || originalCosts.Any(Match)) return false;
+                    var candidates = savedRows.Where(Match).Where(x => !originalCosts.Any(o => SameCode(o.Id, x.Id))).ToArray();
                     if (candidates.Length != 1 || !proposed.TryGetValue(candidates[0].Id, out var pickup) ||
-                        !ValidSaved(pickup) || !SameCurrency(check.CurrencyCode, pickup) ||
-                        pickup.CostAmount != check.ActualAmount) return false;
+                        !ValidSaved(pickup) || (check.Status == "ADDITIONAL" &&
+                        (!SameCurrency(check.CurrencyCode, pickup) || pickup.CostAmount != check.ActualAmount)) ||
+                        (check.Status == "ADDITIONAL_PENDING" && (pickup.CostAmount <= 0 || string.IsNullOrWhiteSpace(pickup.CurrencyCode)))) return false;
                     var newLine = proposedLines.OfType<JsonObject>().SingleOrDefault(x => SameCode(x["rateDetailId"]?.ToString(), candidates[0].Id));
                     if (newLine is null) return false;
                     var added = newLine.DeepClone().AsObject();

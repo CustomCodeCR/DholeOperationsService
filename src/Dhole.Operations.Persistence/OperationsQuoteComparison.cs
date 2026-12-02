@@ -13,7 +13,10 @@ public static class OperationsQuoteComparison
 {
     public sealed record Row(string Field, string Label, string? Quoted, string? Current, string Status,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-        string? ReferenceFingerprint = null);
+        string? ReferenceFingerprint = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        AdditionalCharge? Additional = null);
+    public sealed record AdditionalCharge(string Name, string Section, string ChargeBasis, bool PendingCost, string? CurrencyCode, decimal? TotalCost, string? Reason, Guid? CatalogItemId = null, string? DetailType = null);
     public sealed record Result(bool HasSnapshot, string Fingerprint, IReadOnlyList<Row> Rows)
     {
         public IEnumerable<Row> Differences => Rows.Where(x => x.Status == "CHANGED");
@@ -93,6 +96,40 @@ public static class OperationsQuoteComparison
         return lines.EnumerateArray().Select(line => Label(Text(line, "description")) ??
             Label(Text(line, "Description"))).FirstOrDefault(name => name is not null);
     }
+    private static string? ServiceSet(JsonElement list)
+    {
+        if (list.ValueKind != JsonValueKind.Array) return null;
+        var ids = new List<string>();
+        foreach (var item in list.EnumerateArray())
+        {
+            var id = item.ValueKind == JsonValueKind.String ? item.GetString() :
+                Text(item, "serviceId") ?? Text(item, "id");
+            if (!Guid.TryParse(id, out var parsed) || parsed == Guid.Empty) return null;
+            ids.Add(parsed.ToString("D"));
+        }
+        return string.Join(",", ids.Distinct().OrderBy(x => x, StringComparer.Ordinal));
+    }
+    private static string ServiceLabels(JsonElement list)
+    {
+        var names = list.EnumerateArray().Select(item =>
+            Label(Text(item, "serviceName")) ?? Label(Text(item, "name")) ?? Label(Text(item, "label")) ?? Label(Text(item, "serviceCode")) ?? "Servicio registrado");
+        return list.GetArrayLength() == 0 ? "Sin servicios" : string.Join(", ", names.OrderBy(x => x, StringComparer.OrdinalIgnoreCase));
+    }
+    private static string? CargoFlag(JsonElement cargo, string key)
+    {
+        var explicitFlag = Flag(cargo, key);
+        if (explicitFlag is not null) return explicitFlag;
+        var lines = Parse(Text(cargo, "cargoLinesJson"));
+        if (lines.ValueKind != JsonValueKind.Array || lines.GetArrayLength() == 0) return null;
+        var flags = lines.EnumerateArray().Select(line => Flag(line, key) ?? Flag(line, char.ToUpperInvariant(key[0]) + key[1..])).ToArray();
+        if (key == "isStackable")
+        {
+            if (flags.Contains("No")) return "No";
+            return flags.All(x => x == "Sí") ? "Sí" : null;
+        }
+        if (flags.Contains("Sí")) return "Sí";
+        return flags.All(x => x == "No") ? "No" : null;
+    }
     public static Result Compare(OperationsCase operation, OperationsAcceptedQuoteSnapshot? snapshot)
     {
         if (snapshot is null) return new(false, "", []);
@@ -116,7 +153,7 @@ public static class OperationsQuoteComparison
             string idKey, string? quotedName, string? actualName)
         {
             var quotedId = CatalogId(quotedData, idKey);
-            var actualId = CatalogId(actualData, idKey);
+            var actualId = CatalogId(actualData, idKey) ?? (key is "pol" or "poe" or "pod" ? CatalogId(actualData, key + "CatalogId") : null);
             if (!quotedId.HasValue || !actualId.HasValue)
             {
                 Add(key, label, quotedName, actualName);
@@ -136,6 +173,30 @@ public static class OperationsQuoteComparison
                 quotedId.Value.ToString("D") + ":" + actualId.Value.ToString("D"))));
             rows.Add(new(key, label, quotedLabel, actualLabel, "CHANGED", identity));
         }
+        var quotedAccount = CatalogId(quote, "crmAccountId");
+        if (quotedAccount.HasValue && operation.AccountId != Guid.Empty)
+        {
+            var before = Label(Text(quote, "clientName")) ?? "Cuenta cotizada";
+            var after = Label(Text(current, "clientName")) ?? "Cuenta del expediente";
+            var match = quotedAccount.Value == operation.AccountId;
+            if (!match && string.Equals(before, after, StringComparison.OrdinalIgnoreCase)) after += " (cuenta diferente)";
+            var identity = match ? null : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(quotedAccount.Value.ToString("D") + ":" + operation.AccountId.ToString("D"))));
+            rows.Add(new("accountId", "Cuenta", before, after, match ? "MATCH" : "CHANGED", identity));
+        }
+        var quotedServices = Get(quote, "services");
+        var actualServices = Get(current, "serviceSelections");
+        if (actualServices.ValueKind != JsonValueKind.Array || actualServices.GetArrayLength() == 0) actualServices = Get(current, "services");
+        var beforeServices = ServiceSet(quotedServices);
+        var afterServices = ServiceSet(actualServices);
+        if (beforeServices is not null && afterServices is not null)
+        {
+            var equal = beforeServices == afterServices;
+            rows.Add(new("services", "Servicios", ServiceLabels(quotedServices), ServiceLabels(actualServices), equal ? "MATCH" : "CHANGED",
+                equal ? null : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(beforeServices + ":" + afterServices)))));
+        }
+        else if (quotedServices.ValueKind == JsonValueKind.Array || actualServices.ValueKind == JsonValueKind.Array)
+            rows.Add(new("services", "Servicios", quotedServices.ValueKind == JsonValueKind.Array ? ServiceLabels(quotedServices) : null,
+                actualServices.ValueKind == JsonValueKind.Array ? ServiceLabels(actualServices) : null, "UNCONFIRMED"));
         Add("shipmentType", "Tipo de embarque", Text(quote, "shipmentMode")?.ToUpperInvariant(), Text(current, "shipmentType")?.ToUpperInvariant() ?? operation.ModalityCode.ToUpperInvariant());
         Add("transportType", "Transporte", OperationsOriginTransport.Normalize(Text(quote, "transportType"), Text(quote, "shipmentMode")), OperationsOriginTransport.Normalize(Text(current, "transportType"), operation.ModalityCode));
         var quoteIncoterm = Text(quote, "incoterm");
@@ -163,6 +224,22 @@ public static class OperationsQuoteComparison
         if (CatalogId(quote, "warehouseId").HasValue || CatalogId(current, "warehouseId").HasValue)
             AddCatalog("warehouseId", "Bodega / WHS", quote, current, "warehouseId",
                 Text(quote, "warehouseName"), Text(current, "whsName"));
+        var shipment = Text(current, "shipmentType")?.ToUpperInvariant() ?? operation.ModalityCode.ToUpperInvariant();
+        var imoQuoted = CargoFlag(cargo, "isImo") ?? Flag(quote, "isImo");
+        if (imoQuoted is not null || Flag(current, "isImo") is not null)
+            Add("isImo", "Carga IMO", imoQuoted, Flag(current, "isImo"));
+        var stackableQuoted = CargoFlag(cargo, "isStackable") ?? Flag(cargo, "stackable");
+        if ((shipment is "LCL" or "LTL" or "AIR" or "AIRCONSOL") && (stackableQuoted is not null || Flag(current, "stackable") is not null))
+            Add("stackable", "Estibable", stackableQuoted, Flag(current, "stackable"));
+        if (shipment is "LCL" or "LTL")
+        {
+            var quotedConsolidation = Text(quote, "consolidationNumber") ?? Text(quote, "consolidationReference");
+            var actualConsolidation = Text(current, "consolidationNumber") ?? Text(current, "consolidationReference");
+            if (quotedConsolidation is not null || actualConsolidation is not null)
+                Add("consolidation", "Consolidado", quotedConsolidation, actualConsolidation);
+        }
+        if (Text(quote, "portHandlingMode") is not null || Text(current, "portHandlingMode") is not null)
+            Add("portHandlingMode", "Redestino / Anticipado", Text(quote, "portHandlingMode"), Text(current, "portHandlingMode"));
         // Legacy snapshots use null for unknown overweight; only compare explicit flags.
         if (Flag(cargo, "overweight") is not null || Flag(current, "overweight") is not null)
             Add("overweight", "Sobrepeso", Flag(cargo, "overweight"), Flag(current, "overweight"));
@@ -215,20 +292,41 @@ public static class OperationsQuoteComparison
             rows.Add(new("cost:" + line.Id, "Costo · " + (Label(line.Description) ?? "Rubro"), Amount(check.QuotedAmount),
                 actual, check.Status));
         }
-        if (!OperationsCommercialSnapshotReader.Costs(snapshot.SnapshotJson, false).Any(OperationsCostRevisionReference.IsPickup) &&
-            byId.TryGetValue(OperationsCostRevisionReference.UnquotedPickupLine, out var pickup) &&
-            pickup.Status == "ADDITIONAL" && pickup.QuotedAmount == 0 && pickup.ActualAmount > 0 &&
-            pickup.Difference == pickup.ActualAmount && !string.IsNullOrWhiteSpace(pickup.CurrencyCode))
+        foreach (var check in byId.Values.Where(OperationsCostRevisionReference.IsGenericAdditional).OrderBy(x => x.LineId, StringComparer.Ordinal))
         {
-            var amount = pickup.ActualAmount.ToString("0.####", CultureInfo.InvariantCulture);
-            rows.Add(new("cost:" + OperationsCostRevisionReference.UnquotedPickupLine, "Costo · Recolecta",
-                null, pickup.CurrencyCode + " " + amount + " (diferencia +" + amount + "; motivo: " + pickup.Reason + ")", "CHANGED"));
+            if (check.QuotedAmount != 0 || check.Status is not ("ADDITIONAL" or "ADDITIONAL_PENDING") ||
+                check.Difference != check.ActualAmount) continue;
+            var pending = check.Status == "ADDITIONAL_PENDING";
+            if (pending ? (check.ActualAmount != 0 || check.CurrencyCode != "PENDING") :
+                (check.ActualAmount <= 0 || check.CurrencyCode.Length != 3)) continue;
+            var amount = check.ActualAmount.ToString("0.####", CultureInfo.InvariantCulture);
+            var actual = pending ? "Pendiente de costo en Pricing" :
+                check.CurrencyCode + " " + amount + " (diferencia +" + amount + "; motivo: " + check.Reason + ")";
+            rows.Add(new("cost:" + check.LineId, "Costo · " + check.AdditionalName, null, actual, "CHANGED",
+                Additional: new(check.AdditionalName!, check.AdditionalSection!, check.AdditionalChargeBasis!, pending,
+                    pending ? null : check.CurrencyCode, pending ? null : check.ActualAmount, check.Reason, check.AdditionalCatalogItemId, check.AdditionalDetailType)));
+        }
+        foreach (var kind in OperationsCostRevisionReference.AdditionalKinds)
+        {
+            var id = OperationsCostRevisionReference.AdditionalId(kind);
+            if (OperationsCommercialSnapshotReader.Costs(snapshot.SnapshotJson, false).Any(row => OperationsCostRevisionReference.MatchesAdditional(kind, row)) ||
+                !byId.TryGetValue(id, out var check) || check.QuotedAmount != 0) continue;
+            if (check.Status == "ADDITIONAL_PENDING" && check.ActualAmount == 0 && check.Difference == 0 && check.CurrencyCode == "PENDING")
+            {
+                rows.Add(new("cost:" + id, "Costo · " + OperationsCostRevisionReference.AdditionalLabel(kind), null,
+                    "Pendiente de costo en Pricing", "CHANGED", Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(check.Reason ?? "")))));
+                continue;
+            }
+            if (check.Status != "ADDITIONAL" || check.ActualAmount <= 0 || check.Difference != check.ActualAmount || string.IsNullOrWhiteSpace(check.CurrencyCode)) continue;
+            var amount = check.ActualAmount.ToString("0.####", CultureInfo.InvariantCulture);
+            rows.Add(new("cost:" + id, "Costo · " + OperationsCostRevisionReference.AdditionalLabel(kind), null,
+                check.CurrencyCode + " " + amount + " (diferencia +" + amount + "; motivo: " + check.Reason + ")", "CHANGED"));
         }
         return BuildResult(snapshot, rows);
     }
 
     public static bool RequiresFullRequotation(Result comparison, int changedCostThreshold = 6) =>
-        comparison.Differences.Any(x => x.Field is "shipmentType" or "transportType" or "incoterm" or "pol" or "poe" or "pod" or "pickupAddress" or "equipment" or "warehouseId") ||
+        comparison.Differences.Any(x => x.Field is "shipmentType" or "transportType" or "incoterm" or "pol" or "poe" or "pod" or "pickupAddress" or "equipment" or "warehouseId" or "accountId" or "services" or "consolidation" or "portHandlingMode") ||
         comparison.Differences.Count(x => x.Field.StartsWith("cost:", StringComparison.Ordinal)) >= Math.Max(1, changedCostThreshold);
 
     public static string Severity(Result comparison, string? reviewStatus, int changedCostThreshold = 6) =>

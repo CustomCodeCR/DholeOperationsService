@@ -1,3 +1,7 @@
+## [0.54.0] - 2026-12-02
+
+- Candidate: store selected Pricing catalog identity and classification separately from independently entered cost; preserve identity in request evidence. Generic additional charge by name, Pricing section and charge basis, with known or pending cost; exact evidence and stable ID. Shared commercial comparison and additional pickup, redestino, anticipado and overweight cost evidence; preserve commercial reapproval and audit. CI and staging pending.
+
 ## [0.53.4] - 2026-12-02
 
 - PATCH candidate: reconcile only explicitly commercially accepted Pricing revisions, keep original accepted snapshot immutable, include verified derived costs and unit weight data in approved operational cost reference. New costs require independent validation. Legacy unapproved messages do not resolve requests. Coordinated CI/staging pending.

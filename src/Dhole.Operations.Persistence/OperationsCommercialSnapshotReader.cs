@@ -129,7 +129,7 @@ public static class OperationsCommercialSnapshotReader
                 Text(line, "costDetailType"), Text(line, "chargeBasis"),
                 Text(line, "sourceCostId"), Text(line, "supplierId"),
                 canSeeSale ? Number(line, "commercialTaxAmount") : null,
-                canSeeSale ? Number(line, "commercialSaleTotal") : null);
+                canSeeSale ? Number(line, "commercialSaleTotal") : null, Text(line, "notes"));
         }).ToArray();
     }
     /// <summary>Provisional, fail-closed Origin projection. Ownership is supplied
@@ -181,5 +181,5 @@ public static class OperationsCommercialSnapshotReader
     public sealed record SnapshotCost(string Id, string? Description, string? CostCode, string? SupplierName,
         string? CurrencyCode, string? CurrencyName, decimal? Quantity, decimal? UnitCost,
         decimal? CostAmount, decimal? SaleAmount, string? CostDetailType, string? ChargeBasis,
-        string? SourceCostId, string? SupplierId, decimal? TaxAmount, decimal? SaleTotal);
+        string? SourceCostId, string? SupplierId, decimal? TaxAmount, decimal? SaleTotal, string? Notes = null);
 }
