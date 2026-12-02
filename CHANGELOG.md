@@ -1,6 +1,6 @@
 ## [0.51.0] - 2026-12-01
 
-- Enforce opening equipment quantities in Origin, allow pending individual identifiers and protect operational details from Aperturas writes.
+- Enforce opening equipment quantities in Origin, allow pending individual identifiers and protect operational details from Aperturas writes. Validate Origin route and Incoterm corrections and persist actual weight in the same versioned planning transaction.
 
 ## [0.50.0] - 2026-12-01
 

@@ -306,6 +306,43 @@ public sealed class OperationsOpeningCatalogValidator(IHttpClientFactory factory
         catch (JsonException) { return new("CONFIG_INVALID_CONTRACT", 503, []); }
     }
 
+    public sealed record OriginRouteSelection(Guid Id, string Code, string Label);
+    public sealed record OriginRouteResolution(string? ErrorCode, int StatusCode, string? CountryCode);
+    public async Task<OriginRouteResolution> ValidateOriginRouteAsync(string field, OriginRouteSelection selection,
+        string transport, string authorization, CancellationToken ct)
+    {
+        if (field is not ("pol" or "poe" or "pod") || selection.Id == Guid.Empty ||
+            string.IsNullOrWhiteSpace(selection.Code) || selection.Code.Length > 200 ||
+            string.IsNullOrWhiteSpace(selection.Label) || selection.Label.Length > 250)
+            return new("OPERATIONS_ORIGIN_ROUTE_INVALID", 400, null);
+        if (!Uri.TryCreate(configuration["Config:ApiBaseUrl"], UriKind.Absolute, out var baseUrl) ||
+            baseUrl.Scheme is not ("http" or "https") || !string.IsNullOrEmpty(baseUrl.UserInfo))
+            return new("CONFIG_NOT_CONFIGURED", 503, null);
+        if (!AuthenticationHeaderValue.TryParse(authorization, out var bearer) ||
+            !string.Equals(bearer.Scheme, "Bearer", StringComparison.OrdinalIgnoreCase))
+            return new("AUTHORIZATION_REQUIRED", 401, null);
+        var requested = new Selection(field, field, selection.Id.ToString("D"), selection.Code.Trim(), selection.Label.Trim(), field == "pod" ? "SD" : transport);
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(new Uri(baseUrl.ToString().TrimEnd('/') + "/"),
+                $"api/config/catalog-items/select?catalogGroupSlug={field}&search={Uri.EscapeDataString(selection.Code.Trim())}"));
+            request.Headers.Authorization = bearer;
+            using var response = await factory.CreateClient("config-operations-opening").SendAsync(request, ct);
+            if (!response.IsSuccessStatusCode) return new("CONFIG_UNAVAILABLE", 503, null);
+            using var json = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
+            var list = Unwrap(json.RootElement);
+            if (list.ValueKind != JsonValueKind.Array) return new("CONFIG_INVALID_CONTRACT", 503, null);
+            var item = list.EnumerateArray().FirstOrDefault(row => Matches(row, requested));
+            if (item.ValueKind == JsonValueKind.Undefined) return new("OPERATIONS_ORIGIN_ROUTE_INVALID", 400, null);
+            var raw = Text(item, "metadataJson");
+            using var metadata = JsonDocument.Parse(raw.Length > 0 ? raw : "{}");
+            return new(null, 200, OperationsOriginRouting.Country(Text(metadata.RootElement, "countryCode"), selection.Label));
+        }
+        catch (HttpRequestException) { return new("CONFIG_UNAVAILABLE", 503, null); }
+        catch (TaskCanceledException) when (!ct.IsCancellationRequested) { return new("CONFIG_TIMEOUT", 503, null); }
+        catch (JsonException) { return new("CONFIG_INVALID_CONTRACT", 503, null); }
+    }
+
     private static bool Matches(JsonElement item, Selection selection)
     {
         if (!Guid.TryParse(Text(item, "id"), out var itemId) || !Guid.TryParse(selection.Id, out var selectedId) || itemId != selectedId ||

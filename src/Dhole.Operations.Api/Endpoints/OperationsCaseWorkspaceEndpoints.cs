@@ -27,7 +27,7 @@ public static class OperationsCaseWorkspaceEndpoints
 
     public sealed record UpdateOriginStatusRequest(long ExpectedVersion, string StatusCode);
     public sealed record ConfirmOriginWeightRequest(long ExpectedVersion, decimal Value, string Unit);
-    public sealed record UpdateOriginPlanningRequest(long ExpectedVersion, string? Etd, string? Eta, string? ConsolidationReference, string? ClientPoReference = null, string? InvoiceReference = null, string? ConsolidationId = null, int? ConsolidationNumber = null, string? BookingNumber = null, string? BookingConfirmedDate = null, string? ShippingOrderDate = null, Dictionary<string, JsonElement>? OriginDetails = null);
+    public sealed record UpdateOriginPlanningRequest(long ExpectedVersion, string? Etd, string? Eta, string? ConsolidationReference, string? ClientPoReference = null, string? InvoiceReference = null, string? ConsolidationId = null, int? ConsolidationNumber = null, string? BookingNumber = null, string? BookingConfirmedDate = null, string? ShippingOrderDate = null, Dictionary<string, JsonElement>? OriginDetails = null, Dictionary<string, OperationsOpeningCatalogValidator.OriginRouteSelection>? Route = null, string? Incoterm = null, decimal? ActualWeightValue = null, string? ActualWeightUnit = null);
 
     private static readonly string[] DepartmentTabs =
     [
@@ -470,6 +470,53 @@ public static class OperationsCaseWorkspaceEndpoints
             if (operation.Version != input.ExpectedVersion)
                 return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT", currentVersion = operation.Version });
             var data = OperationsCargoMeasurements.Parse(operation.OpeningDataJson);
+            if (input.Route is { Count: > 0 } || input.Incoterm is not null)
+            {
+                if (input.Route is { Count: > 0 } && await db.ItineraryLegs.AnyAsync(x => x.CaseId == id, ct))
+                    return Results.Conflict(new { code = "OPERATIONS_ORIGIN_ROUTE_ITINERARY_REVIEW_REQUIRED" });
+                var beforeRoute = data.DeepClone();
+                var transport = operation.ModalityCode switch { "AIR" or "AIRCONSOL" => "APT", "FTL" or "LTL" => "SD", _ => "CY" };
+                if (input.Route is { Count: > 3 }) return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_ROUTE_INVALID" });
+                if (input.Route is not null) foreach (var (field, selection) in input.Route)
+                {
+                    if (selection is null) return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_ROUTE_INVALID", field });
+                    var result = await catalog.ValidateOriginRouteAsync(field, selection, transport,
+                        http.Request.Headers.Authorization.ToString(), ct);
+                    if (result.ErrorCode is not null)
+                        return Results.Json(new { code = result.ErrorCode, field }, statusCode: result.StatusCode);
+                    var expectedCountry = field == "pol" ? operation.OriginCountryCode :
+                        field == "pod" ? operation.DestinationCountryCode :
+                        OperationsOriginRouting.Country("", data["poe"]?.ToString() ?? "");
+                    if (string.IsNullOrWhiteSpace(expectedCountry) || !string.Equals(expectedCountry, result.CountryCode, StringComparison.OrdinalIgnoreCase))
+                        return Results.Conflict(new { code = "OPERATIONS_ORIGIN_ROUTE_COUNTRY_REVIEW_REQUIRED", field });
+                    data[field] = selection.Label.Trim();
+                    data[field + "CatalogId"] = selection.Id.ToString("D");
+                    data[field + "CatalogCode"] = selection.Code.Trim();
+                    data[field + "TerminalType"] = field == "pod" ? "SD" : transport;
+                }
+                if (input.Incoterm is not null)
+                {
+                    var term = input.Incoterm.Trim().ToUpperInvariant();
+                    if (term is not ("EXW" or "FCA" or "FAS" or "FOB" or "CFR" or "CIF" or "CPT" or "CIP" or "DAP" or "DPU" or "DDP") ||
+                        (transport != "CY" && term is ("FAS" or "FOB" or "CFR" or "CIF")))
+                        return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_INCOTERM_INVALID" });
+                    data["incoterm"] = term;
+                    data["incotermName"] = term;
+                }
+                OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.origin.route.updated",
+                    new { pol = beforeRoute["pol"], poe = beforeRoute["poe"], pod = beforeRoute["pod"], incoterm = beforeRoute["incoterm"] },
+                    new { pol = data["pol"], poe = data["poe"], pod = data["pod"], incoterm = data["incoterm"] });
+            }
+            if (input.ActualWeightValue.HasValue || input.ActualWeightUnit is not null)
+            {
+                if (!input.ActualWeightValue.HasValue || string.IsNullOrWhiteSpace(input.ActualWeightUnit))
+                    return Results.BadRequest(new { code = "OPERATIONS_WEIGHT_INVALID" });
+                var previousWeight = new { value = data["actualWeightValue"]?.DeepClone(), unit = data["actualWeightUnit"]?.DeepClone() };
+                try { OperationsCargoMeasurements.ConfirmWeight(data, input.ActualWeightValue.Value, input.ActualWeightUnit); }
+                catch (ArgumentException) { return Results.BadRequest(new { code = "OPERATIONS_WEIGHT_INVALID" }); }
+                OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.origin.weight.confirmed", previousWeight,
+                    new { value = data["actualWeightValue"], unit = data["actualWeightUnit"] });
+            }
             if (!OperationsOriginTransitDuration.TryMergePlanning(data["etm"]?.ToString(), data["eta"]?.ToString(),
                     input.Etd, input.Eta, out var etd, out var eta))
                 return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_PLANNING_INVALID" });
