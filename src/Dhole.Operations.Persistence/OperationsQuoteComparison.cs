@@ -11,7 +11,9 @@ namespace Dhole.Operations.Persistence;
 /// Never fill missing operational fields from the quote before comparing.</summary>
 public static class OperationsQuoteComparison
 {
-    public sealed record Row(string Field, string Label, string? Quoted, string? Current, string Status);
+    public sealed record Row(string Field, string Label, string? Quoted, string? Current, string Status,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        string? ReferenceFingerprint = null);
     public sealed record Result(bool HasSnapshot, string Fingerprint, IReadOnlyList<Row> Rows)
     {
         public IEnumerable<Row> Differences => Rows.Where(x => x.Status == "CHANGED");
@@ -36,6 +38,16 @@ public static class OperationsQuoteComparison
                 System.Text.RegularExpressions.RegexOptions.IgnoreCase)) return null;
         return value.Trim();
     }
+    private static Guid? CatalogId(JsonElement e, string name) =>
+        Guid.TryParse(Text(e, name), out var id) && id != Guid.Empty ? id : null;
+
+    private static string? Flag(JsonElement e, string name) => Get(e, name).ValueKind switch
+    {
+        JsonValueKind.True => "Sí",
+        JsonValueKind.False => "No",
+        _ => null
+    };
+
     private static decimal? Number(JsonElement e, string name) =>
         decimal.TryParse(Text(e, name), NumberStyles.Number, CultureInfo.InvariantCulture, out var n) && n >= 0 ? n : null;
     private static string? Quantity(decimal? value, string unit) =>
@@ -100,15 +112,39 @@ public static class OperationsQuoteComparison
                 string.Equals(quoted, actual, StringComparison.OrdinalIgnoreCase) ? "MATCH" : "CHANGED";
             rows.Add(new(key, label, quoted, actual, status));
         }
+        void AddCatalog(string key, string label, JsonElement quotedData, JsonElement actualData,
+            string idKey, string? quotedName, string? actualName)
+        {
+            var quotedId = CatalogId(quotedData, idKey);
+            var actualId = CatalogId(actualData, idKey);
+            if (!quotedId.HasValue || !actualId.HasValue)
+            {
+                Add(key, label, quotedName, actualName);
+                return;
+            }
+            var quotedLabel = Label(quotedName) ?? "Referencia cotizada";
+            var actualLabel = Label(actualName) ?? "Referencia operativa";
+            if (quotedId == actualId)
+            {
+                // Renamed catalog labels do not constitute a commercial change.
+                rows.Add(new(key, label, quotedLabel, Label(actualName) ?? quotedLabel, "MATCH"));
+                return;
+            }
+            if (string.Equals(quotedLabel, actualLabel, StringComparison.OrdinalIgnoreCase))
+                actualLabel += " (referencia diferente)";
+            var identity = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+                quotedId.Value.ToString("D") + ":" + actualId.Value.ToString("D"))));
+            rows.Add(new(key, label, quotedLabel, actualLabel, "CHANGED", identity));
+        }
         Add("shipmentType", "Tipo de embarque", Text(quote, "shipmentMode")?.ToUpperInvariant(), Text(current, "shipmentType")?.ToUpperInvariant() ?? operation.ModalityCode.ToUpperInvariant());
         Add("transportType", "Transporte", OperationsOriginTransport.Normalize(Text(quote, "transportType"), Text(quote, "shipmentMode")), OperationsOriginTransport.Normalize(Text(current, "transportType"), operation.ModalityCode));
         var quoteIncoterm = Text(quote, "incoterm");
         var actualIncoterm = Text(current, "incoterm");
         Add("incoterm", "Incoterm", Term(quote), Term(current),
             !string.IsNullOrWhiteSpace(quoteIncoterm) && string.Equals(quoteIncoterm, actualIncoterm, StringComparison.OrdinalIgnoreCase));
-        Add("pol", "POL · Origen", Text(route, "polName"), Text(current, "pol"));
-        Add("poe", "POE · Entrada", Text(route, "poeName"), Text(current, "poe"));
-        Add("pod", "POD · Destino", Text(route, "podName"), Text(current, "pod"));
+        AddCatalog("pol", "POL · Origen", route, current, "polId", Text(route, "polName"), Text(current, "pol"));
+        AddCatalog("poe", "POE · Entrada", route, current, "poeId", Text(route, "poeName"), Text(current, "poe"));
+        AddCatalog("pod", "POD · Destino", route, current, "podId", Text(route, "podName"), Text(current, "pod"));
         Add("cargoDescription", "Descripción de mercancía", CargoDescription(cargo), Text(current, "cargoDescription"));
         Add("packageCount", "Bultos", Quantity(Number(cargo, "packages"), "bultos"),
             Quantity(Get(current, "packageCount").ValueKind != JsonValueKind.Undefined ? Number(current, "packageCount") : Number(current, "packages"), "bultos"));
@@ -120,8 +156,16 @@ public static class OperationsQuoteComparison
             Quantity(CurrentQuantity(current, "volumeValue", "volumeUnit", "volumeCbm", "CBM", "CFT", 0.028316846592m), "CBM"));
         Add("equipment", "Equipos y cantidades", Equipment(Get(quote, "equipment"), "equipmentName", "equipmentCode"),
             Equipment(Get(current, "equipment"), "equipmentName", "equipmentType"));
-        Add("carrierReference", "Naviera", Text(providers, "carrierName"), Text(current, "carrierReference"));
-        Add("agentReference", "Agente / co-loader", Text(providers, "agentName"), Text(current, "agentReference"));
+        AddCatalog("carrierReference", "Naviera", providers, current, "carrierId",
+            Text(providers, "carrierName"), Text(current, "carrierReference") ?? Text(current, "carrierName"));
+        AddCatalog("agentReference", "Agente / co-loader", providers, current, "agentId",
+            Text(providers, "agentName"), Text(current, "agentReference") ?? Text(current, "agentName"));
+        if (CatalogId(quote, "warehouseId").HasValue || CatalogId(current, "warehouseId").HasValue)
+            AddCatalog("warehouseId", "Bodega / WHS", quote, current, "warehouseId",
+                Text(quote, "warehouseName"), Text(current, "whsName"));
+        // Legacy snapshots use null for unknown overweight; only compare explicit flags.
+        if (Flag(cargo, "overweight") is not null || Flag(current, "overweight") is not null)
+            Add("overweight", "Sobrepeso", Flag(cargo, "overweight"), Flag(current, "overweight"));
         // A new pickup is confirmed only when explicitly required or when the confirmed
         // operational Incoterm becomes EXW. Absent legacy information is not a change.
         Add("pickupAddress", "Dirección de recolecta", Text(quote, "pickupAddress"), Text(current, "pickupAddress"),
@@ -184,7 +228,7 @@ public static class OperationsQuoteComparison
     }
 
     public static bool RequiresFullRequotation(Result comparison, int changedCostThreshold = 6) =>
-        comparison.Differences.Any(x => x.Field is "shipmentType" or "transportType" or "incoterm" or "pol" or "poe" or "pod" or "pickupAddress" or "equipment") ||
+        comparison.Differences.Any(x => x.Field is "shipmentType" or "transportType" or "incoterm" or "pol" or "poe" or "pod" or "pickupAddress" or "equipment" or "warehouseId") ||
         comparison.Differences.Count(x => x.Field.StartsWith("cost:", StringComparison.Ordinal)) >= Math.Max(1, changedCostThreshold);
 
     public static string Severity(Result comparison, string? reviewStatus, int changedCostThreshold = 6) =>
