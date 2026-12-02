@@ -1,3 +1,7 @@
+## [0.50.0] - 2026-12-01
+
+- Persist authorized maritime Origin operational fields, cargo measurements, warehouse references and multiple equipment rows without overwriting the commercial snapshot; audit and publish existing case updates.
+
 ## [0.49.2] - 2026-12-01
 
 - Route staging/production jobs to dedicated runner pools, coordinate shared host deployment leases and remove per-deploy image pruning. Preserve health checks, migrations and runtime contracts.

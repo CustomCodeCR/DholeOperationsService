@@ -27,7 +27,7 @@ public static class OperationsCaseWorkspaceEndpoints
 
     public sealed record UpdateOriginStatusRequest(long ExpectedVersion, string StatusCode);
     public sealed record ConfirmOriginWeightRequest(long ExpectedVersion, decimal Value, string Unit);
-    public sealed record UpdateOriginPlanningRequest(long ExpectedVersion, string? Etd, string? Eta, string? ConsolidationReference, string? ClientPoReference = null, string? InvoiceReference = null, string? ConsolidationId = null, int? ConsolidationNumber = null, string? BookingNumber = null, string? BookingConfirmedDate = null, string? ShippingOrderDate = null);
+    public sealed record UpdateOriginPlanningRequest(long ExpectedVersion, string? Etd, string? Eta, string? ConsolidationReference, string? ClientPoReference = null, string? InvoiceReference = null, string? ConsolidationId = null, int? ConsolidationNumber = null, string? BookingNumber = null, string? BookingConfirmedDate = null, string? ShippingOrderDate = null, Dictionary<string, JsonElement>? OriginDetails = null);
 
     private static readonly string[] DepartmentTabs =
     [
@@ -456,7 +456,7 @@ public static class OperationsCaseWorkspaceEndpoints
         // Operational dates and consolidation are controlled by the Origin stage.
         api.MapPost("/cases/{id:guid}/origin/planning", async (
             Guid id, UpdateOriginPlanningRequest input, HttpContext http,
-            OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
+            OperationsCaseAccess access, OperationsDbContext db, IConfiguration configuration, OperationsCrmAccountResolver crm, OperationsOpeningCatalogValidator catalog, CancellationToken ct) =>
         {
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null || !OperationsCaseAccess.HasScope(http.User, "operations.origin.update") ||
@@ -507,6 +507,44 @@ public static class OperationsCaseWorkspaceEndpoints
             if (input.BookingNumber is not null) data["bookingNumber"] = input.BookingNumber.Trim();
             if (input.BookingConfirmedDate is not null) data["bookingConfirmedDate"] = input.BookingConfirmedDate.Trim();
             if (input.ShippingOrderDate is not null) data["shippingOrderDate"] = input.ShippingOrderDate.Trim();
+            if (input.OriginDetails is { Count: > 0 })
+            {
+                var team = await db.Teams.AsNoTracking().SingleOrDefaultAsync(t =>
+                    t.Id == stage.TeamId && t.CompanyId == operation.CompanyId &&
+                    t.DepartmentCode == "COORDINACION_ORIGEN", ct);
+                var us = team is not null && (configuration.GetSection("Operations:OriginProfiles:UnitedStatesTeamIds")
+                    .GetChildren().Any(x => Guid.TryParse(x.Value, out var teamId) && teamId == team.Id) ||
+                    team.Name == OperationsOriginRouting.UnitedStatesTeam);
+                var ports = configuration.GetSection("Operations:OriginProfiles:CalderaCatalogIds")
+                    .GetChildren().Select(x => x.Value?.Trim()).OfType<string>()
+                    .Where(x => x.Length > 0).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var profile = OperationsOriginProfile.Resolve(operation.ModalityCode, data["transportType"]?.ToString(),
+                    us, OperationsOriginProfile.IsCaldera(data, ports));
+                var oldDetails = data["originDetails"]?.DeepClone();
+                if (!OperationsOriginDetails.TryApply(data, profile, input.OriginDetails, out var invalidField))
+                    return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_FIELD_INVALID", field = invalidField });
+                foreach (var key in new[] { "shippers", "consignee", "notify" })
+                {
+                    if (!input.OriginDetails.TryGetValue(key, out var value)) continue;
+                    if (!OperationsOriginDetails.TryPartyIds(key, value, out var ids))
+                        return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_FIELD_INVALID", field = key });
+                    var validation = await crm.ValidateOriginPartiesAsync(key == "shippers" ? "shipper" : key, ids,
+                        http.Request.Headers.Authorization.ToString(), ct);
+                    if (validation.ErrorCode is not null)
+                        return Results.Json(new { code = validation.ErrorCode, field = key }, statusCode: validation.StatusCode);
+                }
+                foreach (var key in new[] { "whs", "carrier" })
+                {
+                    if (!input.OriginDetails.TryGetValue(key, out var reference) || reference.ValueKind == JsonValueKind.Null) continue;
+                    if (!reference.TryGetGuid(out var catalogId))
+                        return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_FIELD_INVALID", field = key });
+                    var validation = await catalog.ValidateOriginReferenceAsync(key, catalogId, http.Request.Headers.Authorization.ToString(), ct);
+                    if (validation.ErrorCode is not null)
+                        return Results.Json(new { code = validation.ErrorCode, field = key }, statusCode: validation.StatusCode);
+                }
+                OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.origin.details.updated",
+                    oldDetails, data["originDetails"]?.DeepClone());
+            }
             operation.OpeningDataJson = data.ToJsonString();
             operation.Version++;
             operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
