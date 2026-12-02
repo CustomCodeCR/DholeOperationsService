@@ -1,3 +1,7 @@
+## [0.52.1] - 2026-12-02
+
+- PATCH: issue authenticated, one-use 60-second Redis tickets for the Operations hub; redeem atomically and validate the original JWT without placing large credentials in WebSocket URLs. Preserve legacy clients and per-case ACLs. CI and staging pending.
+
 ## [0.52.0] - 2026-12-02
 
 - Authorize Origin edits to shipment, transport, carrier and agent on the shared case; validate compatible classification, active providers, itinerary, route and equipment guards, audit changes and include transport in commercial comparison.
