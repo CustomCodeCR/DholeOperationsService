@@ -20,6 +20,25 @@ public static class OperationsCostRevisionReference
             description.Trim(), @"^(recolecta|recolecci[oó]n|pickup|pick[ -]up|transporte de recolecta)\b",
             System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 
+    // The same manual sections and charge bases offered by the Pricing wizard.
+    public static readonly string[] ManualSections = ["pickup_origin", "origin_charges", "international_freight", "destination_charges", "delivery_destination"];
+    public static readonly string[] ManualChargeBases = ["PerShipment", "PerService", "PerContainer", "PerTruck", "PerTeu", "PerPickup", "PerCbm", "PerChargeableCbm", "PerCft", "PerChargeableCft", "PerKg", "PerLb", "Per100Kg", "PerTon", "PerPallet", "PerPackage", "PerDocument"];
+    public static string ManualArea(string section) => section is "destination_charges" or "delivery_destination" ? "DESTINATION" : "ORIGIN";
+    public static string ManualDetailType(string section) => section switch {
+        "pickup_origin" or "delivery_destination" => "InlandTransport",
+        "origin_charges" => "OriginCharge", "international_freight" => "Freight",
+        "destination_charges" => "DestinationCharge", _ => throw new ArgumentException("Invalid section")
+    };
+    public static bool IsGenericAdditional(OperationsCostCheck check) =>
+        Guid.TryParse(check.LineId, out var id) && id != Guid.Empty && !string.IsNullOrWhiteSpace(check.AdditionalName) &&
+        check.AdditionalName.Length <= 200 && ManualSections.Contains(check.AdditionalSection ?? "") &&
+        ManualChargeBases.Contains(check.AdditionalChargeBasis ?? "");
+    public static bool MatchesGenericAdditional(OperationsCostCheck check, OperationsCommercialSnapshotReader.SnapshotCost row) =>
+        IsGenericAdditional(check) && SameCode(check.AdditionalName, row.Description) &&
+        SameCode(ManualDetailType(check.AdditionalSection!), row.CostDetailType) &&
+        SameCode(check.AdditionalChargeBasis, row.ChargeBasis) &&
+        row.Notes?.Contains("OperationsAdditional:" + check.LineId, StringComparison.OrdinalIgnoreCase) == true;
+
     public static readonly string[] AdditionalKinds = ["pickup", "redestino", "anticipado", "overweight"];
     public static string AdditionalId(string kind) => kind + ":unquoted";
     public static string AdditionalLabel(string kind) => kind switch {
@@ -263,10 +282,13 @@ public static class OperationsCostRevisionReference
                 reason = "La revisión fue guardada, pero no coincide el costo solicitado: " + change.Label + ".";
                 if (!validChecks.TryGetValue(id, out var check)) return false;
                 var additionalKind = AdditionalKinds.SingleOrDefault(kind => AdditionalId(kind) == id);
-                if (additionalKind is not null)
+                var generic = IsGenericAdditional(check);
+                if (generic || additionalKind is not null)
                 {
-                    if (check.Status is not ("ADDITIONAL" or "ADDITIONAL_PENDING") || originalCosts.Any(row => MatchesAdditional(additionalKind, row))) return false;
-                    var candidates = savedRows.Where(row => MatchesAdditional(additionalKind, row)).Where(x => !originalCosts.Any(o => SameCode(o.Id, x.Id))).ToArray();
+                    bool Match(OperationsCommercialSnapshotReader.SnapshotCost row) => generic ?
+                        MatchesGenericAdditional(check, row) : MatchesAdditional(additionalKind!, row);
+                    if (check.Status is not ("ADDITIONAL" or "ADDITIONAL_PENDING") || originalCosts.Any(Match)) return false;
+                    var candidates = savedRows.Where(Match).Where(x => !originalCosts.Any(o => SameCode(o.Id, x.Id))).ToArray();
                     if (candidates.Length != 1 || !proposed.TryGetValue(candidates[0].Id, out var pickup) ||
                         !ValidSaved(pickup) || (check.Status == "ADDITIONAL" &&
                         (!SameCurrency(check.CurrencyCode, pickup) || pickup.CostAmount != check.ActualAmount)) ||

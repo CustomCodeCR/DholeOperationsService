@@ -13,7 +13,10 @@ public static class OperationsQuoteComparison
 {
     public sealed record Row(string Field, string Label, string? Quoted, string? Current, string Status,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-        string? ReferenceFingerprint = null);
+        string? ReferenceFingerprint = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        AdditionalCharge? Additional = null);
+    public sealed record AdditionalCharge(string Name, string Section, string ChargeBasis, bool PendingCost, string? CurrencyCode, decimal? TotalCost, string? Reason);
     public sealed record Result(bool HasSnapshot, string Fingerprint, IReadOnlyList<Row> Rows)
     {
         public IEnumerable<Row> Differences => Rows.Where(x => x.Status == "CHANGED");
@@ -288,6 +291,20 @@ public static class OperationsQuoteComparison
                     "; motivo: " + check.Reason + ")";
             rows.Add(new("cost:" + line.Id, "Costo · " + (Label(line.Description) ?? "Rubro"), Amount(check.QuotedAmount),
                 actual, check.Status));
+        }
+        foreach (var check in byId.Values.Where(OperationsCostRevisionReference.IsGenericAdditional).OrderBy(x => x.LineId, StringComparer.Ordinal))
+        {
+            if (check.QuotedAmount != 0 || check.Status is not ("ADDITIONAL" or "ADDITIONAL_PENDING") ||
+                check.Difference != check.ActualAmount) continue;
+            var pending = check.Status == "ADDITIONAL_PENDING";
+            if (pending ? (check.ActualAmount != 0 || check.CurrencyCode != "PENDING") :
+                (check.ActualAmount <= 0 || check.CurrencyCode.Length != 3)) continue;
+            var amount = check.ActualAmount.ToString("0.####", CultureInfo.InvariantCulture);
+            var actual = pending ? "Pendiente de costo en Pricing" :
+                check.CurrencyCode + " " + amount + " (diferencia +" + amount + "; motivo: " + check.Reason + ")";
+            rows.Add(new("cost:" + check.LineId, "Costo · " + check.AdditionalName, null, actual, "CHANGED",
+                Additional: new(check.AdditionalName!, check.AdditionalSection!, check.AdditionalChargeBasis!, pending,
+                    pending ? null : check.CurrencyCode, pending ? null : check.ActualAmount, check.Reason)));
         }
         foreach (var kind in OperationsCostRevisionReference.AdditionalKinds)
         {

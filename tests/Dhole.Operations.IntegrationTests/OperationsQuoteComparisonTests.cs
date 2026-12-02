@@ -387,4 +387,22 @@ public sealed class OperationsQuoteComparisonTests
         var result = OperationsQuoteComparison.WithCostChecks(OperationsQuoteComparison.Compare(operation, snapshot), snapshot, checks);
         Assert.IsTrue(result.Differences.Any(x => x.Field == "cost:redestino:unquoted"));
     }
+
+    [TestMethod]
+    public void GenericChargeCarriesExactSectionBasisAndUnknownCostWithoutGuessing()
+    {
+        var snapshot = new OperationsAcceptedQuoteSnapshot { CaseId = Guid.NewGuid(), CommercialRevision = 1, SnapshotJson = """{"costLines":[]}""" };
+        var operation = new OperationsCase { Id = snapshot.CaseId };
+        var check = new OperationsCostCheck { CaseId = snapshot.CaseId, SnapshotId = snapshot.Id, CommercialRevision = 1,
+            LineId = Guid.NewGuid().ToString("D"), Status = "ADDITIONAL_PENDING", CurrencyCode = "PENDING",
+            AdditionalName = "Picking y embalaje", AdditionalSection = "origin_charges", AdditionalChargeBasis = "PerPackage", Reason = "Proveedor pendiente" };
+        var result = OperationsQuoteComparison.WithCostChecks(OperationsQuoteComparison.Compare(operation, snapshot), snapshot, new[] { check });
+        var added = result.Differences.Single(row => row.Field == "cost:" + check.LineId).Additional!;
+        Assert.AreEqual("Picking y embalaje", added.Name);
+        Assert.AreEqual("PerPackage", added.ChargeBasis);
+        Assert.IsTrue(added.PendingCost);
+        Assert.IsNull(added.TotalCost);
+        Assert.IsNull(added.CurrencyCode);
+        Assert.AreEqual("ORIGIN", OperationsCostRevisionReference.ManualArea(added.Section));
+    }
 }
