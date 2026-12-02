@@ -103,6 +103,10 @@ public static class OperationsOutboxFactory
                 .GroupBy(x => x.Id).Where(g => g.Count() == 1).Select(g => g.Single())
                 .Select(x => new { lineId = x.Id, x.CurrencyCode, x.CurrencyName, x.Quantity, x.ChargeBasis, x.UnitCost, x.CostDetailType, x.SupplierName }).ToArray()
             : null;
+        // Preserve the exact original v1 evidence shape for legacy retries.
+        if (review.AmendmentVersion == 0)
+            return JsonSerializer.Serialize(new { schemaVersion = 1, commercialRevision = review.CommercialRevision,
+                rows = rows.RootElement, costs });
         return JsonSerializer.Serialize(new { schemaVersion = 1, commercialRevision = review.CommercialRevision,
             amendmentVersion = review.AmendmentVersion, amendedAtUtc = review.AmendedAtUtc,
             rows = rows.RootElement, costs });
