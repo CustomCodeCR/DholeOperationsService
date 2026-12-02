@@ -120,14 +120,14 @@ public static class OperationsOutboxFactory
         return Create("operations.pricing-review.requested.v1", payload.ToJsonString(), review.Id.ToString("D"));
     }
 
-    public static OutboxMessage Create(string eventName, string payloadJson, string? correlationId = null)
+    public static OutboxMessage Create(string eventName, string payloadJson, string? correlationId = null, Guid? eventId = null)
     {
         if (string.IsNullOrWhiteSpace(eventName))
             throw new ArgumentException("Event name is required.", nameof(eventName));
         using var parsed = JsonDocument.Parse(payloadJson);
         return new OutboxMessage
         {
-            EventId = Guid.NewGuid(),
+            EventId = eventId ?? Guid.NewGuid(),
             EventType = eventName,
             EventName = eventName,
             SourceService = "DholeOperationsService",
