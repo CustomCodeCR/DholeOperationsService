@@ -15,7 +15,12 @@ public static class ServiceCollectionExtensions
         var connection = config.GetConnectionString("Postgres");
         if (string.IsNullOrWhiteSpace(connection))
             throw new InvalidOperationException("ConnectionStrings:Postgres must be configured.");
-        services.AddDbContext<OperationsDbContext>(o => o.UseNpgsql(connection));
+        services.AddDbContext<OperationsDbContext>(o =>
+        {
+            o.UseNpgsql(connection);
+            if (string.Equals(config[OperationsAnalyticsCaseEvent.EnableKey], "true", StringComparison.OrdinalIgnoreCase))
+                o.AddInterceptors(new OperationsAnalyticsCaseInterceptor());
+        });
         services.AddScoped<IOutboxWriter, OperationsOutboxWriter>();
         services.AddScoped<IOperationsCaseStore, OperationsCaseStore>();
         return services;
