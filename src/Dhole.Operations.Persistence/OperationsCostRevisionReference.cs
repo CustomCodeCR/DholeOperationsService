@@ -265,11 +265,12 @@ public static class OperationsCostRevisionReference
                 var additionalKind = AdditionalKinds.SingleOrDefault(kind => AdditionalId(kind) == id);
                 if (additionalKind is not null)
                 {
-                    if (check.Status != "ADDITIONAL" || check.ActualAmount <= 0 || originalCosts.Any(row => MatchesAdditional(additionalKind, row))) return false;
+                    if (check.Status is not ("ADDITIONAL" or "ADDITIONAL_PENDING") || originalCosts.Any(row => MatchesAdditional(additionalKind, row))) return false;
                     var candidates = savedRows.Where(row => MatchesAdditional(additionalKind, row)).Where(x => !originalCosts.Any(o => SameCode(o.Id, x.Id))).ToArray();
                     if (candidates.Length != 1 || !proposed.TryGetValue(candidates[0].Id, out var pickup) ||
-                        !ValidSaved(pickup) || !SameCurrency(check.CurrencyCode, pickup) ||
-                        pickup.CostAmount != check.ActualAmount) return false;
+                        !ValidSaved(pickup) || (check.Status == "ADDITIONAL" &&
+                        (!SameCurrency(check.CurrencyCode, pickup) || pickup.CostAmount != check.ActualAmount)) ||
+                        (check.Status == "ADDITIONAL_PENDING" && (pickup.CostAmount <= 0 || string.IsNullOrWhiteSpace(pickup.CurrencyCode)))) return false;
                     var newLine = proposedLines.OfType<JsonObject>().SingleOrDefault(x => SameCode(x["rateDetailId"]?.ToString(), candidates[0].Id));
                     if (newLine is null) return false;
                     var added = newLine.DeepClone().AsObject();

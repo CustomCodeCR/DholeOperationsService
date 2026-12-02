@@ -15,7 +15,7 @@ public static class OperationsCostCheckEndpoints
         string Status, decimal? ActualAmount, string? Reason);
 
     public sealed record PickupCostInput(long ExpectedVersion, Guid SnapshotId, int CommercialRevision,
-        decimal Amount, string CurrencyCode, string Reason);
+        decimal Amount, string CurrencyCode, string Reason, bool PendingCost = false);
 
     private static bool HasRead(HttpContext http) => OperationsCaseAccess.HasScope(http.User, "operations.cost.read");
     private static bool HasWrite(HttpContext http) => OperationsCaseAccess.HasScope(http.User, "operations.cost.validate");
@@ -101,11 +101,11 @@ public static class OperationsCostCheckEndpoints
                     !lines.Any(row => OperationsCostRevisionReference.MatchesAdditional(kind, row)) &&
                     (allCosts || areas.ContainsKey(OperationsCostRevisionReference.AdditionalArea(kind)));
                 return new { kind, label = OperationsCostRevisionReference.AdditionalLabel(kind), canEdit,
-                    amount = check?.ActualAmount, currencyCode = check?.CurrencyCode, reason = check?.Reason };
-            }).Where(row => row.canEdit || row.amount.HasValue).ToArray();
+                    amount = check?.Status == "ADDITIONAL_PENDING" ? (decimal?)null : check?.ActualAmount, currencyCode = check?.Status == "ADDITIONAL_PENDING" ? null : check?.CurrencyCode, reason = check?.Reason, pendingCost = check?.Status == "ADDITIONAL_PENDING" };
+            }).Where(row => row.canEdit || row.amount.HasValue || row.pendingCost).ToArray();
             return Results.Ok(new { caseId = id, snapshotId = snapshot.Id, snapshot.CommercialRevision,
                 state = eligible ? "AVAILABLE" : "ALLOCATION_REVIEW_REQUIRED", items, canAddPickup, additional,
-                pickup = pickup is null ? null : new { amount = pickup.ActualAmount, pickup.CurrencyCode, pickup.Reason } });
+                pickup = pickup is null || pickup.Status != "ADDITIONAL" ? null : new { amount = pickup.ActualAmount, pickup.CurrencyCode, pickup.Reason } });
         });
 
         api.MapPut("/cases/{id:guid}/commercial/cost-checks/pickup", async (Guid id, PickupCostInput input, string? kind,
@@ -133,14 +133,16 @@ public static class OperationsCostCheckEndpoints
                 if (!areas.TryGetValue(OperationsCostRevisionReference.AdditionalArea(kind), out var origin)) return Results.Forbid();
                 stageId = origin;
             }
-            var currency = input.CurrencyCode?.Trim().ToUpperInvariant();
+            var currency = input.PendingCost ? "PENDING" : input.CurrencyCode?.Trim().ToUpperInvariant();
             var reason = input.Reason?.Trim();
-            if (currency is not { Length: 3 } || !currency.All(c => c is >= 'A' and <= 'Z') ||
-                input.Amount <= 0 || input.Amount > 1000000000m || string.IsNullOrWhiteSpace(reason) || reason.Length > 1000)
+            var status = input.PendingCost ? "ADDITIONAL_PENDING" : "ADDITIONAL";
+            if ((!input.PendingCost && (currency is not { Length: 3 } || !currency.All(c => c is >= 'A' and <= 'Z') ||
+                input.Amount <= 0 || input.Amount > 1000000000m)) || (input.PendingCost && input.Amount != 0) ||
+                string.IsNullOrWhiteSpace(reason) || reason.Length > 1000)
                 return Results.BadRequest(new { code = "OPERATIONS_PICKUP_COST_INVALID" });
             var check = await db.Set<OperationsCostCheck>().SingleOrDefaultAsync(x => x.SnapshotId == snapshot.Id &&
                 x.CommercialRevision == snapshot.CommercialRevision && x.LineId == additionalId, ct);
-            if (check is not null && check.ActualAmount == input.Amount && check.CurrencyCode == currency && check.Reason == reason)
+            if (check is not null && check.Status == status && check.ActualAmount == input.Amount && check.CurrencyCode == currency && check.Reason == reason)
                 return Results.Ok(new { operation.Version, duplicate = true });
             if (operation.Version != input.ExpectedVersion) return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" });
             if (check is null)
@@ -149,7 +151,7 @@ public static class OperationsCostCheckEndpoints
                     LineId = additionalId };
                 db.Set<OperationsCostCheck>().Add(check);
             }
-            check.StageId = stageId; check.Status = "ADDITIONAL"; check.CurrencyCode = currency;
+            check.StageId = stageId; check.Status = status; check.CurrencyCode = currency!;
             check.QuotedAmount = 0; check.ActualAmount = input.Amount; check.Difference = input.Amount;
             check.Reason = reason; check.CheckedBy = actor.Value; check.CheckedAtUtc = DateTimeOffset.UtcNow;
             operation.Version++; operation.UpdatedAtUtc = check.CheckedAtUtc;

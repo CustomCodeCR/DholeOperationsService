@@ -293,8 +293,14 @@ public static class OperationsQuoteComparison
         {
             var id = OperationsCostRevisionReference.AdditionalId(kind);
             if (OperationsCommercialSnapshotReader.Costs(snapshot.SnapshotJson, false).Any(row => OperationsCostRevisionReference.MatchesAdditional(kind, row)) ||
-                !byId.TryGetValue(id, out var check) || check.Status != "ADDITIONAL" || check.QuotedAmount != 0 ||
-                check.ActualAmount <= 0 || check.Difference != check.ActualAmount || string.IsNullOrWhiteSpace(check.CurrencyCode)) continue;
+                !byId.TryGetValue(id, out var check) || check.QuotedAmount != 0) continue;
+            if (check.Status == "ADDITIONAL_PENDING" && check.ActualAmount == 0 && check.Difference == 0 && check.CurrencyCode == "PENDING")
+            {
+                rows.Add(new("cost:" + id, "Costo · " + OperationsCostRevisionReference.AdditionalLabel(kind), null,
+                    "Pendiente de costo en Pricing", "CHANGED", Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(check.Reason ?? "")))));
+                continue;
+            }
+            if (check.Status != "ADDITIONAL" || check.ActualAmount <= 0 || check.Difference != check.ActualAmount || string.IsNullOrWhiteSpace(check.CurrencyCode)) continue;
             var amount = check.ActualAmount.ToString("0.####", CultureInfo.InvariantCulture);
             rows.Add(new("cost:" + id, "Costo · " + OperationsCostRevisionReference.AdditionalLabel(kind), null,
                 check.CurrencyCode + " " + amount + " (diferencia +" + amount + "; motivo: " + check.Reason + ")", "CHANGED"));
