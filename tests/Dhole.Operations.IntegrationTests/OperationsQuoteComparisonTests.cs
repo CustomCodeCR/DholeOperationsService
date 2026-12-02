@@ -316,4 +316,37 @@ public sealed class OperationsQuoteComparisonTests
         Assert.IsFalse(OperationsCostRevisionReference.TryBuildSavedSnapshot(operation, snapshot, review, 2,
             costs, new[] { check }, wrongAddress.ToJsonString(), out _, out _));
     }
+
+    [TestMethod]
+    public void AcceptedWeightRevisionCarriesNewOverweightCostWithoutChangingOriginal()
+    {
+        var surchargeId = Guid.NewGuid();
+        var snapshot = new OperationsAcceptedQuoteSnapshot {
+            CaseId = Guid.NewGuid(), QuoteId = Guid.NewGuid(), AcceptedOptionId = Guid.NewGuid(),
+            CommercialRevision = 1, SnapshotJson = """{"shipmentMode":"Fcl","cargo":{"weightKg":18000},"costLines":[]}"""
+        };
+        var operation = new OperationsCase { Id = snapshot.CaseId, ModalityCode = "FCL",
+            OpeningDataJson = """{"actualWeightValue":23000,"actualWeightUnit":"KG"}""" };
+        var checks = Array.Empty<OperationsCostCheck>();
+        var comparison = OperationsQuoteComparison.WithCostChecks(OperationsQuoteComparison.Compare(operation, snapshot), snapshot, checks);
+        Assert.IsTrue(comparison.Differences.Any(), "The changed weight must be detected");
+        var review = new OperationsQuoteDiscrepancyReview { CaseId = snapshot.CaseId, QuoteId = snapshot.QuoteId,
+            AcceptedOptionId = snapshot.AcceptedOptionId, CommercialRevision = 1, Fingerprint = comparison.Fingerprint };
+        var approved = System.Text.Json.JsonSerializer.Serialize(new {
+            quoteId = snapshot.QuoteId, acceptedOptionId = snapshot.AcceptedOptionId, commercialRevision = 2,
+            shipmentMode = "Fcl", cargo = new { weightKg = 23000m, overweight = true },
+            costLines = new[] { new { rateDetailId = surchargeId, description = "Sobrepeso", currencyCode = "USD",
+                quantity = 1m, unitCost = 100m, unitSale = 120m, chargeBasis = "PerContainer", costDetailType = "DestinationCharge" } }
+        });
+        OperationsCostRevisionReference.SavedCost[] costs = [
+            new(surchargeId, "USD", "PerContainer", "DestinationCharge", 1m, 100m, 100m)
+        ];
+        var original = snapshot.SnapshotJson;
+        Assert.IsTrue(OperationsCostRevisionReference.TryBuildSavedSnapshot(operation, snapshot, review, 2, costs, checks,
+            approved, out var revised, out var reason, commerciallyAccepted: true), reason);
+        Assert.AreEqual(original, snapshot.SnapshotJson);
+        var line = OperationsCommercialSnapshotReader.Costs(revised, true).Single();
+        Assert.AreEqual(100m, line.CostAmount);
+        Assert.IsNull(line.SaleAmount);
+    }
 }
