@@ -1,6 +1,6 @@
 ## [0.54.0] - 2026-12-02
 
-- Candidate: generic additional charge by name, Pricing section and charge basis, with known or pending cost; exact evidence and stable ID. Shared commercial comparison and additional pickup, redestino, anticipado and overweight cost evidence; preserve commercial reapproval and audit. CI and staging pending.
+- Candidate: store selected Pricing catalog identity and classification separately from independently entered cost; preserve identity in request evidence. Generic additional charge by name, Pricing section and charge basis, with known or pending cost; exact evidence and stable ID. Shared commercial comparison and additional pickup, redestino, anticipado and overweight cost evidence; preserve commercial reapproval and audit. CI and staging pending.
 
 ## [0.53.4] - 2026-12-02
 

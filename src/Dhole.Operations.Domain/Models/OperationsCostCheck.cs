@@ -19,6 +19,8 @@ public sealed class OperationsCostCheck
     public string? AdditionalName { get; set; }
     public string? AdditionalSection { get; set; }
     public string? AdditionalChargeBasis { get; set; }
+    public Guid? AdditionalCatalogItemId { get; set; }
+    public string? AdditionalDetailType { get; set; }
     public Guid CheckedBy { get; set; }
     public DateTimeOffset CheckedAtUtc { get; set; }
 }

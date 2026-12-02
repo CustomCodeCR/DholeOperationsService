@@ -29,13 +29,26 @@ public static class OperationsCostRevisionReference
         "origin_charges" => "OriginCharge", "international_freight" => "Freight",
         "destination_charges" => "DestinationCharge", _ => throw new ArgumentException("Invalid section")
     };
+    public static readonly string[] CatalogDetailTypes = ["Freight", "OriginCharge", "DestinationCharge", "PortCharge", "CustomsCharge", "InlandTransport", "AgentCharge", "Documentation", "Insurance", "Other"];
+    public static bool CatalogSectionAllowed(string type, string section) => type switch
+    {
+        "Freight" => section == "international_freight",
+        "OriginCharge" => section == "origin_charges",
+        "DestinationCharge" => section == "destination_charges",
+        "InlandTransport" => section is "pickup_origin" or "delivery_destination",
+        "Documentation" => section is "origin_charges" or "international_freight" or "destination_charges",
+        "Insurance" => section is "international_freight" or "destination_charges",
+        _ => CatalogDetailTypes.Contains(type) && section is ("origin_charges" or "destination_charges")
+    };
     public static bool IsGenericAdditional(OperationsCostCheck check) =>
         Guid.TryParse(check.LineId, out var id) && id != Guid.Empty && !string.IsNullOrWhiteSpace(check.AdditionalName) &&
         check.AdditionalName.Length <= 200 && ManualSections.Contains(check.AdditionalSection ?? "") &&
-        ManualChargeBases.Contains(check.AdditionalChargeBasis ?? "");
+        ManualChargeBases.Contains(check.AdditionalChargeBasis ?? "") &&
+        (check.AdditionalCatalogItemId is null || (check.AdditionalCatalogItemId != Guid.Empty &&
+            CatalogSectionAllowed(check.AdditionalDetailType ?? "", check.AdditionalSection!)));
     public static bool MatchesGenericAdditional(OperationsCostCheck check, OperationsCommercialSnapshotReader.SnapshotCost row) =>
         IsGenericAdditional(check) && SameCode(check.AdditionalName, row.Description) &&
-        SameCode(ManualDetailType(check.AdditionalSection!), row.CostDetailType) &&
+        SameCode(check.AdditionalDetailType ?? ManualDetailType(check.AdditionalSection!), row.CostDetailType) &&
         SameCode(check.AdditionalChargeBasis, row.ChargeBasis) &&
         row.Notes?.Contains("OperationsAdditional:" + check.LineId + ":" + check.AdditionalSection, StringComparison.OrdinalIgnoreCase) == true;
 

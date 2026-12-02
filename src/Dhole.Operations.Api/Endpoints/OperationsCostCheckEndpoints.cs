@@ -16,7 +16,7 @@ public static class OperationsCostCheckEndpoints
 
     public sealed record PickupCostInput(long ExpectedVersion, Guid SnapshotId, int CommercialRevision,
         decimal Amount, string CurrencyCode, string Reason, bool PendingCost = false,
-        Guid? AdditionalId = null, string? Name = null, string? Section = null, string? ChargeBasis = null);
+        Guid? AdditionalId = null, string? Name = null, string? Section = null, string? ChargeBasis = null, Guid? CatalogItemId = null, string? DetailType = null);
 
     private static bool HasRead(HttpContext http) => OperationsCaseAccess.HasScope(http.User, "operations.cost.read");
     private static bool HasWrite(HttpContext http) => OperationsCaseAccess.HasScope(http.User, "operations.cost.validate");
@@ -108,6 +108,7 @@ public static class OperationsCostCheckEndpoints
                 operation.Status is not ("CANCELLED" or "COMPLETED") && (allCosts || areas.ContainsKey(OperationsCostRevisionReference.ManualArea(section)))).ToArray();
             var requestedCharges = checks.Values.Where(OperationsCostRevisionReference.IsGenericAdditional).Select(check => new {
                 id = check.LineId, name = check.AdditionalName, section = check.AdditionalSection, chargeBasis = check.AdditionalChargeBasis,
+                catalogItemId = check.AdditionalCatalogItemId, detailType = check.AdditionalDetailType,
                 canEdit = allowedSections.Contains(check.AdditionalSection), pendingCost = check.Status == "ADDITIONAL_PENDING",
                 amount = check.Status == "ADDITIONAL_PENDING" ? (decimal?)null : check.ActualAmount,
                 currencyCode = check.Status == "ADDITIONAL_PENDING" ? null : check.CurrencyCode, check.Reason
@@ -126,10 +127,13 @@ public static class OperationsCostCheckEndpoints
             var name = input.Name?.Trim();
             var section = input.Section?.Trim();
             var chargeBasis = input.ChargeBasis?.Trim();
+            var detailType = input.DetailType?.Trim();
             if (generic ? (input.AdditionalId is null || input.AdditionalId == Guid.Empty ||
                 string.IsNullOrWhiteSpace(name) || name.Length > 200 || name.Any(char.IsControl) ||
                 !OperationsCostRevisionReference.ManualSections.Contains(section ?? "") ||
-                !OperationsCostRevisionReference.ManualChargeBases.Contains(chargeBasis ?? "")) :
+                !OperationsCostRevisionReference.ManualChargeBases.Contains(chargeBasis ?? "") ||
+                input.CatalogItemId is null || input.CatalogItemId == Guid.Empty ||
+                !OperationsCostRevisionReference.CatalogSectionAllowed(detailType ?? "", section ?? "")) :
                 !OperationsCostRevisionReference.AdditionalKinds.Contains(kind))
                 return Results.BadRequest(new { code = "OPERATIONS_ADDITIONAL_COST_KIND_INVALID" });
             var additionalId = generic ? input.AdditionalId!.Value.ToString("D") : OperationsCostRevisionReference.AdditionalId(kind);
@@ -168,12 +172,13 @@ public static class OperationsCostCheckEndpoints
                     return Results.Conflict(new { code = "OPERATIONS_ADDITIONAL_COST_ID_CONFLICT" });
                 if (OperationsCommercialSnapshotReader.Costs(snapshot.SnapshotJson, false).Any(row =>
                     row.Id == additionalId || (string.Equals(row.Description?.Trim(), name, StringComparison.OrdinalIgnoreCase) &&
-                    row.CostDetailType == OperationsCostRevisionReference.ManualDetailType(section!) &&
+                    row.CostDetailType == detailType &&
                     row.ChargeBasis == chargeBasis)))
                     return Results.Conflict(new { code = "OPERATIONS_EXISTING_COST_USE_VALIDATION" });
             }
             if (check is not null && check.Status == status && check.ActualAmount == input.Amount && check.CurrencyCode == currency && check.Reason == reason &&
-                (!generic || (check.AdditionalName == name && check.AdditionalChargeBasis == chargeBasis)))
+                (!generic || (check.AdditionalName == name && check.AdditionalChargeBasis == chargeBasis &&
+                    check.AdditionalCatalogItemId == input.CatalogItemId && check.AdditionalDetailType == detailType)))
                 return Results.Ok(new { operation.Version, duplicate = true });
             if (operation.Version != input.ExpectedVersion) return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" });
             if (check is null)
@@ -182,13 +187,14 @@ public static class OperationsCostCheckEndpoints
                     LineId = additionalId };
                 db.Set<OperationsCostCheck>().Add(check);
             }
-            if (generic) { check.AdditionalName = name; check.AdditionalSection = section; check.AdditionalChargeBasis = chargeBasis; }
+            if (generic) { check.AdditionalName = name; check.AdditionalSection = section; check.AdditionalChargeBasis = chargeBasis;
+                check.AdditionalCatalogItemId = input.CatalogItemId; check.AdditionalDetailType = detailType; }
             check.StageId = stageId; check.Status = status; check.CurrencyCode = currency!;
             check.QuotedAmount = 0; check.ActualAmount = input.Amount; check.Difference = input.Amount;
             check.Reason = reason; check.CheckedBy = actor.Value; check.CheckedAtUtc = DateTimeOffset.UtcNow;
             operation.Version++; operation.UpdatedAtUtc = check.CheckedAtUtc;
             OperationsAuditWriter.Case(db, id, stageId, actor.Value, "operations.additional-cost.recorded", null,
-                new { snapshotId = snapshot.Id, snapshot.CommercialRevision, kind, check.LineId, check.AdditionalName, check.AdditionalSection, check.AdditionalChargeBasis, check.ActualAmount, check.CurrencyCode, check.Reason });
+                new { snapshotId = snapshot.Id, snapshot.CommercialRevision, kind, check.LineId, check.AdditionalName, check.AdditionalSection, check.AdditionalChargeBasis, check.AdditionalCatalogItemId, check.AdditionalDetailType, check.ActualAmount, check.CurrencyCode, check.Reason });
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
                 JsonSerializer.Serialize(new { caseId = id, version = operation.Version })));
             try { await db.SaveChangesAsync(ct); }

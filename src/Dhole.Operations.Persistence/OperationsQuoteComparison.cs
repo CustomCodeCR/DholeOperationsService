@@ -16,7 +16,7 @@ public static class OperationsQuoteComparison
         string? ReferenceFingerprint = null,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         AdditionalCharge? Additional = null);
-    public sealed record AdditionalCharge(string Name, string Section, string ChargeBasis, bool PendingCost, string? CurrencyCode, decimal? TotalCost, string? Reason);
+    public sealed record AdditionalCharge(string Name, string Section, string ChargeBasis, bool PendingCost, string? CurrencyCode, decimal? TotalCost, string? Reason, Guid? CatalogItemId = null, string? DetailType = null);
     public sealed record Result(bool HasSnapshot, string Fingerprint, IReadOnlyList<Row> Rows)
     {
         public IEnumerable<Row> Differences => Rows.Where(x => x.Status == "CHANGED");
@@ -304,7 +304,7 @@ public static class OperationsQuoteComparison
                 check.CurrencyCode + " " + amount + " (diferencia +" + amount + "; motivo: " + check.Reason + ")";
             rows.Add(new("cost:" + check.LineId, "Costo · " + check.AdditionalName, null, actual, "CHANGED",
                 Additional: new(check.AdditionalName!, check.AdditionalSection!, check.AdditionalChargeBasis!, pending,
-                    pending ? null : check.CurrencyCode, pending ? null : check.ActualAmount, check.Reason)));
+                    pending ? null : check.CurrencyCode, pending ? null : check.ActualAmount, check.Reason, check.AdditionalCatalogItemId, check.AdditionalDetailType)));
         }
         foreach (var kind in OperationsCostRevisionReference.AdditionalKinds)
         {

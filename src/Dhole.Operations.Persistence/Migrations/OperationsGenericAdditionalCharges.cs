@@ -11,7 +11,9 @@ public sealed class OperationsGenericAdditionalCharges : Migration
         ALTER TABLE operations.operations_cost_checks
             ADD COLUMN IF NOT EXISTS additional_name varchar(200),
             ADD COLUMN IF NOT EXISTS additional_section varchar(40),
-            ADD COLUMN IF NOT EXISTS additional_charge_basis varchar(40);
+            ADD COLUMN IF NOT EXISTS additional_charge_basis varchar(40),
+            ADD COLUMN IF NOT EXISTS additional_catalog_item_id uuid,
+            ADD COLUMN IF NOT EXISTS additional_detail_type varchar(40);
         """);
     protected override void Down(MigrationBuilder migrationBuilder) { /* preserve commercial history */ }
 }
