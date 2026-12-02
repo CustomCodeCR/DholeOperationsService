@@ -1,3 +1,7 @@
+## [0.54.0] - 2026-12-02
+
+- Candidate: extend accepted-quote comparison to account/service identity, IMO, stackability, consolidation and port handling when evidence exists; normalize catalog identity and initial Incoterm collection requirement. Legacy unknowns remain unconfirmed; full workflow and CI pending.
+
 ## [0.53.3] - 2026-12-02
 
 - PATCH candidate: versioned amendment of the same open Pricing review; prior evidence in audit/outbox, optimistic concurrency and stale decision guard. Do not merge independently: coordinated consumer, tests and staging required.

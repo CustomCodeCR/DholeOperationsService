@@ -93,6 +93,40 @@ public static class OperationsQuoteComparison
         return lines.EnumerateArray().Select(line => Label(Text(line, "description")) ??
             Label(Text(line, "Description"))).FirstOrDefault(name => name is not null);
     }
+    private static string? ServiceSet(JsonElement list)
+    {
+        if (list.ValueKind != JsonValueKind.Array) return null;
+        var ids = new List<string>();
+        foreach (var item in list.EnumerateArray())
+        {
+            var id = item.ValueKind == JsonValueKind.String ? item.GetString() :
+                Text(item, "serviceId") ?? Text(item, "id");
+            if (!Guid.TryParse(id, out var parsed) || parsed == Guid.Empty) return null;
+            ids.Add(parsed.ToString("D"));
+        }
+        return string.Join(",", ids.Distinct().OrderBy(x => x, StringComparer.Ordinal));
+    }
+    private static string ServiceLabels(JsonElement list)
+    {
+        var names = list.EnumerateArray().Select(item =>
+            Label(Text(item, "serviceName")) ?? Label(Text(item, "name")) ?? Label(Text(item, "label")) ?? Label(Text(item, "serviceCode")) ?? "Servicio registrado");
+        return list.GetArrayLength() == 0 ? "Sin servicios" : string.Join(", ", names.OrderBy(x => x, StringComparer.OrdinalIgnoreCase));
+    }
+    private static string? CargoFlag(JsonElement cargo, string key)
+    {
+        var explicitFlag = Flag(cargo, key);
+        if (explicitFlag is not null) return explicitFlag;
+        var lines = Parse(Text(cargo, "cargoLinesJson"));
+        if (lines.ValueKind != JsonValueKind.Array || lines.GetArrayLength() == 0) return null;
+        var flags = lines.EnumerateArray().Select(line => Flag(line, key) ?? Flag(line, char.ToUpperInvariant(key[0]) + key[1..])).ToArray();
+        if (key == "isStackable")
+        {
+            if (flags.Contains("No")) return "No";
+            return flags.All(x => x == "Sí") ? "Sí" : null;
+        }
+        if (flags.Contains("Sí")) return "Sí";
+        return flags.All(x => x == "No") ? "No" : null;
+    }
     public static Result Compare(OperationsCase operation, OperationsAcceptedQuoteSnapshot? snapshot)
     {
         if (snapshot is null) return new(false, "", []);
@@ -116,7 +150,7 @@ public static class OperationsQuoteComparison
             string idKey, string? quotedName, string? actualName)
         {
             var quotedId = CatalogId(quotedData, idKey);
-            var actualId = CatalogId(actualData, idKey);
+            var actualId = CatalogId(actualData, idKey) ?? (key is "pol" or "poe" or "pod" ? CatalogId(actualData, key + "CatalogId") : null);
             if (!quotedId.HasValue || !actualId.HasValue)
             {
                 Add(key, label, quotedName, actualName);
@@ -136,6 +170,29 @@ public static class OperationsQuoteComparison
                 quotedId.Value.ToString("D") + ":" + actualId.Value.ToString("D"))));
             rows.Add(new(key, label, quotedLabel, actualLabel, "CHANGED", identity));
         }
+        var quotedAccount = CatalogId(quote, "crmAccountId");
+        if (quotedAccount.HasValue && operation.AccountId != Guid.Empty)
+        {
+            var before = Label(Text(quote, "clientName")) ?? "Cuenta cotizada";
+            var after = Label(Text(current, "clientName")) ?? "Cuenta del expediente";
+            var match = quotedAccount.Value == operation.AccountId;
+            if (!match && string.Equals(before, after, StringComparison.OrdinalIgnoreCase)) after += " (cuenta diferente)";
+            var identity = match ? null : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(quotedAccount.Value.ToString("D") + ":" + operation.AccountId.ToString("D"))));
+            rows.Add(new("accountId", "Cuenta", before, after, match ? "MATCH" : "CHANGED", identity));
+        }
+        var quotedServices = Get(quote, "services");
+        var actualServices = Get(current, "services");
+        var beforeServices = ServiceSet(quotedServices);
+        var afterServices = ServiceSet(actualServices);
+        if (beforeServices is not null && afterServices is not null)
+        {
+            var equal = beforeServices == afterServices;
+            rows.Add(new("services", "Servicios", ServiceLabels(quotedServices), ServiceLabels(actualServices), equal ? "MATCH" : "CHANGED",
+                equal ? null : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(beforeServices + ":" + afterServices)))));
+        }
+        else if (quotedServices.ValueKind == JsonValueKind.Array || actualServices.ValueKind == JsonValueKind.Array)
+            rows.Add(new("services", "Servicios", quotedServices.ValueKind == JsonValueKind.Array ? ServiceLabels(quotedServices) : null,
+                actualServices.ValueKind == JsonValueKind.Array ? ServiceLabels(actualServices) : null, "UNCONFIRMED"));
         Add("shipmentType", "Tipo de embarque", Text(quote, "shipmentMode")?.ToUpperInvariant(), Text(current, "shipmentType")?.ToUpperInvariant() ?? operation.ModalityCode.ToUpperInvariant());
         Add("transportType", "Transporte", OperationsOriginTransport.Normalize(Text(quote, "transportType"), Text(quote, "shipmentMode")), OperationsOriginTransport.Normalize(Text(current, "transportType"), operation.ModalityCode));
         var quoteIncoterm = Text(quote, "incoterm");
@@ -163,6 +220,22 @@ public static class OperationsQuoteComparison
         if (CatalogId(quote, "warehouseId").HasValue || CatalogId(current, "warehouseId").HasValue)
             AddCatalog("warehouseId", "Bodega / WHS", quote, current, "warehouseId",
                 Text(quote, "warehouseName"), Text(current, "whsName"));
+        var shipment = Text(current, "shipmentType")?.ToUpperInvariant() ?? operation.ModalityCode.ToUpperInvariant();
+        var imoQuoted = CargoFlag(cargo, "isImo") ?? Flag(quote, "isImo");
+        if (imoQuoted is not null || Flag(current, "isImo") is not null)
+            Add("isImo", "Carga IMO", imoQuoted, Flag(current, "isImo"));
+        var stackableQuoted = CargoFlag(cargo, "isStackable") ?? Flag(cargo, "stackable");
+        if ((shipment is "LCL" or "LTL" or "AIR" or "AIRCONSOL") && (stackableQuoted is not null || Flag(current, "stackable") is not null))
+            Add("stackable", "Estibable", stackableQuoted, Flag(current, "stackable"));
+        if (shipment is "LCL" or "LTL")
+        {
+            var quotedConsolidation = Text(quote, "consolidationNumber") ?? Text(quote, "consolidationReference");
+            var actualConsolidation = Text(current, "consolidationNumber") ?? Text(current, "consolidationReference");
+            if (quotedConsolidation is not null || actualConsolidation is not null)
+                Add("consolidation", "Consolidado", quotedConsolidation, actualConsolidation);
+        }
+        if (Text(quote, "portHandlingMode") is not null || Text(current, "portHandlingMode") is not null)
+            Add("portHandlingMode", "Redestino / Anticipado", Text(quote, "portHandlingMode"), Text(current, "portHandlingMode"));
         // Legacy snapshots use null for unknown overweight; only compare explicit flags.
         if (Flag(cargo, "overweight") is not null || Flag(current, "overweight") is not null)
             Add("overweight", "Sobrepeso", Flag(cargo, "overweight"), Flag(current, "overweight"));
@@ -228,7 +301,7 @@ public static class OperationsQuoteComparison
     }
 
     public static bool RequiresFullRequotation(Result comparison, int changedCostThreshold = 6) =>
-        comparison.Differences.Any(x => x.Field is "shipmentType" or "transportType" or "incoterm" or "pol" or "poe" or "pod" or "pickupAddress" or "equipment" or "warehouseId") ||
+        comparison.Differences.Any(x => x.Field is "shipmentType" or "transportType" or "incoterm" or "pol" or "poe" or "pod" or "pickupAddress" or "equipment" or "warehouseId" or "accountId" or "services" or "consolidation" or "portHandlingMode") ||
         comparison.Differences.Count(x => x.Field.StartsWith("cost:", StringComparison.Ordinal)) >= Math.Max(1, changedCostThreshold);
 
     public static string Severity(Result comparison, string? reviewStatus, int changedCostThreshold = 6) =>

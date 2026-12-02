@@ -316,4 +316,30 @@ public sealed class OperationsQuoteComparisonTests
         Assert.IsFalse(OperationsCostRevisionReference.TryBuildSavedSnapshot(operation, snapshot, review, 2,
             costs, new[] { check }, wrongAddress.ToJsonString(), out _, out _));
     }
+
+    [TestMethod]
+    public void SharedCommercialFieldsDetectConfirmedDifferencesByIdentity()
+    {
+        var account = Guid.NewGuid();
+        var service = Guid.NewGuid();
+        var snapshot = new OperationsAcceptedQuoteSnapshot {
+            SnapshotJson = System.Text.Json.JsonSerializer.Serialize(new {
+                crmAccountId = account, clientName = "Cuenta",
+                shipmentMode = "Lcl", services = new[] { new { serviceId = service, serviceName = "Flete" } },
+                consolidationNumber = 123, portHandlingMode = "Redestino",
+                cargo = new { isImo = false, stackable = true }
+            })
+        };
+        var operation = new OperationsCase { AccountId = Guid.NewGuid(), ModalityCode = "LCL",
+            OpeningDataJson = System.Text.Json.JsonSerializer.Serialize(new {
+                clientName = "Cuenta", services = new[] { new { serviceId = Guid.NewGuid(), serviceName = "Flete" } },
+                shipmentType = "LCL", consolidationNumber = 124, portHandlingMode = "Anticipado",
+                isImo = true, stackable = false
+            })
+        };
+        var result = OperationsQuoteComparison.Compare(operation, snapshot);
+        foreach (var field in new[] { "accountId", "services", "consolidation", "portHandlingMode", "isImo", "stackable" })
+            Assert.AreEqual("CHANGED", result.Rows.Single(x => x.Field == field).Status, field);
+        Assert.IsTrue(OperationsQuoteComparison.RequiresFullRequotation(result));
+    }
 }

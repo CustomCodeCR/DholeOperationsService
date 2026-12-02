@@ -187,7 +187,7 @@ public static class OperationsOpeningDraftPolicy
             else if (basicManual && RequiresManualWarehouse(shipment, incoterm, revision))
                 Required("whsName", (HasValue("warehouseId") || HasValue("warehouseAddress")) && HasValue("whsName"));
             else if (basicManual) NotApplicable("whsName", "Warehouse applies to consolidated shipments or FCA full equipment");
-            else if (incoterm == "FCA" && (pricingParity || !strictManual || !Flag("requiresPickup")))
+            else if ((incoterm == "FCA" || shipment is "LCL" or "LTL") && (pricingParity || !strictManual || !Flag("requiresPickup")))
                 Required("whsName", pricingParity ? (HasValue("warehouseId") || HasValue("warehouseAddress")) && HasValue("whsName") : HasValue("whsName") || (!strictManual && HasValue("warehouseId")));
             else NotApplicable("whsName", "Incoterm does not require FCA warehouse");
 

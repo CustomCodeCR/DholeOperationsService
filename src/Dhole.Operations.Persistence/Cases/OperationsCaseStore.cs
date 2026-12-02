@@ -323,7 +323,11 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         var description = CargoDescription(cargo);
         var pickups = QuotePickupPoints(accepted);
         var incoterm = StringProperty(accepted, "incoterm");
-        var requiresPickup = incoterm.Equals("EXW", StringComparison.OrdinalIgnoreCase) || services.Any(item => OperationsOpeningDraftPolicy.IsPickupService(item.Code, item.Name));
+        var incotermName = StringProperty(accepted, "incotermName");
+        if (!string.IsNullOrWhiteSpace(incotermName) &&
+            System.Text.RegularExpressions.Regex.IsMatch(incotermName, @"\b(EXW|FCA|FAS|FOB|CFR|CIF|CPT|CIP|DAP|DPU|DDP)\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+            incoterm = incotermName;
+        var requiresPickup = System.Text.RegularExpressions.Regex.IsMatch(incoterm, @"\bEXW\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase) || services.Any(item => OperationsOpeningDraftPolicy.IsPickupService(item.Code, item.Name));
         var requiresDelivery = services.Any(item => OperationsOpeningDraftPolicy.IsDeliveryService(item.Code, item.Name));
         var deliveries = requiresDelivery ? QuoteDeliveryPoints(accepted) : Array.Empty<OpeningPickupPoint>();
         var opening = new {
@@ -339,6 +343,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             incoterm = StringProperty(accepted, "incoterm"),
             incotermName = StringProperty(accepted, "incotermName"),
             provenance = StringProperty(accepted, "operationType"),
+            portHandlingMode = StringProperty(accepted, "portHandlingMode"),
             pickupAddress = requiresPickup ? pickups.FirstOrDefault()?.address ?? "" : "",
             pickupLocations = requiresPickup ? pickups : [],
             requiresPickup,
