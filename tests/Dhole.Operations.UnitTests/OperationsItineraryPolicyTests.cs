@@ -81,4 +81,15 @@ public sealed class OperationsItineraryPolicyTests
         Assert.AreEqual("MULTIMODAL", operation.ModalityCode);
         Assert.AreNotEqual(legs[0].Id, legs[1].Id);
     }
+    [TestMethod]
+    public void DestinationFollowsPodAndExplicitTransfers()
+    {
+        Assert.AreEqual("DE", DestinationCountry("DESTINO_DE"));
+        Assert.AreEqual("CR", DestinationCountry("COSTA_RICA"));
+        Assert.IsTrue(IsDestinationForCase("DESTINO_DE", "DE", false));
+        Assert.IsFalse(IsDestinationForCase("PANAMA", "DE", false));
+        Assert.IsTrue(IsDestinationForCase("PANAMA", "DE", true));
+        Assert.IsFalse(IsDestinationForCase("FINANZAS", "DE", true));
+        Assert.IsFalse(IsDestinationForCase("DESTINO_XX", "DE", true));
+    }
 }

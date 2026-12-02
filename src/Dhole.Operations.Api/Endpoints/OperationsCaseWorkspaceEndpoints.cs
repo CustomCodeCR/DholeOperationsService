@@ -138,16 +138,25 @@ public static class OperationsCaseWorkspaceEndpoints
             // neither of them bypasses FilterVisibleCases / team membership.
             // Country sections are projected from actual authorized stages, not route labels.
             var destinationStages = new List<object>();
-            foreach (var country in new[] { "CR", "PA", "NI", "HN", "SV", "GT", "US" })
+            var podCountry = await cases.Select(c => c.DestinationCountryCode).SingleAsync(ct);
+            var transfers = await db.ItineraryLegs.AsNoTracking().Where(l => l.CaseId == id &&
+                l.DestinationKind == "ENTRY_TRANSFER" && l.DestinationStageId != null)
+                .Select(l => new { l.DestinationStageId, l.ToCountryCode }).ToArrayAsync(ct);
+            foreach (var department in stages.Select(s => s.DepartmentCode).Distinct(StringComparer.Ordinal))
             {
-                var department = OperationsItineraryPolicy.DestinationDepartment(country);
+                var country = OperationsItineraryPolicy.DestinationCountry(department);
+                if (country is null || !stages.Any(s => s.DepartmentCode == department &&
+                    OperationsItineraryPolicy.IsDestinationForCase(department, podCountry,
+                        transfers.Any(t => t.DestinationStageId == s.Id && t.ToCountryCode == country)))) continue;
                 var legacy = country == "CR" ? "operations.costa-rica.manage" :
                     country == "PA" ? "operations.panama.manage" : null;
                 var permitted = legacy is not null && Has(legacy) ||
                     Has("operations.destination.read") &&
                     (Has("operations.destination." + country.ToLowerInvariant()) || Has("operations.destination.all"));
                 if (!await CanReadDepartment(department, permitted)) continue;
-                foreach (var stage in stages.Where(s => s.DepartmentCode == department))
+                foreach (var stage in stages.Where(s => s.DepartmentCode == department &&
+                    OperationsItineraryPolicy.IsDestinationForCase(department, podCountry,
+                        transfers.Any(t => t.DestinationStageId == s.Id && t.ToCountryCode == country))))
                     destinationStages.Add(new { stageId = stage.Id, countryCode = country, stageStatus = stage.Status });
             }
 

@@ -14,6 +14,19 @@ public static class OperationsItineraryPolicy
         "PA" => "PANAMA", "CR" => "COSTA_RICA", _ => "DESTINO_" + country
     };
 
+    public static string? DestinationCountry(string? department) =>
+        department switch
+        {
+            "PANAMA" => "PA", "COSTA_RICA" => "CR",
+            { Length: 10 } when department.StartsWith("DESTINO_", StringComparison.Ordinal) =>
+                OperationsOriginRouting.Country(department[8..], null),
+            _ => null
+        };
+
+    public static bool IsDestinationForCase(string? department, string? podCountry, bool explicitTransfer) =>
+        DestinationCountry(department) is { } country &&
+        (country == OperationsOriginRouting.Country(podCountry, null) || explicitTransfer);
+
     public static string? Validate(IReadOnlyList<LegInput> legs, IReadOnlyDictionary<Guid, Location> locations,
         string? originCountry, string? finalCountry)
     {
