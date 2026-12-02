@@ -469,7 +469,7 @@ public static class OperationsCaseWorkspaceEndpoints
                 !await access.CanEditAssignedStageAsync(stage.Id, http.User, ct)) return Results.Forbid();
             if (operation.Version != input.ExpectedVersion)
                 return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT", currentVersion = operation.Version });
-            var data = OperationsCargoMeasurements.Parse(operation.OpeningDataJson);
+            var data = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
             if (input.Route is { Count: > 0 } || input.Incoterm is not null)
             {
                 if (input.Route is { Count: > 0 } && await db.ItineraryLegs.AnyAsync(x => x.CaseId == id, ct))
@@ -567,7 +567,7 @@ public static class OperationsCaseWorkspaceEndpoints
                     .Where(x => x.Length > 0).ToHashSet(StringComparer.OrdinalIgnoreCase);
                 var profile = OperationsOriginProfile.Resolve(operation.ModalityCode, data["transportType"]?.ToString(),
                     us, OperationsOriginProfile.IsCaldera(data, ports));
-                var oldDetails = data["originDetails"]?.DeepClone();
+                var oldDetails = OperationsOriginDetails.ProjectDetails(data);
                 if (!OperationsOriginDetails.TryApply(data, profile, input.OriginDetails, out var invalidField))
                     return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_FIELD_INVALID", field = invalidField });
                 foreach (var key in new[] { "shippers", "consignee", "notify" })
@@ -588,9 +588,11 @@ public static class OperationsCaseWorkspaceEndpoints
                     var validation = await catalog.ValidateOriginReferenceAsync(key, catalogId, http.Request.Headers.Authorization.ToString(), ct);
                     if (validation.ErrorCode is not null)
                         return Results.Json(new { code = validation.ErrorCode, field = key }, statusCode: validation.StatusCode);
+                    if (key == "whs") data["whsName"] = validation.Label;
+                    else { data["carrierReference"] = validation.Label; data["carrierName"] = validation.Label; }
                 }
                 OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.origin.details.updated",
-                    oldDetails, data["originDetails"]?.DeepClone());
+                    oldDetails, OperationsOriginDetails.ProjectDetails(data));
             }
             operation.OpeningDataJson = data.ToJsonString();
             operation.Version++;

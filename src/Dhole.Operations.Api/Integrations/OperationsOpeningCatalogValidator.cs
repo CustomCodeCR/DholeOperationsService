@@ -10,7 +10,7 @@ namespace Dhole.Operations.Api.Integrations;
 /// <summary>Checks active Config catalog identities; client-provided terminal labels cannot authorize a route.</summary>
 public sealed class OperationsOpeningCatalogValidator(IHttpClientFactory factory, IConfiguration configuration)
 {
-    public sealed record Resolution(string? ErrorCode, int StatusCode, string[] Fields);
+    public sealed record Resolution(string? ErrorCode, int StatusCode, string[] Fields, string? Label = null);
     private sealed record Selection(string Group, string Field, string Id, string Code, string Label, string? Terminal);
     private static string Text(JsonElement element, string key) =>
         element.ValueKind == JsonValueKind.Object && element.TryGetProperty(key, out var value) &&
@@ -293,10 +293,11 @@ public sealed class OperationsOpeningCatalogValidator(IHttpClientFactory factory
                     using var freshJson = await JsonDocument.ParseAsync(await freshResponse.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
                     var fresh = Unwrap(freshJson.RootElement);
                     if (fresh.ValueKind != JsonValueKind.Array) return new("CONFIG_INVALID_CONTRACT", 503, []);
-                    if (fresh.EnumerateArray().Any(item => Guid.TryParse(Text(item, "id"), out var actualId) &&
+                    var verified = fresh.EnumerateArray().FirstOrDefault(item => Guid.TryParse(Text(item, "id"), out var actualId) &&
                         actualId == id && item.TryGetProperty("isActive", out var active) && active.ValueKind == JsonValueKind.True &&
-                        Text(item, "value").Length > 0))
-                        return new(null, 200, []);
+                        Text(item, "value").Length > 0);
+                    if (verified.ValueKind != JsonValueKind.Undefined)
+                        return new(null, 200, [], Text(verified, "value"));
                 }
             }
             return new("OPERATIONS_ORIGIN_CATALOG_INVALID", 400, [field]);

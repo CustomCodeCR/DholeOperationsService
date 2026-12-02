@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Dhole.Operations.Domain.Models;
+using Dhole.Operations.Domain.Services;
 
 namespace Dhole.Operations.Persistence;
 
@@ -84,7 +85,7 @@ public static class OperationsQuoteComparison
     {
         if (snapshot is null) return new(false, "", []);
         var quote = Parse(snapshot.SnapshotJson);
-        var current = Parse(operation.OpeningDataJson);
+        var current = JsonSerializer.SerializeToElement(OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson)));
         if (quote.ValueKind != JsonValueKind.Object) return new(false, "", []);
         var route = Get(quote, "route");
         var cargo = Get(quote, "cargo");

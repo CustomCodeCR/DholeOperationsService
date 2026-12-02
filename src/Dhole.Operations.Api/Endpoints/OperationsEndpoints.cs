@@ -211,7 +211,7 @@ public static class OperationsEndpoints
                     x.UpdatedAtUtc, x.Version, x.OpeningDataJson,
                     Stages = x.Stages.Select(s => new { s.Id, s.DepartmentCode, s.Status, s.TeamId, s.Version })
                 }).SingleAsync(ct);
-            return Results.Ok(result);
+            return Results.Ok(result with { OpeningDataJson = OperationsOriginDetails.ReadForClient(result.OpeningDataJson) });
         });
 
         // Server-side filtering is required: a page-local search hides authorized
