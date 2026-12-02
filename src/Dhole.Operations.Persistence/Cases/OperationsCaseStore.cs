@@ -340,7 +340,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             commercialCostReconciliationRequired = rejectedCosts.Length > 0,
             commercialCostReconciliationCount = rejectedCosts.Length,
             shipmentType = input.ModalityCode.ToUpperInvariant(),
-            incoterm = StringProperty(accepted, "incoterm"),
+            incoterm = incoterm,
             incotermName = StringProperty(accepted, "incotermName"),
             provenance = StringProperty(accepted, "operationType"),
             portHandlingMode = StringProperty(accepted, "portHandlingMode"),

@@ -181,7 +181,8 @@ public static class OperationsQuoteComparison
             rows.Add(new("accountId", "Cuenta", before, after, match ? "MATCH" : "CHANGED", identity));
         }
         var quotedServices = Get(quote, "services");
-        var actualServices = Get(current, "services");
+        var actualServices = Get(current, "serviceSelections");
+        if (actualServices.ValueKind != JsonValueKind.Array || actualServices.GetArrayLength() == 0) actualServices = Get(current, "services");
         var beforeServices = ServiceSet(quotedServices);
         var afterServices = ServiceSet(actualServices);
         if (beforeServices is not null && afterServices is not null)
@@ -288,14 +289,15 @@ public static class OperationsQuoteComparison
             rows.Add(new("cost:" + line.Id, "Costo · " + (Label(line.Description) ?? "Rubro"), Amount(check.QuotedAmount),
                 actual, check.Status));
         }
-        if (!OperationsCommercialSnapshotReader.Costs(snapshot.SnapshotJson, false).Any(OperationsCostRevisionReference.IsPickup) &&
-            byId.TryGetValue(OperationsCostRevisionReference.UnquotedPickupLine, out var pickup) &&
-            pickup.Status == "ADDITIONAL" && pickup.QuotedAmount == 0 && pickup.ActualAmount > 0 &&
-            pickup.Difference == pickup.ActualAmount && !string.IsNullOrWhiteSpace(pickup.CurrencyCode))
+        foreach (var kind in OperationsCostRevisionReference.AdditionalKinds)
         {
-            var amount = pickup.ActualAmount.ToString("0.####", CultureInfo.InvariantCulture);
-            rows.Add(new("cost:" + OperationsCostRevisionReference.UnquotedPickupLine, "Costo · Recolecta",
-                null, pickup.CurrencyCode + " " + amount + " (diferencia +" + amount + "; motivo: " + pickup.Reason + ")", "CHANGED"));
+            var id = OperationsCostRevisionReference.AdditionalId(kind);
+            if (OperationsCommercialSnapshotReader.Costs(snapshot.SnapshotJson, false).Any(row => OperationsCostRevisionReference.MatchesAdditional(kind, row)) ||
+                !byId.TryGetValue(id, out var check) || check.Status != "ADDITIONAL" || check.QuotedAmount != 0 ||
+                check.ActualAmount <= 0 || check.Difference != check.ActualAmount || string.IsNullOrWhiteSpace(check.CurrencyCode)) continue;
+            var amount = check.ActualAmount.ToString("0.####", CultureInfo.InvariantCulture);
+            rows.Add(new("cost:" + id, "Costo · " + OperationsCostRevisionReference.AdditionalLabel(kind), null,
+                check.CurrencyCode + " " + amount + " (diferencia +" + amount + "; motivo: " + check.Reason + ")", "CHANGED"));
         }
         return BuildResult(snapshot, rows);
     }

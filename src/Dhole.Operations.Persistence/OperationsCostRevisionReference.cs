@@ -20,6 +20,30 @@ public static class OperationsCostRevisionReference
             description.Trim(), @"^(recolecta|recolecci[oó]n|pickup|pick[ -]up|transporte de recolecta)\b",
             System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 
+    public static readonly string[] AdditionalKinds = ["pickup", "redestino", "anticipado", "overweight"];
+    public static string AdditionalId(string kind) => kind + ":unquoted";
+    public static string AdditionalLabel(string kind) => kind switch {
+        "pickup" => "Recolecta", "redestino" => "Redestino", "anticipado" => "Anticipado", "overweight" => "Sobrepeso", _ => throw new ArgumentException("Unknown additional charge")
+    };
+    public static string AdditionalArea(string kind) => kind == "pickup" ? "ORIGIN" : "DESTINATION";
+    public static bool MatchesAdditional(string kind, OperationsCommercialSnapshotReader.SnapshotCost row) =>
+        kind == "pickup" ? IsPickup(row) :
+        row.CostDetailType == "DestinationCharge" && row.Description is { } label &&
+        System.Text.RegularExpressions.Regex.IsMatch(label.Trim(), "^" + AdditionalLabel(kind) + @"\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+    public static bool RequiresAdditional(OperationsCase operation, string kind)
+    {
+        if (kind == "pickup") return RequiresPickup(operation);
+        if (!AdditionalKinds.Contains(kind)) return false;
+        try
+        {
+            var data = Dhole.Operations.Domain.Services.OperationsOriginDetails.ReadShared(
+                Dhole.Operations.Domain.Services.OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
+            if (kind == "overweight") return data["overweight"]?.ToString().Equals("true", StringComparison.OrdinalIgnoreCase) == true;
+            return string.Equals(data["portHandlingMode"]?.ToString(), AdditionalLabel(kind), StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception e) when (e is JsonException or ArgumentException) { return false; }
+    }
+
     public static bool RequiresPickup(OperationsCase operation)
     {
         try
@@ -149,7 +173,8 @@ public static class OperationsCostRevisionReference
     // and its sales remain immutable; extra unrelated changes are not approved.
     public static bool TryBuildSavedSnapshot(OperationsCase operation, OperationsAcceptedQuoteSnapshot snapshot,
         OperationsQuoteDiscrepancyReview review, int savedRevision, IReadOnlyList<SavedCost> savedCosts,
-        IReadOnlyList<OperationsCostCheck> checks, string savedSnapshotJson, out string? referenceJson, out string reason)
+        IReadOnlyList<OperationsCostCheck> checks, string savedSnapshotJson, out string? referenceJson, out string reason,
+        bool commerciallyAccepted = false)
     {
         referenceJson = null;
         reason = "La revisión guardada no coincide con la identidad de la solicitud.";
@@ -192,7 +217,16 @@ public static class OperationsCostRevisionReference
                 }
                 switch (field.Field)
                 {
+                    case "accountId": Copy("crmAccountId"); Copy("clientName"); break;
+                    case "services": Copy("services"); break;
+                    case "consolidation": Copy("consolidationId"); Copy("consolidationNumber"); Copy("consolidationReference"); break;
+                    case "portHandlingMode": Copy("portHandlingMode"); break;
+                    case "isImo": CopyNested("cargo", "isImo", "cargoLinesJson"); break;
+                    case "stackable": CopyNested("cargo", "stackable", "cargoLinesJson"); break;
                     case "shipmentType": Copy("shipmentMode"); break;
+                    case "transportType": Copy("transportType"); break;
+                    case "overweight": CopyNested("cargo", "overweight"); break;
+                    case "warehouseId": Copy("warehouseId"); Copy("warehouseName"); break;
                     case "incoterm": Copy("incoterm"); Copy("incotermName"); break;
                     case "pol": CopyNested("route", "polId", "polName", "polCode"); break;
                     case "poe": CopyNested("route", "poeId", "poeName", "poeCode"); break;
@@ -201,7 +235,10 @@ public static class OperationsCostRevisionReference
                     case "equipment": Copy("equipment"); break;
                     case "cargoDescription": CopyNested("cargo", "cargoLinesJson"); break;
                     case "packageCount": CopyNested("cargo", "packages"); break;
-                    case "weightValue": CopyNested("cargo", "weightKg"); break;
+                    case "weightValue":
+                        CopyNested("cargo", "weightKg");
+                        if (commerciallyAccepted) { CopyNested("cargo", "overweight", "cargoLinesJson"); Copy("equipment"); }
+                        break;
                     case "volumeValue": CopyNested("cargo", "volumeCbm"); break;
                     case "carrierReference": CopyNested("providers", "carrierId", "carrierName", "carrierCode"); break;
                     case "agentReference": CopyNested("providers", "agentId", "agentName", "agentCode"); break;
@@ -225,10 +262,11 @@ public static class OperationsCostRevisionReference
                 var id = change.Field[5..];
                 reason = "La revisión fue guardada, pero no coincide el costo solicitado: " + change.Label + ".";
                 if (!validChecks.TryGetValue(id, out var check)) return false;
-                if (id == UnquotedPickupLine)
+                var additionalKind = AdditionalKinds.SingleOrDefault(kind => AdditionalId(kind) == id);
+                if (additionalKind is not null)
                 {
-                    if (check.Status != "ADDITIONAL" || check.ActualAmount <= 0 || originalCosts.Any(IsPickup)) return false;
-                    var candidates = savedRows.Where(IsPickup).Where(x => !originalCosts.Any(o => SameCode(o.Id, x.Id))).ToArray();
+                    if (check.Status != "ADDITIONAL" || check.ActualAmount <= 0 || originalCosts.Any(row => MatchesAdditional(additionalKind, row))) return false;
+                    var candidates = savedRows.Where(row => MatchesAdditional(additionalKind, row)).Where(x => !originalCosts.Any(o => SameCode(o.Id, x.Id))).ToArray();
                     if (candidates.Length != 1 || !proposed.TryGetValue(candidates[0].Id, out var pickup) ||
                         !ValidSaved(pickup) || !SameCurrency(check.CurrencyCode, pickup) ||
                         pickup.CostAmount != check.ActualAmount) return false;
@@ -252,6 +290,30 @@ public static class OperationsCostRevisionReference
                 item["commercialUnitCost"] = saved.UnitCost;
                 item["commercialCostSubtotal"] = saved.CostAmount;
                 if (VerifiedIso(saved) is { } iso) { item["currencyCode"] = iso; item["currencyName"] = iso; }
+            }
+            if (commerciallyAccepted)
+            {
+                // Only a commercially accepted revision can replace the operational
+                // cost reference in full. New recalculated rows (e.g. overweight)
+                // become available for independent validation, not pre-marked MATCH.
+                if (savedRows.Count != proposed.Count) return false;
+                var approvedLines = new JsonArray();
+                foreach (var row in savedRows)
+                {
+                    if (!proposed.TryGetValue(row.Id, out var approved) || !ValidSaved(approved) ||
+                        row.Quantity != approved.Quantity || row.UnitCost != approved.UnitCost ||
+                        row.CostAmount != approved.CostAmount || !SameCurrency(row.CurrencyCode, approved) ||
+                        !SameCode(row.ChargeBasis, approved.ChargeBasis) || !SameCode(row.CostDetailType, approved.CostDetailType))
+                        return false;
+                    var line = proposedLines.OfType<JsonObject>().SingleOrDefault(x => SameCode(x["rateDetailId"]?.ToString(), row.Id));
+                    if (line is null) return false;
+                    var clean = line.DeepClone().AsObject();
+                    foreach (var key in new[] { "unitSale", "commercialUnitSale", "commercialSaleSubtotal", "commercialSaleTotal", "commercialTaxAmount", "destinationTaxRate", "applyDestinationTax" })
+                        clean.Remove(key);
+                    if (VerifiedIso(approved) is { } iso) { clean["currencyCode"] = iso; clean["currencyName"] = iso; }
+                    approvedLines.Add(clean);
+                }
+                root["costLines"] = approvedLines;
             }
             root["operationsCostRevision"] = savedRevision;
             referenceJson = root.ToJsonString();

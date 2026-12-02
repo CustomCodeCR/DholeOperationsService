@@ -1,6 +1,10 @@
 ## [0.54.0] - 2026-12-02
 
-- Candidate: extend accepted-quote comparison to account/service identity, IMO, stackability, consolidation and port handling when evidence exists; normalize catalog identity and initial Incoterm collection requirement. Legacy unknowns remain unconfirmed; full workflow and CI pending.
+- Candidate: shared commercial comparison and additional pickup, redestino, anticipado and overweight cost evidence; preserve commercial reapproval and audit. CI and staging pending.
+
+## [0.53.4] - 2026-12-02
+
+- PATCH candidate: reconcile only explicitly commercially accepted Pricing revisions, keep original accepted snapshot immutable, include verified derived costs and unit weight data in approved operational cost reference. New costs require independent validation. Legacy unapproved messages do not resolve requests. Coordinated CI/staging pending.
 
 ## [0.53.3] - 2026-12-02
 
