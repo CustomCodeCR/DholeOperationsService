@@ -1,3 +1,7 @@
+## [0.53.0] - 2026-12-02
+
+- Add opt-in owner-side Operations baseline backfill by explicit company/run, durable keyset checkpoints and rejection evidence, atomic outbox queueing, deterministic replay identity, and PostgreSQL tests. Scan completion is not warehouse acceptance; older unrecorded revisions, tombstones, owner ACL, CI and staging remain pending.
+
 ## [0.52.0] - 2026-12-01
 
 - Add opt-in transactional Operations case analytics snapshot producer with stable tenant/case/version event identity, allowlisted payload and isolated Redis ingestion routing. Disabled by default; consumer, historical backfill, deletion handling, owner ACL, broader entity coverage, CI and staging acceptance remain pending. Add unit and PostgreSQL rollback/version tests.
