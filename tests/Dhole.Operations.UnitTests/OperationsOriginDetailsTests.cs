@@ -39,7 +39,7 @@ public sealed class OperationsOriginDetailsTests
     [TestMethod]
     public void EquipmentAndUnitedStatesApplicability()
     {
-        var opening = OperationsCargoMeasurements.Parse("{}");
+        var opening = OperationsCargoMeasurements.Parse("""{"equipment":[{"equipmentType":"40HC","quantity":2}]}""");
         var fcl = OperationsOriginProfile.Resolve("FCL", "SEA", true, false);
         Assert.IsTrue(OperationsOriginDetails.TryApply(opening, fcl, Patch("""{"equipment":[{"containerNumber":"ABCD1234567","sealNumber":"S1","equipmentLoadedDate":"2026-12-01"},{"containerNumber":"ABCD1234568"}],"tracking":"T1"}"""), out _));
         Assert.IsFalse(OperationsOriginDetails.TryApply(opening, fcl, Patch("""{"equipment":[{"containerNumber":"A"},{"containerNumber":"a"}]}"""), out _));
@@ -71,5 +71,16 @@ public sealed class OperationsOriginDetailsTests
         Assert.IsFalse(OperationsOriginDetails.TryApply(opening, fcl, Patch(JsonSerializer.Serialize(new { whs = id })), out _));
         Assert.IsFalse(OperationsOriginDetails.TryApply(opening, lcl, Patch(JsonSerializer.Serialize(new { carrier = id })), out _));
         Assert.IsTrue(OperationsOriginDetails.TryApply(opening, OperationsOriginProfile.Resolve("LCL", "SEA", true, false), Patch(JsonSerializer.Serialize(new { carrier = id })), out _));
+    }
+    [TestMethod]
+    public void EquipmentCountIsInheritedAndAllowsPendingIdentifiers()
+    {
+        var opening = OperationsCargoMeasurements.Parse("""{"equipment":[{"equipmentType":"40HC","quantity":2},{"equipmentType":"20GP","quantity":1}]}""");
+        var fcl = OperationsOriginProfile.Resolve("FCL", "SEA", false, false);
+        Assert.AreEqual(3, OperationsOriginDetails.ExpectedEquipmentCount(opening));
+        Assert.IsTrue(OperationsOriginDetails.TryApply(opening, fcl, Patch("""{"equipment":[{"containerNumber":"A"},{"containerNumber":""},{"containerNumber":""}]}"""), out _));
+        Assert.IsFalse(OperationsOriginDetails.TryApply(opening, fcl, Patch("""{"equipment":[{"containerNumber":"A"}]}"""), out _));
+        Assert.IsFalse(OperationsOriginDetails.TryApply(opening, fcl, Patch("""{"equipment":null}"""), out _));
+        Assert.IsNull(OperationsOriginDetails.ExpectedEquipmentCount(OperationsCargoMeasurements.Parse("{}")));
     }
 }

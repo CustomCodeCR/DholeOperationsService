@@ -31,6 +31,9 @@ public static class OperationsOriginDetails
             };
             if (!allowed.Contains(mapped) || !TryValue(key, value, out var normalized))
             { invalidField = key; return false; }
+            if (key == "equipment" && (normalized is not JsonArray units ||
+                ExpectedEquipmentCount(opening) is not int expected || units.Count != expected))
+            { invalidField = key; return false; }
             if (normalized is null) details.Remove(key);
             else details[key] = normalized;
         }
@@ -117,6 +120,19 @@ public static class OperationsOriginDetails
     private static bool IsDate(string text) => DateOnly.TryParseExact(text, "yyyy-MM-dd",
         CultureInfo.InvariantCulture, DateTimeStyles.None, out _);
 
+    public static int? ExpectedEquipmentCount(JsonObject opening)
+    {
+        if (opening["equipment"] is not JsonArray groups || groups.Count == 0) return null;
+        var total = 0;
+        foreach (var group in groups)
+        {
+            if (group is not JsonObject row || !decimal.TryParse(row["quantity"]?.ToString(), NumberStyles.Number, CultureInfo.InvariantCulture, out var count) ||
+                count != decimal.Truncate(count) || count < 1 || count > 100 || total + count > 100) return null;
+            total += (int)count;
+        }
+        return total;
+    }
+
     private static bool TryEquipment(JsonElement value, out JsonNode? node)
     {
         node = null;
@@ -136,7 +152,7 @@ public static class OperationsOriginDetails
                 result[property.Name] = text;
             }
             var number = result["containerNumber"]?.ToString() ?? "";
-            if (number.Length == 0 || !numbers.Add(number)) return false;
+            if (number.Length > 0 && !numbers.Add(number)) return false;
             rows.Add(result);
         }
         node = rows; return true;

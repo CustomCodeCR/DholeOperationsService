@@ -1,3 +1,7 @@
+## [0.51.0] - 2026-12-01
+
+- Enforce opening equipment quantities in Origin, allow pending individual identifiers and protect operational details from Aperturas writes.
+
 ## [0.50.0] - 2026-12-01
 
 - Persist authorized maritime Origin operational fields, cargo measurements, warehouse references and multiple equipment rows without overwriting the commercial snapshot; audit and publish existing case updates.
