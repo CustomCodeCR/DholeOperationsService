@@ -120,8 +120,9 @@ public static class OperationsOutboxFactory
         var payload = JsonNode.Parse(originalPayload)?.AsObject() ?? throw new InvalidOperationException("Invalid original review event.");
         // Old events may not contain evidence. Preserve original business fields and
         // existing evidence exactly. Enrich only from the immutable stored request.
-        if (payload["evidenceJson"] is null)
-            payload["evidenceJson"] = QuoteReviewEvidence(review, snapshot);
+        if (payload["evidenceJson"] is not null)
+            return Create("operations.pricing-review.requested.v1", originalPayload, review.Id.ToString("D"));
+        payload["evidenceJson"] = QuoteReviewEvidence(review, snapshot);
         return Create("operations.pricing-review.requested.v1", payload.ToJsonString(), review.Id.ToString("D"));
     }
 
