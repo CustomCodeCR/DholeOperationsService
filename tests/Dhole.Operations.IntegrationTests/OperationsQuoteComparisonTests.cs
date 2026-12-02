@@ -52,6 +52,53 @@ public sealed class OperationsQuoteComparisonTests
     }
 
     [TestMethod]
+    public void ConfirmedCatalogChangesAreDetectedEvenWithIdenticalNames()
+    {
+        var before = Guid.NewGuid();
+        var after = Guid.NewGuid();
+        var warehouse = Guid.NewGuid();
+        var nextWarehouse = Guid.NewGuid();
+        var snapshot = new OperationsAcceptedQuoteSnapshot {
+            SnapshotJson = System.Text.Json.JsonSerializer.Serialize(new {
+                providers = new { carrierId = before, carrierName = "Naviera", agentId = before, agentName = "Agente anterior" },
+                warehouseId = warehouse,
+                route = new { polId = before, polName = "Puerto" },
+                cargo = new { overweight = true }
+            })
+        };
+        var operation = new OperationsCase {
+            OpeningDataJson = System.Text.Json.JsonSerializer.Serialize(new {
+                carrierId = after, carrierReference = "Naviera",
+                agentId = before, agentReference = "Agente renombrado",
+                warehouseId = nextWarehouse, whsName = "Bodega nueva",
+                polId = after, pol = "Puerto", overweight = false
+            })
+        };
+        var result = OperationsQuoteComparison.Compare(operation, snapshot);
+        CollectionAssert.AreEquivalent(new[] { "carrierReference", "warehouseId", "pol", "overweight" },
+            result.Differences.Select(x => x.Field).ToArray());
+        Assert.AreEqual("MATCH", result.Rows.Single(x => x.Field == "agentReference").Status);
+        Assert.IsTrue(OperationsQuoteComparison.RequiresFullRequotation(result));
+        operation.OpeningDataJson = operation.OpeningDataJson.Replace(after.ToString(), Guid.NewGuid().ToString());
+        Assert.AreNotEqual(result.Fingerprint, OperationsQuoteComparison.Compare(operation, snapshot).Fingerprint);
+    }
+
+    [TestMethod]
+    public void MissingLegacyCatalogAndOverweightEvidenceDoesNotInventAChange()
+    {
+        var snapshot = new OperationsAcceptedQuoteSnapshot {
+            SnapshotJson = """{"providers":{"carrierName":"MAERSK"},"cargo":{"overweight":null}}"""
+        };
+        var operation = new OperationsCase {
+            OpeningDataJson = """{"carrierReference":"MAERSK","overweight":false}"""
+        };
+        var result = OperationsQuoteComparison.Compare(operation, snapshot);
+        Assert.AreEqual("MATCH", result.Rows.Single(x => x.Field == "carrierReference").Status);
+        Assert.AreEqual("UNCONFIRMED", result.Rows.Single(x => x.Field == "overweight").Status);
+        Assert.IsFalse(result.Differences.Any());
+    }
+
+    [TestMethod]
     public void MissingSnapshotDoesNotBecomeGreen()
     {
         var result = OperationsQuoteComparison.Compare(new OperationsCase(), null);
