@@ -27,7 +27,7 @@ public static class OperationsCaseWorkspaceEndpoints
 
     public sealed record UpdateOriginStatusRequest(long ExpectedVersion, string StatusCode);
     public sealed record ConfirmOriginWeightRequest(long ExpectedVersion, decimal Value, string Unit);
-    public sealed record UpdateOriginPlanningRequest(long ExpectedVersion, string? Etd, string? Eta, string? ConsolidationReference, string? ClientPoReference = null, string? InvoiceReference = null, string? ConsolidationId = null, int? ConsolidationNumber = null, string? BookingNumber = null, string? BookingConfirmedDate = null, string? ShippingOrderDate = null, Dictionary<string, JsonElement>? OriginDetails = null, Dictionary<string, OperationsOpeningCatalogValidator.OriginRouteSelection>? Route = null, string? Incoterm = null, decimal? ActualWeightValue = null, string? ActualWeightUnit = null);
+    public sealed record UpdateOriginPlanningRequest(long ExpectedVersion, string? Etd, string? Eta, string? ConsolidationReference, string? ClientPoReference = null, string? InvoiceReference = null, string? ConsolidationId = null, int? ConsolidationNumber = null, string? BookingNumber = null, string? BookingConfirmedDate = null, string? ShippingOrderDate = null, Dictionary<string, JsonElement>? OriginDetails = null, Dictionary<string, OperationsOpeningCatalogValidator.OriginRouteSelection>? Route = null, string? Incoterm = null, decimal? ActualWeightValue = null, string? ActualWeightUnit = null, string? ShipmentType = null, string? TransportType = null, Guid? CarrierId = null, Guid? AgentId = null);
 
     private static readonly string[] DepartmentTabs =
     [
@@ -479,12 +479,73 @@ public static class OperationsCaseWorkspaceEndpoints
             if (operation.Version != input.ExpectedVersion)
                 return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT", currentVersion = operation.Version });
             var data = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
+            var currentShipment = data["shipmentType"]?.ToString()?.Trim().ToUpperInvariant() ?? operation.ModalityCode;
+            var currentTransport = OperationsOriginTransport.Normalize(data["transportType"]?.ToString(), operation.ModalityCode);
+            var shipment = input.ShipmentType?.Trim().ToUpperInvariant() ?? currentShipment;
+            var transportType = input.TransportType?.Trim().ToUpperInvariant() ?? currentTransport;
+            var classificationChanged = shipment != currentShipment || transportType != currentTransport;
+            if (input.ShipmentType is not null || input.TransportType is not null)
+            {
+                if (!OperationsOriginTransport.IsValid(transportType, shipment))
+                    return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_TRANSPORT_INVALID" });
+                if (classificationChanged)
+                {
+                    var nextModality = OperationsOriginTransport.Modality(transportType, shipment);
+                    var progress = await db.OriginProgress.AsNoTracking().SingleOrDefaultAsync(x => x.CaseStageId == stage.Id, ct);
+                    if (progress?.ActualDepartureAtUtc is not null ||
+                        await db.ItineraryLegs.AnyAsync(x => x.CaseId == id, ct))
+                        return Results.Conflict(new { code = "OPERATIONS_ORIGIN_CLASSIFICATION_ITINERARY_REVIEW_REQUIRED" });
+                    if (progress is not null && !OperationsOriginStatusPolicy.Allowed(nextModality, data.ToJsonString()).Contains(progress.StatusCode))
+                        return Results.Conflict(new { code = "OPERATIONS_ORIGIN_CLASSIFICATION_STATUS_REVIEW_REQUIRED" });
+                    // Never discard physical identifiers or change the opening quantity/type of equipment implicitly.
+                    if (shipment != currentShipment &&
+                        (data["equipmentUnits"] is System.Text.Json.Nodes.JsonArray units &&
+                            units.Any(row => row is System.Text.Json.Nodes.JsonObject unit &&
+                                new[] { "containerNumber", "sealNumber", "equipmentLoadedDate" }.Any(key => !string.IsNullOrWhiteSpace(unit[key]?.ToString()))) ||
+                         (shipment is "FCL" or "FTL" && (OperationsOriginDetails.ExpectedEquipmentCount(data) is null ||
+                            currentShipment != shipment))))
+                        return Results.Conflict(new { code = "OPERATIONS_ORIGIN_CLASSIFICATION_EQUIPMENT_REVIEW_REQUIRED" });
+                    if (OperationsOriginTransport.Terminal(currentTransport) != OperationsOriginTransport.Terminal(transportType) &&
+                        (input.Route is null || !input.Route.ContainsKey("pol") || !input.Route.ContainsKey("poe")))
+                        return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_CLASSIFICATION_ROUTE_REQUIRED" });
+                    var term = input.Incoterm ?? data["incotermName"]?.ToString() ?? data["incoterm"]?.ToString();
+                    if (OperationsOriginTransport.Terminal(transportType) != "CY" && OperationsOriginTransport.IsMaritimeIncoterm(term))
+                        return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_INCOTERM_INVALID" });
+                    var previous = new { shipment = currentShipment, transport = currentTransport, modality = operation.ModalityCode };
+                    operation.ModalityCode = nextModality;
+                    data["shipmentType"] = shipment;
+                    data["transportType"] = transportType;
+                    OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.origin.classification.updated",
+                        previous, new { shipment, transport = transportType, modality = nextModality });
+                }
+            }
+            foreach (var (key, providerId) in new[] { ("carrier", input.CarrierId), ("agent", input.AgentId) })
+            {
+                if (!providerId.HasValue) continue;
+                if (providerId.Value == Guid.Empty) return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_CATALOG_INVALID", field = key });
+                if (key == "carrier" && transportType is not ("MARITIME" or "MULTIMODAL"))
+                    return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_CARRIER_NOT_APPLICABLE" });
+                var result = await catalog.ValidateOriginReferenceAsync(key, providerId.Value, http.Request.Headers.Authorization.ToString(), ct);
+                if (result.ErrorCode is not null)
+                    return Results.Json(new { code = result.ErrorCode, field = key }, statusCode: result.StatusCode);
+                var previous = new { id = data[key + "Id"]?.DeepClone(), label = data[key + "Reference"]?.DeepClone() };
+                data[key + "Id"] = providerId.Value.ToString("D");
+                data[key + "Reference"] = result.Label;
+                data[key + "Name"] = result.Label;
+                // Remove outdated selection metadata; the canonical provider identity and verified label are authoritative.
+                if (data["providerSelections"] is System.Text.Json.Nodes.JsonArray selections)
+                    for (var i = selections.Count - 1; i >= 0; i--)
+                        if (selections[i] is System.Text.Json.Nodes.JsonObject row && row["field"]?.ToString() == key + "Reference")
+                            selections.RemoveAt(i);
+                OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.origin.provider.updated",
+                    previous, new { field = key, id = providerId.Value, label = result.Label });
+            }
             if (input.Route is { Count: > 0 } || input.Incoterm is not null)
             {
                 if (input.Route is { Count: > 0 } && await db.ItineraryLegs.AnyAsync(x => x.CaseId == id, ct))
                     return Results.Conflict(new { code = "OPERATIONS_ORIGIN_ROUTE_ITINERARY_REVIEW_REQUIRED" });
                 var beforeRoute = data.DeepClone();
-                var transport = operation.ModalityCode switch { "AIR" or "AIRCONSOL" => "APT", "FTL" or "LTL" => "SD", _ => "CY" };
+                var transport = OperationsOriginTransport.Terminal(transportType);
                 if (input.Route is { Count: > 3 }) return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_ROUTE_INVALID" });
                 if (input.Route is not null) foreach (var (field, selection) in input.Route)
                 {

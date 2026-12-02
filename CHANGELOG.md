@@ -1,3 +1,7 @@
+## [0.52.0] - 2026-12-02
+
+- Authorize Origin edits to shipment, transport, carrier and agent on the shared case; validate compatible classification, active providers, itinerary, route and equipment guards, audit changes and include transport in commercial comparison.
+
 ## [0.51.0] - 2026-12-01
 
 - Resolve destination navigation and document classification from the POD country and explicit itinerary transfers instead of fixed country tabs; retain legacy stage codes and permissions.
