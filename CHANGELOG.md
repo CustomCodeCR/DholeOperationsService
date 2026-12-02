@@ -1,3 +1,7 @@
+## [0.53.4] - 2026-12-02
+
+- PATCH candidate: reconcile only explicitly commercially accepted Pricing revisions, keep original accepted snapshot immutable, include verified derived costs and unit weight data in approved operational cost reference. New costs require independent validation. Legacy unapproved messages do not resolve requests. Coordinated CI/staging pending.
+
 ## [0.53.3] - 2026-12-02
 
 - PATCH candidate: versioned amendment of the same open Pricing review; prior evidence in audit/outbox, optimistic concurrency and stale decision guard. Do not merge independently: coordinated consumer, tests and staging required.

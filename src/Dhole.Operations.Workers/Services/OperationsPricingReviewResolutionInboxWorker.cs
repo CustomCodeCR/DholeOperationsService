@@ -28,7 +28,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
         Guid ServiceId, Guid? QuoteId, Guid? AcceptedOptionId,
         string Status, Guid? DecidedBy, DateTimeOffset? DecidedAtUtc,
         string? DecisionReason, long Version, int? SavedRevision = null,
-        OperationsCostRevisionReference.SavedCost[]? Costs = null, string? SavedSnapshotJson = null, long AmendmentVersion = 0);
+        OperationsCostRevisionReference.SavedCost[]? Costs = null, string? SavedSnapshotJson = null, long AmendmentVersion = 0, bool CommerciallyAccepted = false);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -162,7 +162,12 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
             }
             else if (eventType == RevisionSavedEvent)
             {
-                await ApplySavedRevisionAsync(db, operation, discrepancy, decision, ct);
+                // Older producers sent a draft on save. Acknowledge the transport,
+                // not the commercial decision; Pricing will publish after acceptance.
+                if (!decision.CommerciallyAccepted)
+                    logger.LogInformation("Ignoring unapproved saved Pricing revision {EventId}", eventId);
+                else
+                    await ApplySavedRevisionAsync(db, operation, discrepancy, decision, ct);
             }
             else if (decision.Version > discrepancy.LatestPricingVersion && discrepancy.Status != "RESOLVED_MODIFIED")
             {
@@ -263,13 +268,11 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                 x.SnapshotId == snapshot.Id && x.CommercialRevision == snapshot.CommercialRevision).ToArrayAsync(ct);
         string? referenceJson = null;
         var reason = $"Revisión {revision} guardada; conciliación pendiente por diferencias o asignación no verificadas.";
-        var matched = snapshot is not null && operation.Status is not ("CANCELLED" or "COMPLETED") &&
+        var matched = decision.CommerciallyAccepted && snapshot is not null && operation.Status is not ("CANCELLED" or "COMPLETED") &&
             await OperationsCostRevisionReference.HasUnambiguousAllocationAsync(db, operation, snapshot, ct) &&
-            (string.IsNullOrWhiteSpace(decision.SavedSnapshotJson)
-                ? OperationsCostRevisionReference.TryBuild(operation, snapshot, discrepancy, revision,
-                    decision.Costs!, checks, out referenceJson, out reason)
-                : OperationsCostRevisionReference.TryBuildSavedSnapshot(operation, snapshot, discrepancy, revision,
-                    decision.Costs!, checks, decision.SavedSnapshotJson, out referenceJson, out reason));
+            !string.IsNullOrWhiteSpace(decision.SavedSnapshotJson) &&
+            OperationsCostRevisionReference.TryBuildSavedSnapshot(operation, snapshot, discrepancy, revision,
+                decision.Costs!, checks, decision.SavedSnapshotJson, out referenceJson, out reason, commerciallyAccepted: true);
 
         discrepancy.LatestPricingVersion = decision.Version;
         discrepancy.PricingRequestId = decision.PricingReviewId;
