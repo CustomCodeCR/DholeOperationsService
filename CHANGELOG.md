@@ -1,3 +1,7 @@
+## [0.52.2] - 2026-12-02
+
+- PATCH: expose the open Pricing review independently of the current commercial fingerprint and bounded history; return safe lifecycle metadata on competing-request conflicts. Preserve immutable evidence, cost ACL and transactional duplicate protection.
+
 ## [0.52.1] - 2026-12-02
 
 - PATCH: issue authenticated, one-use 60-second Redis tickets for the Operations hub; redeem atomically and validate the original JWT without placing large credentials in WebSocket URLs. Preserve legacy clients and per-case ACLs. CI and staging pending.

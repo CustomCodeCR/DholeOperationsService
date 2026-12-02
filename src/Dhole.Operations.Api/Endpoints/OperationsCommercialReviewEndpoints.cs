@@ -95,12 +95,22 @@ public static class OperationsCommercialReviewEndpoints
             if (!OperationsCaseAccess.HasScope(http.User, "operations.cost.read"))
                 history = history.Where(x => !ContainsCostChanges(x.DifferencesJson)).ToArray();
             var current = history.FirstOrDefault(x => x.Fingerprint == comparison.Fingerprint);
+            // A new operational fingerprint does not close an existing request.
+            // Query active requests independently of the bounded, permission-filtered history.
+            // Only lifecycle metadata is exposed here, never another user's cost evidence.
+            var openReview = snapshot is null ? null : await db.QuoteDiscrepancyReviews.AsNoTracking()
+                .Where(x => x.CaseId == caseId && x.CommercialRevision == snapshot.CommercialRevision &&
+                    (x.Status == "PENDING_PRICING" || x.Status == "REVIEWING"))
+                .OrderByDescending(x => x.RequestedAtUtc)
+                .Select(x => new { x.Id, x.Status, x.RequestedAtUtc, x.CommercialRevision,
+                    matchesCurrentComparison = x.Fingerprint == comparison.Fingerprint })
+                .FirstOrDefaultAsync(ct);
             var canRequest = await CanRequestDiscrepancyAsync(operation, http, access, db, ct);
             return Results.Ok(new {
                 comparison.HasSnapshot, comparison.Fingerprint, comparison.Rows, operation.Version,
                 severity = OperationsQuoteComparison.Severity(comparison, current?.Status, CostThreshold(configuration)),
                 requiresFullRequotation = OperationsQuoteComparison.RequiresFullRequotation(comparison, CostThreshold(configuration)),
-                currentReview = current, history, canRequest,
+                currentReview = current, openReview, history, canRequest,
                 costReferenceRevision = snapshot?.CommercialRevision,
                 lastReconciledReview = history.FirstOrDefault(x => x.Status == "RESOLVED_MODIFIED" &&
                     x.ReconciledRevision == snapshot?.CommercialRevision)
@@ -134,10 +144,14 @@ public static class OperationsCommercialReviewEndpoints
                 return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" });
             // The v1 Pricing Inbox stores immutable requests. Until a versioned
             // amendment protocol exists, do not create competing open requests.
-            if (await db.QuoteDiscrepancyReviews.AsNoTracking().AnyAsync(x => x.CaseId == caseId &&
-                x.CommercialRevision == snapshot.CommercialRevision &&
-                (x.Status == "PENDING_PRICING" || x.Status == "REVIEWING"), ct))
-                return Results.Conflict(new { code = "OPERATIONS_PRICING_REVIEW_ALREADY_OPEN" });
+            var openReview = await db.QuoteDiscrepancyReviews.AsNoTracking()
+                .Where(x => x.CaseId == caseId && x.CommercialRevision == snapshot.CommercialRevision &&
+                    (x.Status == "PENDING_PRICING" || x.Status == "REVIEWING"))
+                .OrderByDescending(x => x.RequestedAtUtc)
+                .Select(x => new { x.Id, x.Status, x.RequestedAtUtc, x.CommercialRevision })
+                .FirstOrDefaultAsync(ct);
+            if (openReview is not null)
+                return Results.Conflict(new { code = "OPERATIONS_PRICING_REVIEW_ALREADY_OPEN", openReview });
             var changes = comparison.Differences.ToArray();
             var full = OperationsQuoteComparison.RequiresFullRequotation(comparison, CostThreshold(configuration));
             var reason = (full ? "Recotización integral requerida: " : "Diferencias entre QUO aceptada y trámite: ") + string.Join("; ",
