@@ -1,3 +1,8 @@
+## [0.53.2] - 2026-12-02
+
+- PATCH candidate: compare confirmed route/provider and warehouse catalog IDs instead of relying on labels alone, preserve legacy unconfirmed data, and compare explicit overweight flags. Add regression tests; CI not yet verified.
+- Incomplete coordinated release: amendment of an existing Pricing review, additional commercial comparisons and authenticated staging validation are pending. Do not merge independently.
+
 ## [0.52.2] - 2026-12-02
 
 - PATCH: expose the open Pricing review independently of the current commercial fingerprint and bounded history; return safe lifecycle metadata on competing-request conflicts. Preserve immutable evidence, cost ACL and transactional duplicate protection.
