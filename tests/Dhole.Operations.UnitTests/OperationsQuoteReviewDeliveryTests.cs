@@ -53,4 +53,30 @@ public sealed class OperationsQuoteReviewDeliveryTests
         Assert.AreNotEqual(retry.EventId, again.EventId);
     }
 
+    [TestMethod]
+    public void AmendmentPreservesReviewIdentityAndPublishesCompleteNewEvidence()
+    {
+        var operation = new OperationsCase { Idtra = "IDTRA999.12957", CompanyId = Guid.NewGuid() };
+        var review = new OperationsQuoteDiscrepancyReview {
+            CaseId = operation.Id, QuoteId = Guid.NewGuid(), AcceptedOptionId = Guid.NewGuid(),
+            CommercialRevision = 1, RequestedBy = Guid.NewGuid(), Reason = "Original commercial differences",
+            DifferencesJson = """[{"Field":"cost:freight","Label":"Flete","Quoted":"5803","Current":"5850","Status":"CHANGED"}]"""
+        };
+        var original = OperationsOutboxFactory.CreateQuoteDiscrepancyReview(operation, review);
+        review.AmendmentVersion = 1;
+        review.AmendedAtUtc = DateTimeOffset.UtcNow;
+        review.DifferencesJson = """[{"Field":"cost:freight","Label":"Flete","Quoted":"5803","Current":"5850","Status":"CHANGED"},{"Field":"weight","Label":"Peso","Quoted":"18000","Current":"23000","Status":"CHANGED"}]""";
+        var updated = OperationsOutboxFactory.CreateQuoteDiscrepancyReview(operation, review);
+        using var payload = JsonDocument.Parse(updated.PayloadJson);
+        using var evidence = JsonDocument.Parse(payload.RootElement.GetProperty("evidenceJson").GetString()!);
+        Assert.AreEqual(review.Id, payload.RootElement.GetProperty("reviewRequestId").GetGuid());
+        Assert.AreEqual(review.RequestedBy, payload.RootElement.GetProperty("requestedBy").GetGuid());
+        Assert.AreEqual(1L, evidence.RootElement.GetProperty("amendmentVersion").GetInt64());
+        Assert.AreEqual(2, evidence.RootElement.GetProperty("rows").GetArrayLength());
+        Assert.AreEqual("23000", evidence.RootElement.GetProperty("rows")[1].GetProperty("Current").GetString());
+        Assert.AreNotEqual(original.EventId, updated.EventId);
+        Assert.AreNotEqual(original.PayloadJson, updated.PayloadJson);
+        var retry = OperationsOutboxFactory.ReplayQuoteDiscrepancyReview(operation, review, null, updated.PayloadJson);
+        Assert.AreEqual(updated.PayloadJson, retry.PayloadJson);
+    }
 }

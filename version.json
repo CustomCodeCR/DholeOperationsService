@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "0.53.2",
-  "ecosystemVersion": "1.183.2",
-  "releaseId": "DH-20261202-OPERATIONS-QUOTE-COMPARISON",
+  "version": "0.53.3",
+  "ecosystemVersion": "1.185.4",
+  "releaseId": "DH-20261202-OPERATIONS-REVIEW-AMENDMENT",
   "releaseStatus": "partial-candidate-no-merge",
-  "businessReleaseId": "DH-20261202-OPERATIONS-QUOTE-COMPARISON"
+  "businessReleaseId": "DH-20261202-OPERATIONS-REVIEW-AMENDMENT"
 }

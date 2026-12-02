@@ -1,6 +1,6 @@
 namespace Dhole.Operations.Domain.Models;
 
-/// <summary>One immutable set of commercial differences reviewed by Pricing.
+/// <summary>One versioned set of commercial differences reviewed by Pricing.
 /// This is not a service line and never changes accepted costs or sales.</summary>
 public sealed class OperationsQuoteDiscrepancyReview
 {
@@ -17,6 +17,8 @@ public sealed class OperationsQuoteDiscrepancyReview
     public DateTimeOffset RequestedAtUtc { get; set; } = DateTimeOffset.UtcNow;
     public Guid? PricingRequestId { get; set; }
     public long LatestPricingVersion { get; set; }
+    public long AmendmentVersion { get; set; }
+    public DateTimeOffset? AmendedAtUtc { get; set; }
     public DateTimeOffset? ResolvedAtUtc { get; set; }
     public string? DecisionReason { get; set; }
     // Operational cost reference only; never changes the original accepted snapshot or sale.

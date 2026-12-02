@@ -103,7 +103,12 @@ public static class OperationsOutboxFactory
                 .GroupBy(x => x.Id).Where(g => g.Count() == 1).Select(g => g.Single())
                 .Select(x => new { lineId = x.Id, x.CurrencyCode, x.CurrencyName, x.Quantity, x.ChargeBasis, x.UnitCost, x.CostDetailType, x.SupplierName }).ToArray()
             : null;
+        // Preserve the exact original v1 evidence shape for legacy retries.
+        if (review.AmendmentVersion == 0)
+            return JsonSerializer.Serialize(new { schemaVersion = 1, commercialRevision = review.CommercialRevision,
+                rows = rows.RootElement, costs });
         return JsonSerializer.Serialize(new { schemaVersion = 1, commercialRevision = review.CommercialRevision,
+            amendmentVersion = review.AmendmentVersion, amendedAtUtc = review.AmendedAtUtc,
             rows = rows.RootElement, costs });
     }
 
@@ -115,8 +120,9 @@ public static class OperationsOutboxFactory
         var payload = JsonNode.Parse(originalPayload)?.AsObject() ?? throw new InvalidOperationException("Invalid original review event.");
         // Old events may not contain evidence. Preserve original business fields and
         // existing evidence exactly. Enrich only from the immutable stored request.
-        if (payload["evidenceJson"] is null)
-            payload["evidenceJson"] = QuoteReviewEvidence(review, snapshot);
+        if (payload["evidenceJson"] is not null)
+            return Create("operations.pricing-review.requested.v1", originalPayload, review.Id.ToString("D"));
+        payload["evidenceJson"] = QuoteReviewEvidence(review, snapshot);
         return Create("operations.pricing-review.requested.v1", payload.ToJsonString(), review.Id.ToString("D"));
     }
 

@@ -28,7 +28,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
         Guid ServiceId, Guid? QuoteId, Guid? AcceptedOptionId,
         string Status, Guid? DecidedBy, DateTimeOffset? DecidedAtUtc,
         string? DecisionReason, long Version, int? SavedRevision = null,
-        OperationsCostRevisionReference.SavedCost[]? Costs = null, string? SavedSnapshotJson = null);
+        OperationsCostRevisionReference.SavedCost[]? Costs = null, string? SavedSnapshotJson = null, long AmendmentVersion = 0);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -154,7 +154,13 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
             if (discrepancy is null || discrepancy.QuoteId != decision.QuoteId ||
                 discrepancy.AcceptedOptionId != decision.AcceptedOptionId)
                 throw new InvalidOperationException("Pricing resolution cannot match a persisted discrepancy.");
-            if (eventType == RevisionSavedEvent)
+            if (decision.AmendmentVersion > discrepancy.AmendmentVersion)
+                throw new InvalidOperationException("Pricing decision references unknown amendment.");
+            if (decision.AmendmentVersion < discrepancy.AmendmentVersion)
+            {
+                logger.LogInformation("Ignoring superseded Pricing decision {EventId}", eventId);
+            }
+            else if (eventType == RevisionSavedEvent)
             {
                 await ApplySavedRevisionAsync(db, operation, discrepancy, decision, ct);
             }
