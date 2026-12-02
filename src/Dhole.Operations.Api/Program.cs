@@ -26,6 +26,7 @@ builder.Services.AddScoped<Dhole.Operations.Api.Integrations.OperationsAuthUserV
 builder.Services.AddScoped<OperationsAssignedUserLabels>();
 builder.Services.AddSignalR();
 builder.Services.AddSingleton<OperationsRealtimeSubscriptions>();
+builder.Services.AddSingleton<OperationsRealtimeTicketStore>();
 builder.Services.AddScoped<OperationsCrmAccountResolver>();
 builder.Services.AddHttpClient("config-operations-opening", client => client.Timeout = TimeSpan.FromSeconds(10))
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
@@ -58,12 +59,32 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJw
     };
     options.Events = new JwtBearerEvents
     {
-        OnMessageReceived = context =>
+        OnMessageReceived = async context =>
         {
+            if (!context.HttpContext.Request.Path.StartsWithSegments("/hubs/operations")) return;
+            if (context.Request.Query.TryGetValue("ticket", out var ticket))
+            {
+                // Only the exact transport endpoint can redeem an Operations ticket.
+                // Never fall back to other credentials for an invalid or replayed ticket.
+                if (context.Request.Path != "/hubs/operations" ||
+                    !HttpMethods.IsGet(context.Request.Method) || ticket.Count != 1)
+                {
+                    context.Fail("Invalid realtime ticket.");
+                    return;
+                }
+                try
+                {
+                    var store = context.HttpContext.RequestServices.GetRequiredService<OperationsRealtimeTicketStore>();
+                    var jwt = await store.RedeemAsync(ticket.ToString());
+                    if (jwt is null) context.Fail("Invalid or expired realtime ticket.");
+                    else context.Token = jwt; // JwtBearer still validates signature, lifetime and issuer.
+                }
+                catch (RedisException) { context.Fail("Realtime ticket unavailable."); }
+                return;
+            }
+            // Compatibility for deployed clients during the coordinated rollout.
             var token = context.Request.Query["access_token"];
-            if (!string.IsNullOrEmpty(token) && context.HttpContext.Request.Path.StartsWithSegments("/hubs/operations"))
-                context.Token = token;
-            return Task.CompletedTask;
+            if (!string.IsNullOrEmpty(token)) context.Token = token;
         }
     };
 });
@@ -83,6 +104,27 @@ app.MapGet("/ready", async (OperationsDbContext db, IConnectionMultiplexer redis
         return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
     return Results.Ok(new { status = "Ready", version = typeof(Program).Assembly.GetName().Version?.ToString(3) });
 }).AllowAnonymous();
+
+app.MapPost("/api/operations/realtime/ticket", async (HttpContext http, OperationsRealtimeTicketStore store) =>
+{
+    http.Response.Headers.CacheControl = "private, no-store";
+    if (OperationsCaseAccess.UserId(http.User) is null ||
+        !OperationsCaseAccess.HasScope(http.User, "operations.case.read"))
+        return (IResult)Results.Forbid();
+    if (!System.Net.Http.Headers.AuthenticationHeaderValue.TryParse(http.Request.Headers.Authorization.ToString(), out var authorization) ||
+        !string.Equals(authorization.Scheme, "Bearer", StringComparison.OrdinalIgnoreCase) ||
+        !OperationsRealtimeTicketStore.IsSupportedToken(authorization.Parameter))
+        return (IResult)Results.BadRequest(new { code = "OPERATIONS_REALTIME_INVALID_CREDENTIAL" });
+    try
+    {
+        var ticket = await store.IssueAsync(authorization.Parameter!);
+        return (IResult)Results.Ok(new { ticket });
+    }
+    catch (RedisException)
+    {
+        return (IResult)Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+    }
+}).RequireAuthorization();
 
 app.MapGet("/api/operations/realtime/events", async (
     DateTimeOffset? since, int? take, HttpContext http, OperationsCaseAccess access,
