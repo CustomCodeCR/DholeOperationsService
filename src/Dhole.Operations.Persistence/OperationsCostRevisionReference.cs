@@ -37,7 +37,7 @@ public static class OperationsCostRevisionReference
         IsGenericAdditional(check) && SameCode(check.AdditionalName, row.Description) &&
         SameCode(ManualDetailType(check.AdditionalSection!), row.CostDetailType) &&
         SameCode(check.AdditionalChargeBasis, row.ChargeBasis) &&
-        row.Notes?.Contains("OperationsAdditional:" + check.LineId, StringComparison.OrdinalIgnoreCase) == true;
+        row.Notes?.Contains("OperationsAdditional:" + check.LineId + ":" + check.AdditionalSection, StringComparison.OrdinalIgnoreCase) == true;
 
     public static readonly string[] AdditionalKinds = ["pickup", "redestino", "anticipado", "overweight"];
     public static string AdditionalId(string kind) => kind + ":unquoted";
