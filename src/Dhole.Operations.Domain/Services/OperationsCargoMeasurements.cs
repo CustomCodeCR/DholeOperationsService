@@ -87,7 +87,8 @@ public static class OperationsCargoMeasurements
             if (previous.ContainsKey(key)) incoming[key] = old?.DeepClone();
             else incoming.Remove(key);
         }
-        // Planning is owned by Origin. Legacy opening clients may send these keys; retain the saved values.
+        OperationsOriginDetails.PreserveSharedFields(incoming, previous);
+        // Stage permissions protect previously confirmed planning, not a separate data store.
         foreach (var key in new[] { "etm", "eta", "clientPoReference", "invoiceReference" })
         {
             if (previous.ContainsKey(key)) incoming[key] = previous[key]?.DeepClone();

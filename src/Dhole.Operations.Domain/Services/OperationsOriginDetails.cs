@@ -4,13 +4,88 @@ using System.Text.Json.Nodes;
 
 namespace Dhole.Operations.Domain.Services;
 
-/// <summary>Operational facts are stored separately from the accepted commercial snapshot.</summary>
+/// <summary>Shared case fields, independent only from the immutable accepted quote. Origin is a write permission, not a separate data store.</summary>
 public static class OperationsOriginDetails
 {
     private static readonly HashSet<string> Dates = ["cargoReadyDate", "estimatedLoadingDate", "warehouseEntryDate", "estimatedWarehouseEntryDate"];
     private static readonly HashSet<string> Flags = ["imo", "overweight", "stackable"];
     private static readonly HashSet<string> Text = ["hblNumber", "mblNumber", "departureVessel", "departureVoyage", "cargoDescription", "warehouseEntryNumber", "gcf", "tracking", "clientPoReference", "invoiceReference", "externalConsolidationReference"];
     private static readonly HashSet<string> Units = ["volumeUnit", "cargoValueCurrency"];
+
+    // Wire names are preserved for older clients; persisted fields have one canonical key.
+    private static string Canonical(string key) => key switch
+    {
+        "equipment" => "equipmentUnits", "imo" => "isImo", "whs" => "warehouseId",
+        "carrier" => "carrierId", _ => key
+    };
+
+    private static IEnumerable<string> WireKeys() => Dates.Concat(Flags).Concat(Text).Concat(Units)
+        .Concat(new[] { "packageCount", "volumeValue", "cargoValue", "equipment", "shippers", "consignee", "notify", "whs", "carrier", "consolidationType" });
+
+    // Lazy migration of legacy records. Never overwrite the accepted quote snapshot.
+    // Old nested values were the latest operational edit, and take precedence.
+    public static JsonObject ReadShared(JsonObject source)
+    {
+        var result = (JsonObject)source.DeepClone();
+        if (result["originDetails"] is JsonObject legacy)
+        {
+            foreach (var key in WireKeys())
+            {
+                if (!legacy.TryGetPropertyValue(key, out var value)) continue;
+                var canonical = Canonical(key);
+                if (key is "whs" or "carrier" && !JsonNode.DeepEquals(result[canonical], value))
+                {
+                    if (key == "whs") result["whsName"] = null;
+                    else { result["carrierReference"] = null; result["carrierName"] = null; }
+                }
+                result[canonical] = value?.DeepClone();
+                legacy.Remove(key);
+            }
+            if (legacy.Count == 0) result.Remove("originDetails");
+            NormalizeSharedVolume(result);
+        }
+        return result;
+    }
+
+    private static void NormalizeSharedVolume(JsonObject data)
+    {
+        if (decimal.TryParse(data["volumeValue"]?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var amount)
+            && amount >= 0 && data["volumeUnit"]?.ToString() is ("CBM" or "CFT"))
+            data["volumeCbm"] = amount * (data["volumeUnit"]?.ToString() == "CFT" ? 0.028316846592m : 1m);
+        else if (data.ContainsKey("volumeValue")) data["volumeCbm"] = null;
+    }
+
+    // Compatibility projection, computed on reads only; never persisted a second time.
+    public static JsonObject ProjectDetails(JsonObject shared)
+    {
+        var result = new JsonObject();
+        foreach (var key in WireKeys())
+            if (shared.TryGetPropertyValue(Canonical(key), out var value))
+                result[key] = value?.DeepClone();
+        return result;
+    }
+
+    public static string ReadForClient(string json)
+    {
+        var shared = ReadShared(OperationsCargoMeasurements.Parse(json));
+        shared["originDetails"] = ProjectDetails(shared);
+        return shared.ToJsonString();
+    }
+
+    // Retain fields introduced downstream if an earlier Aperturas client submits a full edit.
+    public static void PreserveSharedFields(JsonObject incoming, JsonObject previous)
+    {
+        var shared = ReadShared(previous);
+        var overlapping = new HashSet<string>(StringComparer.Ordinal)
+            { "packageCount", "volumeValue", "volumeUnit", "cargoDescription", "isImo", "overweight", "stackable", "warehouseId", "carrierId" };
+        foreach (var key in WireKeys().Select(Canonical).Distinct(StringComparer.Ordinal))
+        {
+            if (overlapping.Contains(key)) continue;
+            if (shared.TryGetPropertyValue(key, out var value)) incoming[key] = value?.DeepClone();
+            else incoming.Remove(key);
+        }
+        incoming.Remove("originDetails");
+    }
 
     public static bool TryApply(JsonObject opening, OperationsOriginProfile.Profile profile,
         IReadOnlyDictionary<string, JsonElement> patch, out string? invalidField)
@@ -19,7 +94,7 @@ public static class OperationsOriginDetails
         if (profile.Code is not ("FCL" or "LCL") || patch.Count > 35)
         { invalidField = "profile"; return false; }
         var allowed = profile.Fields.Select(f => f.Code).ToHashSet(StringComparer.Ordinal);
-        var details = opening["originDetails"]?.DeepClone() as JsonObject ?? new JsonObject();
+        var details = ReadShared(opening);
         foreach (var (key, value) in patch)
         {
             var mapped = key switch {
@@ -34,15 +109,23 @@ public static class OperationsOriginDetails
             if (key == "equipment" && (normalized is not JsonArray units ||
                 ExpectedEquipmentCount(opening) is not int expected || units.Count != expected))
             { invalidField = key; return false; }
-            if (normalized is null) details.Remove(key);
-            else details[key] = normalized;
+            var canonical = Canonical(key);
+            if (key is "whs" or "carrier" && !JsonNode.DeepEquals(details[canonical], normalized))
+            {
+                if (key == "whs") details["whsName"] = null;
+                else { details["carrierReference"] = null; details["carrierName"] = null; }
+            }
+            details[canonical] = normalized;
         }
         foreach (var pair in new[] { ("volumeValue", "volumeUnit"), ("cargoValue", "cargoValueCurrency") })
         {
             if (details[pair.Item1] is not null && details[pair.Item2] is null)
             { invalidField = pair.Item2; return false; }
         }
-        opening["originDetails"] = details;
+        if (patch.ContainsKey("volumeValue") || patch.ContainsKey("volumeUnit")) NormalizeSharedVolume(details);
+        // Only commit the complete validated patch; rejected patches leave the case untouched.
+        opening.Clear();
+        foreach (var (key, value) in details) opening[key] = value?.DeepClone();
         return true;
     }
 
