@@ -89,7 +89,7 @@ public sealed class OperationsOriginDetailsTests
         var opening = OperationsCargoMeasurements.Parse("""{"packageCount":4,"isImo":false,"equipment":[{"equipmentType":"40HC","quantity":1}],"originDetails":{"packageCount":7,"imo":true,"volumeValue":35,"volumeUnit":"CFT","equipment":[{"containerNumber":"A","sealNumber":"B"}],"hblNumber":"H1"}}""");
         var shared = OperationsOriginDetails.ReadShared(opening);
         Assert.AreEqual("7", shared["packageCount"]!.ToString());
-        Assert.AreEqual(true, shared["isImo"]!.GetValue<bool>());
+        Assert.IsTrue(shared["isImo"]!.GetValue<bool>());
         Assert.AreEqual(35m * 0.028316846592m, shared["volumeCbm"]!.GetValue<decimal>());
         Assert.AreEqual("A", shared["equipmentUnits"]![0]!["containerNumber"]!.ToString());
         Assert.AreEqual(1, OperationsOriginDetails.ExpectedEquipmentCount(shared));

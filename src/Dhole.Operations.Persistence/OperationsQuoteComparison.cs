@@ -85,7 +85,9 @@ public static class OperationsQuoteComparison
     {
         if (snapshot is null) return new(false, "", []);
         var quote = Parse(snapshot.SnapshotJson);
-        var current = JsonSerializer.SerializeToElement(OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson)));
+        var current = Parse(operation.OpeningDataJson);
+        if (current.ValueKind == JsonValueKind.Object)
+            current = JsonSerializer.SerializeToElement(OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(current.GetRawText())));
         if (quote.ValueKind != JsonValueKind.Object) return new(false, "", []);
         var route = Get(quote, "route");
         var cargo = Get(quote, "cargo");
@@ -108,7 +110,7 @@ public static class OperationsQuoteComparison
         Add("pod", "POD · Destino", Text(route, "podName"), Text(current, "pod"));
         Add("cargoDescription", "Descripción de mercancía", CargoDescription(cargo), Text(current, "cargoDescription"));
         Add("packageCount", "Bultos", Quantity(Number(cargo, "packages"), "bultos"),
-            Quantity(Number(current, "packageCount") ?? Number(current, "packages"), "bultos"));
+            Quantity(Get(current, "packageCount").ValueKind != JsonValueKind.Undefined ? Number(current, "packageCount") : Number(current, "packages"), "bultos"));
         Add("weightValue", "Peso (kg)", Quantity(Number(cargo, "weightKg"), "kg"),
             Quantity(CurrentQuantity(current, "actualWeightValue", "actualWeightUnit", "actualWeightKg", "KG", "LB", 0.45359237m)
                 ?? (Number(current, "quotedWeightKg").HasValue || operation.ApertureType == "AUTOMATIC"
