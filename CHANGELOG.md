@@ -1,3 +1,23 @@
+## [0.53.1] - 2026-12-02
+
+- Reconcile Analytics Operations snapshots and baseline with current develop, preserving realtime ticket security and all concurrent operational fixes. CI and staging pending.
+
+## [0.53.0] - 2026-12-02
+
+- Add opt-in owner-side Operations baseline backfill by explicit company/run, durable keyset checkpoints and rejection evidence, atomic outbox queueing, deterministic replay identity, and PostgreSQL tests. Scan completion is not warehouse acceptance; older unrecorded revisions, tombstones, owner ACL, CI and staging remain pending.
+
+## [0.52.0] - 2026-12-01
+
+- Add opt-in transactional Operations case analytics snapshot producer with stable tenant/case/version event identity, allowlisted payload and isolated Redis ingestion routing. Disabled by default; consumer, historical backfill, deletion handling, owner ACL, broader entity coverage, CI and staging acceptance remain pending. Add unit and PostgreSQL rollback/version tests.
+
+## [0.51.0] - 2026-12-01
+
+- Analytics stage SQL queries: numeric duration and null predicates with explicit operator allowlist, preserve source authorization and repeatable-read aggregation; reject unsupported predicates rather than ignoring them. PostgreSQL integration coverage added; candidate pending validation.
+
+## [0.50.0] - 2026-12-01
+
+- Owner-authorized historical stage facts and database aggregation for guided Analytics queries. Preserve case/company membership ACL, exact stage grain, date range and bounded top-N results; no raw row truncation for supported aggregations. Expose caller's active company-qualified Operations team/department audiences for Analytics sharing. Candidate only.
+
 ## [0.52.1] - 2026-12-02
 
 - PATCH: issue authenticated, one-use 60-second Redis tickets for the Operations hub; redeem atomically and validate the original JWT without placing large credentials in WebSocket URLs. Preserve legacy clients and per-case ACLs. CI and staging pending.
