@@ -9,17 +9,17 @@ public sealed class OperationsOriginDetailsTests
         JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(json)!;
 
     [TestMethod]
-    public void PersistsOperationalFactsWithoutOverwritingCommercialData()
+    public void PersistsOperationalFactsInSharedCaseWithoutDuplicatingFields()
     {
         var opening = OperationsCargoMeasurements.Parse("""{"packageCount":10,"cargoDescription":"quoted"}""");
         var profile = OperationsOriginProfile.Resolve("FCL", "SEA", false, false);
         Assert.IsTrue(OperationsOriginDetails.TryApply(opening, profile,
             Patch("""{"packageCount":12,"imo":false,"volumeValue":20.5,"volumeUnit":"CBM","departureVessel":"Vessel"}"""), out _));
-        Assert.AreEqual("10", opening["packageCount"]!.ToString());
-        Assert.AreEqual("12", opening["originDetails"]!["packageCount"]!.ToString());
+        Assert.AreEqual("12", opening["packageCount"]!.ToString());
+        Assert.IsNull(opening["originDetails"]);
         Assert.IsTrue(OperationsOriginDetails.TryApply(opening, profile, Patch("""{"departureVessel":null}"""), out _));
-        Assert.IsNull(opening["originDetails"]!["departureVessel"]);
-        Assert.IsNotNull(opening["originDetails"]!["packageCount"]);
+        Assert.IsNull(opening["departureVessel"]);
+        Assert.IsNotNull(opening["packageCount"]);
     }
 
     [TestMethod]
@@ -39,7 +39,7 @@ public sealed class OperationsOriginDetailsTests
     [TestMethod]
     public void EquipmentAndUnitedStatesApplicability()
     {
-        var opening = OperationsCargoMeasurements.Parse("{}");
+        var opening = OperationsCargoMeasurements.Parse("""{"equipment":[{"equipmentType":"40HC","quantity":2}]}""");
         var fcl = OperationsOriginProfile.Resolve("FCL", "SEA", true, false);
         Assert.IsTrue(OperationsOriginDetails.TryApply(opening, fcl, Patch("""{"equipment":[{"containerNumber":"ABCD1234567","sealNumber":"S1","equipmentLoadedDate":"2026-12-01"},{"containerNumber":"ABCD1234568"}],"tracking":"T1"}"""), out _));
         Assert.IsFalse(OperationsOriginDetails.TryApply(opening, fcl, Patch("""{"equipment":[{"containerNumber":"A"},{"containerNumber":"a"}]}"""), out _));
@@ -57,7 +57,7 @@ public sealed class OperationsOriginDetailsTests
         Assert.IsFalse(OperationsOriginDetails.TryApply(opening, profile, Patch(JsonSerializer.Serialize(new { shippers = new[] { id, id } })), out _));
         Assert.IsFalse(OperationsOriginDetails.TryApply(opening, profile, Patch("""{"notify":"Free text"}"""), out _));
         Assert.IsTrue(OperationsOriginDetails.TryApply(opening, profile, Patch("""{"shippers":[],"consignee":null}"""), out _));
-        Assert.IsNull(opening["originDetails"]!["shippers"]);
+        Assert.IsNull(opening["shippers"]);
     }
     [TestMethod]
     public void WarehouseAndConsolidationFieldsRespectProfile()
@@ -71,5 +71,30 @@ public sealed class OperationsOriginDetailsTests
         Assert.IsFalse(OperationsOriginDetails.TryApply(opening, fcl, Patch(JsonSerializer.Serialize(new { whs = id })), out _));
         Assert.IsFalse(OperationsOriginDetails.TryApply(opening, lcl, Patch(JsonSerializer.Serialize(new { carrier = id })), out _));
         Assert.IsTrue(OperationsOriginDetails.TryApply(opening, OperationsOriginProfile.Resolve("LCL", "SEA", true, false), Patch(JsonSerializer.Serialize(new { carrier = id })), out _));
+    }
+    [TestMethod]
+    public void EquipmentCountIsInheritedAndAllowsPendingIdentifiers()
+    {
+        var opening = OperationsCargoMeasurements.Parse("""{"equipment":[{"equipmentType":"40HC","quantity":2},{"equipmentType":"20GP","quantity":1}]}""");
+        var fcl = OperationsOriginProfile.Resolve("FCL", "SEA", false, false);
+        Assert.AreEqual(3, OperationsOriginDetails.ExpectedEquipmentCount(opening));
+        Assert.IsTrue(OperationsOriginDetails.TryApply(opening, fcl, Patch("""{"equipment":[{"containerNumber":"A"},{"containerNumber":""},{"containerNumber":""}]}"""), out _));
+        Assert.IsFalse(OperationsOriginDetails.TryApply(opening, fcl, Patch("""{"equipment":[{"containerNumber":"A"}]}"""), out _));
+        Assert.IsFalse(OperationsOriginDetails.TryApply(opening, fcl, Patch("""{"equipment":null}"""), out _));
+        Assert.IsNull(OperationsOriginDetails.ExpectedEquipmentCount(OperationsCargoMeasurements.Parse("{}")));
+    }
+    [TestMethod]
+    public void LegacyOriginValuesBecomeSharedWithoutLosingOpeningEquipment()
+    {
+        var opening = OperationsCargoMeasurements.Parse("""{"packageCount":4,"isImo":false,"equipment":[{"equipmentType":"40HC","quantity":1}],"originDetails":{"packageCount":7,"imo":true,"volumeValue":35,"volumeUnit":"CFT","equipment":[{"containerNumber":"A","sealNumber":"B"}],"hblNumber":"H1"}}""");
+        var shared = OperationsOriginDetails.ReadShared(opening);
+        Assert.AreEqual("7", shared["packageCount"]!.ToString());
+        Assert.IsTrue(shared["isImo"]!.GetValue<bool>());
+        Assert.AreEqual(35m * 0.028316846592m, shared["volumeCbm"]!.GetValue<decimal>());
+        Assert.AreEqual("A", shared["equipmentUnits"]![0]!["containerNumber"]!.ToString());
+        Assert.AreEqual(1, OperationsOriginDetails.ExpectedEquipmentCount(shared));
+        Assert.IsNull(shared["originDetails"]);
+        Assert.AreEqual("H1", OperationsOriginDetails.ProjectDetails(shared)["hblNumber"]!.ToString());
+        Assert.IsNotNull(opening["originDetails"]);
     }
 }

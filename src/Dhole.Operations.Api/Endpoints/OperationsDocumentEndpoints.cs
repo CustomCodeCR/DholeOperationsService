@@ -41,9 +41,19 @@ public static class OperationsDocumentEndpoints
             (d.OwnerStage.DepartmentCode == "APERTURAS" || d.OwnerStage.DepartmentCode == "COORDINACION_ORIGEN" ||
              d.OwnerStage.DepartmentCode == "TRANSITO" || d.OwnerStage.DepartmentCode == "PANAMA" ||
              d.OwnerStage.DepartmentCode == "COSTA_RICA" || d.OwnerStage.DepartmentCode == "DOCUMENTACION" ||
-             d.OwnerStage.DepartmentCode == "DESTINO_NI" || d.OwnerStage.DepartmentCode == "DESTINO_HN" ||
-             d.OwnerStage.DepartmentCode == "DESTINO_SV" || d.OwnerStage.DepartmentCode == "DESTINO_GT" ||
-             d.OwnerStage.DepartmentCode == "DESTINO_US"));
+             (d.OwnerStage.DepartmentCode.StartsWith("DESTINO_") && d.OwnerStage.DepartmentCode.Length == 10)));
+
+    private static async Task<string[]> CaseDocumentDepartments(OperationsDbContext db, Guid id, CancellationToken ct)
+    {
+        var pod = await db.Cases.AsNoTracking().Where(c => c.Id == id).Select(c => c.DestinationCountryCode).SingleAsync(ct);
+        var countries = await db.ItineraryLegs.AsNoTracking().Where(l => l.CaseId == id &&
+            l.DestinationKind == "ENTRY_TRANSFER" && l.DestinationStageId != null)
+            .Select(l => l.ToCountryCode).ToListAsync(ct);
+        if (pod is not null) countries.Add(pod);
+        return new[] { "APERTURAS", "DOCUMENTACION", "COORDINACION_ORIGEN", "TRANSITO" }
+            .Concat(countries.Select(country => OperationsOriginRouting.Country(country, null)).OfType<string>()
+                .Select(OperationsItineraryPolicy.DestinationDepartment)).Distinct(StringComparer.Ordinal).ToArray();
+    }
 
     public static IEndpointRouteBuilder MapOperationsDocumentEndpoints(this IEndpointRouteBuilder app)
     {
@@ -100,7 +110,7 @@ public static class OperationsDocumentEndpoints
                     if (await CanUpload(candidate.Id, http, access, db, ct))
                         uploadOwners.Add(new { stageId = candidate.Id, departmentCode = candidate.DepartmentCode });
             }
-            return Results.Ok(new { caseId = id, enabled = true, items, uploadOwners, documentTypes = OperationsDocumentPolicy.DocumentTypes, documentDepartments = OperationsDocumentPolicy.DocumentDepartments });
+            return Results.Ok(new { caseId = id, enabled = true, items, uploadOwners, documentTypes = OperationsDocumentPolicy.DocumentTypes, documentDepartments = await CaseDocumentDepartments(db, id, ct) });
         });
 
         api.MapPost("/cases/{id:guid}/documents/v2", async (
@@ -117,7 +127,8 @@ public static class OperationsDocumentEndpoints
                 .Select(s => s.DepartmentCode).SingleOrDefaultAsync(ct);
             if (ownerDepartment is null) return Results.Forbid();
             var department = OperationsDocumentPolicy.NormalizeDepartment(input.DocumentDepartmentCode ?? ownerDepartment);
-            if (department is null) return Results.BadRequest(new { code = "OPERATIONS_DOCUMENT_DEPARTMENT_INVALID" });
+            if (department is null || !(await CaseDocumentDepartments(db, id, ct)).Contains(department, StringComparer.Ordinal))
+                return Results.BadRequest(new { code = "OPERATIONS_DOCUMENT_DEPARTMENT_INVALID" });
             var metadata = await ReadStorageMetadata(input, http, factory, config, ct);
             if (metadata is null) return Results.Conflict(new { code = "OPERATIONS_DOCUMENT_STORAGE_UNVERIFIED" });
 

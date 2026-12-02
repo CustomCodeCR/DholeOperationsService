@@ -8,7 +8,7 @@ namespace Dhole.Operations.Domain.Services;
 /// Actual weight is written only by the Origin workflow, never by Aperturas.</summary>
 public static class OperationsCargoMeasurements
 {
-    private static readonly string[] OriginKeys = ["actualWeightValue", "actualWeightUnit", "actualWeightKg", "equipmentUnits"];
+    private static readonly string[] OriginKeys = ["actualWeightValue", "actualWeightUnit", "actualWeightKg", "equipmentUnits", "originDetails"];
     private static readonly string[] LegacyWeightKeys = ["weightValue", "weightUnit", "weightKg"];
     public static JsonObject Parse(string json) => JsonNode.Parse(json) as JsonObject
         ?? throw new ArgumentException("Opening data must be an object.");
@@ -87,7 +87,8 @@ public static class OperationsCargoMeasurements
             if (previous.ContainsKey(key)) incoming[key] = old?.DeepClone();
             else incoming.Remove(key);
         }
-        // Planning is owned by Origin. Legacy opening clients may send these keys; retain the saved values.
+        OperationsOriginDetails.PreserveSharedFields(incoming, previous);
+        // Stage permissions protect previously confirmed planning, not a separate data store.
         foreach (var key in new[] { "etm", "eta", "clientPoReference", "invoiceReference" })
         {
             if (previous.ContainsKey(key)) incoming[key] = previous[key]?.DeepClone();

@@ -18,12 +18,14 @@ public static class OperationsDocumentPolicy
 
     public static readonly string[] DocumentDepartments = ["APERTURAS", "DOCUMENTACION", "COORDINACION_ORIGEN", "TRANSITO", "PANAMA", "COSTA_RICA", "DESTINO_NI", "DESTINO_HN", "DESTINO_SV", "DESTINO_GT", "DESTINO_US"];
 
-    public static string? NormalizeDepartment(string? value) => value?.Trim().ToUpperInvariant() is { } code && DocumentDepartments.Contains(code, StringComparer.Ordinal) ? code : null;
+    public static string? NormalizeDepartment(string? value) => value?.Trim().ToUpperInvariant() is { } code &&
+        (DocumentDepartments.Contains(code, StringComparer.Ordinal) || OperationsItineraryPolicy.DestinationCountry(code) is not null) ? code : null;
 
     public static bool SupportsMime(string? mime) => mime is "application/pdf" or "image/png" or "image/jpeg" or "image/webp" or "image/gif";
 
     public static bool SupportsOwner(string? department) =>
-        department is "APERTURAS" or "COORDINACION_ORIGEN" or "DOCUMENTACION" or "TRANSITO" or "PANAMA" or "COSTA_RICA" or "DESTINO_NI" or "DESTINO_HN" or "DESTINO_SV" or "DESTINO_GT" or "DESTINO_US";
+        department is "APERTURAS" or "COORDINACION_ORIGEN" or "DOCUMENTACION" or "TRANSITO" ||
+        OperationsItineraryPolicy.DestinationCountry(department) is not null;
 
     public static bool CanReadTransversally(Guid caseId, Guid documentCaseId, Guid? ownerStageId,
         Guid? ownerCaseId, string? accessClass, string? type, string? department) =>

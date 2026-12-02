@@ -1,3 +1,11 @@
+## [0.51.0] - 2026-12-01
+
+- Resolve destination navigation and document classification from the POD country and explicit itinerary transfers instead of fixed country tabs; retain legacy stage codes and permissions.
+
+- Use a single canonical operational case for all teams; promote legacy Origin values on reads and writes, preserve the accepted commercial snapshot, and expose the same facts to commercial comparison and document consumers.
+
+- Enforce opening equipment quantities in Origin, allow pending individual identifiers and protect operational details from Aperturas writes. Validate Origin route and Incoterm corrections and persist actual weight in the same versioned planning transaction.
+
 ## [0.50.0] - 2026-12-01
 
 - Persist authorized maritime Origin operational fields, cargo measurements, warehouse references and multiple equipment rows without overwriting the commercial snapshot; audit and publish existing case updates.
