@@ -255,6 +255,7 @@ public sealed class OperationsOpeningCatalogValidator(IHttpClientFactory factory
         {
             "whs" => new[] { "pricing-warehouses", "warehouses", "whs", "fca-warehouses" },
             "carrier" => new[] { "carriers" },
+            "agent" => new[] { "agents" },
             _ => Array.Empty<string>()
         };
         if (groups.Length == 0 || id == Guid.Empty) return new("OPERATIONS_ORIGIN_CATALOG_INVALID", 400, [field]);
