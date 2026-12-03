@@ -74,6 +74,20 @@ public static class OperationsCargoMeasurements
 
     public static void PreserveOriginFields(JsonObject incoming, JsonObject previous)
     {
+        // ReadForClient exposes a computed, read-only legacy projection even when
+        // the persisted case has no nested originDetails. Accept an unchanged echo
+        // from older Aperturas clients, but never use it as a write source.
+        var sharedPrevious = OperationsOriginDetails.ReadShared(previous);
+        if (incoming["originDetails"] is JsonObject projection &&
+            (JsonNode.DeepEquals(projection, OperationsOriginDetails.ProjectDetails(sharedPrevious)) ||
+             JsonNode.DeepEquals(projection, previous["originDetails"])))
+            incoming.Remove("originDetails");
+
+        // Compare against the same canonical representation emitted by GET.
+        // In particular, legacy nested equipment may appear as equipmentUnits
+        // only in the read model; this is not a new write by Aperturas.
+        previous = sharedPrevious;
+
         foreach (var key in OriginKeys.Concat(LegacyWeightKeys))
         {
             var old = previous[key];
