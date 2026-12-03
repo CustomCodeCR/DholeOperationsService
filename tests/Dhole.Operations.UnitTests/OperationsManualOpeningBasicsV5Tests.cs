@@ -129,4 +129,23 @@ public sealed class OperationsManualOpeningBasicsV5Tests
         Assert.IsFalse(Dhole.Operations.Api.Integrations.OperationsOpeningCatalogValidator.WarehouseAvailableToAgent(
             "{\"agentCode\":\"WWL\"}", "22222222-2222-4222-8222-222222222222", agent.RootElement));
     }
+    [DataRow("AIR", "FCA", true)]
+    [DataRow("AIR", "EXW", false)]
+    [DataRow("AIR", "CPT", false)]
+    [DataRow("LCL", "EXW", true)]
+    [DataRow("FCL", "FCA", true)]
+    [DataRow("FTL", "FCA", true)]
+    [TestMethod]
+    public void V9WarehouseMatrix(string shipment, string term, bool required)
+        => Assert.AreEqual(required, OperationsOpeningDraftPolicy.RequiresManualWarehouse(shipment, term, 9));
+
+    [TestMethod]
+    public void V9ExwRequiresPickupCatalogServiceWithoutChangingV5()
+    {
+        var v9 = Lcl.Replace("\"openingValidationVersion\":5", "\"openingValidationVersion\":9");
+        CollectionAssert.Contains(OperationsOpeningDraftPolicy.MissingFields("LCL", v9, true), "services");
+        var withPickup = v9.Replace("{\"id\":\"service-id\"}", "{\"id\":\"service-id\",\"label\":\"Recolección\"}");
+        CollectionAssert.DoesNotContain(OperationsOpeningDraftPolicy.MissingFields("LCL", withPickup, true), "services");
+        CollectionAssert.DoesNotContain(OperationsOpeningDraftPolicy.MissingFields("LCL", Lcl, true), "services");
+    }
 }

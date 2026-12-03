@@ -19,7 +19,7 @@ public static class OperationsOpeningDraftPolicy
         var term = Regex.Match((incoterm ?? "").ToUpperInvariant(),
             @"\b(EXW|FCA|FAS|FOB|CFR|CIF|CPT|CIP|DAP|DPU|DDP)\b", RegexOptions.CultureInvariant);
         return (mode is "LCL" or "LTL") ||
-            (revision >= 6 && (mode is "FCL" or "FTL") && term.Value == "FCA");
+            (term.Value == "FCA" && (revision >= 9 || (revision >= 6 && (mode is "FCL" or "FTL"))));
     }
 
     public static bool IsPickupService(params string?[] values) => Regex.IsMatch(string.Join(" ", values), @"recolec|pick[\s_-]*up", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -177,7 +177,7 @@ public static class OperationsOpeningDraftPolicy
             else NotApplicable("equipment", "Shipment does not require full equipment");
 
             // V6 manual openings require WHS for consolidated cargo and full equipment under FCA.
-            // Existing V5 records retain their original contract.
+            // V9 extends FCA to every modality; prior revisions retain their original contract.
             var requiresLinkedWarehouse = basicManual && revision >= 7 && RequiresManualWarehouse(shipment, incoterm, revision);
             if (requiresLinkedWarehouse)
             {
@@ -186,7 +186,7 @@ public static class OperationsOpeningDraftPolicy
             }
             else if (basicManual && RequiresManualWarehouse(shipment, incoterm, revision))
                 Required("whsName", (HasValue("warehouseId") || HasValue("warehouseAddress")) && HasValue("whsName"));
-            else if (basicManual) NotApplicable("whsName", "Warehouse applies to consolidated shipments or FCA full equipment");
+            else if (basicManual) NotApplicable("whsName", "Warehouse applies to consolidated shipments or applicable FCA");
             else if (incoterm == "FCA" && (pricingParity || !strictManual || !Flag("requiresPickup")))
                 Required("whsName", pricingParity ? (HasValue("warehouseId") || HasValue("warehouseAddress")) && HasValue("whsName") : HasValue("whsName") || (!strictManual && HasValue("warehouseId")));
             else NotApplicable("whsName", "Incoterm does not require FCA warehouse");
@@ -247,7 +247,9 @@ public static class OperationsOpeningDraftPolicy
             else Deferred("packageCount", Positive("packageCount"), "Origin can confirm package count");
             Deferred("contactIds", NonEmptyArray("contactIds"), "Operational contacts may be registered later");
             if (manualOpening && revision >= 4)
-                Required("services", NonEmptyArray("services") && NonEmptyArray("serviceSelections"), "Select the agreed services before sending to Origin");
+                Required("services", NonEmptyArray("services") && NonEmptyArray("serviceSelections") &&
+                    (revision < 9 || incoterm != "EXW" || ContainsPickupService("serviceSelections")),
+                    revision >= 9 && incoterm == "EXW" ? "EXW requires the selected collection catalog service" : "Select the agreed services before sending to Origin");
             else Deferred("services", NonEmptyArray("services"), "Optional service information");
             if (shipment is "FTL" or "LTL") Deferred("roadCarrierReference", HasValue("roadCarrierReference"), "Origin confirms road carrier");
             else NotApplicable("roadCarrierReference", "Not a road shipment");
