@@ -16,7 +16,16 @@ namespace Dhole.Operations.Api.Endpoints;
 public static class OperationsTeamValidationEndpoints
 {
     public sealed record AssignReviewersRequest(Guid? TeamId);
-    public sealed record ReviewDecisionRequest(string Decision, string? Comment);
+    public sealed record ReviewDecisionRequest(string Decision, string? Comment, long? ExpectedVersion = null);
+
+    // Supervisory approval is explicit, never an impersonation of the pool assignee.
+    // Both the assigned reviewer and the actual decision actor are retained in audit.
+    public static bool MayDecide(bool hasReviewScope, bool isAssignedActiveMember, bool isSystemAdministrator, bool isActiveAperturesSupervisor) =>
+        hasReviewScope && (isAssignedActiveMember || isSystemAdministrator || isActiveAperturesSupervisor);
+
+    private static Task<bool> IsAperturesSupervisorAsync(OperationsDbContext db, Guid actor, Guid? teamId, Guid companyId, CancellationToken ct) =>
+        db.TeamMembers.AsNoTracking().AnyAsync(m => m.UserId == actor && m.TeamId == teamId &&
+            m.Team.IsActive && m.Team.CompanyId == companyId && m.Team.DepartmentCode == "APERTURAS" && m.IsSupervisor, ct);
 
     public static IEndpointRouteBuilder MapOperationsTeamValidationEndpoints(this IEndpointRouteBuilder app)
     {
@@ -73,19 +82,31 @@ public static class OperationsTeamValidationEndpoints
             if (!await access.CanReadAsync(caseId, http.User, ct)) return Results.Forbid();
             var stage = await db.CaseStages.AsNoTracking()
                 .Where(s => s.CaseId == caseId && s.DepartmentCode == "APERTURAS")
-                .Select(s => new { s.Id, s.Status, s.TeamId }).SingleOrDefaultAsync(ct);
+                .Select(s => new { s.Id, s.Status, s.TeamId, s.Case.CompanyId, CaseStatus = s.Case.Status }).SingleOrDefaultAsync(ct);
             if (stage is null) return Results.NotFound();
             var actor = OperationsCaseAccess.UserId(http.User);
-            var mayReview = actor.HasValue && stage.Status == "PENDING_VALIDATION" &&
+            var mayReview = actor.HasValue && stage.Status == "PENDING_VALIDATION" && stage.CaseStatus == "PENDING_VALIDATION" &&
                 OperationsCaseAccess.HasScope(http.User, "operations.aperture.validation.review");
+            var admin = OperationsCaseAccess.IsSystemAdministrator(http.User);
+            var supervisor = actor.HasValue && await IsAperturesSupervisorAsync(db, actor.Value, stage.TeamId, stage.CompanyId, ct);
+            var supervisoryReview = mayReview && (admin || supervisor);
+            var canAssign = actor.HasValue && (admin || (OperationsCaseAccess.HasScope(http.User, "operations.aperture.validation.assign") &&
+                OperationsCaseAccess.HasScope(http.User, "operations.team.manage") &&
+                await access.ResolveCompanyIdAsync(http.User, ct) == stage.CompanyId));
             var validators = await db.ApertureValidations.AsNoTracking()
                 .Where(v => v.CaseStageId == stage.Id).OrderBy(v => v.Slot)
                 .Select(v => new { v.Id, v.TeamId, v.UserId, v.Slot, v.Status,
                     v.AssignedAtUtc, v.ReviewedAtUtc, v.Comment,
-                    CanReview = mayReview && v.UserId == actor && v.Status == "PENDING" &&
-                        db.TeamMembers.Any(m => m.TeamId == v.TeamId && m.UserId == v.UserId && m.Team.IsActive) &&
-                        !db.ApertureValidations.Any(previous => previous.CaseStageId == v.CaseStageId && previous.Status == "PENDING" && previous.Slot < v.Slot) }).ToArrayAsync(ct);
-            return Results.Ok(new { stage, requiredReviewers = 1, validators });
+                    CanReview = mayReview && v.Status == "PENDING" &&
+                        ((v.UserId == actor && db.TeamMembers.Any(m => m.TeamId == v.TeamId && m.UserId == v.UserId && m.Team.IsActive)) ||
+                         (supervisoryReview && (admin || v.TeamId == stage.TeamId))) &&
+                        !db.ApertureValidations.Any(previous => previous.CaseStageId == v.CaseStageId && previous.Status == "PENDING" && previous.Slot < v.Slot),
+                    SupervisoryReview = supervisoryReview && v.UserId != actor && (admin || v.TeamId == stage.TeamId) }).ToArrayAsync(ct);
+            return Results.Ok(new { stage = new { stage.Id, stage.Status, stage.TeamId }, requiredReviewers = 1, validators, canAssign,
+                reviewBlockedReason = validators.Any(v => v.CanReview) ? null :
+                    !OperationsCaseAccess.HasScope(http.User, "operations.aperture.validation.review") ? "REVIEW_SCOPE_REQUIRED" :
+                    stage.Status != "PENDING_VALIDATION" || stage.CaseStatus != "PENDING_VALIDATION" ? "REVIEW_NOT_OPEN" :
+                    !validators.Any(v => v.Status == "PENDING") ? "REVIEW_NOT_ASSIGNED" : "REVIEW_ASSIGNED_TO_OTHER" });
         });
 
         // Safe, company-scoped team choices for a manual opening. Return only
@@ -268,21 +289,26 @@ public static class OperationsTeamValidationEndpoints
             var validation = await db.ApertureValidations.SingleOrDefaultAsync(v =>
                 v.Id == validationId && v.CaseStage.CaseId == caseId, ct);
             if (validation is null) return Results.NotFound();
-            if (validation.UserId != actor.Value) return Results.Forbid();
-            if (!OperationsCaseAccess.IsSystemAdministrator(http.User))
+            var admin = OperationsCaseAccess.IsSystemAdministrator(http.User);
+            if (!admin)
             {
                 var company = await access.ResolveCompanyIdAsync(http.User, ct);
                 if (!company.HasValue || !await db.Cases.AnyAsync(c => c.Id == caseId && c.CompanyId == company.Value, ct))
                     return Results.Forbid();
             }
-            if (!await db.TeamMembers.AnyAsync(m => m.TeamId == validation.TeamId &&
-                m.UserId == actor.Value && m.Team.IsActive, ct)) return Results.Forbid();
+            var stage = await db.CaseStages.SingleAsync(s => s.Id == validation.CaseStageId, ct);
+            var operation = await db.Cases.SingleAsync(c => c.Id == caseId, ct);
+            var assigned = validation.UserId == actor.Value && await db.TeamMembers.AnyAsync(m => m.TeamId == validation.TeamId &&
+                m.UserId == actor.Value && m.Team.IsActive, ct);
+            var supervisor = validation.TeamId == stage.TeamId &&
+                await IsAperturesSupervisorAsync(db, actor.Value, stage.TeamId, operation.CompanyId, ct);
+            if (!MayDecide(true, assigned, admin, supervisor)) return Results.Forbid();
             if (validation.Status == decision)
                 return Results.Ok(new { validation.Id, validation.Status, duplicate = true });
             if (validation.Status != "PENDING")
                 return Results.Conflict(new { code = "VALIDATION_ALREADY_RESOLVED" });
-            var stage = await db.CaseStages.SingleAsync(s => s.Id == validation.CaseStageId, ct);
-            var operation = await db.Cases.SingleAsync(c => c.Id == caseId, ct);
+            if (input.ExpectedVersion.HasValue && input.ExpectedVersion.Value != operation.Version)
+                return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" });
             if (stage.Status != "PENDING_VALIDATION" || operation.Status != "PENDING_VALIDATION")
                 return Results.Conflict(new { code = "APERTURE_REVIEW_CLOSED" });
             if (await db.ApertureValidations.AnyAsync(v => v.CaseStageId == stage.Id &&
@@ -294,6 +320,7 @@ public static class OperationsTeamValidationEndpoints
                     operation.OpeningDataJson, operation.AccountId, operation.ApertureType == "MANUAL")
                     .Where(field => field.CompletionStatus == "PENDIENTE_BLOQUEANTE")
                     .Select(field => field.FieldCode).ToArray();
+                if (operation.ExecutiveUserId == Guid.Empty) missing = missing.Append("executiveUserId").Distinct().ToArray();
                 if (missing.Length > 0)
                     return Results.Conflict(new { code = "APERTURE_MISSING_REQUIRED_FIELDS", missingFields = missing });
             }
@@ -346,7 +373,8 @@ public static class OperationsTeamValidationEndpoints
             OperationsAuditWriter.Case(db, caseId, stage.Id, actor.Value,
                 "operations.aperture.validation.reviewed",
                 new { validationId, status = "PENDING" },
-                new { validationId, decision, slot = validation.Slot, approved });
+                new { validationId, decision, slot = validation.Slot, approved, assignedReviewerId = validation.UserId,
+                    decisionActorId = actor.Value, reviewAuthority = assigned ? "ASSIGNED" : admin ? "SYSTEM_ADMIN" : "TEAM_SUPERVISOR" });
             db.OutboxMessages.Add(OperationsOutboxFactory.Create(
                 "operations.aperture.validation.reviewed.v1",
                 JsonSerializer.Serialize(new { caseId, stageId = stage.Id, operation.CompanyId,
