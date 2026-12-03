@@ -49,6 +49,12 @@ public sealed class OperationsDocumentPolicyTests
         Assert.IsTrue(OperationsDocumentPolicy.SupportsMime("image/png"));
         Assert.IsTrue(OperationsDocumentPolicy.SupportsMime("image/jpeg"));
         Assert.IsFalse(OperationsDocumentPolicy.SupportsMime("image/svg+xml"));
+        Assert.IsTrue(OperationsDocumentPolicy.SupportsMime("application/vnd.openxmlformats-officedocument.wordprocessingml.document"));
+        Assert.IsTrue(OperationsDocumentPolicy.SupportsMime("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"));
+        Assert.IsFalse(OperationsDocumentPolicy.SupportsMime("application/vnd.ms-excel.sheet.macroEnabled.12"));
+        Assert.IsFalse(OperationsDocumentPolicy.SupportsMime("application/x-msdownload"));
+        Assert.IsFalse(OperationsDocumentPolicy.SupportsMime("text/javascript"));
+        Assert.IsFalse(OperationsDocumentPolicy.SupportsMime("application/zip"));
         Assert.AreEqual("GENERATED_PRE_ALERT", OperationsDocumentPolicy.NormalizeType("generated_pre_alert"));
     }
 
