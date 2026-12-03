@@ -21,7 +21,9 @@ public static class OperationsDocumentPolicy
     public static string? NormalizeDepartment(string? value) => value?.Trim().ToUpperInvariant() is { } code &&
         (DocumentDepartments.Contains(code, StringComparer.Ordinal) || OperationsItineraryPolicy.DestinationCountry(code) is not null) ? code : null;
 
-    public static bool SupportsMime(string? mime) => mime is "application/pdf" or "image/png" or "image/jpeg" or "image/webp" or "image/gif";
+    public static bool SupportsMime(string? mime) => mime is "application/pdf" or "image/png" or "image/jpeg" or "image/webp" or "image/gif"
+        or "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        or "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
     public static bool SupportsOwner(string? department) =>
         department is "APERTURAS" or "COORDINACION_ORIGEN" or "DOCUMENTACION" or "TRANSITO" ||

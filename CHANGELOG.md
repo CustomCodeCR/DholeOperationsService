@@ -1,3 +1,7 @@
+## [0.56.0] - 2026-12-03 · DH-20261203-OPERATIONS-SAFE-OFFICE-DOCUMENTS
+
+- MINOR: permitir registro de archivos DOCX/XLSX autorizados y validados por Storage. Conserva propiedad, acceso y sincronización existentes; CI pendiente.
+
 ## [0.55.1] - 2026-12-03 · DH-20261203-OPENING-PRICING-PROJECTION
 
 - PATCH: aceptar el eco idéntico de la proyección originDetails emitida por GET, descartarlo antes de actualizar apertura, conservar medidas protegidas y rechazar alteraciones; prueba de regresión de QUO aceptada con volumen pendiente.
