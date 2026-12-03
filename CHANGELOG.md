@@ -1,3 +1,7 @@
+## [0.53.5] - 2026-12-02 · DH-20261202-OPERATIONS-FCA-EXW
+
+- PATCH: política de aperturas V9: WHS FCA en todas las modalidades y servicio de recolección EXW obligatorio desde catálogo; revisiones previas conservan sus reglas y las ubicaciones pendientes se confirman en Origen. CI y staging pendientes.
+
 ## [0.53.4] - 2026-12-02
 
 - PATCH candidate: reconcile only explicitly commercially accepted Pricing revisions, keep original accepted snapshot immutable, include verified derived costs and unit weight data in approved operational cost reference. New costs require independent validation. Legacy unapproved messages do not resolve requests. Coordinated CI/staging pending.
