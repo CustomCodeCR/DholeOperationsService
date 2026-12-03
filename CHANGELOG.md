@@ -1,3 +1,7 @@
+## [0.55.1] - 2026-12-03 · DH-20261203-OPENING-PRICING-PROJECTION
+
+- PATCH: aceptar el eco idéntico de la proyección originDetails emitida por GET, descartarlo antes de actualizar apertura, conservar medidas protegidas y rechazar alteraciones; prueba de regresión de QUO aceptada con volumen pendiente.
+
 ## [0.55.0] - 2026-12-03 · DH-20261203-OPERATIONS-ORIGIN-LIVE-FIELDS
 
 - MINOR: guardar aerolínea en el expediente aéreo mediante mutation versionada con auditoría y outbox; validar aplicabilidad de POD y naviera en Origen y omitir comparaciones QUO no aplicables. Pruebas agregadas; CI/staging pendientes.
