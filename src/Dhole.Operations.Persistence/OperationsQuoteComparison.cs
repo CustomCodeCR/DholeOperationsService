@@ -144,7 +144,10 @@ public static class OperationsQuoteComparison
             !string.IsNullOrWhiteSpace(quoteIncoterm) && string.Equals(quoteIncoterm, actualIncoterm, StringComparison.OrdinalIgnoreCase));
         AddCatalog("pol", "POL · Origen", route, current, "polId", Text(route, "polName"), Text(current, "pol"));
         AddCatalog("poe", "POE · Entrada", route, current, "poeId", Text(route, "poeName"), Text(current, "poe"));
-        AddCatalog("pod", "POD · Destino", route, current, "podId", Text(route, "podName"), Text(current, "pod"));
+        var currentShipment = Text(current, "shipmentType")?.ToUpperInvariant() ?? operation.ModalityCode.ToUpperInvariant();
+        var currentTransport = OperationsOriginTransport.Normalize(Text(current, "transportType"), currentShipment);
+        if (OperationsOriginTransport.UsesPod(currentTransport))
+            AddCatalog("pod", "POD · Destino", route, current, "podId", Text(route, "podName"), Text(current, "pod"));
         Add("cargoDescription", "Descripción de mercancía", CargoDescription(cargo), Text(current, "cargoDescription"));
         Add("packageCount", "Bultos", Quantity(Number(cargo, "packages"), "bultos"),
             Quantity(Get(current, "packageCount").ValueKind != JsonValueKind.Undefined ? Number(current, "packageCount") : Number(current, "packages"), "bultos"));
@@ -156,8 +159,15 @@ public static class OperationsQuoteComparison
             Quantity(CurrentQuantity(current, "volumeValue", "volumeUnit", "volumeCbm", "CBM", "CFT", 0.028316846592m), "CBM"));
         Add("equipment", "Equipos y cantidades", Equipment(Get(quote, "equipment"), "equipmentName", "equipmentCode"),
             Equipment(Get(current, "equipment"), "equipmentName", "equipmentType"));
-        AddCatalog("carrierReference", "Naviera", providers, current, "carrierId",
-            Text(providers, "carrierName"), Text(current, "carrierReference") ?? Text(current, "carrierName"));
+        var currentConsolidationType = Text(current, "consolidationType");
+        if (string.IsNullOrWhiteSpace(currentConsolidationType) &&
+            (!string.IsNullOrWhiteSpace(Text(current, "consolidationId")) || Number(current, "consolidationNumber") > 0))
+            currentConsolidationType = "OWN";
+        if (OperationsOriginTransport.UsesMaritimeCarrier(currentTransport, currentShipment, currentConsolidationType))
+            AddCatalog("carrierReference", "Naviera", providers, current, "carrierId",
+                Text(providers, "carrierName"), Text(current, "carrierReference") ?? Text(current, "carrierName"));
+        if (currentTransport == "AIR" && (!string.IsNullOrWhiteSpace(Text(providers, "airline")) || !string.IsNullOrWhiteSpace(Text(current, "airline"))))
+            Add("airline", "Aerolínea", Text(providers, "airline"), Text(current, "airline"));
         AddCatalog("agentReference", "Agente / co-loader", providers, current, "agentId",
             Text(providers, "agentName"), Text(current, "agentReference") ?? Text(current, "agentName"));
         if (CatalogId(quote, "warehouseId").HasValue || CatalogId(current, "warehouseId").HasValue)
