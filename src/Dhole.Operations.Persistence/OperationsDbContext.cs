@@ -205,6 +205,7 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
             e.Property(x => x.FileName).HasMaxLength(255);
             e.Property(x => x.MimeType).HasMaxLength(150);
             e.Property(x => x.Sha256).HasMaxLength(64);
+            e.Property(x => x.Comment).HasColumnName("comment").HasMaxLength(2000);
             e.Property(x => x.ReviewStatus).HasMaxLength(30);
             e.HasIndex(x => new { x.DocumentId, x.VersionNumber }).IsUnique();
             e.HasIndex(x => x.StorageFileId).IsUnique();

@@ -15,7 +15,7 @@ namespace Dhole.Operations.Api.Endpoints;
 /// cannot enter the transversal projection until ownership is verified.</summary>
 public static class OperationsDocumentEndpoints
 {
-    public sealed record RegisterRequest(Guid OwnerStageId, Guid StorageFileId, string DocumentTypeCode, long ExpectedVersion, string? DocumentDepartmentCode = null);
+    public sealed record RegisterRequest(Guid OwnerStageId, Guid StorageFileId, string DocumentTypeCode, long ExpectedVersion, string? DocumentDepartmentCode = null, string? Comment = null);
     public sealed record ReviewRequest(long ExpectedVersion, string Decision, string Reason);
     internal sealed record StorageMetadata(Guid Id, string FileName, string MimeType, string? Sha256, long SizeInBytes);
 
@@ -98,7 +98,7 @@ public static class OperationsDocumentEndpoints
                 .Select(d => new { d.Id, d.DocumentTypeCode, d.OwnerStageId, departmentCode = d.DocumentDepartmentCode ?? d.OwnerStage!.DepartmentCode,
                     d.Status, d.Version, d.CreatedAtUtc, versions = d.Versions.OrderByDescending(v => v.VersionNumber)
                         .Select(v => new { v.Id, v.VersionNumber, v.StorageFileId, v.FileName, v.MimeType, v.UploadedBy,
-                            v.UploadedAtUtc, v.ReviewStatus }).ToArray() }).ToArrayAsync(ct);
+                            v.UploadedAtUtc, v.ReviewStatus, v.Comment }).ToArray() }).ToArrayAsync(ct);
             // The selected UI tab never confers write access. Return only owners the server authorizes.
             var uploadOwners = new List<object>();
             if (OperationsCaseAccess.HasScope(http.User, "operations.document.upload"))
@@ -120,6 +120,9 @@ public static class OperationsDocumentEndpoints
             var actor = OperationsCaseAccess.UserId(http.User);
             if (!Enabled(config) || actor is null || !await access.CanReadAsync(id, http.User, ct) ||
                 !await CanUpload(input.OwnerStageId, http, access, db, ct)) return Results.Forbid();
+            var comment = string.IsNullOrWhiteSpace(input.Comment) ? null : input.Comment.Trim();
+            if (comment is { Length: > 2000 })
+                return Results.BadRequest(new { code = "OPERATIONS_DOCUMENT_COMMENT_TOO_LONG" });
             var type = OperationsDocumentPolicy.NormalizeType(input.DocumentTypeCode);
             if (type is null || input.StorageFileId == Guid.Empty || input.ExpectedVersion < 1)
                 return Results.BadRequest(new { code = "OPERATIONS_DOCUMENT_INVALID" });
@@ -138,11 +141,11 @@ public static class OperationsDocumentEndpoints
             if (!await CanUpload(input.OwnerStageId, http, access, db, ct)) return Results.Forbid();
             var previous = await db.DocumentVersions.AsNoTracking().Where(v => v.StorageFileId == input.StorageFileId)
                 .Select(v => new { v.Id, v.DocumentId, v.Document.CaseId, v.Document.OwnerStageId,
-                    v.Document.DocumentTypeCode, v.Document.AccessClass, Department = v.Document.DocumentDepartmentCode ?? v.Document.OwnerStage!.DepartmentCode }).SingleOrDefaultAsync(ct);
+                    v.Comment, v.Document.DocumentTypeCode, v.Document.AccessClass, Department = v.Document.DocumentDepartmentCode ?? v.Document.OwnerStage!.DepartmentCode }).SingleOrDefaultAsync(ct);
             if (previous is not null)
             {
                 if (previous.CaseId != id || previous.OwnerStageId != input.OwnerStageId ||
-                    previous.DocumentTypeCode != type || previous.Department != department || previous.AccessClass != OperationsDocumentPolicy.Operational)
+                    previous.DocumentTypeCode != type || previous.Department != department || previous.AccessClass != OperationsDocumentPolicy.Operational || previous.Comment != comment)
                     return Results.Conflict(new { code = "OPERATIONS_DOCUMENT_ALREADY_REGISTERED" });
                 await tx.CommitAsync(ct);
                 return Results.Ok(new { documentId = previous.DocumentId, versionId = previous.Id, duplicate = true });
@@ -155,7 +158,7 @@ public static class OperationsDocumentEndpoints
                 AccessClass = OperationsDocumentPolicy.Operational, DocumentTypeCode = type, DocumentDepartmentCode = department };
             var version = new OperationsDocumentVersion { DocumentId = doc.Id, StorageFileId = metadata.Id,
                 VersionNumber = 1, FileName = metadata.FileName, MimeType = metadata.MimeType,
-                Sha256 = metadata.Sha256, UploadedBy = actor.Value };
+                Sha256 = metadata.Sha256, UploadedBy = actor.Value, Comment = comment };
             doc.Versions.Add(version);
             db.Documents.Add(doc);
             operation.Version++;

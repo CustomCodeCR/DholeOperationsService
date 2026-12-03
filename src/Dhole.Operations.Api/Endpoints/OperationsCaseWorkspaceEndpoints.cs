@@ -228,6 +228,7 @@ public static class OperationsCaseWorkspaceEndpoints
             var snapshotJson = await db.AcceptedQuoteSnapshots.AsNoTracking().Where(x => x.CaseId == id)
                 .OrderByDescending(x => x.CommercialRevision).Select(x => x.SnapshotJson).FirstOrDefaultAsync(ct);
             var commercialData = OperationsCommercialSnapshotReader.Summary(snapshotJson);
+            var quoteDocumentStorageIds = OperationsQuoteDocumentReferences.Read(snapshotJson);
             var people = await labels.ReadAsync(validators.Select(v => v.UserId)
                 .Concat(stages.Where(s => s.AssignedUserId.HasValue).Select(s => s.AssignedUserId!.Value))
                 .Concat(stages.SelectMany(s => s.SupervisorUserIds)), ct);
@@ -248,7 +249,7 @@ public static class OperationsCaseWorkspaceEndpoints
                 http.User, company)
                 .OrderBy(c => c.Idtra).Select(c => new { c.Id, c.Idtra, c.Status, c.ModalityCode })
                 .ToArrayAsync(ct);
-            return Results.Ok(new { caseId = id, stages, validators, quotes, milestones, tasks, commercialData, people, relatedCases });
+            return Results.Ok(new { caseId = id, stages, validators, quotes, milestones, tasks, commercialData, quoteDocumentStorageIds, people, relatedCases });
         });
 
         // Provisional read-only Origin cost contract. The legacy contract remains

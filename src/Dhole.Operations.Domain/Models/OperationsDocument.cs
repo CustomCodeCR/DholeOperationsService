@@ -29,6 +29,7 @@ public sealed class OperationsDocumentVersion
     public string FileName { get; set; } = string.Empty;
     public string MimeType { get; set; } = string.Empty;
     public string? Sha256 { get; set; }
+    public string? Comment { get; set; }
     public Guid UploadedBy { get; set; }
     public DateTimeOffset UploadedAtUtc { get; set; } = DateTimeOffset.UtcNow;
     public string ReviewStatus { get; set; } = "PENDING";

@@ -1,3 +1,7 @@
+## [0.54.0] - 2026-12-02
+
+- Comentario opcional persistido por versión de documento, validado en servidor y conservado en reintentos. Proyección de IDs de adjuntos de la QUO aceptada sin duplicar archivos ni ampliar permisos. Migración aditiva y pruebas de regresión. Ecosistema candidato 1.186.0; CI y staging pendientes.
+
 ## [0.53.5] - 2026-12-02 · DH-20261202-OPERATIONS-FCA-EXW
 
 - PATCH: política de aperturas V9: WHS FCA en todas las modalidades y servicio de recolección EXW obligatorio desde catálogo; revisiones previas conservan sus reglas y las ubicaciones pendientes se confirman en Origen. CI y staging pendientes.
