@@ -539,7 +539,7 @@ public static class OperationsCaseWorkspaceEndpoints
             {
                 if (!providerId.HasValue) continue;
                 if (providerId.Value == Guid.Empty) return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_CATALOG_INVALID", field = key });
-                if (key == "carrier" && (transportType is not ("MARITIME" or "MULTIMODAL") || (shipment != "FCL" && !(shipment == "LCL" && consolidationType == "OWN"))))
+                if (key == "carrier" && !OperationsOriginTransport.UsesMaritimeCarrier(transportType, shipment, consolidationType))
                     return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_CARRIER_NOT_APPLICABLE" });
                 var result = await catalog.ValidateOriginReferenceAsync(key, providerId.Value, http.Request.Headers.Authorization.ToString(), ct);
                 if (result.ErrorCode is not null)
@@ -565,7 +565,7 @@ public static class OperationsCaseWorkspaceEndpoints
                 if (input.Route is { Count: > 3 }) return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_ROUTE_INVALID" });
                 if (input.Route is not null) foreach (var (field, selection) in input.Route)
                 {
-                    if (selection is null || (field == "pod" && transportType == "AIR")) return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_ROUTE_INVALID", field });
+                    if (selection is null || (field == "pod" && !OperationsOriginTransport.UsesPod(transportType))) return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_ROUTE_INVALID", field });
                     var result = await catalog.ValidateOriginRouteAsync(field, selection, transport,
                         http.Request.Headers.Authorization.ToString(), ct);
                     if (result.ErrorCode is not null)
@@ -653,6 +653,8 @@ public static class OperationsCaseWorkspaceEndpoints
                     .Where(x => x.Length > 0).ToHashSet(StringComparer.OrdinalIgnoreCase);
                 var profile = OperationsOriginProfile.Resolve(operation.ModalityCode, data["transportType"]?.ToString(),
                     us, OperationsOriginProfile.IsCaldera(data, ports));
+                if (input.OriginDetails.TryGetValue("carrier", out var requestedCarrier) && requestedCarrier.ValueKind != JsonValueKind.Null && !OperationsOriginTransport.UsesMaritimeCarrier(transportType, shipment, consolidationType))
+                    return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_CARRIER_NOT_APPLICABLE" });
                 var oldDetails = OperationsOriginDetails.ProjectDetails(data);
                 if (!OperationsOriginDetails.TryApply(data, profile, input.OriginDetails, out var invalidField))
                     return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_FIELD_INVALID", field = invalidField });
