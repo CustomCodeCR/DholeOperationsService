@@ -28,5 +28,9 @@ public static class OperationsOriginTransport
 
     public static string Modality(string transport, string shipment) => transport == "MULTIMODAL" ? "MULTIMODAL" : shipment;
     public static string Terminal(string transport) => transport switch { "AIR" => "APT", "ROAD" => "SD", _ => "CY" };
+    public static bool UsesMaritimeCarrier(string transport, string shipment, string? consolidationType) =>
+        (transport is "MARITIME" or "MULTIMODAL") &&
+        (shipment == "FCL" || (shipment == "LCL" && consolidationType == "OWN"));
+    public static bool UsesPod(string transport) => transport != "AIR";
     public static bool IsMaritimeIncoterm(string? term) => term?.Trim().ToUpperInvariant() is "FAS" or "FOB" or "CFR" or "CIF";
 }
