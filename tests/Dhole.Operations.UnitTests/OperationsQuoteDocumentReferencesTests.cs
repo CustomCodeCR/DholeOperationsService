@@ -1,24 +1,25 @@
 using Dhole.Operations.Domain.Services;
-using Xunit;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 namespace Dhole.Operations.UnitTests;
 
+[TestClass]
 public sealed class OperationsQuoteDocumentReferencesTests
 {
-    [Fact]
+    [TestMethod]
     public void ReadsOnlyDistinctValidAcceptedStorageIds()
     {
         var id = Guid.NewGuid();
         var other = Guid.NewGuid();
         var json = $$"""{"documentStorageIds":["{{id}}","{{id}}","invalid","00000000-0000-0000-0000-000000000000",5],"rateId":"{{other}}"}""";
-        Assert.Equal(new[] { id }, OperationsQuoteDocumentReferences.Read(json));
+        CollectionAssert.AreEqual(new[] { id }, OperationsQuoteDocumentReferences.Read(json).ToArray());
     }
 
-    [Theory]
-    [InlineData(null)]
-    [InlineData("invalid")]
-    [InlineData("{}")]
-    [InlineData("{\"documentStorageIds\":{}}")]
+    [TestMethod]
+    [DataRow(null)]
+    [DataRow("invalid")]
+    [DataRow("{}")]
+    [DataRow("{\"documentStorageIds\":{}}")]
     public void LegacyOrInvalidSnapshotsReturnNoReferences(string? json) =>
-        Assert.Empty(OperationsQuoteDocumentReferences.Read(json));
+        Assert.IsFalse(OperationsQuoteDocumentReferences.Read(json).Any());
 }
