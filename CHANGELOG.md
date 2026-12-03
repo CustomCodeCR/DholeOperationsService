@@ -1,3 +1,7 @@
+## [0.55.2] - 2026-12-03 · DH-20261203-APERTURE-REVIEW-AUTHORITY-1885
+
+- PATCH: apertura sin bloqueantes permite decisión explícita del revisor asignado, superadministrador o supervisor autorizado del mismo equipo de Aperturas. Conserva empresa, scope, orden y auditoría del actor real; devuelve motivo de bloqueo y capacidad de asignación. Versión esperada opcional. CI pendiente.
+
 ## [0.55.1] - 2026-12-03 · DH-20261203-OPENING-PRICING-PROJECTION
 
 - PATCH: aceptar el eco idéntico de la proyección originDetails emitida por GET, descartarlo antes de actualizar apertura, conservar medidas protegidas y rechazar alteraciones; prueba de regresión de QUO aceptada con volumen pendiente.
