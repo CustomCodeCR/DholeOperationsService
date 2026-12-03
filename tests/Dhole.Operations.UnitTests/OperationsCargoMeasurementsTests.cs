@@ -35,6 +35,43 @@ public sealed class OperationsCargoMeasurementsTests
     }
 
     [TestMethod]
+    public void PricingOpeningRoundTripAllowsDescriptionAndUnknownVolume()
+    {
+        var previous = OperationsCargoMeasurements.Parse("""{"source":"PRICING","cargoDescription":"","packageCount":0,"volumeValue":0,"volumeUnit":"CBM","quotedWeightKg":18000,"isImo":null,"overweight":null,"stackable":null,"warehouseId":"","carrierId":"e66b006a-478a-4fa9-9056-aa955ee50f67","actualWeightKg":18100,"hblNumber":"H1"}""");
+        var incoming = OperationsCargoMeasurements.Parse(OperationsOriginDetails.ReadForClient(previous.ToJsonString()));
+        incoming["cargoDescription"] = "qwertyuiop";
+        incoming["estimatedWeightValue"] = 18000;
+        incoming["estimatedWeightUnit"] = "KG";
+        incoming["volumeValue"] = null;
+        incoming["volumeCbm"] = null;
+        OperationsCargoMeasurements.PreserveOriginFields(incoming, previous);
+        OperationsCargoMeasurements.NormalizeOpening(incoming, allowUnspecifiedVolume: true);
+        Assert.AreEqual("qwertyuiop", incoming["cargoDescription"]!.ToString());
+        Assert.IsNull(incoming["volumeValue"]);
+        Assert.IsNull(incoming["volumeCbm"]);
+        Assert.AreEqual(18000m, incoming["estimatedWeightKg"]!.GetValue<decimal>());
+        Assert.AreEqual("18100", incoming["actualWeightKg"]!.ToString());
+        Assert.AreEqual("H1", incoming["hblNumber"]!.ToString());
+        Assert.IsFalse(incoming.ContainsKey("originDetails"));
+    }
+
+    [TestMethod]
+    public void RejectsModifiedReadOnlyProjectionAndPreservesLegacyOriginData()
+    {
+        var previous = OperationsCargoMeasurements.Parse("""{"cargoDescription":"quoted","originDetails":{"cargoDescription":"operational","hblNumber":"H1","equipment":[{"containerNumber":"ABC"}]}}""");
+        var echoed = OperationsCargoMeasurements.Parse(OperationsOriginDetails.ReadForClient(previous.ToJsonString()));
+        var changed = OperationsCargoMeasurements.Parse(echoed.ToJsonString());
+        changed["originDetails"]!["hblNumber"] = "ALTERED";
+        Assert.ThrowsExactly<ArgumentException>(() => OperationsCargoMeasurements.PreserveOriginFields(changed, previous));
+        echoed["cargoDescription"] = "updated";
+        OperationsCargoMeasurements.PreserveOriginFields(echoed, previous);
+        Assert.AreEqual("updated", echoed["cargoDescription"]!.ToString());
+        Assert.AreEqual("H1", echoed["hblNumber"]!.ToString());
+        Assert.AreEqual("ABC", echoed["equipmentUnits"]![0]!["containerNumber"]!.ToString());
+        Assert.IsFalse(echoed.ContainsKey("originDetails"));
+    }
+
+    [TestMethod]
     public void CreationAndInvalidProvidedMeasurementsRemainStrict()
     {
         var zero = OperationsCargoMeasurements.Parse("""{"volumeValue":0,"volumeUnit":"CBM"}""");
