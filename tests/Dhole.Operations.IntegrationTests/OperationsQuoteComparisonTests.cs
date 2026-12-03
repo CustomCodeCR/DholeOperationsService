@@ -99,6 +99,24 @@ public sealed class OperationsQuoteComparisonTests
     }
 
     [TestMethod]
+    public void OriginComparisonSuppressesOnlyInapplicableFields()
+    {
+        var snapshot = new OperationsAcceptedQuoteSnapshot {
+            SnapshotJson = """{"providers":{"carrierName":"MAERSK"},"route":{"podName":"San José"}}"""
+        };
+        var operation = new OperationsCase { ModalityCode = "AIR",
+            OpeningDataJson = """{"transportType":"AIR","shipmentType":"AIR","carrierReference":"MAERSK","pod":"San José","airline":"DHL"}""" };
+        var rows = OperationsQuoteComparison.Compare(operation, snapshot).Rows;
+        Assert.IsFalse(rows.Any(x => x.Field == "carrierReference" || x.Field == "pod"));
+        Assert.IsTrue(rows.Any(x => x.Field == "airline"));
+        operation.ModalityCode = "LCL";
+        operation.OpeningDataJson = """{"transportType":"MARITIME","shipmentType":"LCL","consolidationType":"EXTERNAL","carrierReference":"MAERSK"}""";
+        Assert.IsFalse(OperationsQuoteComparison.Compare(operation, snapshot).Rows.Any(x => x.Field == "carrierReference"));
+        operation.OpeningDataJson = """{"transportType":"MARITIME","shipmentType":"LCL","consolidationType":"OWN","carrierReference":"MAERSK"}""";
+        Assert.AreEqual("MATCH", OperationsQuoteComparison.Compare(operation, snapshot).Rows.Single(x => x.Field == "carrierReference").Status);
+    }
+
+    [TestMethod]
     public void MissingSnapshotDoesNotBecomeGreen()
     {
         var result = OperationsQuoteComparison.Compare(new OperationsCase(), null);
