@@ -163,7 +163,9 @@ public static class OperationsQuoteComparison
         if (string.IsNullOrWhiteSpace(currentConsolidationType) &&
             (!string.IsNullOrWhiteSpace(Text(current, "consolidationId")) || Number(current, "consolidationNumber") > 0))
             currentConsolidationType = "OWN";
-        if (OperationsOriginTransport.UsesMaritimeCarrier(currentTransport, currentShipment, currentConsolidationType))
+        // Preserve historical comparisons when the case lacks a reliable transport classification.
+        // Known AIR and external LCL must not present a maritime carrier.
+        if (OperationsOriginTransport.UsesMaritimeCarrier(currentTransport, currentShipment, currentConsolidationType) || string.IsNullOrEmpty(currentTransport))
             AddCatalog("carrierReference", "Naviera", providers, current, "carrierId",
                 Text(providers, "carrierName"), Text(current, "carrierReference") ?? Text(current, "carrierName"));
         if (currentTransport == "AIR" && (!string.IsNullOrWhiteSpace(Text(providers, "airline")) || !string.IsNullOrWhiteSpace(Text(current, "airline"))))
