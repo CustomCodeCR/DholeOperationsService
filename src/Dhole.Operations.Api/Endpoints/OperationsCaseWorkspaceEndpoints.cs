@@ -27,7 +27,7 @@ public static class OperationsCaseWorkspaceEndpoints
 
     public sealed record UpdateOriginStatusRequest(long ExpectedVersion, string StatusCode);
     public sealed record ConfirmOriginWeightRequest(long ExpectedVersion, decimal Value, string Unit);
-    public sealed record UpdateOriginPlanningRequest(long ExpectedVersion, string? Etd, string? Eta, string? ConsolidationReference, string? ClientPoReference = null, string? InvoiceReference = null, string? ConsolidationId = null, int? ConsolidationNumber = null, string? BookingNumber = null, string? BookingConfirmedDate = null, string? ShippingOrderDate = null, Dictionary<string, JsonElement>? OriginDetails = null, Dictionary<string, OperationsOpeningCatalogValidator.OriginRouteSelection>? Route = null, string? Incoterm = null, decimal? ActualWeightValue = null, string? ActualWeightUnit = null, string? ShipmentType = null, string? TransportType = null, Guid? CarrierId = null, Guid? AgentId = null);
+    public sealed record UpdateOriginPlanningRequest(long ExpectedVersion, string? Etd, string? Eta, string? ConsolidationReference, string? ClientPoReference = null, string? InvoiceReference = null, string? ConsolidationId = null, int? ConsolidationNumber = null, string? BookingNumber = null, string? BookingConfirmedDate = null, string? ShippingOrderDate = null, Dictionary<string, JsonElement>? OriginDetails = null, Dictionary<string, OperationsOpeningCatalogValidator.OriginRouteSelection>? Route = null, string? Incoterm = null, decimal? ActualWeightValue = null, string? ActualWeightUnit = null, string? ShipmentType = null, string? TransportType = null, Guid? CarrierId = null, Guid? AgentId = null, string? Airline = null);
 
     private static readonly string[] DepartmentTabs =
     [
@@ -520,11 +520,26 @@ public static class OperationsCaseWorkspaceEndpoints
                         previous, new { shipment, transport = transportType, modality = nextModality });
                 }
             }
+            var consolidationType = input.OriginDetails is not null && input.OriginDetails.TryGetValue("consolidationType", out var selectedType)
+                ? selectedType.ValueKind == JsonValueKind.String ? selectedType.GetString() : null
+                : data["consolidationType"]?.ToString();
+            if (string.IsNullOrWhiteSpace(consolidationType) && !string.IsNullOrWhiteSpace(input.ConsolidationId ?? data["consolidationId"]?.ToString()))
+                consolidationType = "OWN";
+            if (input.Airline is not null)
+            {
+                var airline = input.Airline.Trim();
+                if (transportType != "AIR" || airline.Length > 250)
+                    return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_AIRLINE_INVALID" });
+                var previousAirline = data["airline"]?.DeepClone();
+                data["airline"] = airline;
+                OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.origin.airline.updated",
+                    new { airline = previousAirline }, new { airline });
+            }
             foreach (var (key, providerId) in new[] { ("carrier", input.CarrierId), ("agent", input.AgentId) })
             {
                 if (!providerId.HasValue) continue;
                 if (providerId.Value == Guid.Empty) return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_CATALOG_INVALID", field = key });
-                if (key == "carrier" && transportType is not ("MARITIME" or "MULTIMODAL"))
+                if (key == "carrier" && !OperationsOriginTransport.UsesMaritimeCarrier(transportType, shipment, consolidationType))
                     return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_CARRIER_NOT_APPLICABLE" });
                 var result = await catalog.ValidateOriginReferenceAsync(key, providerId.Value, http.Request.Headers.Authorization.ToString(), ct);
                 if (result.ErrorCode is not null)
@@ -550,7 +565,7 @@ public static class OperationsCaseWorkspaceEndpoints
                 if (input.Route is { Count: > 3 }) return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_ROUTE_INVALID" });
                 if (input.Route is not null) foreach (var (field, selection) in input.Route)
                 {
-                    if (selection is null) return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_ROUTE_INVALID", field });
+                    if (selection is null || (field == "pod" && !OperationsOriginTransport.UsesPod(transportType))) return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_ROUTE_INVALID", field });
                     var result = await catalog.ValidateOriginRouteAsync(field, selection, transport,
                         http.Request.Headers.Authorization.ToString(), ct);
                     if (result.ErrorCode is not null)
@@ -638,6 +653,8 @@ public static class OperationsCaseWorkspaceEndpoints
                     .Where(x => x.Length > 0).ToHashSet(StringComparer.OrdinalIgnoreCase);
                 var profile = OperationsOriginProfile.Resolve(operation.ModalityCode, data["transportType"]?.ToString(),
                     us, OperationsOriginProfile.IsCaldera(data, ports));
+                if (input.OriginDetails.TryGetValue("carrier", out var requestedCarrier) && requestedCarrier.ValueKind != JsonValueKind.Null && !OperationsOriginTransport.UsesMaritimeCarrier(transportType, shipment, consolidationType))
+                    return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_CARRIER_NOT_APPLICABLE" });
                 var oldDetails = OperationsOriginDetails.ProjectDetails(data);
                 if (!OperationsOriginDetails.TryApply(data, profile, input.OriginDetails, out var invalidField))
                     return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_FIELD_INVALID", field = invalidField });

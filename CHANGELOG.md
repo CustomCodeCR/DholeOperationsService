@@ -1,3 +1,7 @@
+## [0.55.0] - 2026-12-03 · DH-20261203-OPERATIONS-ORIGIN-LIVE-FIELDS
+
+- MINOR: guardar aerolínea en el expediente aéreo mediante mutation versionada con auditoría y outbox; validar aplicabilidad de POD y naviera en Origen y omitir comparaciones QUO no aplicables. Pruebas agregadas; CI/staging pendientes.
+
 ## [0.54.0] - 2026-12-02
 
 - Comentario opcional persistido por versión de documento, validado en servidor y conservado en reintentos. Proyección de IDs de adjuntos de la QUO aceptada sin duplicar archivos ni ampliar permisos. Migración aditiva y pruebas de regresión. Ecosistema candidato 1.186.0; CI y staging pendientes.
