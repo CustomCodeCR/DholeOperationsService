@@ -3,7 +3,7 @@
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
   "version": "0.53.5",
-  "ecosystemVersion": "1.185.7",
+  "ecosystemVersion": "1.185.8",
   "releaseId": "DH-20261202-OPERATIONS-FCA-EXW",
   "releaseStatus": "candidate-ci-staging-pending",
   "businessReleaseId": "DH-20261202-OPERATIONS-FCA-EXW"
