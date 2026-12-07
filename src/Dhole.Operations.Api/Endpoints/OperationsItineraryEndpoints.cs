@@ -44,6 +44,15 @@ public static class OperationsItineraryEndpoints
                 if (await access.FilterVisibleCases(visible, http.User, company, department: stage.DepartmentCode).AnyAsync(ct))
                     authorized.Add(stage.Id);
 
+            var workflowEnabled = config.GetValue<bool>("OperationsWorkflow2027:Enabled");
+            var canPrepare = workflowEnabled && await OperationsWorkflow2027Endpoints.CanPlanAsync(http, db, operation, ct) && operation.Status is ("ACTIVE" or "OPEN" or "APERTURA_VALIDADA");
+            var editableDestinations = new HashSet<Guid>();
+            if (workflowEnabled && Has(http, "operations.destination.update"))
+                foreach (var stage in stages.Where(s => authorized.Contains(s.Id) && OperationsItineraryPolicy.DestinationCountry(s.DepartmentCode) != null && s.Status is ("READY" or "IN_PROGRESS")))
+                    if (await access.CanEditAssignedStageAsync(stage.Id, http.User, ct)) editableDestinations.Add(stage.Id);
+            var documentation = stages.SingleOrDefault(s => s.DepartmentCode == "DOCUMENTACION");
+            var canCompleteDocumentation = workflowEnabled && documentation != null && documentation.Status is ("READY" or "IN_PROGRESS") &&
+                Has(http, "operations.document.manage") && await access.CanEditAssignedStageAsync(documentation.Id, http.User, ct);
             var editableTransit = new HashSet<Guid>();
             if (Has(http, "operations.transit.read") && Has(http, "operations.transit.update"))
                 foreach (var stage in stages.Where(s => authorized.Contains(s.Id) && s.DepartmentCode == "TRANSITO" &&
@@ -58,7 +67,7 @@ public static class OperationsItineraryEndpoints
                     x.PlannedDepartureAtUtc, x.PlannedArrivalAtUtc, x.EstimatedDepartureAtUtc, x.EstimatedArrivalAtUtc,
                     x.ActualDepartureAtUtc, x.ActualArrivalAtUtc,
                     x.EstimatedDepartureOffsetMinutes, x.EstimatedArrivalOffsetMinutes, x.EstimatedDepartureSource, x.EstimatedArrivalSource,
-                    canConfirmActuals = config.GetValue<bool>("OperationsWorkflow2027:Enabled") && editableTransit.Contains(x.TransitStageId) && x.Status is "DRAFT" or "IN_PROGRESS",
+                    canConfirmActuals = workflowEnabled && editableTransit.Contains(x.TransitStageId) && x.Status is ("DRAFT" or "IN_PROGRESS"),
                     canEditEstimates = editableTransit.Contains(x.TransitStageId) && x.Status is not ("COMPLETED" or "CANCELLED") &&
                         operation.Status is not ("COMPLETED" or "CANCELLED"),
                     estimatedTransit = OperationsOriginTransitDuration.Calculate(x.EstimatedDepartureAtUtc?.ToString("O"), x.EstimatedArrivalAtUtc?.ToString("O"))
@@ -83,11 +92,13 @@ public static class OperationsItineraryEndpoints
                     configurationState = profile?.State ?? "CONFIG_UNAVAILABLE", profileId = profile?.ProfileId,
                     profileVersion = profile?.Version, fields = profile?.Fields ?? Array.Empty<string>(),
                     legStatus = x.Status, legVersion = x.Version, x.ActualArrivalAtUtc, x.destinationCompleted,
-                    canComplete = config.GetValue<bool>("OperationsWorkflow2027:Enabled") && Has(http, "operations.destination.update") &&
+                    canComplete = workflowEnabled && editableDestinations.Contains(x.stageId!.Value) && Has(http, "operations.destination.update") &&
                         x.stageStatus is ("READY" or "IN_PROGRESS") && x.Status == "COMPLETED" && !x.destinationCompleted &&
                         profile?.State == "APPROVED_METADATA" };
             }).ToArray();
-            return Results.Ok(new { caseId = id, caseVersion = operation.Version, enabled = true, transit, destinations = sections });
+            return Results.Ok(new { caseId = id, caseVersion = operation.Version, enabled = true, workflowEnabled, canPrepare,
+                canCompleteDocumentation, documentationStageVersion = canCompleteDocumentation ? documentation!.Version : (long?)null,
+                transit, destinations = sections });
         });
 
         api.MapPost("/cases/{id:guid}/itinerary/draft", async (Guid id, CreateDraft input, HttpContext http,

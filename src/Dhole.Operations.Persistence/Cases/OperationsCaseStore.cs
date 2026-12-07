@@ -658,7 +658,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         var stage = await db.CaseStages.SingleOrDefaultAsync(
             x => x.Id == input.StageId && x.CaseId == input.CaseId, ct);
         var operation = await db.Cases.SingleOrDefaultAsync(x => x.Id == input.CaseId, ct);
-        if (stage is null || operation is null || stage.Status is "COMPLETED" or "SKIPPED")
+        if (stage is null || operation is null || stage.Status is "COMPLETED" or "SKIPPED" or "WAITING_ARRIVAL")
             return null;
 
         // Serialize assignments for this department: no simultaneous stale workload calculations.
@@ -668,7 +668,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
 
         await db.Entry(stage).ReloadAsync(ct);
         await db.Entry(operation).ReloadAsync(ct);
-        if (stage.Status is "COMPLETED" or "SKIPPED" ||
+        if (stage.Status is "COMPLETED" or "SKIPPED" or "WAITING_ARRIVAL" ||
             await db.StageAssignments.AnyAsync(x => x.CaseStageId == stage.Id && x.ReleasedAtUtc == null, ct))
             return null;
 
@@ -713,7 +713,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         }
         // For explicitly identified, new non-historical routes use the 2027 coverage matrix.
         // Retain historical quote handling and the explicit OTHER transit review queue.
-        if (isOrigin && operation.ApertureType is "MANUAL" or "AUTOMATIC")
+        if (isOrigin && operation.ApertureType is ("MANUAL" or "AUTOMATIC"))
         {
             using var opening = JsonDocument.Parse(operation.OpeningDataJson);
             var data = opening.RootElement;

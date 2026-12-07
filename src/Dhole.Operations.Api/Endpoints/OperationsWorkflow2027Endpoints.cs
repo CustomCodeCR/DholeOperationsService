@@ -206,7 +206,7 @@ public static class OperationsWorkflow2027Endpoints
                     await Complete(db, stage, now, ct);
                 OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.destination.completed", null,
                     new { legId, input.ProfileId, input.ProfileVersion, leg.Version });
-                await QueueFinanceIfReady(db, operation, stages, actor.Value, ct);
+                QueueFinanceIfReady(db, operation, stages, actor.Value);
                 await Changed(db, operation, ct); await tx.CommitAsync(ct);
                 return Results.Ok(new { caseId = id, caseVersion = operation.Version, legVersion = leg.Version });
             }
@@ -242,7 +242,7 @@ public static class OperationsWorkflow2027Endpoints
                 await Complete(db, stage, DateTimeOffset.UtcNow, ct);
                 OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.documentation.completed", null,
                     new { evidence = input.Evidence.Trim(), stage.Version });
-                await QueueFinanceIfReady(db, operation, stages, actor.Value, ct);
+                QueueFinanceIfReady(db, operation, stages, actor.Value);
                 await Changed(db, operation, ct); await tx.CommitAsync(ct);
                 return Results.Ok(new { caseId = id, caseVersion = operation.Version });
             }
@@ -273,14 +273,12 @@ public static class OperationsWorkflow2027Endpoints
             a.ReleasedAtUtc = now;
     }
 
-    private static async Task QueueFinanceIfReady(OperationsDbContext db, OperationsCase operation, List<OperationsCaseStage> stages, Guid actor, CancellationToken ct)
+    private static void QueueFinanceIfReady(OperationsDbContext db, OperationsCase operation, List<OperationsCaseStage> stages, Guid actor)
     {
         if (stages.Any(s => s.DepartmentCode != "FINANZAS" && s.Status is not ("COMPLETED" or "SKIPPED")) ||
             !stages.Any(s => s.DepartmentCode == "DOCUMENTACION" && s.Status == "COMPLETED") ||
             !stages.Any(s => s.DepartmentCode == "TRANSITO" && s.Status == "COMPLETED") ||
-            !stages.Any(s => OperationsItineraryPolicy.DestinationCountry(s.DepartmentCode) == operation.DestinationCountryCode && s.Status == "COMPLETED") ||
-            await db.PricingReviewRequests.AnyAsync(r => r.CaseId == operation.Id && r.ResolvedAtUtc == null, ct) ||
-            await db.QuoteDiscrepancyReviews.AnyAsync(r => r.CaseId == operation.Id && r.ResolvedAtUtc == null, ct)) return;
+            !stages.Any(s => OperationsItineraryPolicy.DestinationCountry(s.DepartmentCode) == operation.DestinationCountryCode && s.Status == "COMPLETED")) return;
         if (stages.Any(s => s.DepartmentCode == "FINANZAS")) return;
         var finance = new OperationsCaseStage { CaseId = operation.Id, DepartmentCode = "FINANZAS", Status = "PENDING" };
         db.CaseStages.Add(finance); stages.Add(finance);

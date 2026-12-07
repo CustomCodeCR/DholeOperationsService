@@ -21,3 +21,9 @@ dotnet test DholeOperationsService.slnx -c Release --no-build
 - No modificar ni usar `main`.
 
 API: `/health`, `/ready`, `/hubs/operations`, `/api/operations/realtime/events`, gRPC en 8081. Autenticación JWT para realtime y datos. Redis Streams + Outbox/Inbox idempotente permiten sincronización desde REST.
+
+
+## Operations 2027 candidate
+- `OperationsWorkflow2027:Enabled` and `OperationsItinerary:Enabled` jointly gate stage preparation and actual itinerary/destination execution. Defaults are false unless explicitly configured in the environment.
+- `OperationsClosure:Enabled` gates mutation of independent closure approvals. The read-only readiness endpoint reports blockers. Keep execution disabled until coordinated staging validation, Config destination profiles and actual Auth memberships are verified.
+- The migration preserves existing IDTRAs and adds immutable approval receipts and per-leg destination evidence. Do not enable the worker without matching API/Auth versions and authorized team membership. Existing approved origin transfer rules remain independently gated.

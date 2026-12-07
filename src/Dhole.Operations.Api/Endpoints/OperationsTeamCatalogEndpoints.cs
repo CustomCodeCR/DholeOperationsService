@@ -87,7 +87,7 @@ public static class OperationsTeamCatalogEndpoints
         if (OperationsTeamResponsibility.IsValid(OperationsTeamResponsibility.LogisticsManager, department))
         {
             profiles[OperationsTeamResponsibility.LogisticsManager] = ["operations.case.read", "operations.case.read-all", "operations.destination.read", "operations.destination.all", "operations.case.create", "operations.realtime.read", "operations.pricing.quote.read", "operations.pricing.quote.link", "operations.crm.account.select", "operations.crm.contact.read", "operations.catalog.cabys.read"];
-            profiles[OperationsTeamResponsibility.OperationsHead] = ["operations.itinerary.configure", "operations.closure.operational.approve", "operations.case.read", "operations.case.read-all", "operations.destination.read", "operations.destination.all", "operations.case.create", "operations.realtime.read", "operations.pricing.quote.read", "operations.pricing.quote.link", "operations.crm.account.select", "operations.crm.contact.read", "operations.catalog.cabys.read"];
+            profiles[OperationsTeamResponsibility.OperationsHead] = ["operations.itinerary.configure", "operations.transit.read", "operations.closure.operational.approve", "operations.case.read", "operations.case.read-all", "operations.destination.read", "operations.destination.all", "operations.case.create", "operations.realtime.read", "operations.pricing.quote.read", "operations.pricing.quote.link", "operations.crm.account.select", "operations.crm.contact.read", "operations.catalog.cabys.read"];
         }
         if (department == "FINANZAS")
             profiles[OperationsTeamResponsibility.FinanceHead] = [.. OperatorScopes(department, teamName), "operations.closure.financial.approve"];
