@@ -674,7 +674,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
 
         // Routing predicates always derive from persisted case data, not caller-supplied assign parameters.
         var origin = operation.OriginCountryCode;
-        var destination = operation.DestinationCountryCode;
+        var destination = OperationsItineraryPolicy.DestinationCountry(stage.DepartmentCode) ?? operation.DestinationCountryCode;
         var isOrigin = stage.DepartmentCode == "COORDINACION_ORIGEN";
         var transfer = stage.DepartmentCode == "TRANSITO"
             ? await db.OriginTransfers.AsNoTracking().SingleOrDefaultAsync(t => t.TransitStageId == stage.Id && t.CaseId == operation.Id, ct)
@@ -803,7 +803,9 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
 
         var selected = candidates.FirstOrDefault();
         OperationsAssignmentRecipient? recipient = null;
-        if (isOrigin || transfer is not null)
+        var workflowStage = stage.DepartmentCode is "DOCUMENTACION" or "FINANZAS" ||
+            OperationsItineraryPolicy.DestinationCountry(stage.DepartmentCode) is not null;
+        if (isOrigin || transfer is not null || workflowStage)
         {
             selected = null;
             if (eligibility != null)
@@ -913,6 +915,14 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             if (System.Net.Mail.MailAddress.TryCreate(recipient?.Email, out var transitEmail))
                 db.OutboxMessages.Add(OperationsOutboxFactory.CreateTransitNotification(
                     operation.Id, operation.Idtra, assignment.Id, assignment.UserId, pending: false, email: transitEmail.Address));
+        }
+        if (workflowStage)
+        {
+            db.OutboxMessages.Add(OperationsOutboxFactory.CreateWorkflowAssignedNotification(
+                operation.Id, operation.Idtra, stage.DepartmentCode, assignment.Id, assignment.UserId));
+            if (System.Net.Mail.MailAddress.TryCreate(recipient?.Email, out var workflowEmail))
+                db.OutboxMessages.Add(OperationsOutboxFactory.CreateWorkflowAssignedNotification(
+                    operation.Id, operation.Idtra, stage.DepartmentCode, assignment.Id, assignment.UserId, workflowEmail.Address));
         }
         OperationsAuditWriter.Case(db, operation.Id, stage.Id, input.ActorUserId,
             "operations.stage.assigned", null, new {
