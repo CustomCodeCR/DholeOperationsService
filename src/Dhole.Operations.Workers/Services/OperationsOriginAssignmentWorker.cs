@@ -12,7 +12,7 @@ namespace Dhole.Operations.Workers.Services;
 /// </summary>
 public sealed class OperationsOriginAssignmentWorker(
     IServiceScopeFactory scopeFactory,
-    ILogger<OperationsOriginAssignmentWorker> logger) : BackgroundService
+    ILogger<OperationsOriginAssignmentWorker> logger, IConfiguration configuration) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -81,6 +81,30 @@ public sealed class OperationsOriginAssignmentWorker(
                     catch (Exception error) when (error is not OperationCanceledException)
                     {
                         logger.LogError(error, "Unable to reconcile Transit pool for case {CaseId}", stage.CaseId);
+                    }
+                }
+                if (configuration.GetValue<bool>("OperationsWorkflow2027:Enabled"))
+                {
+                    // Only stages with a durable queue receipt from the workflow API.
+                    var queued = await (from entry in db.CaseAuditEntries.AsNoTracking()
+                        join stage in db.CaseStages.AsNoTracking() on entry.CaseStageId equals (Guid?)stage.Id
+                        where entry.CaseId == stage.CaseId && entry.ActionCode == "operations.workflow.stage.queued" &&
+                            entry.ActorUserId != null && stage.Status == "PENDING" &&
+                            (stage.Case.Status == "ACTIVE" || stage.Case.Status == "APERTURA_VALIDADA" || stage.Case.Status == "OPEN")
+                        orderby entry.OccurredAtUtc, entry.Id
+                        select new { stage.CaseId, StageId = stage.Id, Actor = entry.ActorUserId!.Value }).Take(500).ToArrayAsync(stoppingToken);
+                    foreach (var item in queued.DistinctBy(x => x.StageId))
+                    {
+                        try
+                        {
+                            using var assignmentScope = scopeFactory.CreateScope();
+                            await assignmentScope.ServiceProvider.GetRequiredService<AssignStageHandler>().HandleAsync(
+                                new AssignStageCommand(item.CaseId, item.StageId, item.Actor), stoppingToken);
+                        }
+                        catch (Exception error) when (error is not OperationCanceledException)
+                        {
+                            logger.LogError(error, "Unable to reconcile workflow stage {StageId}", item.StageId);
+                        }
                     }
                 }
             }

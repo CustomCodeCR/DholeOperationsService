@@ -12,6 +12,7 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
     public DbSet<OutboxMessage> OutboxMessages => Set<OutboxMessage>();
     public DbSet<InboxMessage> InboxMessages => Set<InboxMessage>();
     public DbSet<OperationsCase> Cases => Set<OperationsCase>();
+    public DbSet<OperationsClosureApproval> ClosureApprovals => Set<OperationsClosureApproval>();
     public DbSet<OperationsManualOpeningDraft> ManualOpeningDrafts => Set<OperationsManualOpeningDraft>();
     public DbSet<OperationsCaseSequence> CaseSequences => Set<OperationsCaseSequence>();
     public DbSet<OperationsCaseStage> CaseStages => Set<OperationsCaseStage>();
@@ -88,6 +89,17 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
             e.HasIndex(x => x.SourceQuoteId);
             e.HasIndex(x => x.ExecutiveUserId);
         });
+        m.Entity<OperationsClosureApproval>(e =>
+        {
+            e.ToTable("operations_closure_approvals");
+            e.HasKey(x => x.RequestId);
+            e.Property(x => x.Kind).HasMaxLength(20);
+            e.Property(x => x.Evidence).HasMaxLength(2000);
+            e.Property(x => x.ChecklistJson).HasColumnType("jsonb");
+            e.Property(x => x.Fingerprint).HasMaxLength(64);
+            e.HasIndex(x => new { x.CaseId, x.Kind, x.ApprovedAtCaseVersion });
+            e.HasOne<OperationsCase>().WithMany().HasForeignKey(x => x.CaseId).OnDelete(DeleteBehavior.Restrict);
+        });
         m.Entity<OperationsCaseSequence>(e =>
         {
             e.ToTable("operations_case_sequences");
@@ -107,6 +119,7 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
             e.Property(x => x.FromCountryCode).HasMaxLength(2).IsRequired();
             e.Property(x => x.ToCountryCode).HasMaxLength(2).IsRequired();
             e.Property(x => x.DestinationKind).HasMaxLength(20).IsRequired();
+            e.Property(x => x.DestinationExecutionJson).HasColumnType("jsonb");
             e.Property(x => x.EstimatedDepartureSource).HasMaxLength(30);
             e.Property(x => x.EstimatedArrivalSource).HasMaxLength(30);
             e.Property(x => x.Status).HasMaxLength(30).IsRequired();

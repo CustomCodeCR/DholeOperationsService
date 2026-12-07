@@ -24,6 +24,8 @@ public static class OperationsTeamCatalogEndpoints
         ("COORDINACION_ORIGEN", "Origen · LCL y Aéreo internacional"),
         ("COORDINACION_ORIGEN", "Origen · Transporte terrestre"),
         ("COORDINACION_ORIGEN", OperationsOriginRouting.CentralAmericaTeam),
+        ("COORDINACION_ORIGEN", OperationsOriginRouting.CostaRicaOriginTeam),
+        ("COORDINACION_ORIGEN", OperationsOriginRouting.PanamaOriginTeam),
         ("COORDINACION_ORIGEN", OperationsOriginRouting.TransitTeam),
         ("COORDINACION_ORIGEN", OperationsOriginRouting.FtlTeam),
         ("COORDINACION_ORIGEN", OperationsOriginRouting.LtlTeam),
@@ -35,7 +37,12 @@ public static class OperationsTeamCatalogEndpoints
         ("DESTINO_HN", "Operaciones Honduras"),
         ("DESTINO_SV", "Operaciones El Salvador"),
         ("DESTINO_GT", "Operaciones Guatemala"),
-        ("FINANZAS", "Finanzas")
+        ("DESTINO_CO", "Operaciones Colombia"),
+        ("DESTINO_CW", "Operaciones Curazao"),
+        ("FINANZAS", "Finanzas"),
+        ("INVENTARIOS", "Inventarios Regionales"),
+        ("CUENTAS_CORPORATIVAS", "Cuentas Corporativas"),
+        ("PRICING", "Pricing")
     ];
 
     // Profiles mirror Auth's allowlisted automatic membership grants. Future departments
@@ -48,21 +55,25 @@ public static class OperationsTeamCatalogEndpoints
             "operations.origin.departure.confirm", "operations.internal-note.read",
             "operations.internal-note.create", "operations.document.manage", "operations.realtime.read",
             .. (teamName == OperationsOriginRouting.CentralAmericaTeam ? new[] { "operations.central-america.manage" } :
-                teamName is "Origen · Transporte terrestre" or OperationsOriginRouting.FtlTeam or OperationsOriginRouting.LtlTeam ? new[] { "operations.land.manage" } : Array.Empty<string>())],
+                teamName is "Origen · Transporte terrestre" or OperationsOriginRouting.FtlTeam or OperationsOriginRouting.LtlTeam or OperationsOriginRouting.FclTeam or OperationsOriginRouting.LclAirTeam ? new[] { "operations.land.manage" } : Array.Empty<string>())],
         "DOCUMENTACION" => ["operations.case.read", "operations.document.manage", "operations.realtime.read"],
-        "TRANSITO" => ["operations.case.read", "operations.transit.manage", "operations.realtime.read"],
-        "PANAMA" => ["operations.case.read", "operations.panama.manage", "operations.destination.read", "operations.destination.pa", "operations.realtime.read"],
-        "COSTA_RICA" => ["operations.case.read", "operations.costa-rica.manage", "operations.destination.read", "operations.destination.cr", "operations.realtime.read"],
-        "DESTINO_NI" => ["operations.case.read", "operations.destination.read", "operations.destination.ni", "operations.realtime.read"],
-        "DESTINO_HN" => ["operations.case.read", "operations.destination.read", "operations.destination.hn", "operations.realtime.read"],
-        "DESTINO_SV" => ["operations.case.read", "operations.destination.read", "operations.destination.sv", "operations.realtime.read"],
-        "DESTINO_GT" => ["operations.case.read", "operations.destination.read", "operations.destination.gt", "operations.realtime.read"],
+        "TRANSITO" => ["operations.case.read", "operations.transit.manage", "operations.transit.read", "operations.transit.update", "operations.realtime.read"],
+        "PANAMA" => ["operations.case.read", "operations.panama.manage", "operations.destination.read", "operations.destination.update", "operations.destination.pa", "operations.realtime.read"],
+        "COSTA_RICA" => ["operations.case.read", "operations.costa-rica.manage", "operations.destination.read", "operations.destination.update", "operations.destination.cr", "operations.realtime.read"],
+        "DESTINO_NI" => ["operations.case.read", "operations.destination.read", "operations.destination.update", "operations.destination.ni", "operations.realtime.read"],
+        "DESTINO_HN" => ["operations.case.read", "operations.destination.read", "operations.destination.update", "operations.destination.hn", "operations.realtime.read"],
+        "DESTINO_SV" => ["operations.case.read", "operations.destination.read", "operations.destination.update", "operations.destination.sv", "operations.realtime.read"],
+        "DESTINO_GT" => ["operations.case.read", "operations.destination.read", "operations.destination.update", "operations.destination.gt", "operations.realtime.read"],
+        "DESTINO_CO" => ["operations.case.read", "operations.destination.read", "operations.destination.update", "operations.destination.co", "operations.realtime.read"],
+        "DESTINO_CW" => ["operations.case.read", "operations.destination.read", "operations.destination.update", "operations.destination.cw", "operations.realtime.read"],
+        "FINANZAS" => ["operations.case.read", "operations.cost.read", "operations.finance.manage", "operations.realtime.read"],
         _ => []
     };
 
     public static string[] SupervisorScopes(string department, string? teamName = null) => department switch
     {
-        "APERTURAS" or "COORDINACION_ORIGEN" or "DOCUMENTACION" or "TRANSITO" or "PANAMA" or "COSTA_RICA" or "DESTINO_NI" or "DESTINO_HN" or "DESTINO_SV" or "DESTINO_GT" => [.. OperatorScopes(department, teamName), "operations.audit.read"],
+        "APERTURAS" or "COORDINACION_ORIGEN" or "DOCUMENTACION" or "TRANSITO" or "PANAMA" or "COSTA_RICA" or "DESTINO_NI" or "DESTINO_HN" or "DESTINO_SV" or "DESTINO_GT" or "DESTINO_CO" or "DESTINO_CW" => [.. OperatorScopes(department, teamName), "operations.audit.read"],
+        "FINANZAS" => OperatorScopes(department, teamName),
         _ => []
     };
 
@@ -76,8 +87,10 @@ public static class OperationsTeamCatalogEndpoints
         if (OperationsTeamResponsibility.IsValid(OperationsTeamResponsibility.LogisticsManager, department))
         {
             profiles[OperationsTeamResponsibility.LogisticsManager] = ["operations.case.read", "operations.case.read-all", "operations.destination.read", "operations.destination.all", "operations.case.create", "operations.realtime.read", "operations.pricing.quote.read", "operations.pricing.quote.link", "operations.crm.account.select", "operations.crm.contact.read", "operations.catalog.cabys.read"];
-            profiles[OperationsTeamResponsibility.OperationsHead] = ["operations.case.read", "operations.case.read-all", "operations.destination.read", "operations.destination.all", "operations.case.create", "operations.realtime.read", "operations.pricing.quote.read", "operations.pricing.quote.link", "operations.crm.account.select", "operations.crm.contact.read", "operations.catalog.cabys.read"];
+            profiles[OperationsTeamResponsibility.OperationsHead] = ["operations.itinerary.configure", "operations.transit.read", "operations.closure.operational.approve", "operations.case.read", "operations.case.read-all", "operations.destination.read", "operations.destination.all", "operations.case.create", "operations.realtime.read", "operations.pricing.quote.read", "operations.pricing.quote.link", "operations.crm.account.select", "operations.crm.contact.read", "operations.catalog.cabys.read"];
         }
+        if (department == "FINANZAS")
+            profiles[OperationsTeamResponsibility.FinanceHead] = [.. OperatorScopes(department, teamName), "operations.closure.financial.approve"];
         if (department == "COORDINACION_ORIGEN")
             profiles[OperationsTeamResponsibility.OriginSupervisor] = ["operations.case.read", "operations.origin.read", "operations.origin.read-all", "operations.realtime.read"];
         return profiles;
@@ -133,9 +146,10 @@ public static class OperationsTeamCatalogEndpoints
                     created++;
                 }
 
-                // A default Aperturas pool requires an active, individually authorized reviewer.
+                // Aperturas and Transit reuse the existing authorized, available-member pool.
                 // Respect manually configured rules: never replace or broaden an existing rule.
-                if (template.Department == "APERTURAS" &&
+                if ((template.Department is ("APERTURAS" or "TRANSITO" or "DOCUMENTACION" or "FINANZAS") ||
+                    OperationsItineraryPolicy.DestinationCountry(template.Department) is not null) &&
                     !await db.AssignmentRules.AnyAsync(r => r.TeamId == team.Id, ct))
                 {
                     db.AssignmentRules.Add(new OperationsAssignmentRule {

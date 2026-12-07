@@ -77,6 +77,24 @@ public static class OperationsOutboxFactory
         }));
     }
 
+    public static OutboxMessage CreateWorkflowAssignedNotification(Guid caseId, string idtra, string department,
+        Guid assignmentId, Guid userId, string? email = null)
+    {
+        if (caseId == Guid.Empty || assignmentId == Guid.Empty || userId == Guid.Empty ||
+            (email is not null && !System.Net.Mail.MailAddress.TryCreate(email, out _)))
+            throw new ArgumentException("Workflow notification requires an authorized persisted recipient.");
+        var channel = email is null ? "System" : "Email";
+        return Create(NotificationRequested, JsonSerializer.Serialize(new
+        {
+            notificationType = "operations.stage.assigned", channel, entityType = "OperationsCase",
+            entityId = caseId.ToString("D"), subject = $"Nueva etapa asignada: {idtra}",
+            body = $"El expediente {idtra} fue asignado a tu equipo ({department}).",
+            idempotencyKey = $"operations:stage:{assignmentId:D}:{userId:D}:{channel.ToLowerInvariant()}",
+            recipients = new[] { new { userId = userId.ToString("D"), address = email } },
+            payload = new { caseId, department, route = $"/operations/cases/{caseId:D}" }
+        }));
+    }
+
     public static OutboxMessage CreateQuoteDiscrepancyReview(OperationsCase operation, OperationsQuoteDiscrepancyReview review,
         OperationsAcceptedQuoteSnapshot? snapshot = null)
     {

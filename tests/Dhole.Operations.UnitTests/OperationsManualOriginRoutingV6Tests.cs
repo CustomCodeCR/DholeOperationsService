@@ -14,8 +14,8 @@ public sealed class OperationsManualOriginRoutingV6Tests
     [DataRow("LTL", "GT", "CR", "IMPORT", OperationsOriginRouting.CentralAmericaTeam)]
     [DataRow("FCL", "CN", "PA", "OTHER", OperationsOriginRouting.TransitTeam)]
     [DataRow("LCL", "US", "PA", "OTHER", OperationsOriginRouting.TransitTeam)]
-    [DataRow("FTL", "MX", "CR", "IMPORT", OperationsOriginRouting.FtlTeam)]
-    [DataRow("LTL", "MX", "CR", "IMPORT", OperationsOriginRouting.LtlTeam)]
+    [DataRow("FTL", "MX", "CR", "IMPORT", OperationsOriginRouting.FclTeam)]
+    [DataRow("LTL", "MX", "CR", "IMPORT", OperationsOriginRouting.LclAirTeam)]
     [TestMethod]
     public void RouteSelectsExpectedPool(string modality, string origin, string destination, string direction, string team)
         => Assert.AreEqual(team, OperationsOriginRouting.ManualTeamName(modality, origin, destination, direction));

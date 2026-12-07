@@ -658,7 +658,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         var stage = await db.CaseStages.SingleOrDefaultAsync(
             x => x.Id == input.StageId && x.CaseId == input.CaseId, ct);
         var operation = await db.Cases.SingleOrDefaultAsync(x => x.Id == input.CaseId, ct);
-        if (stage is null || operation is null || stage.Status is "COMPLETED" or "SKIPPED")
+        if (stage is null || operation is null || stage.Status is "COMPLETED" or "SKIPPED" or "WAITING_ARRIVAL")
             return null;
 
         // Serialize assignments for this department: no simultaneous stale workload calculations.
@@ -668,13 +668,13 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
 
         await db.Entry(stage).ReloadAsync(ct);
         await db.Entry(operation).ReloadAsync(ct);
-        if (stage.Status is "COMPLETED" or "SKIPPED" ||
+        if (stage.Status is "COMPLETED" or "SKIPPED" or "WAITING_ARRIVAL" ||
             await db.StageAssignments.AnyAsync(x => x.CaseStageId == stage.Id && x.ReleasedAtUtc == null, ct))
             return null;
 
         // Routing predicates always derive from persisted case data, not caller-supplied assign parameters.
         var origin = operation.OriginCountryCode;
-        var destination = operation.DestinationCountryCode;
+        var destination = OperationsItineraryPolicy.DestinationCountry(stage.DepartmentCode) ?? operation.DestinationCountryCode;
         var isOrigin = stage.DepartmentCode == "COORDINACION_ORIGEN";
         var transfer = stage.DepartmentCode == "TRANSITO"
             ? await db.OriginTransfers.AsNoTracking().SingleOrDefaultAsync(t => t.TransitStageId == stage.Id && t.CaseId == operation.Id, ct)
@@ -709,6 +709,21 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                     string.IsNullOrWhiteSpace(lastStop) ? StringProperty(data, "poe") : lastStop);
                 expectedTeamName = OperationsOriginRouting.ManualTeamName(operation.ModalityCode, origin,
                     destination, StringProperty(data, "operationDirection"));
+            }
+        }
+        // For explicitly identified, new non-historical routes use the 2027 coverage matrix.
+        // Retain historical quote handling and the explicit OTHER transit review queue.
+        if (isOrigin && operation.ApertureType is ("MANUAL" or "AUTOMATIC"))
+        {
+            using var opening = JsonDocument.Parse(operation.OpeningDataJson);
+            var data = opening.RootElement;
+            var isHistorical = StringProperty(data, "source") == "PRICING_HISTORICAL";
+            var direction = StringProperty(data, "operationDirection").Trim().ToUpperInvariant();
+            if (!isHistorical && ((operation.ApertureType == "MANUAL" && manualRouting && direction is ("IMPORT" or "EXPORT")) ||
+                (operation.ApertureType == "AUTOMATIC" && !string.IsNullOrWhiteSpace(StringProperty(data, "source")) && StringProperty(data, "source") == "PRICING")))
+            {
+                manualRouting = true;
+                expectedTeamName = OperationsOriginRouting.TeamName2027(operation.ModalityCode, origin, destination);
             }
         }
         if (isOrigin)
@@ -753,8 +768,8 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             rules = rules.Where(r => r.Priority == priority).ToList();
         }
 
-        // New manual openings target the standard active team itself. Assignment rules remain
-        // unchanged for automatic/historical openings and every subsequent department.
+        // Deterministic coverage targets the standard active team; historical and
+        // subsequent stages continue to use configured rules.
         // Never fall back to an unrelated team when the designated pool is empty.
         var pools = rules.Select(rule => (Team: rule.Team, Priority: rule.Priority)).ToList();
         if (manualRouting)
@@ -788,7 +803,9 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
 
         var selected = candidates.FirstOrDefault();
         OperationsAssignmentRecipient? recipient = null;
-        if (isOrigin || transfer is not null)
+        var workflowStage = stage.DepartmentCode is "DOCUMENTACION" or "FINANZAS" ||
+            OperationsItineraryPolicy.DestinationCountry(stage.DepartmentCode) is not null;
+        if (isOrigin || transfer is not null || workflowStage)
         {
             selected = null;
             if (eligibility != null)
@@ -898,6 +915,14 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             if (System.Net.Mail.MailAddress.TryCreate(recipient?.Email, out var transitEmail))
                 db.OutboxMessages.Add(OperationsOutboxFactory.CreateTransitNotification(
                     operation.Id, operation.Idtra, assignment.Id, assignment.UserId, pending: false, email: transitEmail.Address));
+        }
+        if (workflowStage)
+        {
+            db.OutboxMessages.Add(OperationsOutboxFactory.CreateWorkflowAssignedNotification(
+                operation.Id, operation.Idtra, stage.DepartmentCode, assignment.Id, assignment.UserId));
+            if (System.Net.Mail.MailAddress.TryCreate(recipient?.Email, out var workflowEmail))
+                db.OutboxMessages.Add(OperationsOutboxFactory.CreateWorkflowAssignedNotification(
+                    operation.Id, operation.Idtra, stage.DepartmentCode, assignment.Id, assignment.UserId, workflowEmail.Address));
         }
         OperationsAuditWriter.Case(db, operation.Id, stage.Id, input.ActorUserId,
             "operations.stage.assigned", null, new {

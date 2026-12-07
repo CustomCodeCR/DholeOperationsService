@@ -13,6 +13,7 @@ public static class OperationsOriginRouting
         ["Reino Unido"] = "GB", ["Japón"] = "JP", ["Corea del Sur"] = "KR",
         ["Taiwán"] = "TW", ["Vietnam"] = "VN", ["Brasil"] = "BR", ["Países Bajos"] = "NL",
         ["Bélgica"] = "BE", ["Canadá"] = "CA", ["Colombia"] = "CO", ["Perú"] = "PE",
+        ["Curazao"] = "CW", ["Curaçao"] = "CW",
         ["República Dominicana"] = "DO", ["India"] = "IN", ["Turquía"] = "TR",
         ["Emiratos Árabes Unidos"] = "AE", ["Hong Kong"] = "HK", ["Singapur"] = "SG"
     };
@@ -24,7 +25,7 @@ public static class OperationsOriginRouting
         if (!string.IsNullOrWhiteSpace(explicitCode))
         {
             var code = explicitCode.Trim().ToUpperInvariant();
-            if (Regions.Any(r => r.TwoLetterISORegionName == code)) return code;
+            if (code == "CW" || Regions.Any(r => r.TwoLetterISORegionName == code)) return code;
         }
         var parts = (routeLabel ?? "").Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length < 2) return null;
@@ -46,12 +47,48 @@ public static class OperationsOriginRouting
     public const string CentralAmericaTeam = "Origen · Centroamérica";
     public const string TransitTeam = "Origen · Tránsito";
     public const string FtlTeam = "Origen · FTL";
+    public const string CostaRicaOriginTeam = "Origen · Costa Rica";
+    public const string PanamaOriginTeam = "Origen · Panamá";
     public const string LtlTeam = "Origen · LTL";
 
     private static readonly HashSet<string> CentralAmerica = new(StringComparer.Ordinal)
         { "BZ", "GT", "SV", "HN", "NI", "CR", "PA" };
 
-    /// <summary>Manual intake routing precedes operator load: transit, US, intraregional, then shipment.</summary>
+    private static readonly HashSet<string> RegionalLandCountries = new(StringComparer.Ordinal)
+        { "GT", "SV", "HN", "NI", "CR" };
+    private static readonly HashSet<string> RegionalInternationalCountries = new(StringComparer.Ordinal)
+        { "GT", "SV", "HN", "NI", "CO", "CW" };
+
+    /// <summary>2027 origin ownership is distinct from destination ownership.
+    /// An undefined coverage returns null and must remain pending for review.
+    /// No user names or assumptions about an intermediate port are used.</summary>
+    public static string? TeamName2027(string modality, string? origin, string? destination)
+    {
+        var mode = modality.Trim().ToUpperInvariant();
+        origin = Country(origin, null);
+        destination = Country(destination, null);
+        if (origin is null || destination is null ||
+            mode is not ("FCL" or "LCL" or "AIR" or "FTL" or "LTL")) return null;
+        var land = mode is "FTL" or "LTL";
+        if (origin == "US") return !land || destination == "US" ? UnitedStatesTeam : null;
+        if (origin == "PA") return PanamaOriginTeam;
+        if (origin == "CR")
+            return !land ? CostaRicaOriginTeam :
+                destination != "CR" && RegionalLandCountries.Contains(destination) ? CentralAmericaTeam : null;
+        if (RegionalInternationalCountries.Contains(origin))
+            return !land || (RegionalLandCountries.Contains(origin) && RegionalLandCountries.Contains(destination))
+                ? CentralAmericaTeam : null;
+        if (origin == "MX" && land) return mode == "FTL" ? FclTeam : LclAirTeam;
+        if (CentralAmerica.Contains(origin)) return null;
+        return mode switch
+        {
+            "FCL" => FclTeam,
+            "LCL" or "AIR" => LclAirTeam,
+            _ => null
+        };
+    }
+
+    /// <summary>Legacy manual intake routing, retained for historical clients.</summary>
     public static string? ManualTeamName(string modality, string? origin, string? destination, string? direction)
     {
         var mode = modality.Trim().ToUpperInvariant();
@@ -63,6 +100,10 @@ public static class OperationsOriginRouting
         if (direction == "OTHER" && origin != destination) return TransitTeam;
         if (origin == "US" || destination == "US") return UnitedStatesTeam;
         if (CentralAmerica.Contains(origin) && CentralAmerica.Contains(destination)) return CentralAmericaTeam;
+        // The approved Mexico land coverage is part of the existing international pools.
+        // Preserve the prior routing for other routes pending the complete stage-aware policy.
+        if (origin == "MX" && mode == "FTL") return FclTeam;
+        if (origin == "MX" && mode == "LTL") return LclAirTeam;
         return mode switch
         {
             "FCL" => FclTeam,

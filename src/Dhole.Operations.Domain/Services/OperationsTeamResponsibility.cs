@@ -7,13 +7,15 @@ public static class OperationsTeamResponsibility
     public const string LogisticsManager = "LOGISTICS_MANAGER";
     public const string OperationsHead = "OPERATIONS_HEAD";
     public const string OriginSupervisor = "ORIGIN_SUPERVISOR";
+    public const string FinanceHead = "FINANCE_HEAD";
 
-    public static bool IsLeadership(string? role) => role is LogisticsManager or OperationsHead or OriginSupervisor;
+    public static bool IsLeadership(string? role) => role is LogisticsManager or OperationsHead or OriginSupervisor or FinanceHead;
     public static bool IsValid(string? role, string department) => role switch
     {
         Operator or LegacyTeamSupervisor => true,
-        LogisticsManager or OperationsHead => department is "APERTURAS" or "COORDINACION_ORIGEN" or "DOCUMENTACION" or "TRANSITO" or "PANAMA" or "COSTA_RICA" or "DESTINO_NI" or "DESTINO_HN" or "DESTINO_SV" or "DESTINO_GT",
+        LogisticsManager or OperationsHead => department is "APERTURAS" or "COORDINACION_ORIGEN" or "DOCUMENTACION" or "TRANSITO" or "PANAMA" or "COSTA_RICA" or "DESTINO_NI" or "DESTINO_HN" or "DESTINO_SV" or "DESTINO_GT" or "DESTINO_CO" or "DESTINO_CW",
         OriginSupervisor => department == "COORDINACION_ORIGEN",
+        FinanceHead => department == "FINANZAS",
         _ => false
     };
 

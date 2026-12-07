@@ -1,3 +1,11 @@
+## [0.56.0] - 2026-12-07 · DH-20261207-OPERATIONS-2027-3100
+
+- MINOR (partial candidate): country-scoped Colombia and Curaçao destination catalog and membership synchronization; restore existing Central American country membership projection, route manual Mexico FTL/LTL into existing international pools, and initialize a Transit assignment rule without replacing existing rules. No automatic user provisioning; full regional stage routing, dual closure and new departmental workflows remain pending. CI/staging and coordinated Auth compatibility required before merging.
+- Add a conservative origin coverage matrix for identified non-historical cases, distinct from destination country ownership; reuse regional and international origin pools, add local origin teams and configuration-only inventory/corporate/Pricing queues. Unknown coverage remains pending. No user assignment or automatic access grants for the configuration-only queues.
+- Persist separate version-bound operational and financial attestations, require distinct approvers with active leadership memberships and exact checklists, validate persisted stage, itinerary, document, task and commercial readiness, audit and publish case changes atomically. Mutation remains disabled by default until destination/financial execution and staging validation are ready. Financial evidence is human attestation, not an automated accounting reconciliation.
+- Add opt-in preparation of documented destination stages, confirmed chronological departure/arrival, per-leg destination completion with approved Config profile fields, documentation completion and Finance queue after operational stages. Durable queue audit receipts, eligible worker assignments and outbox notifications. Feature gate stays disabled until authenticated end-to-end validation.
+- Align the least-privilege regression with the explicit transit and country-scoped execution grants and finance role separation; preserve negative checks for unrelated privileges.
+
 ## [0.55.2] - 2026-12-03 · DH-20261203-APERTURE-REVIEW-AUTHORITY-1885
 
 - PATCH: apertura sin bloqueantes permite decisión explícita del revisor asignado, superadministrador o supervisor autorizado del mismo equipo de Aperturas. Conserva empresa, scope, orden y auditoría del actor real; devuelve motivo de bloqueo y capacidad de asignación. Versión esperada opcional. CI pendiente.
@@ -488,3 +496,4 @@ Alcance autónomo para develop: comparación de costos y condiciones, semáforo 
 - Configura Dockerfiles, CI y workflows de despliegue independientes para develop/staging y master/producción, con aprobación de entorno.
 - Añade cimientos realtime: SignalR, Redis Streams, persistencia Outbox/Inbox, idempotencia y replay REST.
 - Versión del ecosistema 1.46.1; componente 0.1.0. Versión inicial candidata: CI y staging pendientes; producción no autorizada.
+

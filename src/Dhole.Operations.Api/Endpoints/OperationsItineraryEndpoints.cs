@@ -44,6 +44,15 @@ public static class OperationsItineraryEndpoints
                 if (await access.FilterVisibleCases(visible, http.User, company, department: stage.DepartmentCode).AnyAsync(ct))
                     authorized.Add(stage.Id);
 
+            var workflowEnabled = config.GetValue<bool>("OperationsWorkflow2027:Enabled");
+            var canPrepare = workflowEnabled && await OperationsWorkflow2027Endpoints.CanPlanAsync(http, db, operation, ct) && operation.Status is ("ACTIVE" or "OPEN" or "APERTURA_VALIDADA");
+            var editableDestinations = new HashSet<Guid>();
+            if (workflowEnabled && Has(http, "operations.destination.update"))
+                foreach (var stage in stages.Where(s => authorized.Contains(s.Id) && OperationsItineraryPolicy.DestinationCountry(s.DepartmentCode) != null && s.Status is ("READY" or "IN_PROGRESS")))
+                    if (await access.CanEditAssignedStageAsync(stage.Id, http.User, ct)) editableDestinations.Add(stage.Id);
+            var documentation = stages.SingleOrDefault(s => s.DepartmentCode == "DOCUMENTACION");
+            var canCompleteDocumentation = workflowEnabled && documentation != null && documentation.Status is ("READY" or "IN_PROGRESS") &&
+                Has(http, "operations.document.manage") && await access.CanEditAssignedStageAsync(documentation.Id, http.User, ct);
             var editableTransit = new HashSet<Guid>();
             if (Has(http, "operations.transit.read") && Has(http, "operations.transit.update"))
                 foreach (var stage in stages.Where(s => authorized.Contains(s.Id) && s.DepartmentCode == "TRANSITO" &&
@@ -58,6 +67,7 @@ public static class OperationsItineraryEndpoints
                     x.PlannedDepartureAtUtc, x.PlannedArrivalAtUtc, x.EstimatedDepartureAtUtc, x.EstimatedArrivalAtUtc,
                     x.ActualDepartureAtUtc, x.ActualArrivalAtUtc,
                     x.EstimatedDepartureOffsetMinutes, x.EstimatedArrivalOffsetMinutes, x.EstimatedDepartureSource, x.EstimatedArrivalSource,
+                    canConfirmActuals = workflowEnabled && editableTransit.Contains(x.TransitStageId) && x.Status is ("DRAFT" or "IN_PROGRESS"),
                     canEditEstimates = editableTransit.Contains(x.TransitStageId) && x.Status is not ("COMPLETED" or "CANCELLED") &&
                         operation.Status is not ("COMPLETED" or "CANCELLED"),
                     estimatedTransit = OperationsOriginTransitDuration.Calculate(x.EstimatedDepartureAtUtc?.ToString("O"), x.EstimatedArrivalAtUtc?.ToString("O"))
@@ -70,7 +80,8 @@ public static class OperationsItineraryEndpoints
                 stages.Any(s => s.Id == x.DestinationStageId && s.DepartmentCode == OperationsItineraryPolicy.DestinationDepartment(x.ToCountryCode)))
                 .Select(x => new { legId = x.Id, x.Sequence, countryCode = x.ToCountryCode, locationId = x.ToLocationId,
                     locationLabel = x.ToLabel, kind = x.DestinationKind, stageId = x.DestinationStageId,
-                    stageStatus = stages.Single(s => s.Id == x.DestinationStageId).Status }).ToArray();
+                    stageStatus = stages.Single(s => s.Id == x.DestinationStageId).Status, x.Status, x.Version,
+                    x.ActualArrivalAtUtc, destinationCompleted = x.DestinationExecutionJson != null }).ToArray();
             var selections = destinations.Select(x => new OperationsItineraryCatalog.ProfileSelection(x.countryCode, x.kind)).Distinct().ToArray();
             var profiles = await catalog.ResolveProfilesAsync(selections, http.Request.Headers.Authorization.ToString(), ct);
             var sections = destinations.Select(x =>
@@ -79,9 +90,15 @@ public static class OperationsItineraryEndpoints
                 var profile = profiles is not null && profiles.TryGetValue(key, out var resolved) ? resolved : null;
                 return new { x.legId, x.Sequence, x.countryCode, x.locationId, x.locationLabel, x.kind, x.stageId, x.stageStatus,
                     configurationState = profile?.State ?? "CONFIG_UNAVAILABLE", profileId = profile?.ProfileId,
-                    profileVersion = profile?.Version, fields = profile?.Fields ?? Array.Empty<string>() };
+                    profileVersion = profile?.Version, fields = profile?.Fields ?? Array.Empty<string>(),
+                    legStatus = x.Status, legVersion = x.Version, x.ActualArrivalAtUtc, x.destinationCompleted,
+                    canComplete = workflowEnabled && editableDestinations.Contains(x.stageId!.Value) && Has(http, "operations.destination.update") &&
+                        x.stageStatus is ("READY" or "IN_PROGRESS") && x.Status == "COMPLETED" && !x.destinationCompleted &&
+                        profile?.State == "APPROVED_METADATA" };
             }).ToArray();
-            return Results.Ok(new { caseId = id, caseVersion = operation.Version, enabled = true, transit, destinations = sections });
+            return Results.Ok(new { caseId = id, caseVersion = operation.Version, enabled = true, workflowEnabled, canPrepare,
+                canCompleteDocumentation, documentationStageVersion = canCompleteDocumentation ? documentation!.Version : (long?)null,
+                transit, destinations = sections });
         });
 
         api.MapPost("/cases/{id:guid}/itinerary/draft", async (Guid id, CreateDraft input, HttpContext http,
@@ -89,7 +106,8 @@ public static class OperationsItineraryEndpoints
         {
             if (!Enabled(config)) return Results.Conflict(new { code = "OPERATIONS_ITINERARY_DISABLED" });
             var actor = OperationsCaseAccess.UserId(http.User);
-            if (actor is null || !Has(http, "operations.itinerary.configure") || !Has(http, "operations.case.update") ||
+            if (actor is null || !Has(http, "operations.itinerary.configure") ||
+                !(Has(http, "operations.case.update") || Has(http, "operations.case.read-all")) ||
                 !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
             if (input.RequestId == Guid.Empty || input.ExpectedCaseVersion < 1 ||
                 input.Legs is null || input.Legs.Length is < 1 or > 20 || input.Legs.Any(x => x is null))
@@ -125,13 +143,16 @@ public static class OperationsItineraryEndpoints
                 foreach (var leg in input.Legs)
                 {
                     if (!Has(http, "operations.transit.read") || !stages.Any(s => s.Id == leg.TransitStageId && s.DepartmentCode == "TRANSITO") ||
-                        !await access.CanEditAssignedStageAsync(leg.TransitStageId, http.User, ct)) return Results.Forbid();
+                        !(await access.CanEditAssignedStageAsync(leg.TransitStageId, http.User, ct) ||
+                            await OperationsWorkflow2027Endpoints.CanPlanAsync(http, db, operation, ct))) return Results.Forbid();
                     if (leg.DestinationStageId.HasValue)
                     {
                         var country = locations[leg.ToLocationId].CountryCode;
                         if (!Has(http, "operations.destination.read") || !CountryGrant(http, country) ||
                             !stages.Any(s => s.Id == leg.DestinationStageId && s.DepartmentCode == OperationsItineraryPolicy.DestinationDepartment(country)) ||
-                            !await access.CanEditAssignedStageAsync(leg.DestinationStageId.Value, http.User, ct)) return Results.Forbid();
+                            !(await access.CanEditAssignedStageAsync(leg.DestinationStageId.Value, http.User, ct) ||
+                                (stages.Any(s => s.Id == leg.DestinationStageId && s.Status == "WAITING_ARRIVAL") &&
+                                    await OperationsWorkflow2027Endpoints.CanPlanAsync(http, db, operation, ct)))) return Results.Forbid();
                     }
                     if (leg.DestinationServiceLineId.HasValue && !await db.CaseServiceLines.AsNoTracking().AnyAsync(s =>
                         s.Id == leg.DestinationServiceLineId && s.CaseId == id && !s.RequiresPricingReview, ct))
