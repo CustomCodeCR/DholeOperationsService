@@ -4,6 +4,7 @@
 - Add a conservative origin coverage matrix for identified non-historical cases, distinct from destination country ownership; reuse regional and international origin pools, add local origin teams and configuration-only inventory/corporate/Pricing queues. Unknown coverage remains pending. No user assignment or automatic access grants for the configuration-only queues.
 - Persist separate version-bound operational and financial attestations, require distinct approvers with active leadership memberships and exact checklists, validate persisted stage, itinerary, document, task and commercial readiness, audit and publish case changes atomically. Mutation remains disabled by default until destination/financial execution and staging validation are ready. Financial evidence is human attestation, not an automated accounting reconciliation.
 - Add opt-in preparation of documented destination stages, confirmed chronological departure/arrival, per-leg destination completion with approved Config profile fields, documentation completion and Finance queue after operational stages. Durable queue audit receipts, eligible worker assignments and outbox notifications. Feature gate stays disabled until authenticated end-to-end validation.
+- Align the least-privilege regression with the explicit transit and country-scoped execution grants and finance role separation; preserve negative checks for unrelated privileges.
 
 ## [0.55.2] - 2026-12-03 · DH-20261203-APERTURE-REVIEW-AUTHORITY-1885
 
