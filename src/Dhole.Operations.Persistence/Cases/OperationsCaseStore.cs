@@ -711,6 +711,21 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                     destination, StringProperty(data, "operationDirection"));
             }
         }
+        // For explicitly identified, new non-historical routes use the 2027 coverage matrix.
+        // Retain historical quote handling and the explicit OTHER transit review queue.
+        if (isOrigin && operation.ApertureType is "MANUAL" or "AUTOMATIC")
+        {
+            using var opening = JsonDocument.Parse(operation.OpeningDataJson);
+            var data = opening.RootElement;
+            var isHistorical = StringProperty(data, "source") == "PRICING_HISTORICAL";
+            var direction = StringProperty(data, "operationDirection").Trim().ToUpperInvariant();
+            if (!isHistorical && ((operation.ApertureType == "MANUAL" && manualRouting && direction is ("IMPORT" or "EXPORT")) ||
+                (operation.ApertureType == "AUTOMATIC" && !string.IsNullOrWhiteSpace(StringProperty(data, "source")) && StringProperty(data, "source") == "PRICING")))
+            {
+                manualRouting = true;
+                expectedTeamName = OperationsOriginRouting.TeamName2027(operation.ModalityCode, origin, destination);
+            }
+        }
         if (isOrigin)
         {
             operation.OriginCountryCode = origin;
@@ -753,8 +768,8 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             rules = rules.Where(r => r.Priority == priority).ToList();
         }
 
-        // New manual openings target the standard active team itself. Assignment rules remain
-        // unchanged for automatic/historical openings and every subsequent department.
+        // Deterministic coverage targets the standard active team; historical and
+        // subsequent stages continue to use configured rules.
         // Never fall back to an unrelated team when the designated pool is empty.
         var pools = rules.Select(rule => (Team: rule.Team, Priority: rule.Priority)).ToList();
         if (manualRouting)

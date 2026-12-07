@@ -24,6 +24,8 @@ public static class OperationsTeamCatalogEndpoints
         ("COORDINACION_ORIGEN", "Origen · LCL y Aéreo internacional"),
         ("COORDINACION_ORIGEN", "Origen · Transporte terrestre"),
         ("COORDINACION_ORIGEN", OperationsOriginRouting.CentralAmericaTeam),
+        ("COORDINACION_ORIGEN", OperationsOriginRouting.CostaRicaOriginTeam),
+        ("COORDINACION_ORIGEN", OperationsOriginRouting.PanamaOriginTeam),
         ("COORDINACION_ORIGEN", OperationsOriginRouting.TransitTeam),
         ("COORDINACION_ORIGEN", OperationsOriginRouting.FtlTeam),
         ("COORDINACION_ORIGEN", OperationsOriginRouting.LtlTeam),
@@ -37,7 +39,10 @@ public static class OperationsTeamCatalogEndpoints
         ("DESTINO_GT", "Operaciones Guatemala"),
         ("DESTINO_CO", "Operaciones Colombia"),
         ("DESTINO_CW", "Operaciones Curazao"),
-        ("FINANZAS", "Finanzas")
+        ("FINANZAS", "Finanzas"),
+        ("INVENTARIOS", "Inventarios Regionales"),
+        ("CUENTAS_CORPORATIVAS", "Cuentas Corporativas"),
+        ("PRICING", "Pricing")
     ];
 
     // Profiles mirror Auth's allowlisted automatic membership grants. Future departments

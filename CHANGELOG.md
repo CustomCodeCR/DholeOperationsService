@@ -1,6 +1,7 @@
 ## [0.56.0] - 2026-12-07 · DH-20261207-OPERATIONS-2027-3100
 
 - MINOR (partial candidate): country-scoped Colombia and Curaçao destination catalog and membership synchronization; restore existing Central American country membership projection, route manual Mexico FTL/LTL into existing international pools, and initialize a Transit assignment rule without replacing existing rules. No automatic user provisioning; full regional stage routing, dual closure and new departmental workflows remain pending. CI/staging and coordinated Auth compatibility required before merging.
+- Add a conservative origin coverage matrix for identified non-historical cases, distinct from destination country ownership; reuse regional and international origin pools, add local origin teams and configuration-only inventory/corporate/Pricing queues. Unknown coverage remains pending. No user assignment or automatic access grants for the configuration-only queues.
 
 ## [0.55.2] - 2026-12-03 · DH-20261203-APERTURE-REVIEW-AUTHORITY-1885
 

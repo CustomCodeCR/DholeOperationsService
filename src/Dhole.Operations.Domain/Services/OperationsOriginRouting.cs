@@ -47,12 +47,48 @@ public static class OperationsOriginRouting
     public const string CentralAmericaTeam = "Origen · Centroamérica";
     public const string TransitTeam = "Origen · Tránsito";
     public const string FtlTeam = "Origen · FTL";
+    public const string CostaRicaOriginTeam = "Origen · Costa Rica";
+    public const string PanamaOriginTeam = "Origen · Panamá";
     public const string LtlTeam = "Origen · LTL";
 
     private static readonly HashSet<string> CentralAmerica = new(StringComparer.Ordinal)
         { "BZ", "GT", "SV", "HN", "NI", "CR", "PA" };
 
-    /// <summary>Manual intake routing precedes operator load: transit, US, intraregional, then shipment.</summary>
+    private static readonly HashSet<string> RegionalLandCountries = new(StringComparer.Ordinal)
+        { "GT", "SV", "HN", "NI", "CR" };
+    private static readonly HashSet<string> RegionalInternationalCountries = new(StringComparer.Ordinal)
+        { "GT", "SV", "HN", "NI", "CO", "CW" };
+
+    /// <summary>2027 origin ownership is distinct from destination ownership.
+    /// An undefined coverage returns null and must remain pending for review.
+    /// No user names or assumptions about an intermediate port are used.</summary>
+    public static string? TeamName2027(string modality, string? origin, string? destination)
+    {
+        var mode = modality.Trim().ToUpperInvariant();
+        origin = Country(origin, null);
+        destination = Country(destination, null);
+        if (origin is null || destination is null ||
+            mode is not ("FCL" or "LCL" or "AIR" or "FTL" or "LTL")) return null;
+        var land = mode is "FTL" or "LTL";
+        if (origin == "US") return !land || destination == "US" ? UnitedStatesTeam : null;
+        if (origin == "PA") return PanamaOriginTeam;
+        if (origin == "CR")
+            return !land ? CostaRicaOriginTeam :
+                destination != "CR" && RegionalLandCountries.Contains(destination) ? CentralAmericaTeam : null;
+        if (RegionalInternationalCountries.Contains(origin))
+            return !land || (RegionalLandCountries.Contains(origin) && RegionalLandCountries.Contains(destination))
+                ? CentralAmericaTeam : null;
+        if (origin == "MX" && land) return mode == "FTL" ? FclTeam : LclAirTeam;
+        if (CentralAmerica.Contains(origin)) return null;
+        return mode switch
+        {
+            "FCL" => FclTeam,
+            "LCL" or "AIR" => LclAirTeam,
+            _ => null
+        };
+    }
+
+    /// <summary>Legacy manual intake routing, retained for historical clients.</summary>
     public static string? ManualTeamName(string modality, string? origin, string? destination, string? direction)
     {
         var mode = modality.Trim().ToUpperInvariant();
