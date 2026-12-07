@@ -66,12 +66,14 @@ public static class OperationsTeamCatalogEndpoints
         "DESTINO_GT" => ["operations.case.read", "operations.destination.read", "operations.destination.gt", "operations.realtime.read"],
         "DESTINO_CO" => ["operations.case.read", "operations.destination.read", "operations.destination.co", "operations.realtime.read"],
         "DESTINO_CW" => ["operations.case.read", "operations.destination.read", "operations.destination.cw", "operations.realtime.read"],
+        "FINANZAS" => ["operations.case.read", "operations.cost.read", "operations.finance.manage", "operations.realtime.read"],
         _ => []
     };
 
     public static string[] SupervisorScopes(string department, string? teamName = null) => department switch
     {
         "APERTURAS" or "COORDINACION_ORIGEN" or "DOCUMENTACION" or "TRANSITO" or "PANAMA" or "COSTA_RICA" or "DESTINO_NI" or "DESTINO_HN" or "DESTINO_SV" or "DESTINO_GT" or "DESTINO_CO" or "DESTINO_CW" => [.. OperatorScopes(department, teamName), "operations.audit.read"],
+        "FINANZAS" => OperatorScopes(department, teamName),
         _ => []
     };
 
@@ -85,8 +87,10 @@ public static class OperationsTeamCatalogEndpoints
         if (OperationsTeamResponsibility.IsValid(OperationsTeamResponsibility.LogisticsManager, department))
         {
             profiles[OperationsTeamResponsibility.LogisticsManager] = ["operations.case.read", "operations.case.read-all", "operations.destination.read", "operations.destination.all", "operations.case.create", "operations.realtime.read", "operations.pricing.quote.read", "operations.pricing.quote.link", "operations.crm.account.select", "operations.crm.contact.read", "operations.catalog.cabys.read"];
-            profiles[OperationsTeamResponsibility.OperationsHead] = ["operations.case.read", "operations.case.read-all", "operations.destination.read", "operations.destination.all", "operations.case.create", "operations.realtime.read", "operations.pricing.quote.read", "operations.pricing.quote.link", "operations.crm.account.select", "operations.crm.contact.read", "operations.catalog.cabys.read"];
+            profiles[OperationsTeamResponsibility.OperationsHead] = ["operations.closure.operational.approve", "operations.case.read", "operations.case.read-all", "operations.destination.read", "operations.destination.all", "operations.case.create", "operations.realtime.read", "operations.pricing.quote.read", "operations.pricing.quote.link", "operations.crm.account.select", "operations.crm.contact.read", "operations.catalog.cabys.read"];
         }
+        if (department == "FINANZAS")
+            profiles[OperationsTeamResponsibility.FinanceHead] = [.. OperatorScopes(department, teamName), "operations.closure.financial.approve"];
         if (department == "COORDINACION_ORIGEN")
             profiles[OperationsTeamResponsibility.OriginSupervisor] = ["operations.case.read", "operations.origin.read", "operations.origin.read-all", "operations.realtime.read"];
         return profiles;

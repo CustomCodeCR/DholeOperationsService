@@ -166,6 +166,7 @@ app.MapOperationsPreparationEndpoints();
 app.MapOperationsCollaborationEndpoints();
 app.MapOperationsCustomerNotificationEndpoints();
 app.MapOperationsTransitionEndpoints();
+app.MapOperationsClosureEndpoints();
 app.MapOperationsItineraryEndpoints();
 app.MapOperationsTeamValidationEndpoints();
 app.MapOperationsDashboardEndpoints();

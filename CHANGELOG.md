@@ -2,6 +2,7 @@
 
 - MINOR (partial candidate): country-scoped Colombia and Curaçao destination catalog and membership synchronization; restore existing Central American country membership projection, route manual Mexico FTL/LTL into existing international pools, and initialize a Transit assignment rule without replacing existing rules. No automatic user provisioning; full regional stage routing, dual closure and new departmental workflows remain pending. CI/staging and coordinated Auth compatibility required before merging.
 - Add a conservative origin coverage matrix for identified non-historical cases, distinct from destination country ownership; reuse regional and international origin pools, add local origin teams and configuration-only inventory/corporate/Pricing queues. Unknown coverage remains pending. No user assignment or automatic access grants for the configuration-only queues.
+- Persist separate version-bound operational and financial attestations, require distinct approvers with active leadership memberships and exact checklists, validate persisted stage, itinerary, document, task and commercial readiness, audit and publish case changes atomically. Mutation remains disabled by default until destination/financial execution and staging validation are ready. Financial evidence is human attestation, not an automated accounting reconciliation.
 
 ## [0.55.2] - 2026-12-03 · DH-20261203-APERTURE-REVIEW-AUTHORITY-1885
 
@@ -493,3 +494,4 @@ Alcance autónomo para develop: comparación de costos y condiciones, semáforo 
 - Configura Dockerfiles, CI y workflows de despliegue independientes para develop/staging y master/producción, con aprobación de entorno.
 - Añade cimientos realtime: SignalR, Redis Streams, persistencia Outbox/Inbox, idempotencia y replay REST.
 - Versión del ecosistema 1.46.1; componente 0.1.0. Versión inicial candidata: CI y staging pendientes; producción no autorizada.
+
