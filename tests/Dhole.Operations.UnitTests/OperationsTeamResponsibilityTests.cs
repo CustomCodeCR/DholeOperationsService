@@ -19,6 +19,23 @@ public sealed class OperationsTeamResponsibilityTests
     }
 
     [TestMethod]
+    public void RegionalCountryPoolsRemainSeparateAndMexicoReusesExistingTeams()
+    {
+        foreach (var (department, country) in new[] { ("DESTINO_CO", "co"), ("DESTINO_CW", "cw") })
+        {
+            Assert.IsTrue(OperationsTeamCatalogEndpoints.StandardTeams.Any(x => x.Department == department));
+            var scopes = OperationsTeamCatalogEndpoints.OperatorScopes(department);
+            CollectionAssert.Contains(scopes, "operations.destination." + country);
+            CollectionAssert.DoesNotContain(scopes, "operations.destination.all");
+            Assert.IsTrue(OperationsTeamResponsibility.IsValid("OPERATIONS_HEAD", department));
+        }
+        CollectionAssert.Contains(OperationsTeamCatalogEndpoints.OperatorScopes("COORDINACION_ORIGEN", OperationsOriginRouting.FclTeam), "operations.land.manage");
+        CollectionAssert.Contains(OperationsTeamCatalogEndpoints.OperatorScopes("COORDINACION_ORIGEN", OperationsOriginRouting.LclAirTeam), "operations.land.manage");
+        Assert.AreEqual("CW", OperationsOriginRouting.Country(null, "Willemstad, Curazao"));
+        Assert.AreEqual("CW", OperationsItineraryPolicy.DestinationCountry("DESTINO_CW"));
+    }
+
+    [TestMethod]
     public void ProfilesSeparateGlobalAndLocalScopeGrants()
     {
         var profiles = OperationsTeamCatalogEndpoints.RoleProfiles("COORDINACION_ORIGEN");

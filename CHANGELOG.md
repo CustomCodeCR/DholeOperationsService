@@ -1,3 +1,7 @@
+## [0.56.0] - 2026-12-07 · DH-20261207-OPERATIONS-2027-3100
+
+- MINOR (partial candidate): country-scoped Colombia and Curaçao destination catalog and membership synchronization; restore existing Central American country membership projection, route manual Mexico FTL/LTL into existing international pools, and initialize a Transit assignment rule without replacing existing rules. No automatic user provisioning; full regional stage routing, dual closure and new departmental workflows remain pending. CI/staging and coordinated Auth compatibility required before merging.
+
 ## [0.55.2] - 2026-12-03 · DH-20261203-APERTURE-REVIEW-AUTHORITY-1885
 
 - PATCH: apertura sin bloqueantes permite decisión explícita del revisor asignado, superadministrador o supervisor autorizado del mismo equipo de Aperturas. Conserva empresa, scope, orden y auditoría del actor real; devuelve motivo de bloqueo y capacidad de asignación. Versión esperada opcional. CI pendiente.

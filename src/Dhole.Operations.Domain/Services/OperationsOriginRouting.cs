@@ -13,6 +13,7 @@ public static class OperationsOriginRouting
         ["Reino Unido"] = "GB", ["Japón"] = "JP", ["Corea del Sur"] = "KR",
         ["Taiwán"] = "TW", ["Vietnam"] = "VN", ["Brasil"] = "BR", ["Países Bajos"] = "NL",
         ["Bélgica"] = "BE", ["Canadá"] = "CA", ["Colombia"] = "CO", ["Perú"] = "PE",
+        ["Curazao"] = "CW", ["Curaçao"] = "CW",
         ["República Dominicana"] = "DO", ["India"] = "IN", ["Turquía"] = "TR",
         ["Emiratos Árabes Unidos"] = "AE", ["Hong Kong"] = "HK", ["Singapur"] = "SG"
     };
@@ -24,7 +25,7 @@ public static class OperationsOriginRouting
         if (!string.IsNullOrWhiteSpace(explicitCode))
         {
             var code = explicitCode.Trim().ToUpperInvariant();
-            if (Regions.Any(r => r.TwoLetterISORegionName == code)) return code;
+            if (code == "CW" || Regions.Any(r => r.TwoLetterISORegionName == code)) return code;
         }
         var parts = (routeLabel ?? "").Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length < 2) return null;
@@ -63,6 +64,10 @@ public static class OperationsOriginRouting
         if (direction == "OTHER" && origin != destination) return TransitTeam;
         if (origin == "US" || destination == "US") return UnitedStatesTeam;
         if (CentralAmerica.Contains(origin) && CentralAmerica.Contains(destination)) return CentralAmericaTeam;
+        // The approved Mexico land coverage is part of the existing international pools.
+        // Preserve the prior routing for other routes pending the complete stage-aware policy.
+        if (origin == "MX" && mode == "FTL") return FclTeam;
+        if (origin == "MX" && mode == "LTL") return LclAirTeam;
         return mode switch
         {
             "FCL" => FclTeam,

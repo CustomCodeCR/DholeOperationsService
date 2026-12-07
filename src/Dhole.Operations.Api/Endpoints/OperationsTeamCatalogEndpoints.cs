@@ -35,6 +35,8 @@ public static class OperationsTeamCatalogEndpoints
         ("DESTINO_HN", "Operaciones Honduras"),
         ("DESTINO_SV", "Operaciones El Salvador"),
         ("DESTINO_GT", "Operaciones Guatemala"),
+        ("DESTINO_CO", "Operaciones Colombia"),
+        ("DESTINO_CW", "Operaciones Curazao"),
         ("FINANZAS", "Finanzas")
     ];
 
@@ -48,7 +50,7 @@ public static class OperationsTeamCatalogEndpoints
             "operations.origin.departure.confirm", "operations.internal-note.read",
             "operations.internal-note.create", "operations.document.manage", "operations.realtime.read",
             .. (teamName == OperationsOriginRouting.CentralAmericaTeam ? new[] { "operations.central-america.manage" } :
-                teamName is "Origen · Transporte terrestre" or OperationsOriginRouting.FtlTeam or OperationsOriginRouting.LtlTeam ? new[] { "operations.land.manage" } : Array.Empty<string>())],
+                teamName is "Origen · Transporte terrestre" or OperationsOriginRouting.FtlTeam or OperationsOriginRouting.LtlTeam or OperationsOriginRouting.FclTeam or OperationsOriginRouting.LclAirTeam ? new[] { "operations.land.manage" } : Array.Empty<string>())],
         "DOCUMENTACION" => ["operations.case.read", "operations.document.manage", "operations.realtime.read"],
         "TRANSITO" => ["operations.case.read", "operations.transit.manage", "operations.realtime.read"],
         "PANAMA" => ["operations.case.read", "operations.panama.manage", "operations.destination.read", "operations.destination.pa", "operations.realtime.read"],
@@ -57,12 +59,14 @@ public static class OperationsTeamCatalogEndpoints
         "DESTINO_HN" => ["operations.case.read", "operations.destination.read", "operations.destination.hn", "operations.realtime.read"],
         "DESTINO_SV" => ["operations.case.read", "operations.destination.read", "operations.destination.sv", "operations.realtime.read"],
         "DESTINO_GT" => ["operations.case.read", "operations.destination.read", "operations.destination.gt", "operations.realtime.read"],
+        "DESTINO_CO" => ["operations.case.read", "operations.destination.read", "operations.destination.co", "operations.realtime.read"],
+        "DESTINO_CW" => ["operations.case.read", "operations.destination.read", "operations.destination.cw", "operations.realtime.read"],
         _ => []
     };
 
     public static string[] SupervisorScopes(string department, string? teamName = null) => department switch
     {
-        "APERTURAS" or "COORDINACION_ORIGEN" or "DOCUMENTACION" or "TRANSITO" or "PANAMA" or "COSTA_RICA" or "DESTINO_NI" or "DESTINO_HN" or "DESTINO_SV" or "DESTINO_GT" => [.. OperatorScopes(department, teamName), "operations.audit.read"],
+        "APERTURAS" or "COORDINACION_ORIGEN" or "DOCUMENTACION" or "TRANSITO" or "PANAMA" or "COSTA_RICA" or "DESTINO_NI" or "DESTINO_HN" or "DESTINO_SV" or "DESTINO_GT" or "DESTINO_CO" or "DESTINO_CW" => [.. OperatorScopes(department, teamName), "operations.audit.read"],
         _ => []
     };
 
@@ -133,9 +137,9 @@ public static class OperationsTeamCatalogEndpoints
                     created++;
                 }
 
-                // A default Aperturas pool requires an active, individually authorized reviewer.
+                // Aperturas and Transit reuse the existing authorized, available-member pool.
                 // Respect manually configured rules: never replace or broaden an existing rule.
-                if (template.Department == "APERTURAS" &&
+                if (template.Department is ("APERTURAS" or "TRANSITO") &&
                     !await db.AssignmentRules.AnyAsync(r => r.TeamId == team.Id, ct))
                 {
                     db.AssignmentRules.Add(new OperationsAssignmentRule {

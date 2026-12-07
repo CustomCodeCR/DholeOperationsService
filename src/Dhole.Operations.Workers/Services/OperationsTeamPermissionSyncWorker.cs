@@ -71,7 +71,10 @@ public sealed class OperationsTeamPermissionSyncWorker(
         var members = await db.TeamMembers.AsNoTracking().Where(m => m.Team.IsActive &&
             (m.Team.DepartmentCode == "APERTURAS" || m.Team.DepartmentCode == "COORDINACION_ORIGEN" ||
              m.Team.DepartmentCode == "DOCUMENTACION" || m.Team.DepartmentCode == "TRANSITO" ||
-             m.Team.DepartmentCode == "PANAMA" || m.Team.DepartmentCode == "COSTA_RICA"))
+             m.Team.DepartmentCode == "PANAMA" || m.Team.DepartmentCode == "COSTA_RICA" ||
+             m.Team.DepartmentCode == "DESTINO_NI" || m.Team.DepartmentCode == "DESTINO_HN" ||
+             m.Team.DepartmentCode == "DESTINO_SV" || m.Team.DepartmentCode == "DESTINO_GT" ||
+             m.Team.DepartmentCode == "DESTINO_CO" || m.Team.DepartmentCode == "DESTINO_CW"))
             .Select(m => new { m.UserId, m.Team.DepartmentCode, m.IsSupervisor, m.RoleCode, TeamName = m.Team.Name })
             .Distinct().ToArrayAsync(ct);
 
