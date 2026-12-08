@@ -41,11 +41,11 @@ public static class OperationsChecklistPolicy
         {
             rules.Add(new("ORIGIN_WEIGHT", "Confirmar peso real de la carga", Weight));
             rules.Add(new("ORIGIN_PLANNING", "Registrar fechas estimadas de salida y llegada", Planning));
-            rules.Add(new("ORIGIN_DEPARTURE", shipment == "FTL" && transport == "ROAD" ? "TER-09 · Confirmar cargue, salida real y tracking con evidencia" : "Confirmar salida real con evidencia", Departure));
+            rules.Add(new("ORIGIN_DEPARTURE", shipment == "LTL" && transport == "ROAD" ? "TER-09 · Confirmar salida del consolidado y tracking con evidencia" : shipment == "FTL" && transport == "ROAD" ? "TER-09 · Confirmar cargue, salida real y tracking con evidencia" : "Confirmar salida real con evidencia", Departure));
             if (transport == "MARITIME" || shipment is "FCL" or "LCL")
                 rules.Add(new("ORIGIN_BOOKING", "Registrar estado Booking listo", Booking));
             if (shipment is "FCL" or "FTL") rules.Add(new("EQUIPMENT", shipment == "FTL" && transport == "ROAD" ? "TER-06 · Verificar tipo, cantidad y referencias de furgones" : "Verificar equipo, cantidad y disponibilidad"));
-            if (shipment is "LCL" or "LTL") rules.Add(new("CONSOLIDATION", "Verificar consolidado y recepción de carga"));
+            if (shipment is "LCL" or "LTL") rules.Add(new("CONSOLIDATION", shipment == "LTL" && transport == "ROAD" ? "TER-05 · Confirmar ingreso WHS y consolidación" : "Verificar consolidado y recepción de carga"));
             if (transport == "AIR" || shipment is "AIR" or "AIRCONSOL") rules.Add(new("AIR_DOCS", "Verificar referencias y documentación aérea"));
             if (transport == "ROAD" || shipment is "FTL" or "LTL") rules.Add(new("LAND_DOCS", "Verificar documentación de transporte terrestre"));
             if (Text("incoterm")?.ToUpperInvariant() == "EXW" || serviceRows.Any(s => OperationsOpeningDraftPolicy.IsPickupService(s.Code,s.Name)))
@@ -97,12 +97,12 @@ public static class OperationsChecklistPolicy
                 Add("FLIGHT", "Confirmar aerolínea, reserva y vuelo");
                 Add("CHARGEABLE_WEIGHT", "Validar peso cobrable");
             }
-            if (road) Add("ROAD_CARRIER", shipment == "FTL" ? "TER-02 · Confirmar transportista SRM, reserva y capacidad" : "Confirmar transportista terrestre y programación");
-            if (road && shipment == "FTL")
+            if (road) Add("ROAD_CARRIER", shipment is "FTL" or "LTL" ? "TER-02 · Confirmar transportista SRM, reserva y capacidad" : "Confirmar transportista terrestre y programación");
+            if (road && (shipment is "FTL" or "LTL"))
             {
                 Add("TER_01", "TER-01 · Confirmar ruta, direcciones y conexiones");
                 Add("TER_03", "TER-03 · Registrar programación y lugar de recolección");
-                Add("TER_04", "TER-04 · Validar peso, volumen, bultos y restricciones de cada furgón");
+                Add("TER_04", shipment == "LTL" ? "TER-04 · Validar carga, dimensiones, bultos y estibabilidad" : "TER-04 · Validar peso, volumen, bultos y restricciones de cada furgón");
                 Add("TER_07", "TER-07 · Confirmar envío de documentos e instrucciones");
                 Add("TER_11", "TER-11 · Revisar incidencias y comunicar novedades");
                 var destination = OperationsOriginRouting.Country(destinationCountry, null);
@@ -141,7 +141,7 @@ public static class OperationsChecklistPolicy
         {
             void Add(string code, string title) => rules.Add(new("TRANSIT_2027_" + code, title));
             Add("HANDOVER", "Recibir confirmación de embarque de Origen");
-            if (shipment == "FTL" && HasMode("ROAD") && originCountry is not null && destinationCountry is not null &&
+            if ((shipment is "FTL" or "LTL") && HasMode("ROAD") && originCountry is not null && destinationCountry is not null &&
                 !string.Equals(originCountry, destinationCountry, StringComparison.OrdinalIgnoreCase))
                 Add("TER_10", "TER-10 · Registrar fechas, resultados e incidencias de cruces fronterizos");
             rules.Add(new("TRANSIT_TRACKING", "Verificar seguimiento y novedades del tránsito"));
@@ -188,7 +188,7 @@ public static class OperationsChecklistPolicy
         }
         if (destinationCountry is not null && department == OperationsItineraryPolicy.DestinationDepartment(destinationCountry) &&
             serviceRows.Any(s => OperationsOpeningDraftPolicy.IsDeliveryService(s.Code,s.Name)))
-            rules.Add(shipment == "FTL" && HasMode("ROAD")
+            rules.Add((shipment is "FTL" or "LTL") && HasMode("ROAD")
                 ? new("DESTINATION_FTL_TER_12", "TER-12 · Registrar entrega real y comprobante de entrega")
                 : new("DELIVERY", "Coordinar y confirmar entrega contratada"));
         return rules.ToArray();

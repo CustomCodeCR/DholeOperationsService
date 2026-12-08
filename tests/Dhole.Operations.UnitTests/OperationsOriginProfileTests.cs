@@ -50,6 +50,20 @@ public sealed class OperationsOriginProfileTests
     }
 
     [TestMethod]
+    public void LtlUsesSharedRoadAndWarehouseFieldsWithoutFtlEquipment()
+    {
+        var profile = OperationsOriginProfile.Resolve("LTL", "ROAD", false, false);
+        Assert.AreEqual("LTL", profile.Code);
+        var codes = Codes(profile);
+        foreach (var field in new[] { "roadCarrier", "roadReservationReference", "warehouseEntryDate", "consolidationId", "stackable", "tracking", "roadWaybillNumber" })
+            CollectionAssert.Contains(codes, field);
+        foreach (var field in new[] { "containerNumber", "departureVessel", "hbl" })
+            CollectionAssert.DoesNotContain(codes, field);
+        Assert.AreEqual(codes.Length, codes.Distinct().Count());
+        Assert.AreEqual("UNRESOLVED", OperationsOriginProfile.Resolve("LTL", "MARITIME", false, false).Code);
+    }
+
+    [TestMethod]
     public void AirIsProvisionalAndDoesNotInheritMaritimeOrUsFields()
     {
         var disabled = OperationsOriginProfile.Resolve("AIR", "AIR", true, false);

@@ -16,7 +16,11 @@ public sealed class OperationsFtlChecklistPolicyTests
         Assert.IsTrue(transit.Any(x => x.Code == "TRANSIT_2027_TER_10"));
         var domestic = OperationsChecklistPolicy.Rules("COORDINACION_ORIGEN","FTL","US","{}",[],"US");
         Assert.IsFalse(domestic.Any(x => x.Code == "ORIGIN_2027_TER_08"));
-        Assert.IsFalse(OperationsChecklistPolicy.Rules("COORDINACION_ORIGEN","LTL","CR","{}",[],"MX").Any(x => x.Code.Contains("TER_")));
+        var ltl = OperationsChecklistPolicy.Rules("COORDINACION_ORIGEN","LTL","CR","{}",[],"MX");
+        Assert.IsTrue(ltl.Any(x => x.Code == "ORIGIN_2027_TER_01"));
+        Assert.IsTrue(ltl.Any(x => x.Code == "CONSOLIDATION" && x.Title.StartsWith("TER-05")));
+        Assert.IsFalse(ltl.Any(x => x.Code == "EQUIPMENT"));
+        Assert.AreEqual(ltl.Length, ltl.Select(x => x.Code).Distinct().Count());
     }
 
     [TestMethod]
@@ -28,6 +32,19 @@ public sealed class OperationsFtlChecklistPolicyTests
         Assert.IsFalse(OperationsFtlChecklistPolicy.RouteReady(data));
         data["destinationAddress"] = "Dirección de entrega";
         Assert.IsTrue(OperationsFtlChecklistPolicy.RouteReady(data));
+    }
+
+    [TestMethod]
+    public void LtlConsolidationUsesManualReferenceForOwnAndExternalLoads()
+    {
+        var data = JsonNode.Parse("""{"shipmentType":"LTL","warehouseId":"d0fd84f7-35db-4d02-bffb-499bedc960a4","warehouseEntryNumber":"WHS-1","warehouseEntryDate":"2026-12-01","actualConsolidationDate":"2026-12-02","warehouseReceivedPackageCount":3,"packageCount":3,"consolidationType":"OWN"}""")!.AsObject();
+        Assert.IsFalse(OperationsFtlChecklistPolicy.ConsolidationReady(data));
+        data["consolidationReference"] = "LTL-001";
+        Assert.IsTrue(OperationsFtlChecklistPolicy.ConsolidationReady(data));
+        data["consolidationType"] = "EXTERNAL";
+        Assert.IsFalse(OperationsFtlChecklistPolicy.ConsolidationReady(data));
+        data["externalConsolidationReference"] = "EXT-001";
+        Assert.IsTrue(OperationsFtlChecklistPolicy.ConsolidationReady(data));
     }
 
     [TestMethod]
