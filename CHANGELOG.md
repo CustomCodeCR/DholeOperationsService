@@ -1,3 +1,7 @@
+## [0.61.0] - 2026-12-08
+
+- Proyección de checklist por departamento, identificación autorizada de actividades, aplicabilidad territorial por tramos reales y distinción de etapas sin reglas configuradas.
+
 # Changelog
 
 ## [0.60.0] - 2026-12-08
