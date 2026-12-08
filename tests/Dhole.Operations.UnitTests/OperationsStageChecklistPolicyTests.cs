@@ -18,17 +18,17 @@ public sealed class OperationsStageChecklistPolicyTests
     {
         OperationsChecklistPolicy.Rule[] rules = [new("OPENING_REVIEW","Review"),new("DOC","Docs")];
         OperationsCaseTask[] tasks = [new() { RuleCode = "OPENING_REVIEW" }, new() { RuleCode = "DOC",Status = "COMPLETED" }];
-        Assert.AreEqual(0, OperationsStageChecklistPolicy.Pending(rules,tasks,"OPENING_REVIEW").Length);
-        Assert.AreEqual(1, OperationsStageChecklistPolicy.Pending(rules,tasks).Length);
-        Assert.AreEqual(1, OperationsStageChecklistPolicy.Pending(rules,[tasks[1]],"OPENING_REVIEW").Length);
+        Assert.IsEmpty(OperationsStageChecklistPolicy.Pending(rules,tasks,"OPENING_REVIEW"));
+        Assert.HasCount(1, OperationsStageChecklistPolicy.Pending(rules,tasks));
+        Assert.HasCount(1, OperationsStageChecklistPolicy.Pending(rules,[tasks[1]],"OPENING_REVIEW"));
     }
     [TestMethod]
     public void CustomPendingTasksBlockAndInactiveStagesAreNotEditable()
     {
         var task = new OperationsCaseTask();
-        Assert.AreEqual(1, OperationsStageChecklistPolicy.Pending([], [task]).Length);
+        Assert.HasCount(1, OperationsStageChecklistPolicy.Pending([], [task]));
         task.Status = "SKIPPED";
-        Assert.AreEqual(0, OperationsStageChecklistPolicy.Pending([], [task]).Length);
+        Assert.IsEmpty(OperationsStageChecklistPolicy.Pending([], [task]));
         Assert.IsFalse(OperationsStageChecklistPolicy.IsActive("WAITING_ARRIVAL"));
         Assert.IsFalse(OperationsStageChecklistPolicy.IsActive("COMPLETED"));
         Assert.IsTrue(OperationsStageChecklistPolicy.IsActive("PENDING_VALIDATION"));
