@@ -365,7 +365,18 @@ public static class OperationsCaseWorkspaceEndpoints
                 try
                 {
                     var incoming = OperationsCargoMeasurements.Parse(request.OpeningData.Value.GetRawText());
-                    OperationsCargoMeasurements.PreserveOriginFields(incoming, OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
+                    var submitted = (System.Text.Json.Nodes.JsonObject)incoming.DeepClone();
+                    var previous = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
+                    OperationsCargoMeasurements.PreserveOriginFields(incoming, previous);
+                    var participantResult = await crm.ValidateOpeningParticipantsAsync(submitted, incoming, previous, http.Request.Headers.Authorization.ToString(), ct);
+                    if (participantResult.ErrorCode is not null)
+                        return Results.Json(new { code = participantResult.ErrorCode }, statusCode: participantResult.StatusCode);
+                    if (submitted.TryGetPropertyValue("clientPoReference", out var reference))
+                    {
+                        if (reference is not null && (reference is not System.Text.Json.Nodes.JsonValue po || !po.TryGetValue<string>(out var poText) || poText is null || poText.Length > 250))
+                            return Results.BadRequest(new { code = "OPERATIONS_OPENING_DATA_INVALID" });
+                        incoming["clientPoReference"] = reference?.DeepClone();
+                    }
                     OperationsCargoMeasurements.NormalizeOpening(incoming, allowUnspecifiedVolume: true);
                     var divisionResult = await crm.ValidateDivisionAsync(operation.AccountId, incoming,
                         http.Request.Headers.Authorization.ToString(), actor, ct);

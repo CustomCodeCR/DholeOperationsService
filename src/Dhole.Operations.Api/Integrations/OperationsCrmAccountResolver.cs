@@ -102,6 +102,43 @@ public sealed class OperationsCrmAccountResolver(IHttpClientFactory factory, ICo
     }
 
 
+    // Opening uses the same canonical party IDs and role validation as Origin.
+    public async Task<DivisionResolution> ValidateOpeningParticipantsAsync(JsonObject submitted, JsonObject target,
+        JsonObject? previous, string authorization, CancellationToken ct)
+    {
+        foreach (var (key, role) in new[] { ("shippers", "shipper"), ("consignee", "consignee"), ("notify", "notify") })
+        {
+            if (!submitted.TryGetPropertyValue(key, out var node)) continue;
+            if (previous is not null && JsonNode.DeepEquals(previous[key], node)) continue;
+            var ids = new List<Guid>();
+            if (key == "shippers")
+            {
+                if (node is not JsonArray array || array.Count > 25) return new("CRM_ORIGIN_PARTY_INVALID", 400);
+                foreach (var item in array)
+                {
+                    if (item is not JsonValue val || !val.TryGetValue<string>(out var raw) || !Guid.TryParse(raw, out var id) || id == Guid.Empty)
+                        return new("CRM_ORIGIN_PARTY_INVALID", 400);
+                    ids.Add(id);
+                }
+                if (ids.Distinct().Count() != ids.Count) return new("CRM_ORIGIN_PARTY_INVALID", 400);
+            }
+            else if (node is not null)
+            {
+                if (node is not JsonValue val || !val.TryGetValue<string>(out var raw)) return new("CRM_ORIGIN_PARTY_INVALID", 400);
+                if (!string.IsNullOrWhiteSpace(raw))
+                {
+                    if (!Guid.TryParse(raw, out var id) || id == Guid.Empty) return new("CRM_ORIGIN_PARTY_INVALID", 400);
+                    ids.Add(id);
+                }
+            }
+            var resolution = await ValidateOriginPartiesAsync(role, ids.ToArray(), authorization, ct);
+            if (resolution.ErrorCode is not null) return resolution;
+            target[key] = key == "shippers" ? new JsonArray(ids.Select(id => (JsonNode?)JsonValue.Create(id.ToString("D"))).ToArray()) :
+                ids.Count > 0 ? JsonValue.Create(ids[0].ToString("D")) : null;
+        }
+        return new(null, 200);
+    }
+
     // Only existing case callers may supply a trusted actor; creation uses the user's scoped CRM token.
     public async Task<DivisionResolution> ValidateDivisionAsync(Guid accountId, JsonObject data,
         string authorization, Guid? trustedActor, CancellationToken ct)

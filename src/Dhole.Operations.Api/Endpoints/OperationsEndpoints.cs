@@ -107,6 +107,9 @@ public static class OperationsEndpoints
                     http.Request.Headers.Authorization.ToString(), null, ct);
                 if (divisionResult.ErrorCode is not null)
                     return Results.Json(new { code = divisionResult.ErrorCode }, statusCode: divisionResult.StatusCode);
+                var participantResult = await crm.ValidateOpeningParticipantsAsync(opening, opening, null, http.Request.Headers.Authorization.ToString(), ct);
+                if (participantResult.ErrorCode is not null)
+                    return Results.Json(new { code = participantResult.ErrorCode }, statusCode: participantResult.StatusCode);
                 openingData = opening.ToJsonString();
                 var missing = OperationsOpeningDraftValidator.MissingFields(request.ModalityCode, openingData, manualOpening: true);
                 if (missing.Length > 0)

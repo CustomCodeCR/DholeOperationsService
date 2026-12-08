@@ -1,3 +1,7 @@
+## [0.63.0] - 2026-12-08
+
+- Aperturas: proyección de APE-01 a APE-12 sobre completitud y hechos persistidos, captura de participantes CRM y referencia de compra. Conserva el gate de etapas ya integrado en 0.62.0.
+
 ## [0.62.0] - 2026-12-08
 
 - Enforce applicable stage checklist completion at Aperturas, origin transfer/departure, transit handoff, destination, documentation and financial closure. Preserve stage/team authorization, evidence-backed atomic transition tasks, shared transaction locking and realtime events.
