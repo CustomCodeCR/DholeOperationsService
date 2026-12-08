@@ -1,4 +1,4 @@
-## 0.66.0 — 2026-12-08 (candidate, incomplete)
+## [0.66.0] - 2026-12-08 (candidate, incomplete)
 
 - Add provisional ROAD FTL origin profile, shared reservation and pickup/loading fields, and validated per-vehicle detail using existing equipment allocation. Provider, route/evidence checklist and staging validation remain pending.
 
