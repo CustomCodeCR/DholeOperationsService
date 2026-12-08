@@ -18,7 +18,7 @@ public sealed class OperationsStageChecklistGateTests
     public void EvidenceCompletedByCurrentCommandDoesNotCreateACircularDependency()
     {
         OperationsChecklistPolicy.Rule[] rules = [new("ORIGIN_DEPARTURE", "Salida")];
-        Assert.AreEqual(0, OperationsStageChecklistGate.Pending(rules, [], ["ORIGIN_DEPARTURE"]).Length);
-        Assert.AreEqual(1, OperationsStageChecklistGate.Pending(rules, []).Length);
+        Assert.IsEmpty(OperationsStageChecklistGate.Pending(rules, [], ["ORIGIN_DEPARTURE"]));
+        Assert.HasCount(1, OperationsStageChecklistGate.Pending(rules, []));
     }
 }

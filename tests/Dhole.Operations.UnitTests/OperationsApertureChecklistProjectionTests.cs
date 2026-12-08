@@ -12,7 +12,7 @@ public sealed class OperationsApertureChecklistProjectionTests
             [new("accountId", "CONFIRMADO"), new("executiveUserId", "CONFIRMADO"), new("contactIds", "PENDIENTE_PERMITIDO"),
              new("pol", "CONFIRMADO"), new("poe", "CONFIRMADO"), new("pod", "NO_APLICA"),
              new("estimatedWeight", "PENDIENTE_BLOQUEANTE")], "{}", OperationsApertureChecklistProjection.Facts.Empty);
-        Assert.AreEqual(12, rows.Length);
+        Assert.HasCount(12, rows);
         Assert.AreEqual(12, rows.Select(r => r.Code).Distinct().Count());
         Assert.AreEqual("CONFIRMADO", rows.Single(r => r.Code == "APE-05").CompletionStatus);
         foreach (var code in new[] { "APE-02", "APE-09", "APE-11", "APE-12" })
