@@ -109,6 +109,31 @@ public static class OperationsOriginProfile
         F("cargoValue", "CARGO", "MONEY"), F("dangerousGoods", "CARGO", "BOOLEAN"), F("stackable", "CARGO", "BOOLEAN")
     ];
 
+    // USA is additive coverage, never a separate shipment modality.
+    private static readonly Field[] UnitedStates = [
+        F("tracking", "COORDINATION", "REFERENCE"),
+        F("proNumber", "DOCUMENTS", "REFERENCE"),
+        F("roadWaybillNumber", "DOCUMENTS", "REFERENCE_DOCUMENT"),
+        F("pickupReference", "COORDINATION", "REFERENCE"),
+        F("plannedPickupDate", "COORDINATION", "DATE"),
+        F("actualPickupDate", "COORDINATION", "DATE"),
+        F("estimatedLocalDeliveryDate", "COORDINATION", "DATE"),
+        F("actualLocalDeliveryDate", "COORDINATION", "DATE"),
+        F("localDeliveryReceiptReference", "DOCUMENTS", "REFERENCE"),
+        F("pickupTrackingUpdatedDate", "COORDINATION", "DATE")
+    ];
+    private static Profile WithUnitedStates(string mode, bool usTeam, IReadOnlyList<Field> fields)
+    {
+        if (!usTeam) return new(mode, false, false, fields);
+        var all = fields.Concat(UnitedStates);
+        if (mode is "FCL" or "LCL")
+            all = all.Append(F("localPickupCarrier", "COORDINATION", "TEXT"));
+        if (mode == "AIR")
+            all = all.Concat(Lcl.Where(f => f.Code is "warehouseReceiptReference" or "warehouseReceivedPackageCount" or
+                "warehouseReceptionNotes" or "estimatedWarehouseEntryDate" or "warehouseEntryNumber"));
+        return new(mode, true, false, all.DistinctBy(f => f.Code).ToArray());
+    }
+
     // The persisted modality code is the existing Operations taxonomy. Explicit
     // incompatible transport codes and multimodal cases never imply a maritime profile.
     public static Profile Resolve(string? modality, string? transport, bool usTeam, bool caldera,
@@ -125,17 +150,17 @@ public static class OperationsOriginProfile
             if (mode == "LCL" || caldera) fields.Add(F("gcf", "SHIPMENT", "UNDEFINED"));
             if (usTeam)
             {
-                fields.Add(F("tracking", "COORDINATION", "REFERENCES"));
+                // Maritime carrier remains separate from local pickup carrier.
                 fields.Add(F("carrier", "COORDINATION", "PROVIDER"));
             }
-            return new(mode, usTeam, false, fields.ToArray());
+            return WithUnitedStates(mode, usTeam, fields);
         }
         if (mode == "FTL" && (string.IsNullOrEmpty(transportCode) || transportCode is "ROAD" or "LAND" or "TERRESTRE"))
-            return new("FTL", usTeam, false, [.. Dates, .. CommonCargo, .. Parties, .. Ftl]);
+            return WithUnitedStates("FTL", usTeam, [.. Dates, .. CommonCargo, .. Parties, .. Ftl]);
         if (mode == "LTL" && (string.IsNullOrEmpty(transportCode) || transportCode is "ROAD" or "LAND" or "TERRESTRE"))
-            return new("LTL", usTeam, false, [.. Dates, .. CommonCargo, .. Parties, .. Ltl]);
+            return WithUnitedStates("LTL", usTeam, [.. Dates, .. CommonCargo, .. Parties, .. Ltl]);
         if (mode is "AIR" or "AIRCONSOL" && air)
-            return new("AIR", usTeam, false, [.. Dates, .. CommonCargo, .. Parties, .. Air]);
+            return WithUnitedStates("AIR", usTeam, [.. Dates, .. CommonCargo, .. Parties, .. Air]);
         return new("UNRESOLVED", usTeam, true, []);
     }
 

@@ -7,10 +7,10 @@ namespace Dhole.Operations.Domain.Services;
 /// <summary>Shared case fields, independent only from the immutable accepted quote. Origin is a write permission, not a separate data store.</summary>
 public static class OperationsOriginDetails
 {
-    private static readonly HashSet<string> Dates = ["cargoReadyDate", "estimatedLoadingDate", "warehouseEntryDate", "estimatedWarehouseEntryDate", "bookingRequestedDate", "consolidationCutoffDate", "actualConsolidationDate", "roadReservationConfirmedDate", "plannedPickupDate", "actualPickupDate", "actualLoadingDate", "roadBorderDate", "bookingConfirmedDate", "airCargoReceivedDate"];
+    private static readonly HashSet<string> Dates = ["cargoReadyDate", "estimatedLoadingDate", "warehouseEntryDate", "estimatedWarehouseEntryDate", "bookingRequestedDate", "consolidationCutoffDate", "actualConsolidationDate", "roadReservationConfirmedDate", "plannedPickupDate", "actualPickupDate", "actualLoadingDate", "roadBorderDate", "bookingConfirmedDate", "airCargoReceivedDate", "estimatedLocalDeliveryDate", "actualLocalDeliveryDate", "pickupTrackingUpdatedDate"];
     private static readonly HashSet<string> Instants = ["cutoffSiAt", "siSentAt", "cutoffVgmAt", "vgmSentAt", "cutoffCyAt", "terminalDeliveredAt", "airCargoCutoffAt"];
     private static readonly HashSet<string> Flags = ["imo", "overweight", "stackable", "spaceConfirmed", "roadCapacityConfirmed", "roadRouteConfirmed", "dangerousGoods", "airTerminalAccepted", "airDgAccepted"];
-    private static readonly HashSet<string> Text = ["hblNumber", "mblNumber", "departureVessel", "departureVoyage", "cargoDescription", "warehouseEntryNumber", "gcf", "tracking", "clientPoReference", "invoiceReference", "externalConsolidationReference", "warehouseReceiptReference", "warehouseReceptionNotes", "imoClass", "unNumber", "roadReservationReference", "roadWaybillNumber", "cartaPorteReference", "roadBorderNotes", "roadItinerary", "flight", "bookingNumber", "hawb", "mawb", "airWeightBasis", "airRestrictions", "airPickupProvider"];
+    private static readonly HashSet<string> Text = ["hblNumber", "mblNumber", "departureVessel", "departureVoyage", "cargoDescription", "warehouseEntryNumber", "gcf", "tracking", "clientPoReference", "invoiceReference", "externalConsolidationReference", "warehouseReceiptReference", "warehouseReceptionNotes", "imoClass", "unNumber", "roadReservationReference", "roadWaybillNumber", "cartaPorteReference", "roadBorderNotes", "roadItinerary", "flight", "bookingNumber", "hawb", "mawb", "airWeightBasis", "airRestrictions", "airPickupProvider", "proNumber", "pickupReference", "localDeliveryReceiptReference", "localPickupCarrier"];
     private static readonly HashSet<string> LclNumbers = ["warehouseReceivedPackageCount", "cargoLengthCm", "cargoWidthCm", "cargoHeightCm", "airVolumetricDivisor", "airChargeableWeightKg"];
     private static readonly HashSet<string> Units = ["volumeUnit", "cargoValueCurrency"];
 
@@ -94,7 +94,7 @@ public static class OperationsOriginDetails
         IReadOnlyDictionary<string, JsonElement> patch, out string? invalidField)
     {
         invalidField = null;
-        if (profile.Code is not ("FCL" or "LCL" or "FTL" or "LTL" or "AIR") || patch.Count > (profile.Code is "LCL" or "LTL" or "AIR" ? 50 : 35))
+        if (profile.Code is not ("FCL" or "LCL" or "FTL" or "LTL" or "AIR") || patch.Count > (profile.IsUnitedStates ? 65 : profile.Code is "LCL" or "LTL" or "AIR" ? 50 : 35))
         { invalidField = "profile"; return false; }
         var allowed = profile.Fields.Select(f => f.Code).ToHashSet(StringComparer.Ordinal);
         var details = ReadShared(opening);

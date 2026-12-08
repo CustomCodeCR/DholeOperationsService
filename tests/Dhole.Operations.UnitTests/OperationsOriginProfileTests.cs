@@ -45,8 +45,22 @@ public sealed class OperationsOriginProfileTests
     {
         var normal = Codes(OperationsOriginProfile.Resolve(modality, "MARITIME", false, false));
         var us = Codes(OperationsOriginProfile.Resolve(modality, "MARITIME", true, false));
-        CollectionAssert.AreEquivalent(normal.Concat(new[] { "tracking", "carrier" }).ToArray(), us);
+        CollectionAssert.AreEquivalent(normal.Concat(new[] { "tracking", "carrier", "localPickupCarrier", "proNumber", "roadWaybillNumber", "pickupReference", "plannedPickupDate", "actualPickupDate", "estimatedLocalDeliveryDate", "actualLocalDeliveryDate", "localDeliveryReceiptReference", "pickupTrackingUpdatedDate" }).ToArray(), us);
         Assert.AreEqual(us.Length, us.Distinct().Count());
+    }
+
+    [TestMethod]
+    [DataRow("FTL", "ROAD")]
+    [DataRow("LTL", "ROAD")]
+    [DataRow("AIR", "AIR")]
+    public void UnitedStatesReusesModeWithoutDuplicateFields(string modality, string transport)
+    {
+        var codes = Codes(OperationsOriginProfile.Resolve(modality, transport, true, false));
+        foreach (var field in new[] { "tracking", "proNumber", "pickupReference", "actualLocalDeliveryDate" })
+            CollectionAssert.Contains(codes, field);
+        CollectionAssert.DoesNotContain(codes, "carrier");
+        Assert.AreEqual(codes.Length, codes.Distinct().Count());
+        CollectionAssert.DoesNotContain(Codes(OperationsOriginProfile.Resolve(modality, transport, false, false)), "proNumber");
     }
 
     [TestMethod]
@@ -64,7 +78,7 @@ public sealed class OperationsOriginProfileTests
     }
 
     [TestMethod]
-    public void AirIsActiveAndDoesNotInheritMaritimeOrUsFields()
+    public void AirIsActiveAndDoesNotInheritMaritimeFields()
     {
         var disabled = OperationsOriginProfile.Resolve("AIR", "AIR", true, false);
         Assert.IsFalse(disabled.IsProvisional);
