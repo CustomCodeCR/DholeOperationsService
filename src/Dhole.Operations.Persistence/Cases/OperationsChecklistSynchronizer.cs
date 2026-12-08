@@ -59,8 +59,8 @@ public static class OperationsChecklistSynchronizer
                         {
                             existing.Status = "PENDING"; existing.Version++; existing.UpdatedAtUtc = DateTimeOffset.UtcNow; changed = true;
                         }
-                        if (OperationsFtlChecklistPolicy.Applies(operation.ModalityCode, opening) && existing.Title != rule.Title &&
-                            rule.Title.StartsWith("TER-", StringComparison.Ordinal))
+                        if (existing.Title != rule.Title && ((OperationsFtlChecklistPolicy.Applies(operation.ModalityCode, opening) && rule.Title.StartsWith("TER-", StringComparison.Ordinal)) ||
+                            (OperationsAirChecklistPolicy.Applies(operation.ModalityCode, opening) && rule.Title.StartsWith("AER-", StringComparison.Ordinal))))
                         { existing.Title = rule.Title; existing.Version++; existing.UpdatedAtUtc = DateTimeOffset.UtcNow; changed = true; }
                         continue;
                     }
@@ -80,6 +80,25 @@ public static class OperationsChecklistSynchronizer
             // Existing tasks are upgraded without recreating them or modifying manual completion.
             var stageLegs = itinerary.Where(l => l.TransitStageId == stage.Id && l.Status != "CANCELLED").ToArray();
             var stageDocuments = documents.Where(d => d.OwnerStageId == stage.Id).ToArray();
+            if (stage.DepartmentCode == "COORDINACION_ORIGEN" && stage.Status is ("READY" or "IN_PROGRESS" or "PENDING_VALIDATION" or "CHANGES_REQUIRED") && OperationsAirChecklistPolicy.Applies(operation.ModalityCode, opening))
+            {
+                foreach (var task in tasks.Where(t => t.CaseStageId == stage.Id && (t.OwnerTeamId == null || t.OwnerTeamId == stage.TeamId) && rules.Any(r => r.Code == t.RuleCode)))
+                {
+                    var valid = OperationsAirChecklistPolicy.CurrentFacts(task.RuleCode, opening, documents);
+                    if (!valid && task.Status == "COMPLETED")
+                    {
+                        task.Status = "PENDING"; task.CompletedBy = null; task.CompletedAtUtc = null; task.CompletionSource = null;
+                        task.Version++; task.UpdatedAtUtc = DateTimeOffset.UtcNow; changed = true;
+                        OperationsAuditWriter.Case(db, caseId, stage.Id, Guid.Empty, "operations.checklist.evidence.invalidated", null, new { task.Id, task.RuleCode });
+                    }
+                    else if (valid && OperationsAirChecklistPolicy.FactAutomatic(task.RuleCode) && task.Status is ("PENDING" or "IN_PROGRESS"))
+                    {
+                        task.Status = "COMPLETED"; task.CompletedBy = null; task.CompletedAtUtc = DateTimeOffset.UtcNow; task.CompletionSource = "AUTOMATIC";
+                        task.Version++; task.UpdatedAtUtc = DateTimeOffset.UtcNow; changed = true;
+                        OperationsAuditWriter.Case(db, caseId, stage.Id, Guid.Empty, "operations.checklist.automatically-completed", null, new { task.Id, task.RuleCode, source = "AIR_CURRENT_FACTS" });
+                    }
+                }
+            }
             if (stage.Status != "COMPLETED" && OperationsFtlChecklistPolicy.Applies(operation.ModalityCode, opening))
                 foreach (var row in tasks.Where(t => t.CaseStageId == stage.Id && t.Status == "COMPLETED" &&
                     rules.Any(r => r.Code == t.RuleCode) && !OperationsFtlChecklistPolicy.CurrentFacts(t.RuleCode, opening, stageDocuments)))

@@ -41,14 +41,14 @@ public static class OperationsChecklistPolicy
         {
             rules.Add(new("ORIGIN_WEIGHT", "Confirmar peso real de la carga", Weight));
             rules.Add(new("ORIGIN_PLANNING", "Registrar fechas estimadas de salida y llegada", Planning));
-            rules.Add(new("ORIGIN_DEPARTURE", shipment == "LTL" && transport == "ROAD" ? "TER-09 · Confirmar salida del consolidado y tracking con evidencia" : shipment == "FTL" && transport == "ROAD" ? "TER-09 · Confirmar cargue, salida real y tracking con evidencia" : "Confirmar salida real con evidencia", Departure));
-            if (transport == "MARITIME" || shipment is "FCL" or "LCL")
+            rules.Add(new("ORIGIN_DEPARTURE", shipment == "LTL" && transport == "ROAD" ? "TER-09 · Confirmar salida del consolidado y tracking con evidencia" : shipment == "FTL" && transport == "ROAD" ? "TER-09 · Confirmar cargue, salida real y tracking con evidencia" : transport == "AIR" ? "AER-09 · Confirmar salida efectiva del vuelo" : "Confirmar salida real con evidencia", Departure));
+            if (transport != "AIR" && (transport == "MARITIME" || shipment is "FCL" or "LCL"))
                 rules.Add(new("ORIGIN_BOOKING", "Registrar estado Booking listo", Booking));
-            if (shipment is "FCL" or "FTL") rules.Add(new("EQUIPMENT", shipment == "FTL" && transport == "ROAD" ? "TER-06 · Verificar tipo, cantidad y referencias de furgones" : "Verificar equipo, cantidad y disponibilidad"));
-            if (shipment is "LCL" or "LTL") rules.Add(new("CONSOLIDATION", shipment == "LTL" && transport == "ROAD" ? "TER-05 · Confirmar ingreso WHS y consolidación" : "Verificar consolidado y recepción de carga"));
-            if (transport == "AIR" || shipment is "AIR" or "AIRCONSOL") rules.Add(new("AIR_DOCS", "Verificar referencias y documentación aérea"));
+            if (transport != "AIR" && shipment is ("FCL" or "FTL")) rules.Add(new("EQUIPMENT", shipment == "FTL" && transport == "ROAD" ? "TER-06 · Verificar tipo, cantidad y referencias de furgones" : "Verificar equipo, cantidad y disponibilidad"));
+            if (transport != "AIR" && shipment is ("LCL" or "LTL")) rules.Add(new("CONSOLIDATION", shipment == "LTL" && transport == "ROAD" ? "TER-05 · Confirmar ingreso WHS y consolidación" : "Verificar consolidado y recepción de carga"));
+            if (transport != "AIR" && shipment is ("AIR" or "AIRCONSOL")) rules.Add(new("AIR_DOCS", "Verificar referencias y documentación aérea"));
             if (transport == "ROAD" || shipment is "FTL" or "LTL") rules.Add(new("LAND_DOCS", "Verificar documentación de transporte terrestre"));
-            if (Text("incoterm")?.ToUpperInvariant() == "EXW" || serviceRows.Any(s => OperationsOpeningDraftPolicy.IsPickupService(s.Code,s.Name)))
+            if (transport != "AIR" && (Text("incoterm")?.ToUpperInvariant() == "EXW" || serviceRows.Any(s => OperationsOpeningDraftPolicy.IsPickupService(s.Code,s.Name))))
                 rules.Add(new("PICKUP", "Coordinar y confirmar recolecta de carga"));
             void Add(string code, string title) => rules.Add(new("ORIGIN_2027_" + code, title));
             var pickup = Text("incoterm")?.ToUpperInvariant() == "EXW" ||
@@ -64,12 +64,12 @@ public static class OperationsChecklistPolicy
             Add("CRD", "Confirmar fecha de carga lista (CRD)");
             Add("INSTRUCTIONS", "Validar instrucciones especiales y restricciones");
             Add("COSTS", "Validar costos y condiciones con Pricing");
-            Add("MEASUREMENTS", "Validar bultos, dimensiones y volumen según la carga");
-            Add("ORIGIN_DOCUMENTS", "Coordinar documentos de origen y transporte");
+            Add("MEASUREMENTS", air ? "AER-03 · Validar información de carga" : "Validar bultos, dimensiones y volumen según la carga");
+            Add("ORIGIN_DOCUMENTS", air ? "AER-07 · Coordinar documentación aérea con Documentación" : "Coordinar documentos de origen y transporte");
             Add("PREALERT", "Enviar prealerta a Documentación y equipo correspondiente");
             Add("HANDOVER", "Comunicar novedades y coordinar transferencia a Tránsito");
-            if (pickup) Add("PICKUP_TRANSPORT", "Confirmar transporte de recolecta y recepción");
-            if (sea || air)
+            if (pickup && !air) Add("PICKUP_TRANSPORT", "Confirmar transporte de recolecta y recepción");
+            if (sea)
             {
                 Add("SPACE", "Solicitar y confirmar reserva y espacio");
                 Add("CUTOFF", "Validar fechas de cierre y cutoffs aplicables");
@@ -94,8 +94,14 @@ public static class OperationsChecklistPolicy
             }
             if (air)
             {
-                Add("FLIGHT", "Confirmar aerolínea, reserva y vuelo");
-                Add("CHARGEABLE_WEIGHT", "Validar peso cobrable");
+                Add("AER_01", "AER-01 · Coordinar recolección y recepción");
+                Add("FLIGHT", "AER-02 · Confirmar reserva aérea");
+                Add("CHARGEABLE_WEIGHT", "AER-04 · Validar peso cobrable");
+                Add("AER_05", "AER-05 · Validar mercancía peligrosa");
+                Add("CUTOFF", "AER-06 · Actualizar itinerario y cutoffs");
+                Add("AER_08", "AER-08 · Confirmar entrega a terminal");
+                Add("AER_10", "AER-10 · Gestionar incidencias");
+                Add("AER_11", "AER-11 · Coordinar conexiones con Tránsito");
             }
             if (road) Add("ROAD_CARRIER", shipment is "FTL" or "LTL" ? "TER-02 · Confirmar transportista SRM, reserva y capacidad" : "Confirmar transportista terrestre y programación");
             if (road && (shipment is "FTL" or "LTL"))
@@ -131,8 +137,8 @@ public static class OperationsChecklistPolicy
                 if (shipment == "LCL") Add("LCL_CAPACITY", "Evaluar capacidad LCL y alternativa FCL cuando corresponda");
                 if (shipment is "LCL" or "LTL") Add("LCL_CHARGEABLE_WEIGHT", "Validar peso cobrable y equivalencias CBM/CFT");
             }
-            if (Flag("isImo",true)) Add("DG_ACCEPTANCE", "Validar MSDS y aceptación DG/IMO del proveedor");
-            if (Flag("isImo",true)) rules.Add(new("IMO", "Verificar requisitos y documentación de carga IMO"));
+            if (!air && Flag("isImo",true)) Add("DG_ACCEPTANCE", "Validar MSDS y aceptación DG/IMO del proveedor");
+            if (!air && Flag("isImo",true)) rules.Add(new("IMO", "Verificar requisitos y documentación de carga IMO"));
             if (Flag("overweight",true)) rules.Add(new("OVERWEIGHT", "Verificar restricciones de sobrepeso"));
             if (shipment is "LCL" or "LTL" or "AIR" or "AIRCONSOL" && Flag("stackable",false))
                 rules.Add(new("NON_STACKABLE", "Coordinar manejo de carga no estibable"));

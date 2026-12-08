@@ -346,6 +346,16 @@ public static class OperationsCollaborationEndpoints
             {
                 var operation = await db.Cases.AsNoTracking().SingleAsync(c => c.Id == id, ct);
                 var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
+                if (OperationsAirChecklistPolicy.Applies(operation.ModalityCode, opening))
+                {
+                    if (OperationsAirChecklistPolicy.AutomaticOnly(task.RuleCode))
+                        return Results.Conflict(new { code = "OPERATIONS_CHECKLIST_AUTOMATIC_EVIDENCE_REQUIRED" });
+                    var airDocuments = await db.Documents.AsNoTracking().Where(d => d.CaseId == id && d.AccessClass == OperationsDocumentPolicy.Operational).ToArrayAsync(ct);
+                    if (!OperationsAirChecklistPolicy.CurrentFacts(task.RuleCode, opening, airDocuments) ||
+                        (OperationsAirChecklistPolicy.NeedsEvidence(task.RuleCode) && (string.IsNullOrWhiteSpace(input.Evidence) || input.Evidence.Length > 4000)))
+                        return Results.Conflict(new { code = "OPERATIONS_AIR_CHECKLIST_EVIDENCE_REQUIRED" });
+                    if (OperationsAirChecklistPolicy.NeedsEvidence(task.RuleCode)) task.Details = input.Evidence!.Trim();
+                }
                 if (OperationsFtlChecklistPolicy.Applies(operation.ModalityCode, opening))
                 {
                     if (OperationsFtlChecklistPolicy.AutomaticOnly(task.RuleCode))

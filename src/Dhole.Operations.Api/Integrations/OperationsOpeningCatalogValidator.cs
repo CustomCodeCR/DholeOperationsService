@@ -284,6 +284,8 @@ public sealed class OperationsOpeningCatalogValidator(IHttpClientFactory factory
             "whs" => new[] { "pricing-warehouses", "warehouses", "whs", "fca-warehouses" },
             "carrier" => new[] { "carriers" },
             "agent" => new[] { "agents" },
+            "airlineId" => new[] { "airlines" },
+            "airConnectionAirport" => new[] { "pol" },
             "service" => new[] { "pricing-services" },
             _ => Array.Empty<string>()
         };
@@ -326,7 +328,7 @@ public sealed class OperationsOpeningCatalogValidator(IHttpClientFactory factory
                     var verified = fresh.EnumerateArray().FirstOrDefault(item => Guid.TryParse(Text(item, "id"), out var actualId) &&
                         actualId == id && item.TryGetProperty("isActive", out var active) && active.ValueKind == JsonValueKind.True &&
                         Text(item, "value").Length > 0);
-                    if (verified.ValueKind != JsonValueKind.Undefined)
+                    if (verified.ValueKind != JsonValueKind.Undefined && (field != "airConnectionAirport" || Matches(verified, new Selection("pol", field, id.ToString("D"), Text(verified, "code"), Text(verified, "value"), "APT"))))
                         return new(null, 200, [], Text(verified, "value"), Text(verified, "code"));
                 }
             }
