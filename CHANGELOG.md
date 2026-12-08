@@ -1,3 +1,9 @@
+# Changelog
+
+## [0.57.0] - 2026-12-07
+- Checklist de origen 2027 por modalidad, país, servicios e Incoterm; conserva los disparadores auditados y no altera bloqueos de transferencia.
+- Reutiliza reconciliación, backfill y eventos de colaboración existentes.
+
 ## [0.56.0] - 2026-12-07 · DH-20261207-OPERATIONS-2027-3100
 
 - MINOR (partial candidate): country-scoped Colombia and Curaçao destination catalog and membership synchronization; restore existing Central American country membership projection, route manual Mexico FTL/LTL into existing international pools, and initialize a Transit assignment rule without replacing existing rules. No automatic user provisioning; full regional stage routing, dual closure and new departmental workflows remain pending. CI/staging and coordinated Auth compatibility required before merging.
