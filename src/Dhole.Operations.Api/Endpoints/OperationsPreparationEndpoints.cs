@@ -199,6 +199,9 @@ public static class OperationsPreparationEndpoints
                 return Results.Conflict(new { code = "ORIGIN_VERSION_CONFLICT", currentVersion = progress?.Version ?? 0L });
             if (operation.Status is "CANCELLED" or "COMPLETED" || stage.Status is "SKIPPED" or "COMPLETED")
                 return Results.Conflict(new { code = "INVALID_ORIGIN_STATE" });
+            var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
+            if (OperationsFtlChecklistPolicy.Applies(operation.ModalityCode, opening) && !OperationsFtlChecklistPolicy.DepartureReady(opening))
+                return Results.BadRequest(new { code = "OPERATIONS_FTL_LOADING_AND_TRACKING_REQUIRED" });
             if (!checklist.EnforcementEnabled)
             {
                 var checklistBlocked = await OperationsStageChecklistGate.CheckAsync(db, operation, stage, actor.Value, "ORIGIN_DEPARTURE", ct);

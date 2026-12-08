@@ -29,7 +29,14 @@ internal static class OperationsStageChecklistGate
         var tasks = await db.CaseTasks.AsNoTracking().Where(t => t.CaseId == operation.Id &&
             (t.CaseStageId == stage.Id && (t.OwnerTeamId == null || t.OwnerTeamId == stage.TeamId) ||
              t.CaseStageId == null && t.OwnerTeamId == stage.TeamId)).ToArrayAsync(ct);
-        return OperationsStageChecklistPolicy.Pending(rules, tasks, transitionRule);
+        var pending = OperationsStageChecklistPolicy.Pending(rules, tasks, transitionRule);
+        var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
+        if (!OperationsFtlChecklistPolicy.Applies(operation.ModalityCode, opening)) return pending;
+        var documents = await db.Documents.AsNoTracking().Where(d => d.CaseId == operation.Id && d.OwnerStageId == stage.Id &&
+            d.AccessClass == OperationsDocumentPolicy.Operational).ToArrayAsync(ct);
+        return pending.Concat(rules.Where(r => !OperationsFtlChecklistPolicy.CurrentFacts(r.Code, opening, documents) ||
+            (OperationsFtlChecklistPolicy.NeedsEvidence(r.Code) && !tasks.Any(t => t.RuleCode == r.Code && !string.IsNullOrWhiteSpace(t.Details))))
+            .Select(r => r.Code)).Distinct(StringComparer.Ordinal).ToArray();
     }
 
     // Reconcile persisted evidence before deciding. The enclosing transaction commits

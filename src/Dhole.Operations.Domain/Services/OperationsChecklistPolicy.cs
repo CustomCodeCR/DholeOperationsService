@@ -41,10 +41,10 @@ public static class OperationsChecklistPolicy
         {
             rules.Add(new("ORIGIN_WEIGHT", "Confirmar peso real de la carga", Weight));
             rules.Add(new("ORIGIN_PLANNING", "Registrar fechas estimadas de salida y llegada", Planning));
-            rules.Add(new("ORIGIN_DEPARTURE", "Confirmar salida real con evidencia", Departure));
+            rules.Add(new("ORIGIN_DEPARTURE", shipment == "FTL" && transport == "ROAD" ? "TER-09 · Confirmar cargue, salida real y tracking con evidencia" : "Confirmar salida real con evidencia", Departure));
             if (transport == "MARITIME" || shipment is "FCL" or "LCL")
                 rules.Add(new("ORIGIN_BOOKING", "Registrar estado Booking listo", Booking));
-            if (shipment is "FCL" or "FTL") rules.Add(new("EQUIPMENT", "Verificar equipo, cantidad y disponibilidad"));
+            if (shipment is "FCL" or "FTL") rules.Add(new("EQUIPMENT", shipment == "FTL" && transport == "ROAD" ? "TER-06 · Verificar tipo, cantidad y referencias de furgones" : "Verificar equipo, cantidad y disponibilidad"));
             if (shipment is "LCL" or "LTL") rules.Add(new("CONSOLIDATION", "Verificar consolidado y recepción de carga"));
             if (transport == "AIR" || shipment is "AIR" or "AIRCONSOL") rules.Add(new("AIR_DOCS", "Verificar referencias y documentación aérea"));
             if (transport == "ROAD" || shipment is "FTL" or "LTL") rules.Add(new("LAND_DOCS", "Verificar documentación de transporte terrestre"));
@@ -111,8 +111,7 @@ public static class OperationsChecklistPolicy
                     Add("TER_08", "TER-08 · Confirmar gestión de exportación y fronteras de su tramo");
                     // International crossing after departure is Tránsito's responsibility.
                 }
-                if (country is not null && country == destination)
-                    Add("TER_12", "TER-12 · Registrar comprobante de entrega si el tramo está a cargo de Origen");
+                // Delivery receipt belongs to the delivery stage, not an unexecuted Origin handoff.
             }
             if (coverage == OperationsOriginRouting.UnitedStatesTeam)
             {
@@ -189,7 +188,9 @@ public static class OperationsChecklistPolicy
         }
         if (destinationCountry is not null && department == OperationsItineraryPolicy.DestinationDepartment(destinationCountry) &&
             serviceRows.Any(s => OperationsOpeningDraftPolicy.IsDeliveryService(s.Code,s.Name)))
-            rules.Add(new("DELIVERY", "Coordinar y confirmar entrega contratada"));
+            rules.Add(shipment == "FTL" && HasMode("ROAD")
+                ? new("DESTINATION_FTL_TER_12", "TER-12 · Registrar entrega real y comprobante de entrega")
+                : new("DELIVERY", "Coordinar y confirmar entrega contratada"));
         return rules.ToArray();
     }
     // Preview only: this does not create a task, assign a stage or grant a write permission.

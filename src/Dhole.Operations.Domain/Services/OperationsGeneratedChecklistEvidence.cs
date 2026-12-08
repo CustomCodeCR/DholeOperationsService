@@ -83,9 +83,9 @@ public static class OperationsGeneratedChecklistEvidence
                 True(opening["roadCapacityConfirmed"]) && JsonNode.DeepEquals(after["roadCarrier"], opening["roadCarrierId"]) &&
                 Same("roadReservationReference", "roadReservationConfirmedDate", "roadCapacityConfirmed"),
             "ORIGIN_2027_TER_01" => Ftl() && Details("roadRouteConfirmed") && True(opening["roadRouteConfirmed"]) &&
-                Same("roadRouteConfirmed") && Id(opening["polCatalogId"], out _) && Id(opening["poeCatalogId"], out _),
+                Same("roadRouteConfirmed") && OperationsFtlChecklistPolicy.RouteReady(opening),
             "ORIGIN_2027_TER_03" => Ftl() && Details("plannedPickupDate") && Date(opening["plannedPickupDate"]) &&
-                RoadProvider() && Present(opening["pickupAddress"]) && Same("plannedPickupDate"),
+                OperationsFtlChecklistPolicy.PickupReady(opening) && Same("plannedPickupDate"),
             "ORIGIN_2027_CRD" => Details("cargoReadyDate") && Date(after["cargoReadyDate"]) &&
                 Date(opening["cargoReadyDate"]) && JsonNode.DeepEquals(after["cargoReadyDate"], opening["cargoReadyDate"]),
             "ORIGIN_2027_ROUTE" => action == "operations.origin.route.updated" &&

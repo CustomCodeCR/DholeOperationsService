@@ -70,6 +70,7 @@ public static class OperationsOriginRouting
         if (origin is null || destination is null ||
             mode is not ("FCL" or "LCL" or "AIR" or "FTL" or "LTL")) return null;
         var land = mode is "FTL" or "LTL";
+        if (mode == "FTL" && origin != "US" && origin != "MX" && destination == "PA" && CentralAmerica.Contains(origin)) return PanamaOriginTeam;
         if (origin == "US") return !land || destination == "US" ? UnitedStatesTeam : null;
         if (origin == "PA") return PanamaOriginTeam;
         if (origin == "CR")
@@ -97,6 +98,7 @@ public static class OperationsOriginRouting
         direction = direction?.Trim().ToUpperInvariant();
         if (origin is null || destination is null || direction is not ("IMPORT" or "EXPORT" or "OTHER") ||
             mode is not ("FCL" or "LCL" or "AIR" or "FTL" or "LTL")) return null;
+        if (mode == "FTL") return TeamName2027(mode, origin, destination);
         if (direction == "OTHER" && origin != destination) return TransitTeam;
         if (origin == "US" || destination == "US") return UnitedStatesTeam;
         if (CentralAmerica.Contains(origin) && CentralAmerica.Contains(destination)) return CentralAmericaTeam;

@@ -18,7 +18,7 @@ public static class OperationsCollaborationEndpoints
     public sealed record FollowupInput(Guid RequestId, long ExpectedVersion, string Body, string Status);
     public sealed record TaskInput(Guid RequestId, Guid? StageId, string Title, string? Details, string? AutomaticTrigger = null, Guid? TeamId = null);
     public sealed record TaskEdit(long ExpectedVersion, string Title, string? Details, string? AutomaticTrigger = null);
-    public sealed record TaskComplete(long ExpectedVersion, bool Completed);
+    public sealed record TaskComplete(long ExpectedVersion, bool Completed, string? Evidence = null, string? EventDate = null);
     public sealed record TeamAccess(Guid Id, string Name, string DepartmentCode, bool CanNote, bool CanManage, bool CanFollow, Guid[] StageIds);
     public sealed record ChecklistPlan(string DepartmentCode, string State, OperationsChecklistPolicy.Rule[] Rules);
 
@@ -342,12 +342,29 @@ public static class OperationsCollaborationEndpoints
                 if (!editable) return Results.Forbid();
             }
             if (task.Version != input.ExpectedVersion || task.Status is not ("PENDING" or "IN_PROGRESS" or "COMPLETED")) return Results.Conflict();
+            if (input.Completed)
+            {
+                var operation = await db.Cases.AsNoTracking().SingleAsync(c => c.Id == id, ct);
+                var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
+                if (OperationsFtlChecklistPolicy.Applies(operation.ModalityCode, opening))
+                {
+                    if (OperationsFtlChecklistPolicy.AutomaticOnly(task.RuleCode))
+                        return Results.Conflict(new { code = "OPERATIONS_CHECKLIST_AUTOMATIC_EVIDENCE_REQUIRED" });
+                    var documents = await db.Documents.AsNoTracking().Where(d => d.CaseId == id && d.OwnerStageId == stage &&
+                        d.AccessClass == OperationsDocumentPolicy.Operational).ToArrayAsync(ct);
+                    if (!OperationsFtlChecklistPolicy.CurrentFacts(task.RuleCode, opening, documents) ||
+                        !OperationsFtlChecklistPolicy.ValidEvidence(task.RuleCode, input.Evidence, input.EventDate))
+                        return Results.Conflict(new { code = "OPERATIONS_FTL_CHECKLIST_EVIDENCE_REQUIRED" });
+                    if (OperationsFtlChecklistPolicy.NeedsEvidence(task.RuleCode))
+                        task.Details = (string.IsNullOrWhiteSpace(input.EventDate) ? "" : input.EventDate + " · ") + input.Evidence!.Trim();
+                }
+            }
             var before = new { task.Status,task.CompletedBy,task.CompletedAtUtc,task.CompletionSource };
             if (!input.Completed && stage.HasValue) task.LastAutomaticEventId = (await db.CaseAuditEntries.AsNoTracking().Where(a => a.CaseId == id && a.CaseStageId == stage && (a.ActionCode == "operations.origin.weight.confirmed" || a.ActionCode == "operations.origin.planning.updated" || a.ActionCode == "operations.origin.status.changed" || a.ActionCode == "operations.origin.departure.confirmed")).OrderByDescending(a => a.OccurredAtUtc).ToArrayAsync(ct)).FirstOrDefault(a => OperationsChecklistPolicy.MatchesEvidence(task.AutomaticTrigger,a.ActionCode,a.AfterJson))?.EventId;
             task.Status = input.Completed ? "COMPLETED" : "PENDING"; task.CompletedAtUtc = input.Completed ? DateTimeOffset.UtcNow : null;
             task.CompletedBy = input.Completed ? actor : null; task.CompletionSource = input.Completed ? "MANUAL" : null;
             task.UpdatedAtUtc = DateTimeOffset.UtcNow; task.Version++;
-            OperationsAuditWriter.Case(db,id,stage,actor.Value,"operations.checklist.completion.changed",before,new { task.Id,task.Status,task.CompletedBy,task.CompletedAtUtc,task.CompletionSource }); Changed(db,id);
+            OperationsAuditWriter.Case(db,id,stage,actor.Value,"operations.checklist.completion.changed",before,new { task.Id,task.Status,task.CompletedBy,task.CompletedAtUtc,task.CompletionSource,task.Details }); Changed(db,id);
             await db.SaveChangesAsync(ct); await tx.CommitAsync(ct); return Results.Ok(new { task.Version });
         });
         return app;

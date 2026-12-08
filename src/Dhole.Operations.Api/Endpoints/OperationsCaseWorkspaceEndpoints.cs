@@ -600,6 +600,13 @@ public static class OperationsCaseWorkspaceEndpoints
                     data["incoterm"] = term;
                     data["incotermName"] = term;
                 }
+                if (shipment == "FTL" && transportType == "ROAD" &&
+                    (!System.Text.Json.Nodes.JsonNode.DeepEquals(beforeRoute["polCatalogId"], data["polCatalogId"]) ||
+                     !System.Text.Json.Nodes.JsonNode.DeepEquals(beforeRoute["poeCatalogId"], data["poeCatalogId"])))
+                {
+                    data["roadCarrierId"] = null; data["roadCarrierReference"] = null;
+                    data["roadCapacityConfirmed"] = null; data["roadRouteConfirmed"] = null;
+                }
                 OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.origin.route.updated",
                     new { pol = beforeRoute["pol"], poe = beforeRoute["poe"], pod = beforeRoute["pod"], incoterm = beforeRoute["incoterm"] },
                     new { pol = data["pol"], poe = data["poe"], pod = data["pod"], incoterm = data["incoterm"] });
@@ -690,6 +697,10 @@ public static class OperationsCaseWorkspaceEndpoints
                     if (key == "whs") data["whsName"] = validation.Label;
                     else { data["carrierReference"] = validation.Label; data["carrierName"] = validation.Label; }
                 }
+                if (profile.Code == "FTL" && input.OriginDetails.ContainsKey("roadCarrier") &&
+                    !System.Text.Json.Nodes.JsonNode.DeepEquals(oldDetails["roadCarrier"], data["roadCarrierId"]) &&
+                    !input.OriginDetails.ContainsKey("roadCapacityConfirmed"))
+                    data["roadCapacityConfirmed"] = null;
                 if (profile.Code == "FTL" && data["roadCarrierId"] is not null)
                 {
                     if (!Guid.TryParse(data["roadCarrierId"]?.ToString(), out var supplierId) ||

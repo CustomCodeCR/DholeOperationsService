@@ -10,7 +10,7 @@ public sealed class OperationsManualOriginRoutingV6Tests
     [DataRow("AIR", "DE", "CR", "IMPORT", OperationsOriginRouting.LclAirTeam)]
     [DataRow("AIR", "US", "CR", "IMPORT", OperationsOriginRouting.UnitedStatesTeam)]
     [DataRow("FCL", "CR", "US", "EXPORT", OperationsOriginRouting.UnitedStatesTeam)]
-    [DataRow("FTL", "PA", "CR", "IMPORT", OperationsOriginRouting.CentralAmericaTeam)]
+    [DataRow("FTL", "PA", "CR", "IMPORT", OperationsOriginRouting.PanamaOriginTeam)]
     [DataRow("LTL", "GT", "CR", "IMPORT", OperationsOriginRouting.CentralAmericaTeam)]
     [DataRow("FCL", "CN", "PA", "OTHER", OperationsOriginRouting.TransitTeam)]
     [DataRow("LCL", "US", "PA", "OTHER", OperationsOriginRouting.TransitTeam)]
