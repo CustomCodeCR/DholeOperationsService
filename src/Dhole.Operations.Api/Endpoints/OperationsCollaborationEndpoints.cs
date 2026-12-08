@@ -20,6 +20,7 @@ public static class OperationsCollaborationEndpoints
     public sealed record TaskEdit(long ExpectedVersion, string Title, string? Details, string? AutomaticTrigger = null);
     public sealed record TaskComplete(long ExpectedVersion, bool Completed);
     public sealed record TeamAccess(Guid Id, string Name, string DepartmentCode, bool CanNote, bool CanManage, bool CanFollow, Guid[] StageIds);
+    public sealed record ChecklistPlan(string DepartmentCode, string State, OperationsChecklistPolicy.Rule[] Rules);
 
     private static bool Valid(string? value, int max) => !string.IsNullOrWhiteSpace(value) && value.Trim().Length <= max;
     private static void Changed(OperationsDbContext db, Guid caseId) =>
@@ -102,9 +103,48 @@ public static class OperationsCollaborationEndpoints
                     (t.OwnerTeamId.HasValue ? followTeams.Contains(t.OwnerTeamId.Value) :
                      t.CaseStageId.HasValue && followStages.Contains(t.CaseStageId.Value)))
                 .OrderBy(t => t.CreatedAtUtc).Select(t => new { t.Id, t.CaseStageId, t.OwnerTeamId, t.Title, t.Details, t.Status, t.CompletedAtUtc, t.CompletedBy, t.CompletionSource, t.AutomaticTrigger, t.RuleCode, t.Version }).ToArrayAsync(ct);
+            // The checklist definition is visible independently of stage creation.
+            // Only generic applicable rule titles are projected; the task query above remains
+            // the sole source of persisted progress, assignees, audit data and task IDs.
+            // Match the legacy tab read policy (summary/documentation are transversal;
+            // administrator or an existing non-skipped department can inspect other tabs).
+            var operation = await db.Cases.AsNoTracking().SingleOrDefaultAsync(c => c.Id == id,ct);
+            if (operation is null) return Results.NotFound();
+            var openCase = operation.Status is not ("CANCELLED" or "COMPLETED");
+            var departmentStages = await db.CaseStages.AsNoTracking().Where(s => s.CaseId == id)
+                .Select(s => new { s.Id, s.DepartmentCode, s.Status, s.TeamId }).ToArrayAsync(ct);
+            var services = await db.CaseServiceLines.AsNoTracking().Where(s => s.CaseId == id)
+                .Select(s => new OperationsChecklistPolicy.Service(s.ServiceCode,s.ServiceName)).ToArrayAsync(ct);
+            var transports = await db.ItineraryLegs.AsNoTracking().Where(l => l.CaseId == id)
+                .OrderBy(l => l.Sequence).Select(l => l.TransportCode).ToArrayAsync(ct);
+            var plans = new List<ChecklistPlan>();
+            foreach (var department in new[] { "APERTURAS", "COORDINACION_ORIGEN", "TRANSITO", "DOCUMENTACION" })
+            {
+                var stages = departmentStages.Where(s => s.DepartmentCode == department).ToArray();
+                if (department is not ("APERTURAS" or "DOCUMENTACION") &&
+                    !OperationsCaseAccess.IsSystemAdministrator(http.User) &&
+                    !stages.Any(s => s.Status != "SKIPPED")) continue;
+                var stageIds = stages.Select(s => s.Id).ToHashSet();
+                var teamIds = permissions.Where(t => t.DepartmentCode == department && t.CanFollow).Select(t => t.Id).ToHashSet();
+                var existingCodes = tasks.Where(t => t.OwnerTeamId.HasValue
+                        ? teamIds.Contains(t.OwnerTeamId.Value)
+                        : t.CaseStageId.HasValue && stageIds.Contains(t.CaseStageId.Value))
+                    .Select(t => t.RuleCode);
+                var liveStages = stages.Where(s => s.Status is not ("COMPLETED" or "SKIPPED")).ToArray();
+                var state = stages.Length > 0 && stages.All(s => s.Status == "SKIPPED") ? "NOT_APPLICABLE"
+                    : !openCase || (stages.Length > 0 && liveStages.Length == 0) ? "HISTORICAL"
+                    : stages.Length == 0 ? "PLANNED"
+                    : !liveStages.Any(s => s.TeamId.HasValue) ? "WAITING_ASSIGNMENT"
+                    : !liveStages.Any(s => followStages.Contains(s.Id)) ? "REFERENCE_ONLY"
+                    : "REGISTERED_STAGE";
+                var applicable = OperationsChecklistPolicy.Rules(department,operation.ModalityCode,
+                    operation.DestinationCountryCode,operation.OpeningDataJson,services,operation.OriginCountryCode,transports);
+                plans.Add(new(department,state,OperationsChecklistPolicy.UnregisteredRules(openCase,
+                    stages.Select(s => s.Status).ToArray(),existingCodes,applicable)));
+            }
             var people = await labels.ReadAsync(notes.Select(n => n.CreatedBy).Concat(notes.SelectMany(n => n.Attachments.Select(a => a.UploadedBy))).Concat(instructions.Select(n => n.CreatedBy))
                 .Concat(instructions.SelectMany(n => n.Followups.Select(f => f.CreatedBy))).Concat(tasks.Where(t => t.CompletedBy.HasValue).Select(t => t.CompletedBy!.Value)), ct);
-            return Results.Ok(new { caseId = id, teams = permissions, editableStages, notes, instructions, tasks, people, attachmentsEnabled = bool.TryParse(config["OperationsDocuments:Enabled"],out var enabled) && enabled, writable = await Writable(db,id,ct) });
+            return Results.Ok(new { caseId = id, teams = permissions, editableStages, notes, instructions, tasks, checklistPlans = plans, people, attachmentsEnabled = bool.TryParse(config["OperationsDocuments:Enabled"],out var enabled) && enabled, writable = await Writable(db,id,ct) });
         });
         api.MapPost("/notes", async (Guid id, NoteInput input, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
         {

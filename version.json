@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "0.58.0",
-  "ecosystemVersion": "3.14.0",
-  "releaseId": "DH-20261207-DEPARTMENT-CHECKLISTS-3140",
+  "version": "0.58.1",
+  "ecosystemVersion": "3.14.1",
+  "releaseId": "DH-20261207-DEPARTMENT-CHECKLIST-VISIBILITY-3141",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261207-DEPARTMENT-CHECKLISTS-3140"
+  "businessReleaseId": "DH-20261207-DEPARTMENT-CHECKLIST-VISIBILITY-3141"
 }

@@ -1,5 +1,8 @@
 # Changelog
 
+## [0.58.1] - 2026-12-07
+- Expone la definición aplicable de checklists antes de asignar o activar departamentos; distingue planes de tareas persistidas y respeta los permisos existentes. Evita duplicados y nuevas actividades históricas.
+
 ## [0.58.0] - 2026-12-07
 - Amplía los checklists de Aperturas, Tránsito y Documentación conforme al manual GCF 2027; actividades por transporte e itinerario explícito, sin nuevos bloqueos ni cambios de permisos.
 - Conserva reconciliación, auditoría y outbox de colaboración.
