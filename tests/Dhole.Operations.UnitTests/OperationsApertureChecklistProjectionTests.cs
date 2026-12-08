@@ -18,7 +18,11 @@ public sealed class OperationsApertureChecklistProjectionTests
         foreach (var code in new[] { "APE-02", "APE-09", "APE-11", "APE-12" })
             Assert.AreEqual("PENDIENTE_PERMITIDO", rows.Single(r => r.Code == code).CompletionStatus);
         Assert.AreEqual("PENDIENTE_BLOQUEANTE", rows.Single(r => r.Code == "APE-08").CompletionStatus);
-        Assert.AreEqual("PENDIENTE_BLOQUEANTE", rows.Single(r => r.Code == "APE-10").CompletionStatus);
+        Assert.AreEqual("PENDIENTE_PERMITIDO", rows.Single(r => r.Code == "APE-10").CompletionStatus);
+        Assert.AreEqual("VALIDATE", rows.Single(r => r.Code == "APE-10").CompletionMode);
+        Assert.AreEqual("AUTO", rows.Single(r => r.Code == "APE-11").CompletionMode);
+        Assert.IsEmpty(rows.Single(r => r.Code == "APE-03").PendingFields);
+        CollectionAssert.Contains(rows.Single(r => r.Code == "APE-03").DeferredFields!, "contactIds");
     }
 
     [TestMethod]
