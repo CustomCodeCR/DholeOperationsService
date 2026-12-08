@@ -77,11 +77,11 @@ public sealed class OperationsChecklistPolicyTests
         var transit = OperationsChecklistPolicy.Rules("TRANSITO","FCL","CR","{\"transportType\":\"MARITIME\"}",[],"CN");
         CollectionAssert.Contains(OperationsChecklistPolicy.UnregisteredRules(true,[],[],transit).Select(r => r.Code).ToArray(),"TRANSIT_TRACKING");
         var assigned = OperationsChecklistPolicy.UnregisteredRules(true,["READY"],["DOC_2027_SEA_DRAFT",null],docs);
-        Assert.AreEqual(docs.Length - 1, assigned.Length);
+        Assert.HasCount(docs.Length - 1, assigned);
         CollectionAssert.DoesNotContain(assigned.Select(r => r.Code).ToArray(),"DOC_2027_SEA_DRAFT");
-        Assert.AreEqual(0, OperationsChecklistPolicy.UnregisteredRules(true,["COMPLETED"],[],docs).Length);
-        Assert.AreEqual(0, OperationsChecklistPolicy.UnregisteredRules(true,["SKIPPED"],[],docs).Length);
-        Assert.AreEqual(0, OperationsChecklistPolicy.UnregisteredRules(false,[],[],docs).Length);
+        Assert.IsEmpty(OperationsChecklistPolicy.UnregisteredRules(true,["COMPLETED"],[],docs));
+        Assert.IsEmpty(OperationsChecklistPolicy.UnregisteredRules(true,["SKIPPED"],[],docs));
+        Assert.IsEmpty(OperationsChecklistPolicy.UnregisteredRules(false,[],[],docs));
     }
     [TestMethod]
     public void BookingRequiresAnExplicitAuditedStatusNotJustAnyStatusChange()
