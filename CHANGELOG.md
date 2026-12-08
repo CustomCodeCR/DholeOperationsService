@@ -1,3 +1,7 @@
+## [0.62.0] - 2026-12-08
+
+- Proyección de doce actividades APE-01 a APE-12 en la completitud de Aperturas, basada en la validación existente y hechos persistidos; no modifica el estado del expediente ni crea tareas duplicadas.
+
 ## [0.61.1] - 2026-12-08
 
 - Checklist: proyección de actividades previstas por equipo asignado y etapa autorizada, sin repetir reglas registradas ni exponer planes de otros equipos.

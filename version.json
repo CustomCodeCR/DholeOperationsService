@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "0.61.1",
-  "ecosystemVersion": "3.17.1",
-  "releaseId": "DH-20261208-OPERATIONS-TEAM-CHECKLIST-3171",
+  "version": "0.62.0",
+  "ecosystemVersion": "3.18.0",
+  "releaseId": "DH-20261208-OPERATIONS-APERTURAS-BENTO-3180",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261208-OPERATIONS-TEAM-CHECKLIST-3171"
+  "businessReleaseId": "DH-20261208-OPERATIONS-APERTURAS-BENTO-3180"
 }
