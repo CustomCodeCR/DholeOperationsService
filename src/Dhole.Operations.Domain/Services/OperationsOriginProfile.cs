@@ -70,6 +70,8 @@ public static class OperationsOriginProfile
         F("estimatedLoadingDate", "EQUIPMENT", "DATE"),
         F("actualLoadingDate", "EQUIPMENT", "DATE"),
         F("tracking", "COORDINATION", "REFERENCE"),
+        F("roadWaybillNumber", "DOCUMENTS", "REFERENCE_DOCUMENT"), F("cartaPorteReference", "DOCUMENTS", "REFERENCE_DOCUMENT"),
+        F("clientPoReference", "DOCUMENTS", "REFERENCE"), F("invoiceReference", "DOCUMENTS", "REFERENCE_DOCUMENT"),
         F("containerNumber", "EQUIPMENT", "EQUIPMENT_REFERENCE"),
         F("sealNumber", "EQUIPMENT", "PER_EQUIPMENT_REFERENCE"),
         F("equipmentLoadedDate", "EQUIPMENT", "PER_EQUIPMENT_TEMPORAL"),

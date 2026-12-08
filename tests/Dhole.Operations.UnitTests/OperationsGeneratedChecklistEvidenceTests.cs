@@ -61,6 +61,20 @@ public sealed class OperationsGeneratedChecklistEvidenceTests
     }
     
     [TestMethod]
+    public void FtlEquipmentRequiresAuditedUniqueReferencesAndCatalogAllocation()
+    {
+        const string after = """{"equipment":[{"containerNumber":"F-1"},{"containerNumber":"F-2"}]}""";
+        var opening = Data("""{"shipmentType":"FTL","transportType":"ROAD","equipment":[{"quantity":2,"equipmentCatalogId":"d0fd84f7-35db-4d02-bffb-499bedc960a4"}],"equipmentUnits":[{"containerNumber":"F-1"},{"containerNumber":"F-2"}]}""");
+        Assert.IsTrue(Match("EQUIPMENT","operations.origin.details.updated","{}",after,opening.ToJsonString()));
+        Assert.IsFalse(Match("EQUIPMENT","operations.origin.details.updated",after,after,opening.ToJsonString()));
+        opening["shipmentType"] = "FCL";
+        Assert.IsFalse(Match("EQUIPMENT","operations.origin.details.updated","{}",after,opening.ToJsonString()));
+        opening["shipmentType"] = "FTL";
+        opening["equipment"]![0]!["equipmentCatalogId"] = null;
+        Assert.IsFalse(Match("EQUIPMENT","operations.origin.details.updated","{}",after,opening.ToJsonString()));
+    }
+
+    [TestMethod]
     public void ManualReopenMustMatchTaskAndPendingStatus()
     {
         var id = Guid.NewGuid();

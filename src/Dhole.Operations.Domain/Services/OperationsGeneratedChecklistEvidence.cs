@@ -18,7 +18,7 @@ public static class OperationsGeneratedChecklistEvidence
 
     public static bool Supports(string? code) => code is
         "OPENING_REVIEW" or "ORIGIN_2027_CRD" or "ORIGIN_2027_ROUTE" or
-        "ORIGIN_2027_WAREHOUSE" or "ORIGIN_2027_STACKABILITY" or "ORIGIN_2027_SPACE" or
+        "ORIGIN_2027_WAREHOUSE" or "ORIGIN_2027_STACKABILITY" or "ORIGIN_2027_SPACE" or "EQUIPMENT" or
         "TRANSIT_2027_ESTIMATES" or "TRANSIT_2027_ARRIVAL_NOTICE" or "DOC_2027_SEA_DRAFT";
 
     private static JsonObject? Parse(string? json)
@@ -54,10 +54,26 @@ public static class OperationsGeneratedChecklistEvidence
                 d.DocumentDepartmentCode == department && types.Contains(d.DocumentTypeCode, StringComparer.Ordinal) &&
                 (approval ? d.Status == "APPROVED" : d.Status is "PENDING_REVIEW" or "APPROVED"));
         }
+        // TER-06 reuses the existing equipment rule and its audited evidence.
+        bool FtlEquipmentRecorded()
+        {
+            if (Text(opening["shipmentType"])?.ToUpperInvariant() != "FTL" ||
+                OperationsOriginTransport.Normalize(Text(opening["transportType"]), "FTL") != "ROAD" ||
+                !Details("equipment") || opening["equipmentUnits"] is not JsonArray units ||
+                !JsonNode.DeepEquals(after["equipment"], units) ||
+                OperationsOriginDetails.ExpectedEquipmentCount(opening) is not int count || units.Count != count ||
+                opening["equipment"] is not JsonArray groups ||
+                !groups.All(g => g is JsonObject row && Id(row["equipmentCatalogId"], out _))) return false;
+            var refs = units.Select(u => u is JsonObject row ? Text(row["containerNumber"]) : null).ToArray();
+            return refs.All(r => !string.IsNullOrWhiteSpace(r)) &&
+                refs.Distinct(StringComparer.OrdinalIgnoreCase).Count() == count;
+        }
+
         return code switch
         {
             "OPENING_REVIEW" => stageStatus == "COMPLETED" &&
                 action == "operations.aperture.validation.reviewed" && True(after["approved"]),
+            "EQUIPMENT" => FtlEquipmentRecorded(),
             "ORIGIN_2027_CRD" => Details("cargoReadyDate") && Date(after["cargoReadyDate"]) &&
                 Date(opening["cargoReadyDate"]) && JsonNode.DeepEquals(after["cargoReadyDate"], opening["cargoReadyDate"]),
             "ORIGIN_2027_ROUTE" => action == "operations.origin.route.updated" &&
