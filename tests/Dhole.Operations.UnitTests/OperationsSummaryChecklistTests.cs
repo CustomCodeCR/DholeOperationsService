@@ -74,10 +74,10 @@ public class OperationsSummaryChecklistTests
             new(b,"COORDINACION_ORIGEN","NEW","Other team"),new(c,"TRANSITO","NEW","Historical"),
             new(null,"DOCUMENTACION","NEW","Unassigned")];
         var result = OperationsSummaryChecklist.TeamPlans(stages,tasks,plans,[teamA]);
-        Assert.AreEqual(1,result.Length);
+        Assert.HasCount(1,result);
         Assert.AreEqual(teamA,result[0].TeamId);
         Assert.AreEqual(a,result[0].StageId);
         Assert.AreEqual("NEW",result[0].Code);
-        Assert.AreEqual(0,OperationsSummaryChecklist.TeamPlans(stages,tasks,plans,[]).Length);
+        Assert.IsEmpty(OperationsSummaryChecklist.TeamPlans(stages,tasks,plans,[]));
     }
 }
