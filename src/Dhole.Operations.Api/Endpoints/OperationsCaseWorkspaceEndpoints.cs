@@ -531,6 +531,11 @@ public static class OperationsCaseWorkspaceEndpoints
                         previous, new { shipment, transport = transportType, modality = nextModality });
                 }
             }
+            if (shipment == "FTL" && transportType == "ROAD")
+            {
+                data["shipmentType"] = shipment;
+                data["transportType"] = transportType;
+            }
             var consolidationType = input.OriginDetails is not null && input.OriginDetails.TryGetValue("consolidationType", out var selectedType)
                 ? selectedType.ValueKind == JsonValueKind.String ? selectedType.GetString() : null
                 : data["consolidationType"]?.ToString();
@@ -599,6 +604,13 @@ public static class OperationsCaseWorkspaceEndpoints
                         return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_INCOTERM_INVALID" });
                     data["incoterm"] = term;
                     data["incotermName"] = term;
+                }
+                if (shipment == "FTL" && transportType == "ROAD" &&
+                    (!System.Text.Json.Nodes.JsonNode.DeepEquals(beforeRoute["polCatalogId"], data["polCatalogId"]) ||
+                     !System.Text.Json.Nodes.JsonNode.DeepEquals(beforeRoute["poeCatalogId"], data["poeCatalogId"])))
+                {
+                    data["roadCarrierId"] = null; data["roadCarrierReference"] = null;
+                    data["roadCapacityConfirmed"] = null; data["roadRouteConfirmed"] = null;
                 }
                 OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.origin.route.updated",
                     new { pol = beforeRoute["pol"], poe = beforeRoute["poe"], pod = beforeRoute["pod"], incoterm = beforeRoute["incoterm"] },
@@ -690,6 +702,23 @@ public static class OperationsCaseWorkspaceEndpoints
                     if (key == "whs") data["whsName"] = validation.Label;
                     else { data["carrierReference"] = validation.Label; data["carrierName"] = validation.Label; }
                 }
+                if (profile.Code == "FTL" && input.OriginDetails.ContainsKey("roadCarrier") &&
+                    !System.Text.Json.Nodes.JsonNode.DeepEquals(oldDetails["roadCarrier"], data["roadCarrierId"]) &&
+                    !input.OriginDetails.ContainsKey("roadCapacityConfirmed"))
+                    data["roadCapacityConfirmed"] = null;
+                if (profile.Code == "FTL" && data["roadCarrierId"] is not null)
+                {
+                    if (!Guid.TryParse(data["roadCarrierId"]?.ToString(), out var supplierId) ||
+                        !Guid.TryParse(data["polCatalogId"]?.ToString(), out var from) ||
+                        !Guid.TryParse(data["poeCatalogId"]?.ToString(), out var to))
+                        return Results.BadRequest(new { code = "OPERATIONS_ROAD_ROUTE_REQUIRED" });
+                    var verified = await catalog.ValidateRoadCarrierAsync(supplierId, from, to,
+                        http.Request.Headers.Authorization.ToString(), ct);
+                    if (verified.ErrorCode is not null)
+                        return Results.Json(new { code = verified.ErrorCode, field = "roadCarrier" }, statusCode: verified.StatusCode);
+                    data["roadCarrierReference"] = verified.Label;
+                }
+                else if (input.OriginDetails.ContainsKey("roadCarrier")) data["roadCarrierReference"] = null;
                 OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.origin.details.updated",
                     oldDetails, OperationsOriginDetails.ProjectDetails(data));
             }

@@ -27,7 +27,7 @@ public sealed class OperationsDocumentPolicyTests
     {
         var id = Guid.NewGuid();
         var stage = Guid.NewGuid();
-        foreach (var type in new[] { "COMMERCIAL_INVOICE", "PACKING_LIST", "CUSTOMS_DECLARATION", "OTHER", "SHIPPING_INSTRUCTIONS" })
+        foreach (var type in new[] { "COMMERCIAL_INVOICE", "PACKING_LIST", "CUSTOMS_DECLARATION", "OTHER", "SHIPPING_INSTRUCTIONS", "ROAD_WAYBILL", "CARTA_PORTE", "BORDER_TRANSIT_DOCUMENT" })
         {
             Assert.AreEqual(type, OperationsDocumentPolicy.NormalizeType(type));
             Assert.IsTrue(OperationsDocumentPolicy.CanReadTransversally(id, id, stage, id, "OPERATIONAL", type, "DOCUMENTACION"));

@@ -59,6 +59,26 @@ public static class OperationsOriginProfile
         F("cargoLengthCm", "CARGO", "MEASUREMENT"), F("cargoWidthCm", "CARGO", "MEASUREMENT"),
         F("cargoHeightCm", "CARGO", "MEASUREMENT"), F("imoClass", "CARGO", "TEXT"), F("unNumber", "CARGO", "REFERENCE")
     ];
+    // ROAD FTL shares case data and equipment allocation with Aperturas.
+    // Route, ETD/ETA, confirmed departure and documents use the existing operational services.
+    private static readonly Field[] Ftl = [
+        F("roadCarrier", "COORDINATION", "CATALOG"), F("roadRouteConfirmed", "SHIPMENT", "BOOLEAN"),
+        F("roadBorderNotes", "COORDINATION", "TEXT"), F("roadBorderDate", "COORDINATION", "DATE"),
+        F("roadReservationReference", "COORDINATION", "REFERENCE"),
+        F("roadReservationConfirmedDate", "COORDINATION", "DATE"),
+        F("roadCapacityConfirmed", "COORDINATION", "BOOLEAN"),
+        F("plannedPickupDate", "COORDINATION", "DATE"),
+        F("actualPickupDate", "COORDINATION", "DATE"),
+        F("estimatedLoadingDate", "EQUIPMENT", "DATE"),
+        F("actualLoadingDate", "EQUIPMENT", "DATE"),
+        F("tracking", "COORDINATION", "REFERENCE"),
+        F("roadWaybillNumber", "DOCUMENTS", "REFERENCE_DOCUMENT"), F("cartaPorteReference", "DOCUMENTS", "REFERENCE_DOCUMENT"),
+        F("clientPoReference", "DOCUMENTS", "REFERENCE"), F("invoiceReference", "DOCUMENTS", "REFERENCE_DOCUMENT"),
+        F("containerNumber", "EQUIPMENT", "EQUIPMENT_REFERENCE"),
+        F("sealNumber", "EQUIPMENT", "PER_EQUIPMENT_REFERENCE"),
+        F("equipmentLoadedDate", "EQUIPMENT", "PER_EQUIPMENT_TEMPORAL"),
+        F("imo", "CARGO", "BOOLEAN"), F("overweight", "CARGO", "BOOLEAN")
+    ];
     private static readonly Field[] Air = [
         F("hawb", "DOCUMENTS", "REFERENCE_DOCUMENT"), F("mawb", "DOCUMENTS", "REFERENCE_DOCUMENT"),
         F("airline", "COORDINATION", "CATALOG"), F("flight", "COORDINATION", "REFERENCE"),
@@ -89,6 +109,8 @@ public static class OperationsOriginProfile
             }
             return new(mode, usTeam, false, fields.ToArray());
         }
+        if (mode == "FTL" && (string.IsNullOrEmpty(transportCode) || transportCode is "ROAD" or "LAND" or "TERRESTRE"))
+            return new("FTL", usTeam, false, [.. Dates, .. CommonCargo, .. Parties, .. Ftl]);
         if (mode is "AIR" or "AIRCONSOL" && air)
             return new("AIR", usTeam, true, airPreviewEnabled ? [.. Dates, .. CommonCargo, .. Parties, .. Air] : []);
         return new("UNRESOLVED", usTeam, true, []);

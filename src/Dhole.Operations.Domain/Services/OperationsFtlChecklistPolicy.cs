@@ -1,0 +1,101 @@
+using System.Globalization;
+using System.Text.Json.Nodes;
+using Dhole.Operations.Domain.Models;
+
+namespace Dhole.Operations.Domain.Services;
+
+/// <summary>Shared FTL facts used by checklist reconciliation and handoff gates.
+/// A completed row cannot hide subsequently missing operational data.</summary>
+public static class OperationsFtlChecklistPolicy
+{
+    private static string Text(JsonNode? node) => node?.ToString().Trim() ?? "";
+    private static bool Present(JsonNode? node) => Text(node).Length > 0;
+    private static bool Id(JsonNode? node) => Guid.TryParse(Text(node), out var id) && id != Guid.Empty;
+    private static bool Date(JsonNode? node) => DateOnly.TryParseExact(Text(node), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _);
+    private static bool True(JsonNode? node) => node is JsonValue value && value.TryGetValue<bool>(out var flag) && flag;
+    private static bool Positive(JsonNode? node) => decimal.TryParse(Text(node), NumberStyles.Number, CultureInfo.InvariantCulture, out var n) && n > 0;
+    private static bool Address(JsonObject data, string key, string list) => Present(data[key]) || data[list] is JsonArray { Count: > 0 };
+    public static bool Applies(string? modality, JsonObject data)
+    {
+        var shipment = Text(data["shipmentType"]);
+        if (shipment.Length == 0) shipment = modality ?? "";
+        return shipment.Equals("FTL", StringComparison.OrdinalIgnoreCase) &&
+            OperationsOriginTransport.Normalize(Text(data["transportType"]), "FTL") == "ROAD";
+    }
+
+    public static bool CarrierReady(JsonObject data) =>
+        Id(data["roadCarrierId"]) && Present(data["roadCarrierReference"]) &&
+        Present(data["roadReservationReference"]) && Date(data["roadReservationConfirmedDate"]) &&
+        True(data["roadCapacityConfirmed"]);
+
+    private static bool HasService(JsonObject data, Func<string?[], bool> matches) =>
+        new[] { "serviceSelections", "services" }.Any(key => data[key] is JsonArray rows && rows.Any(row =>
+            row is JsonObject item ? matches(new[] { Text(item["code"]), Text(item["label"]), Text(item["name"]), Text(item["serviceCode"]), Text(item["serviceName"]) })
+                : matches(new[] { Text(row) })));
+    private static bool PickupContracted(JsonObject data) => Text(data["incoterm"]).Equals("EXW", StringComparison.OrdinalIgnoreCase) ||
+        HasService(data, OperationsOpeningDraftPolicy.IsPickupService);
+    private static bool DeliveryContracted(JsonObject data) => HasService(data, OperationsOpeningDraftPolicy.IsDeliveryService);
+
+    public static bool RouteReady(JsonObject data) =>
+        Id(data["polCatalogId"]) && Id(data["poeCatalogId"]) && Present(data["pol"]) && Present(data["poe"]) &&
+        (!PickupContracted(data) || Address(data, "pickupAddress", "pickupLocations")) &&
+        (!DeliveryContracted(data) || Address(data, "destinationAddress", "deliveryLocations")) &&
+        True(data["roadRouteConfirmed"]);
+
+    public static bool PickupReady(JsonObject data) => Id(data["roadCarrierId"]) &&
+        Present(data["roadCarrierReference"]) && Date(data["plannedPickupDate"]) &&
+        (Address(data, "pickupAddress", "pickupLocations") || (!PickupContracted(data) && Present(data["pol"])));
+
+    public static bool EquipmentReady(JsonObject data)
+    {
+        if (OperationsOriginDetails.ExpectedEquipmentCount(data) is not int count ||
+            data["equipmentUnits"] is not JsonArray units || units.Count != count ||
+            data["equipment"] is not JsonArray groups || !groups.All(g => g is JsonObject row && Id(row["equipmentCatalogId"]))) return false;
+        var refs = units.Select(row => row is JsonObject unit ? Text(unit["containerNumber"]) : "").ToArray();
+        return refs.All(r => r.Length > 0) && refs.Distinct(StringComparer.OrdinalIgnoreCase).Count() == count;
+    }
+
+    public static bool MeasurementsReady(JsonObject data) => EquipmentReady(data) &&
+        data["equipmentUnits"] is JsonArray units && units.All(u => u is JsonObject row &&
+            Positive(row["weightValue"]) && (Text(row["weightUnit"]) is "KG" or "LB") &&
+            Positive(row["volumeValue"]) && (Text(row["volumeUnit"]) is "CBM" or "CFT") &&
+            int.TryParse(Text(row["packageCount"]), out var packages) && packages > 0 &&
+            Present(row["cargoDescription"]) &&
+            (Text(row["dangerousGoods"]) is "true" or "false") && (Text(row["overweight"]) is "true" or "false"));
+
+    public static bool DepartureReady(JsonObject data) => Date(data["actualLoadingDate"]) && Present(data["tracking"]);
+
+    public static bool DocumentReady(IReadOnlyCollection<OperationsDocument> docs, string type) =>
+        docs.Any(d => d.AccessClass == OperationsDocumentPolicy.Operational && d.DocumentTypeCode == type &&
+            d.Status is "APPROVED" or "PENDING_REVIEW");
+
+    public static bool NeedsEvidence(string? code) => code is "ORIGIN_2027_TER_07" or "ORIGIN_2027_TER_08" or
+        "ORIGIN_2027_TER_11" or "TRANSIT_2027_TER_10" or "DESTINATION_FTL_TER_12";
+
+    public static bool AutomaticOnly(string? code) => code is "ORIGIN_2027_TER_01" or "ORIGIN_2027_ROAD_CARRIER" or
+        "ORIGIN_2027_TER_03" or "EQUIPMENT" or "ORIGIN_DEPARTURE";
+
+    public static bool CurrentFacts(string? code, JsonObject data, IReadOnlyCollection<OperationsDocument> docs) => code switch
+    {
+        "ORIGIN_2027_TER_01" => RouteReady(data),
+        "ORIGIN_2027_ROAD_CARRIER" => CarrierReady(data),
+        "ORIGIN_2027_TER_03" => PickupReady(data),
+        "ORIGIN_2027_TER_04" => MeasurementsReady(data),
+        "EQUIPMENT" => EquipmentReady(data),
+        "ORIGIN_2027_TER_07" => Present(data["roadWaybillNumber"]) && Present(data["invoiceReference"]) &&
+            DocumentReady(docs, "ROAD_WAYBILL") && DocumentReady(docs, "COMMERCIAL_INVOICE") && DocumentReady(docs, "PACKING_LIST"),
+        "ORIGIN_DEPARTURE" => DepartureReady(data),
+        "DESTINATION_FTL_TER_12" => DocumentReady(docs, "PROOF_OF_DELIVERY"),
+        _ => true
+    };
+
+    public static bool ValidEvidence(string? code, string? evidence, string? eventDate)
+    {
+        if (!NeedsEvidence(code)) return true;
+        if (string.IsNullOrWhiteSpace(evidence) || evidence.Trim().Length > 4000) return false;
+        if (code is "TRANSIT_2027_TER_10" or "DESTINATION_FTL_TER_12")
+            return DateOnly.TryParseExact(eventDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date) &&
+                date <= DateOnly.FromDateTime(DateTime.UtcNow);
+        return true;
+    }
+}

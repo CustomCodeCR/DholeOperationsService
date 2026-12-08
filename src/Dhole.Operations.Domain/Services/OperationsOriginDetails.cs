@@ -7,10 +7,10 @@ namespace Dhole.Operations.Domain.Services;
 /// <summary>Shared case fields, independent only from the immutable accepted quote. Origin is a write permission, not a separate data store.</summary>
 public static class OperationsOriginDetails
 {
-    private static readonly HashSet<string> Dates = ["cargoReadyDate", "estimatedLoadingDate", "warehouseEntryDate", "estimatedWarehouseEntryDate", "bookingRequestedDate", "consolidationCutoffDate", "actualConsolidationDate"];
+    private static readonly HashSet<string> Dates = ["cargoReadyDate", "estimatedLoadingDate", "warehouseEntryDate", "estimatedWarehouseEntryDate", "bookingRequestedDate", "consolidationCutoffDate", "actualConsolidationDate", "roadReservationConfirmedDate", "plannedPickupDate", "actualPickupDate", "actualLoadingDate", "roadBorderDate"];
     private static readonly HashSet<string> Instants = ["cutoffSiAt", "siSentAt", "cutoffVgmAt", "vgmSentAt", "cutoffCyAt", "terminalDeliveredAt"];
-    private static readonly HashSet<string> Flags = ["imo", "overweight", "stackable", "spaceConfirmed"];
-    private static readonly HashSet<string> Text = ["hblNumber", "mblNumber", "departureVessel", "departureVoyage", "cargoDescription", "warehouseEntryNumber", "gcf", "tracking", "clientPoReference", "invoiceReference", "externalConsolidationReference", "warehouseReceiptReference", "warehouseReceptionNotes", "imoClass", "unNumber"];
+    private static readonly HashSet<string> Flags = ["imo", "overweight", "stackable", "spaceConfirmed", "roadCapacityConfirmed", "roadRouteConfirmed"];
+    private static readonly HashSet<string> Text = ["hblNumber", "mblNumber", "departureVessel", "departureVoyage", "cargoDescription", "warehouseEntryNumber", "gcf", "tracking", "clientPoReference", "invoiceReference", "externalConsolidationReference", "warehouseReceiptReference", "warehouseReceptionNotes", "imoClass", "unNumber", "roadReservationReference", "roadWaybillNumber", "cartaPorteReference", "roadBorderNotes"];
     private static readonly HashSet<string> LclNumbers = ["warehouseReceivedPackageCount", "cargoLengthCm", "cargoWidthCm", "cargoHeightCm"];
     private static readonly HashSet<string> Units = ["volumeUnit", "cargoValueCurrency"];
 
@@ -18,11 +18,11 @@ public static class OperationsOriginDetails
     private static string Canonical(string key) => key switch
     {
         "equipment" => "equipmentUnits", "imo" => "isImo", "whs" => "warehouseId",
-        "carrier" => "carrierId", _ => key
+        "carrier" => "carrierId", "roadCarrier" => "roadCarrierId", _ => key
     };
 
     private static IEnumerable<string> WireKeys() => Dates.Concat(Instants).Concat(Flags).Concat(Text).Concat(Units).Concat(LclNumbers)
-        .Concat(new[] { "packageCount", "volumeValue", "cargoValue", "equipment", "shippers", "consignee", "notify", "whs", "carrier", "consolidationType" });
+        .Concat(new[] { "packageCount", "volumeValue", "cargoValue", "equipment", "shippers", "consignee", "notify", "whs", "carrier", "roadCarrier", "consolidationType" });
 
     // Lazy migration of legacy records. Never overwrite the accepted quote snapshot.
     // Old nested values were the latest operational edit, and take precedence.
@@ -86,6 +86,7 @@ public static class OperationsOriginDetails
             if (shared.TryGetPropertyValue(key, out var value)) incoming[key] = value?.DeepClone();
             else incoming.Remove(key);
         }
+        if (shared.ContainsKey("roadCarrierId")) incoming["roadCarrierReference"] = shared["roadCarrierReference"]?.DeepClone();
         incoming.Remove("originDetails");
     }
 
@@ -93,7 +94,7 @@ public static class OperationsOriginDetails
         IReadOnlyDictionary<string, JsonElement> patch, out string? invalidField)
     {
         invalidField = null;
-        if (profile.Code is not ("FCL" or "LCL") || patch.Count > (profile.Code == "LCL" ? 50 : 35))
+        if (profile.Code is not ("FCL" or "LCL" or "FTL") || patch.Count > (profile.Code == "LCL" ? 50 : 35))
         { invalidField = "profile"; return false; }
         var allowed = profile.Fields.Select(f => f.Code).ToHashSet(StringComparer.Ordinal);
         var details = ReadShared(opening);
@@ -106,7 +107,7 @@ public static class OperationsOriginDetails
                 "clientPoReference" or "invoiceReference" when profile.Code == "LCL" => "hbl",
                 "overweight" when profile.Code == "LCL" => "weight", _ => key
             };
-            if (!allowed.Contains(mapped) || !TryValue(key, value, out var normalized))
+            if (!allowed.Contains(mapped) || !TryValue(key, value, profile.Code == "FTL", out var normalized))
             { invalidField = key; return false; }
             if (key == "equipment" && (normalized is not JsonArray units ||
                 ExpectedEquipmentCount(opening) is not int expected || units.Count != expected))
@@ -148,7 +149,7 @@ public static class OperationsOriginDetails
         ids = selected.OrderBy(id => id).ToArray(); return true;
     }
 
-    private static bool TryValue(string key, JsonElement value, out JsonNode? node)
+    private static bool TryValue(string key, JsonElement value, bool road, out JsonNode? node)
     {
         node = null;
         if (key is "shippers" or "consignee" or "notify")
@@ -164,7 +165,7 @@ public static class OperationsOriginDetails
             else node = JsonValue.Create(ids[0].ToString("D"));
             return true;
         }
-        if (key is "whs" or "carrier")
+        if (key is "whs" or "carrier" or "roadCarrier")
         {
             if (value.ValueKind == JsonValueKind.Null) return true;
             if (value.ValueKind != JsonValueKind.String || !value.TryGetGuid(out var catalogId) || catalogId == Guid.Empty) return false;
@@ -180,7 +181,7 @@ public static class OperationsOriginDetails
         if (!Dates.Contains(key) && !Instants.Contains(key) && !Flags.Contains(key) && !Text.Contains(key) && !Units.Contains(key)
             && !LclNumbers.Contains(key) && key is not ("packageCount" or "volumeValue" or "cargoValue" or "equipment")) return false;
         if (value.ValueKind == JsonValueKind.Null) return true;
-        if (key == "equipment") return TryEquipment(value, out node);
+        if (key == "equipment") return TryEquipment(value, road, out node);
         if (Flags.Contains(key))
         {
             if (value.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return false;
@@ -203,7 +204,7 @@ public static class OperationsOriginDetails
         if (key == "cargoValueCurrency" && (text.Length != 3 || text.Any(ch => ch < 'A' || ch > 'Z'))) return false;
         if (key == "unNumber" && !System.Text.RegularExpressions.Regex.IsMatch(text, @"^[0-9]{4}$")) return false;
         if (key == "imoClass" && !System.Text.RegularExpressions.Regex.IsMatch(text, @"^(?:[1-9]|1\.[1-6]|2\.[1-3]|4\.[1-3]|5\.[12]|6\.[12])$")) return false;
-        if (text.Length > (key is "cargoDescription" or "warehouseReceptionNotes" ? 4000 : 250)) return false;
+        if (text.Length > (key is "cargoDescription" or "warehouseReceptionNotes" or "roadBorderNotes" ? 4000 : 250)) return false;
         node = JsonValue.Create(text); return true;
     }
 
@@ -223,7 +224,7 @@ public static class OperationsOriginDetails
         return total;
     }
 
-    private static bool TryEquipment(JsonElement value, out JsonNode? node)
+    private static bool TryEquipment(JsonElement value, bool road, out JsonNode? node)
     {
         node = null;
         if (value.ValueKind != JsonValueKind.Array || value.GetArrayLength() > 100) return false;
@@ -235,12 +236,29 @@ public static class OperationsOriginDetails
             var result = new JsonObject();
             foreach (var property in row.EnumerateObject())
             {
-                if (property.Name is not ("containerNumber" or "sealNumber" or "equipmentLoadedDate") ||
-                    property.Value.ValueKind != JsonValueKind.String) return false;
+                var common = property.Name is "containerNumber" or "sealNumber" or "equipmentLoadedDate";
+                var roadField = road && property.Name is ("vehiclePlate" or "weightValue" or "weightUnit" or "volumeValue" or "volumeUnit" or "packageCount" or "cargoDescription" or "dangerousGoods" or "overweight");
+                if ((!common && !roadField) || property.Value.ValueKind != JsonValueKind.String) return false;
                 var text = property.Value.GetString()!.Trim();
-                if (text.Length > 100 || (property.Name == "equipmentLoadedDate" && text.Length > 0 && !IsDate(text))) return false;
+                if (text.Length > (property.Name == "cargoDescription" ? 4000 : 100) ||
+                    (property.Name == "equipmentLoadedDate" && text.Length > 0 && !IsDate(text))) return false;
+                if (text.Length > 0 && roadField)
+                {
+                    if (property.Name is "weightValue" or "volumeValue" or "packageCount")
+                    {
+                        if (!decimal.TryParse(text, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var amount)
+                            || amount < 0 || amount > 1_000_000_000_000m
+                            || (property.Name == "packageCount" && (amount != decimal.Truncate(amount) || amount > int.MaxValue))) return false;
+                        text = amount.ToString(CultureInfo.InvariantCulture);
+                    }
+                    if (property.Name == "weightUnit" && text is not ("KG" or "LB")) return false;
+                    if (property.Name == "volumeUnit" && text is not ("CBM" or "CFT")) return false;
+                    if (property.Name is ("dangerousGoods" or "overweight") && text is not ("true" or "false")) return false;
+                }
                 result[property.Name] = text;
             }
+            if (road && new[] { ("weightValue", "weightUnit"), ("volumeValue", "volumeUnit") }.Any(pair =>
+                !string.IsNullOrWhiteSpace(result[pair.Item1]?.ToString()) && string.IsNullOrWhiteSpace(result[pair.Item2]?.ToString()))) return false;
             var number = result["containerNumber"]?.ToString() ?? "";
             if (number.Length > 0 && !numbers.Add(number)) return false;
             rows.Add(result);

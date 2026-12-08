@@ -61,6 +61,32 @@ public sealed class OperationsGeneratedChecklistEvidenceTests
     }
     
     [TestMethod]
+    public void FtlEquipmentRequiresAuditedUniqueReferencesAndCatalogAllocation()
+    {
+        const string after = """{"equipment":[{"containerNumber":"F-1"},{"containerNumber":"F-2"}]}""";
+        var opening = Data("""{"shipmentType":"FTL","transportType":"ROAD","equipment":[{"quantity":2,"equipmentCatalogId":"d0fd84f7-35db-4d02-bffb-499bedc960a4"}],"equipmentUnits":[{"containerNumber":"F-1"},{"containerNumber":"F-2"}]}""");
+        Assert.IsTrue(Match("EQUIPMENT","operations.origin.details.updated","{}",after,opening.ToJsonString()));
+        Assert.IsFalse(Match("EQUIPMENT","operations.origin.details.updated",after,after,opening.ToJsonString()));
+        opening["shipmentType"] = "FCL";
+        Assert.IsFalse(Match("EQUIPMENT","operations.origin.details.updated","{}",after,opening.ToJsonString()));
+        opening["shipmentType"] = "FTL";
+        opening["equipment"]![0]!["equipmentCatalogId"] = null;
+        Assert.IsFalse(Match("EQUIPMENT","operations.origin.details.updated","{}",after,opening.ToJsonString()));
+    }
+
+    [TestMethod]
+    public void RoadReservationRequiresVerifiedProviderAndConfirmedCapacity()
+    {
+        const string id = "d0fd84f7-35db-4d02-bffb-499bedc960a4";
+        var opening = Data("""{"shipmentType":"FTL","transportType":"ROAD","roadReservationReference":"R-1","roadReservationConfirmedDate":"2026-12-10","roadCapacityConfirmed":true}""");
+        opening["roadCarrierId"] = id; opening["roadCarrierReference"] = "Transportista";
+        var after = OperationsOriginDetails.ProjectDetails(opening).ToJsonString();
+        Assert.IsTrue(Match("ORIGIN_2027_ROAD_CARRIER","operations.origin.details.updated","{}",after,opening.ToJsonString()));
+        opening["roadCapacityConfirmed"] = false;
+        Assert.IsFalse(Match("ORIGIN_2027_ROAD_CARRIER","operations.origin.details.updated","{}",after,opening.ToJsonString()));
+    }
+
+    [TestMethod]
     public void ManualReopenMustMatchTaskAndPendingStatus()
     {
         var id = Guid.NewGuid();

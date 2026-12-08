@@ -1,3 +1,9 @@
+## [0.66.0] - 2026-12-08 (candidate, incomplete)
+
+- Integrate SRM route coverage and audited FTL-specific checklist activities; preserve stage ownership and existing evidence gates.
+
+- Add provisional ROAD FTL origin profile, shared reservation and pickup/loading fields, and validated per-vehicle detail using existing equipment allocation. Provider, route/evidence checklist and staging validation remain pending.
+
 ## [0.65.0] - 2026-12-08
 
 - Candidato parcial Origen LCL: campos compartidos de recepción WHS, referencia de recibo, diferencias, fechas de consolidación, espacio confirmado, dimensiones e identificación IMO/UN. Valida tipos y modalidad sin alterar gate ni crear evidencias automáticas falsas. Pendientes: catálogo de consolidador, capacidad y mediciones cobrables, documentos específicos y reglas completas.
@@ -549,4 +555,3 @@ Alcance autónomo para develop: comparación de costos y condiciones, semáforo 
 - Configura Dockerfiles, CI y workflows de despliegue independientes para develop/staging y master/producción, con aprobación de entorno.
 - Añade cimientos realtime: SignalR, Redis Streams, persistencia Outbox/Inbox, idempotencia y replay REST.
 - Versión del ecosistema 1.46.1; componente 0.1.0. Versión inicial candidata: CI y staging pendientes; producción no autorizada.
-

@@ -59,6 +59,9 @@ public static class OperationsChecklistSynchronizer
                         {
                             existing.Status = "PENDING"; existing.Version++; existing.UpdatedAtUtc = DateTimeOffset.UtcNow; changed = true;
                         }
+                        if (OperationsFtlChecklistPolicy.Applies(operation.ModalityCode, opening) && existing.Title != rule.Title &&
+                            rule.Title.StartsWith("TER-", StringComparison.Ordinal))
+                        { existing.Title = rule.Title; existing.Version++; existing.UpdatedAtUtc = DateTimeOffset.UtcNow; changed = true; }
                         continue;
                     }
                     var task = new OperationsCaseTask { CaseId = caseId, CaseStageId = stage.Id, Title = rule.Title, RuleCode = rule.Code,
@@ -77,6 +80,14 @@ public static class OperationsChecklistSynchronizer
             // Existing tasks are upgraded without recreating them or modifying manual completion.
             var stageLegs = itinerary.Where(l => l.TransitStageId == stage.Id && l.Status != "CANCELLED").ToArray();
             var stageDocuments = documents.Where(d => d.OwnerStageId == stage.Id).ToArray();
+            if (stage.Status != "COMPLETED" && OperationsFtlChecklistPolicy.Applies(operation.ModalityCode, opening))
+                foreach (var row in tasks.Where(t => t.CaseStageId == stage.Id && t.Status == "COMPLETED" &&
+                    rules.Any(r => r.Code == t.RuleCode) && !OperationsFtlChecklistPolicy.CurrentFacts(t.RuleCode, opening, stageDocuments)))
+                {
+                    row.Status = "PENDING"; row.CompletedBy = null; row.CompletedAtUtc = null; row.CompletionSource = null;
+                    row.Version++; row.UpdatedAtUtc = DateTimeOffset.UtcNow; changed = true;
+                    OperationsAuditWriter.Case(db,caseId,stage.Id,Guid.Empty,"operations.checklist.evidence.invalidated",null,new { row.Id, row.RuleCode });
+                }
             foreach (var task in tasks.Where(t => t.CaseStageId == stage.Id &&
                 (t.OwnerTeamId == null || t.OwnerTeamId == stage.TeamId) &&
                 (t.Status is "PENDING" or "IN_PROGRESS") &&
@@ -103,6 +114,7 @@ public static class OperationsChecklistSynchronizer
                 if (task.AutomaticTrigger == OperationsChecklistPolicy.Weight && OperationsCargoMeasurements.Positive(opening["actualWeightKg"]) is null) continue;
                 if (task.AutomaticTrigger == OperationsChecklistPolicy.Planning &&
                     OperationsOriginTransitDuration.Calculate(opening["etm"]?.ToString(),opening["eta"]?.ToString()).State != "CALCULATED") continue;
+                if (task.AutomaticTrigger == OperationsChecklistPolicy.Departure && OperationsFtlChecklistPolicy.Applies(operation.ModalityCode, opening) && !OperationsFtlChecklistPolicy.DepartureReady(opening)) continue;
                 if (task.AutomaticTrigger == OperationsChecklistPolicy.Departure &&
                     !await db.OriginProgress.AnyAsync(p => p.CaseStageId == stage.Id && p.ActualDepartureAtUtc != null && p.EvidenceStorageFileId != null,ct)) continue;
                 var source = evidence.FirstOrDefault(a => a.CaseStageId == stage.Id &&
