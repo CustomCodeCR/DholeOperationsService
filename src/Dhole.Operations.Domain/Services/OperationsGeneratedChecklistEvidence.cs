@@ -18,7 +18,7 @@ public static class OperationsGeneratedChecklistEvidence
 
     public static bool Supports(string? code) => code is
         "OPENING_REVIEW" or "ORIGIN_2027_CRD" or "ORIGIN_2027_ROUTE" or
-        "ORIGIN_2027_WAREHOUSE" or "ORIGIN_2027_STACKABILITY" or "ORIGIN_2027_SPACE" or "EQUIPMENT" or
+        "ORIGIN_2027_TER_01" or "ORIGIN_2027_TER_03" or "ORIGIN_2027_ROAD_CARRIER" or "ORIGIN_2027_WAREHOUSE" or "ORIGIN_2027_STACKABILITY" or "ORIGIN_2027_SPACE" or "EQUIPMENT" or
         "TRANSIT_2027_ESTIMATES" or "TRANSIT_2027_ARRIVAL_NOTICE" or "DOC_2027_SEA_DRAFT";
 
     private static JsonObject? Parse(string? json)
@@ -69,11 +69,23 @@ public static class OperationsGeneratedChecklistEvidence
                 refs.Distinct(StringComparer.OrdinalIgnoreCase).Count() == count;
         }
 
+        bool Ftl() => Text(opening["shipmentType"])?.ToUpperInvariant() == "FTL" &&
+            OperationsOriginTransport.Normalize(Text(opening["transportType"]), "FTL") == "ROAD";
+        bool Same(params string[] keys) => keys.All(k => JsonNode.DeepEquals(after[k], opening[k]));
+        bool RoadProvider() => Id(opening["roadCarrierId"], out _) && Present(opening["roadCarrierReference"]);
         return code switch
         {
             "OPENING_REVIEW" => stageStatus == "COMPLETED" &&
                 action == "operations.aperture.validation.reviewed" && True(after["approved"]),
             "EQUIPMENT" => FtlEquipmentRecorded(),
+            "ORIGIN_2027_ROAD_CARRIER" => Ftl() && Details("roadCarrier", "roadReservationReference", "roadReservationConfirmedDate", "roadCapacityConfirmed") &&
+                RoadProvider() && Present(opening["roadReservationReference"]) && Date(opening["roadReservationConfirmedDate"]) &&
+                True(opening["roadCapacityConfirmed"]) && JsonNode.DeepEquals(after["roadCarrier"], opening["roadCarrierId"]) &&
+                Same("roadReservationReference", "roadReservationConfirmedDate", "roadCapacityConfirmed"),
+            "ORIGIN_2027_TER_01" => Ftl() && Details("roadRouteConfirmed") && True(opening["roadRouteConfirmed"]) &&
+                Same("roadRouteConfirmed") && Id(opening["polCatalogId"], out _) && Id(opening["poeCatalogId"], out _),
+            "ORIGIN_2027_TER_03" => Ftl() && Details("plannedPickupDate") && Date(opening["plannedPickupDate"]) &&
+                RoadProvider() && Present(opening["pickupAddress"]) && Same("plannedPickupDate"),
             "ORIGIN_2027_CRD" => Details("cargoReadyDate") && Date(after["cargoReadyDate"]) &&
                 Date(opening["cargoReadyDate"]) && JsonNode.DeepEquals(after["cargoReadyDate"], opening["cargoReadyDate"]),
             "ORIGIN_2027_ROUTE" => action == "operations.origin.route.updated" &&

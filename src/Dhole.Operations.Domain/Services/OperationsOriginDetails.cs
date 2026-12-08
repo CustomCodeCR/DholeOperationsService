@@ -7,10 +7,10 @@ namespace Dhole.Operations.Domain.Services;
 /// <summary>Shared case fields, independent only from the immutable accepted quote. Origin is a write permission, not a separate data store.</summary>
 public static class OperationsOriginDetails
 {
-    private static readonly HashSet<string> Dates = ["cargoReadyDate", "estimatedLoadingDate", "warehouseEntryDate", "estimatedWarehouseEntryDate", "bookingRequestedDate", "consolidationCutoffDate", "actualConsolidationDate", "roadReservationConfirmedDate", "plannedPickupDate", "actualPickupDate", "actualLoadingDate"];
+    private static readonly HashSet<string> Dates = ["cargoReadyDate", "estimatedLoadingDate", "warehouseEntryDate", "estimatedWarehouseEntryDate", "bookingRequestedDate", "consolidationCutoffDate", "actualConsolidationDate", "roadReservationConfirmedDate", "plannedPickupDate", "actualPickupDate", "actualLoadingDate", "roadBorderDate"];
     private static readonly HashSet<string> Instants = ["cutoffSiAt", "siSentAt", "cutoffVgmAt", "vgmSentAt", "cutoffCyAt", "terminalDeliveredAt"];
-    private static readonly HashSet<string> Flags = ["imo", "overweight", "stackable", "spaceConfirmed", "roadCapacityConfirmed"];
-    private static readonly HashSet<string> Text = ["hblNumber", "mblNumber", "departureVessel", "departureVoyage", "cargoDescription", "warehouseEntryNumber", "gcf", "tracking", "clientPoReference", "invoiceReference", "externalConsolidationReference", "warehouseReceiptReference", "warehouseReceptionNotes", "imoClass", "unNumber", "roadReservationReference", "roadWaybillNumber", "cartaPorteReference"];
+    private static readonly HashSet<string> Flags = ["imo", "overweight", "stackable", "spaceConfirmed", "roadCapacityConfirmed", "roadRouteConfirmed"];
+    private static readonly HashSet<string> Text = ["hblNumber", "mblNumber", "departureVessel", "departureVoyage", "cargoDescription", "warehouseEntryNumber", "gcf", "tracking", "clientPoReference", "invoiceReference", "externalConsolidationReference", "warehouseReceiptReference", "warehouseReceptionNotes", "imoClass", "unNumber", "roadReservationReference", "roadWaybillNumber", "cartaPorteReference", "roadBorderNotes"];
     private static readonly HashSet<string> LclNumbers = ["warehouseReceivedPackageCount", "cargoLengthCm", "cargoWidthCm", "cargoHeightCm"];
     private static readonly HashSet<string> Units = ["volumeUnit", "cargoValueCurrency"];
 
@@ -18,11 +18,11 @@ public static class OperationsOriginDetails
     private static string Canonical(string key) => key switch
     {
         "equipment" => "equipmentUnits", "imo" => "isImo", "whs" => "warehouseId",
-        "carrier" => "carrierId", _ => key
+        "carrier" => "carrierId", "roadCarrier" => "roadCarrierId", _ => key
     };
 
     private static IEnumerable<string> WireKeys() => Dates.Concat(Instants).Concat(Flags).Concat(Text).Concat(Units).Concat(LclNumbers)
-        .Concat(new[] { "packageCount", "volumeValue", "cargoValue", "equipment", "shippers", "consignee", "notify", "whs", "carrier", "consolidationType" });
+        .Concat(new[] { "packageCount", "volumeValue", "cargoValue", "equipment", "shippers", "consignee", "notify", "whs", "carrier", "roadCarrier", "consolidationType" });
 
     // Lazy migration of legacy records. Never overwrite the accepted quote snapshot.
     // Old nested values were the latest operational edit, and take precedence.
@@ -86,6 +86,7 @@ public static class OperationsOriginDetails
             if (shared.TryGetPropertyValue(key, out var value)) incoming[key] = value?.DeepClone();
             else incoming.Remove(key);
         }
+        if (shared.ContainsKey("roadCarrierId")) incoming["roadCarrierReference"] = shared["roadCarrierReference"]?.DeepClone();
         incoming.Remove("originDetails");
     }
 
@@ -164,7 +165,7 @@ public static class OperationsOriginDetails
             else node = JsonValue.Create(ids[0].ToString("D"));
             return true;
         }
-        if (key is "whs" or "carrier")
+        if (key is "whs" or "carrier" or "roadCarrier")
         {
             if (value.ValueKind == JsonValueKind.Null) return true;
             if (value.ValueKind != JsonValueKind.String || !value.TryGetGuid(out var catalogId) || catalogId == Guid.Empty) return false;
@@ -203,7 +204,7 @@ public static class OperationsOriginDetails
         if (key == "cargoValueCurrency" && (text.Length != 3 || text.Any(ch => ch < 'A' || ch > 'Z'))) return false;
         if (key == "unNumber" && !System.Text.RegularExpressions.Regex.IsMatch(text, @"^[0-9]{4}$")) return false;
         if (key == "imoClass" && !System.Text.RegularExpressions.Regex.IsMatch(text, @"^(?:[1-9]|1\.[1-6]|2\.[1-3]|4\.[1-3]|5\.[12]|6\.[12])$")) return false;
-        if (text.Length > (key is "cargoDescription" or "warehouseReceptionNotes" ? 4000 : 250)) return false;
+        if (text.Length > (key is "cargoDescription" or "warehouseReceptionNotes" or "roadBorderNotes" ? 4000 : 250)) return false;
         node = JsonValue.Create(text); return true;
     }
 

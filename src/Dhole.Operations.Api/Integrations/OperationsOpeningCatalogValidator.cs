@@ -16,6 +16,34 @@ public sealed class OperationsOpeningCatalogValidator(IHttpClientFactory factory
         element.ValueKind == JsonValueKind.Object && element.TryGetProperty(key, out var value) &&
         value.ValueKind == JsonValueKind.String ? value.GetString()?.Trim() ?? "" : "";
 
+    public async Task<Resolution> ValidateRoadCarrierAsync(Guid supplier, Guid origin, Guid destination, string authorization, CancellationToken ct)
+    {
+        if (supplier == Guid.Empty || origin == Guid.Empty || destination == Guid.Empty) return new("OPERATIONS_ROAD_ROUTE_REQUIRED", 400, []);
+        if (!Uri.TryCreate(configuration["Config:ApiBaseUrl"], UriKind.Absolute, out var baseUrl) ||
+            baseUrl.Scheme is not ("http" or "https") || !string.IsNullOrEmpty(baseUrl.UserInfo))
+            return new("CONFIG_NOT_CONFIGURED", 503, []);
+        if (!AuthenticationHeaderValue.TryParse(authorization, out var bearer) || !string.Equals(bearer.Scheme, "Bearer", StringComparison.OrdinalIgnoreCase))
+            return new("AUTHORIZATION_REQUIRED", 401, []);
+        using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(new Uri(baseUrl.ToString().TrimEnd('/') + "/"),
+            $"api/config/srm/operations-road-supplier-coverage?originId={origin:D}&destinationId={destination:D}"));
+        request.Headers.Authorization = bearer;
+        try
+        {
+            using var response = await factory.CreateClient("config-operations-opening").SendAsync(request, ct);
+            if (!response.IsSuccessStatusCode) return new("OPERATIONS_SRM_COVERAGE_UNAVAILABLE", (int)response.StatusCode == 403 ? 403 : 503, []);
+            using var json = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
+            if (json.RootElement.ValueKind != JsonValueKind.Array) return new("CONFIG_INVALID_CONTRACT", 503, []);
+            foreach (var row in json.RootElement.EnumerateArray())
+                if (Guid.TryParse(Text(row, "supplierId"), out var id) && id == supplier && Text(row, "transportMode") == "land" &&
+                    Text(row, "supplierName").Length > 0)
+                    return new(null, 200, [], Text(row, "supplierName"));
+            return new("OPERATIONS_SRM_SUPPLIER_NOT_COVERED", 409, ["roadCarrier"]);
+        }
+        catch (HttpRequestException) { return new("CONFIG_UNAVAILABLE", 503, []); }
+        catch (JsonException) { return new("CONFIG_INVALID_CONTRACT", 503, []); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return new("CONFIG_TIMEOUT", 503, []); }
+    }
+
     public async Task<Resolution> ValidateAsync(string openingData, string authorization, CancellationToken ct)
     {
         if (!Uri.TryCreate(configuration["Config:ApiBaseUrl"], UriKind.Absolute, out var baseUrl) ||

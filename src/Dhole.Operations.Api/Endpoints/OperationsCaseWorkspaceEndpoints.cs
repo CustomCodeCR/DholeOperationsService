@@ -690,6 +690,19 @@ public static class OperationsCaseWorkspaceEndpoints
                     if (key == "whs") data["whsName"] = validation.Label;
                     else { data["carrierReference"] = validation.Label; data["carrierName"] = validation.Label; }
                 }
+                if (profile.Code == "FTL" && data["roadCarrierId"] is not null)
+                {
+                    if (!Guid.TryParse(data["roadCarrierId"]?.ToString(), out var supplierId) ||
+                        !Guid.TryParse(data["polCatalogId"]?.ToString(), out var from) ||
+                        !Guid.TryParse(data["poeCatalogId"]?.ToString(), out var to))
+                        return Results.BadRequest(new { code = "OPERATIONS_ROAD_ROUTE_REQUIRED" });
+                    var verified = await catalog.ValidateRoadCarrierAsync(supplierId, from, to,
+                        http.Request.Headers.Authorization.ToString(), ct);
+                    if (verified.ErrorCode is not null)
+                        return Results.Json(new { code = verified.ErrorCode, field = "roadCarrier" }, statusCode: verified.StatusCode);
+                    data["roadCarrierReference"] = verified.Label;
+                }
+                else if (input.OriginDetails.ContainsKey("roadCarrier")) data["roadCarrierReference"] = null;
                 OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.origin.details.updated",
                     oldDetails, OperationsOriginDetails.ProjectDetails(data));
             }

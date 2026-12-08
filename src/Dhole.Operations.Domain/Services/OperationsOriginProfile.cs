@@ -62,6 +62,8 @@ public static class OperationsOriginProfile
     // ROAD FTL shares case data and equipment allocation with Aperturas.
     // Route, ETD/ETA, confirmed departure and documents use the existing operational services.
     private static readonly Field[] Ftl = [
+        F("roadCarrier", "COORDINATION", "CATALOG"), F("roadRouteConfirmed", "SHIPMENT", "BOOLEAN"),
+        F("roadBorderNotes", "COORDINATION", "TEXT"), F("roadBorderDate", "COORDINATION", "DATE"),
         F("roadReservationReference", "COORDINATION", "REFERENCE"),
         F("roadReservationConfirmedDate", "COORDINATION", "DATE"),
         F("roadCapacityConfirmed", "COORDINATION", "BOOLEAN"),

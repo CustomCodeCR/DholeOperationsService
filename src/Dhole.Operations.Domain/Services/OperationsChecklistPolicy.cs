@@ -97,7 +97,23 @@ public static class OperationsChecklistPolicy
                 Add("FLIGHT", "Confirmar aerolínea, reserva y vuelo");
                 Add("CHARGEABLE_WEIGHT", "Validar peso cobrable");
             }
-            if (road) Add("ROAD_CARRIER", "Confirmar transportista terrestre y programación");
+            if (road) Add("ROAD_CARRIER", shipment == "FTL" ? "TER-02 · Confirmar transportista SRM, reserva y capacidad" : "Confirmar transportista terrestre y programación");
+            if (road && shipment == "FTL")
+            {
+                Add("TER_01", "TER-01 · Confirmar ruta, direcciones y conexiones");
+                Add("TER_03", "TER-03 · Registrar programación y lugar de recolección");
+                Add("TER_04", "TER-04 · Validar peso, volumen, bultos y restricciones de cada furgón");
+                Add("TER_07", "TER-07 · Confirmar envío de documentos e instrucciones");
+                Add("TER_11", "TER-11 · Revisar incidencias y comunicar novedades");
+                var destination = OperationsOriginRouting.Country(destinationCountry, null);
+                if (country is not null && destination is not null && country != destination)
+                {
+                    Add("TER_08", "TER-08 · Confirmar gestión de exportación y fronteras de su tramo");
+                    // International crossing after departure is Tránsito's responsibility.
+                }
+                if (country is not null && country == destination)
+                    Add("TER_12", "TER-12 · Registrar comprobante de entrega si el tramo está a cargo de Origen");
+            }
             if (coverage == OperationsOriginRouting.UnitedStatesTeam)
             {
                 if (pickup || road)
@@ -126,6 +142,9 @@ public static class OperationsChecklistPolicy
         {
             void Add(string code, string title) => rules.Add(new("TRANSIT_2027_" + code, title));
             Add("HANDOVER", "Recibir confirmación de embarque de Origen");
+            if (shipment == "FTL" && HasMode("ROAD") && originCountry is not null && destinationCountry is not null &&
+                !string.Equals(originCountry, destinationCountry, StringComparison.OrdinalIgnoreCase))
+                Add("TER_10", "TER-10 · Registrar fechas, resultados e incidencias de cruces fronterizos");
             rules.Add(new("TRANSIT_TRACKING", "Verificar seguimiento y novedades del tránsito"));
             Add("ESTIMATES", "Validar ETD, ETA y tiempos de tránsito");
             Add("ITINERARY", "Actualizar itinerario y estados en DHOLE");
