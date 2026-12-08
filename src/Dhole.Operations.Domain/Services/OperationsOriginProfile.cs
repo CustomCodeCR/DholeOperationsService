@@ -99,6 +99,7 @@ public static class OperationsOriginProfile
         F("airConnectionAirport", "COORDINATION", "CATALOG"), F("airlineId", "COORDINATION", "CATALOG"), F("tracking", "COORDINATION", "REFERENCE"),
         F("whs", "WAREHOUSE", "CATALOG"), F("warehouseEntryDate", "WAREHOUSE", "DATE"),
         F("plannedPickupDate", "WAREHOUSE", "DATE"), F("actualPickupDate", "WAREHOUSE", "DATE"),
+        F("airCargoReceivedDate", "WAREHOUSE", "DATE"), F("airPickupProvider", "WAREHOUSE", "TEXT"),
         F("cutoffSiAt", "CUTOFFS", "TEMPORAL"), F("airCargoCutoffAt", "CUTOFFS", "TEMPORAL"), F("terminalDeliveredAt", "CUTOFFS", "TEMPORAL"),
         F("airTerminalAccepted", "CUTOFFS", "BOOLEAN"), F("actualArrival", "COORDINATION", "TEMPORAL", true),
         F("cargoLengthCm", "CARGO", "MEASUREMENT"), F("cargoWidthCm", "CARGO", "MEASUREMENT"), F("cargoHeightCm", "CARGO", "MEASUREMENT"),
