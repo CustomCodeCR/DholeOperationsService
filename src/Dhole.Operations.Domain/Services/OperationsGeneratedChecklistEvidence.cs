@@ -1,0 +1,92 @@
+using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Dhole.Operations.Domain.Models;
+
+namespace Dhole.Operations.Domain.Services;
+
+/// <summary>Only generated rules with an exact, persisted and audited operational
+/// counterpart are automatic. Presence of unrelated data is not proof of work.</summary>
+public static class OperationsGeneratedChecklistEvidence
+{
+    public static readonly string[] Actions = [
+        "operations.aperture.validation.reviewed", "operations.origin.details.updated",
+        "operations.origin.route.updated", "operations.origin.status.changed",
+        "operations.itinerary.estimates.updated", "operations.document.registered",
+        "operations.document.reviewed", "operations.checklist.completion.changed"
+    ];
+
+    public static bool Supports(string? code) => code is
+        "OPENING_REVIEW" or "ORIGIN_2027_CRD" or "ORIGIN_2027_ROUTE" or
+        "ORIGIN_2027_WAREHOUSE" or "ORIGIN_2027_STACKABILITY" or "ORIGIN_2027_SPACE" or
+        "TRANSIT_2027_ESTIMATES" or "TRANSIT_2027_ARRIVAL_NOTICE" or "DOC_2027_SEA_DRAFT";
+
+    private static JsonObject? Parse(string? json)
+    {
+        try { return json is null ? null : JsonNode.Parse(json) as JsonObject; }
+        catch (JsonException) { return null; }
+    }
+
+    private static string? Text(JsonNode? value) => value is JsonValue v &&
+        v.TryGetValue<string>(out var s) ? s?.Trim() : null;
+    private static bool Present(JsonNode? value) => !string.IsNullOrWhiteSpace(Text(value));
+    private static bool Flag(JsonNode? value) => value is JsonValue v && v.TryGetValue<bool>(out _);
+    private static bool True(JsonNode? value) => value is JsonValue v && v.TryGetValue<bool>(out var result) && result;
+    private static bool Date(JsonNode? value) => DateOnly.TryParseExact(Text(value), "yyyy-MM-dd",
+        CultureInfo.InvariantCulture, DateTimeStyles.None, out _);
+    private static bool Id(JsonNode? value, out Guid id) => Guid.TryParse(Text(value), out id) && id != Guid.Empty;
+
+    public static bool Matches(string? code, string action, string? beforeJson, string? afterJson,
+        JsonObject opening, string stageStatus, IReadOnlyCollection<OperationsItineraryLeg> legs,
+        IReadOnlyCollection<OperationsDocument> documents)
+    {
+        var after = Parse(afterJson);
+        if (after is null) return false;
+        var before = Parse(beforeJson);
+        bool Changed(params string[] keys) => keys.Any(key => !JsonNode.DeepEquals(before?[key], after[key]));
+        bool Details(params string[] keys) => action == "operations.origin.details.updated" && Changed(keys);
+        bool Document(string department, string[] types, bool approval)
+        {
+            if (action != (approval ? "operations.document.reviewed" : "operations.document.registered") ||
+                !Id(after["documentId"], out var id)) return false;
+            if (approval && Text(after["decision"]) != "APPROVED") return false;
+            return documents.Any(d => d.Id == id && d.AccessClass == OperationsDocumentPolicy.Operational &&
+                d.DocumentDepartmentCode == department && types.Contains(d.DocumentTypeCode, StringComparer.Ordinal) &&
+                (approval ? d.Status == "APPROVED" : d.Status is "PENDING_REVIEW" or "APPROVED"));
+        }
+        return code switch
+        {
+            "OPENING_REVIEW" => stageStatus == "COMPLETED" &&
+                action == "operations.aperture.validation.reviewed" && True(after["approved"]),
+            "ORIGIN_2027_CRD" => Details("cargoReadyDate") && Date(after["cargoReadyDate"]) &&
+                Date(opening["cargoReadyDate"]) && JsonNode.DeepEquals(after["cargoReadyDate"], opening["cargoReadyDate"]),
+            "ORIGIN_2027_ROUTE" => action == "operations.origin.route.updated" &&
+                Changed("pol", "poe", "pod", "incoterm") && Present(opening["pol"]) &&
+                Present(opening["poe"]) && Present(opening["pod"]) &&
+                Id(opening["polCatalogId"], out _) && Id(opening["poeCatalogId"], out _) &&
+                Id(opening["podCatalogId"], out _) && new[] { "pol", "poe", "pod" }
+                    .All(key => JsonNode.DeepEquals(after[key], opening[key])),
+            "ORIGIN_2027_WAREHOUSE" => Details("warehouseEntryDate", "warehouseEntryNumber") &&
+                Date(opening["warehouseEntryDate"]) && Present(opening["warehouseEntryNumber"]) &&
+                JsonNode.DeepEquals(after["warehouseEntryDate"], opening["warehouseEntryDate"]) &&
+                JsonNode.DeepEquals(after["warehouseEntryNumber"], opening["warehouseEntryNumber"]),
+            "ORIGIN_2027_STACKABILITY" => Details("stackable") && Flag(after["stackable"]) &&
+                Flag(opening["stackable"]) && JsonNode.DeepEquals(after["stackable"], opening["stackable"]),
+            "ORIGIN_2027_SPACE" => OperationsChecklistPolicy.MatchesEvidence(OperationsChecklistPolicy.Booking, action, afterJson) &&
+                OperationsOriginBookingPolicy.HasBookingData(Text(opening["bookingNumber"]), Text(opening["bookingConfirmedDate"])),
+            "TRANSIT_2027_ESTIMATES" => action == "operations.itinerary.estimates.updated" &&
+                Id(after["legId"], out var legId) && legs.Any(l => l.Id == legId) &&
+                legs.Count > 0 && legs.All(l => l.EstimatedDepartureAtUtc.HasValue &&
+                    l.EstimatedArrivalAtUtc.HasValue && l.EstimatedArrivalAtUtc.Value >= l.EstimatedDepartureAtUtc.Value),
+            "TRANSIT_2027_ARRIVAL_NOTICE" => Document("TRANSITO", ["ARRIVAL_NOTICE", "GENERATED_ARRIVAL_NOTICE"], false),
+            "DOC_2027_SEA_DRAFT" => Document("DOCUMENTACION", ["DRAFT_HBL"], true),
+            _ => false
+        };
+    }
+
+    public static bool IsManualReopen(Guid taskId, string? afterJson)
+    {
+        var after = Parse(afterJson);
+        return after is not null && Id(after["Id"], out var id) && id == taskId && Text(after["Status"]) == "PENDING";
+    }
+}

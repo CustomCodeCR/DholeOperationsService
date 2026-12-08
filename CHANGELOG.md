@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.59.0] - 2026-12-07
+- Completa automáticamente tareas generadas de Aperturas, Origen, Tránsito y Documentación con evidencia operativa persistida y auditada. Incluye CRD, ruta, recepción en bodega, estibabilidad, reserva marítima, estimaciones de itinerario, aviso de arribo y aprobación de draft HBL.
+- Conserva permisos, reaperturas manuales, idempotencia, trazabilidad, backfill y notificaciones realtime existentes; las tareas sin evidencia verificable siguen manuales.
+
 ## [0.58.1] - 2026-12-07
 - Expone la definición aplicable de checklists antes de asignar o activar departamentos; distingue planes de tareas persistidas y respeta los permisos existentes. Evita duplicados y nuevas actividades históricas.
 

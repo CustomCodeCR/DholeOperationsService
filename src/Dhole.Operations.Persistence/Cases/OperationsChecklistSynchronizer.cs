@@ -23,10 +23,11 @@ public static class OperationsChecklistSynchronizer
             .Select(s => new OperationsChecklistPolicy.Service(s.ServiceCode,s.ServiceName)).ToArrayAsync(ct);
         var evidence = await db.CaseAuditEntries.AsNoTracking().Where(a => a.CaseId == caseId && a.ActorUserId != null &&
             (a.ActionCode == "operations.origin.weight.confirmed" || a.ActionCode == "operations.origin.planning.updated" ||
-             a.ActionCode == "operations.origin.status.changed" || a.ActionCode == "operations.origin.departure.confirmed"))
+             a.ActionCode == "operations.origin.status.changed" || a.ActionCode == "operations.origin.departure.confirmed" ||
+             OperationsGeneratedChecklistEvidence.Actions.Contains(a.ActionCode)))
             .OrderByDescending(a => a.OccurredAtUtc).ToArrayAsync(ct);
         System.Text.Json.Nodes.JsonObject opening;
-        try { opening = OperationsCargoMeasurements.Parse(operation.OpeningDataJson); }
+        try { opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson)); }
         catch (Exception ex) when (ex is JsonException or ArgumentException) { return; }
         var changed = false;
         // Bind pending team-owned work only to an actual, unambiguous stage for that owner.
@@ -39,8 +40,11 @@ public static class OperationsChecklistSynchronizer
             if (task.CaseStageId == target) continue;
             task.CaseStageId = target; task.Version++; task.UpdatedAtUtc = DateTimeOffset.UtcNow; changed = true;
         }
-        var itineraryTransports = await db.ItineraryLegs.AsNoTracking().Where(l => l.CaseId == caseId)
-            .OrderBy(l => l.Sequence).Select(l => l.TransportCode).ToArrayAsync(ct);
+        var itinerary = await db.ItineraryLegs.AsNoTracking().Where(l => l.CaseId == caseId)
+            .OrderBy(l => l.Sequence).ToArrayAsync(ct);
+        var itineraryTransports = itinerary.Select(l => l.TransportCode).ToArray();
+        var documents = await db.Documents.AsNoTracking().Where(d => d.CaseId == caseId &&
+            d.AccessClass == OperationsDocumentPolicy.Operational).ToArrayAsync(ct);
         foreach (var stage in stages)
         {
             var rules = OperationsChecklistPolicy.Rules(stage.DepartmentCode,operation.ModalityCode,operation.DestinationCountryCode,operation.OpeningDataJson,serviceRows,operation.OriginCountryCode,itineraryTransports);
@@ -68,6 +72,30 @@ public static class OperationsChecklistSynchronizer
                 {
                     task.Status = "SKIPPED"; task.Version++; task.UpdatedAtUtc = DateTimeOffset.UtcNow; changed = true;
                 }
+            }
+            // Generated rules are separate from user-defined automatic triggers.
+            // Existing tasks are upgraded without recreating them or modifying manual completion.
+            var stageLegs = itinerary.Where(l => l.TransitStageId == stage.Id && l.Status != "CANCELLED").ToArray();
+            var stageDocuments = documents.Where(d => d.OwnerStageId == stage.Id).ToArray();
+            foreach (var task in tasks.Where(t => t.CaseStageId == stage.Id &&
+                (t.OwnerTeamId == null || t.OwnerTeamId == stage.TeamId) &&
+                (t.Status is "PENDING" or "IN_PROGRESS") &&
+                OperationsGeneratedChecklistEvidence.Supports(t.RuleCode) &&
+                rules.Any(r => r.Code == t.RuleCode)))
+            {
+                var source = evidence.FirstOrDefault(a => a.CaseStageId == stage.Id &&
+                    a.ActorUserId != Guid.Empty &&
+                    OperationsGeneratedChecklistEvidence.Matches(task.RuleCode,a.ActionCode,a.BeforeJson,a.AfterJson,
+                        opening,stage.Status,stageLegs,stageDocuments));
+                if (source?.ActorUserId is not Guid actor || task.LastAutomaticEventId == source.EventId ||
+                    evidence.Any(a => a.CaseStageId == stage.Id && a.OccurredAtUtc >= source.OccurredAtUtc &&
+                        a.ActionCode == "operations.checklist.completion.changed" &&
+                        OperationsGeneratedChecklistEvidence.IsManualReopen(task.Id,a.AfterJson))) continue;
+                task.Status = "COMPLETED"; task.CompletedBy = actor; task.CompletedAtUtc = source.OccurredAtUtc;
+                task.CompletionSource = "AUTOMATIC"; task.LastAutomaticEventId = source.EventId;
+                task.UpdatedAtUtc = DateTimeOffset.UtcNow; task.Version++; changed = true;
+                OperationsAuditWriter.Case(db,caseId,stage.Id,actor,"operations.checklist.automatically-completed",null,
+                    new { task.Id, sourceEventId = source.EventId, source.ActionCode, task.CompletedAtUtc });
             }
             if (stage.DepartmentCode != "COORDINACION_ORIGEN") continue;
             foreach (var task in tasks.Where(t => t.CaseStageId == stage.Id && (t.OwnerTeamId == null || t.OwnerTeamId == stage.TeamId) && t.AutomaticTrigger != null && t.Status is "PENDING" or "IN_PROGRESS"))
