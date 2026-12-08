@@ -1,3 +1,7 @@
+## [0.63.2] - 2026-12-08
+
+- Permite agregar servicios de catálogo en aperturas editables mediante la solicitud de revisión comercial existente, con identidad Config, autorización de etapa, concurrencia, deduplicación y actualización del expediente en la misma transacción.
+
 ## [0.63.1] - 2026-12-08
 
 - Diferencia datos obligatorios, datos diferibles, acciones de revisión y eventos automáticos del checklist de Aperturas; conserva la evidencia histórica de asignación y evita duplicar bloqueos.

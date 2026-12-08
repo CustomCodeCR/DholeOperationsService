@@ -824,7 +824,7 @@ public static class OperationsCaseWorkspaceEndpoints
     private static bool ValidIso(string? code) =>
         code is null || (code.Length == 2 && code.All(c => c is >= 'A' and <= 'Z'));
 
-    private static async Task<bool> CanEditApertureAsync(Guid id, Guid actor,
+    internal static async Task<bool> CanEditApertureAsync(Guid id, Guid actor,
         HttpContext http, OperationsCaseAccess access, OperationsDbContext db,
         CancellationToken ct)
     {

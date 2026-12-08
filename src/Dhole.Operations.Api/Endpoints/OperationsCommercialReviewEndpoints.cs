@@ -1,5 +1,8 @@
 using System.Data;
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using Dhole.Operations.Api.Integrations;
+using Dhole.Operations.Domain.Services;
 using Dhole.Operations.Api.Security;
 using Dhole.Operations.Domain.Models;
 using Dhole.Operations.Persistence;
@@ -16,7 +19,8 @@ namespace Dhole.Operations.Api.Endpoints;
 public static class OperationsCommercialReviewEndpoints
 {
     public sealed record AddServiceRequest(
-        Guid IdempotencyKey, string ServiceCode, string ServiceName, string Reason);
+        Guid IdempotencyKey, string ServiceCode, string ServiceName, string Reason,
+        Guid? CatalogServiceId = null, long? ExpectedVersion = null);
 
     public sealed record LinkQuoteRequest(Guid RateId, long ExpectedVersion);
 
@@ -276,7 +280,7 @@ public static class OperationsCommercialReviewEndpoints
             var services = await db.CaseServiceLines.AsNoTracking()
                 .Where(x => x.CaseId == caseId).OrderBy(x => x.CreatedAtUtc)
                 .Select(x => new { x.Id, x.ServiceCode, x.ServiceName, x.Source,
-                    x.RequiresPricingReview, x.ReviewStatus })
+                    x.RequiresPricingReview, x.ReviewStatus, x.PricingServiceId })
                 .ToArrayAsync(ct);
             var alerts = await db.CommercialAlerts.AsNoTracking()
                 .Where(x => x.CaseId == caseId)
@@ -297,15 +301,26 @@ public static class OperationsCommercialReviewEndpoints
         api.MapPost("/cases/{caseId:guid}/services", async (
             Guid caseId, AddServiceRequest input,
             HttpContext http, OperationsCaseAccess access,
-            OperationsDbContext db, CancellationToken ct) =>
+            OperationsDbContext db, OperationsOpeningCatalogValidator catalog, CancellationToken ct) =>
         {
             var actor = OperationsCaseAccess.UserId(http.User);
-            if (actor is null ||
-                !(OperationsCaseAccess.HasScope(http.User, "operations.case.update") ||
-                  OperationsCaseAccess.HasScope(http.User, "operations.origin.update") ||
-                  OperationsCaseAccess.HasScope(http.User, "operations.aperture.update")) ||
-                !await access.CanReadAsync(caseId, http.User, ct))
-                return Results.Forbid();
+            if (actor is null) return Results.Forbid();
+            if (input.CatalogServiceId.HasValue)
+            {
+                if (!await OperationsCaseWorkspaceEndpoints.CanEditApertureAsync(caseId, actor.Value, http, access, db, ct))
+                    return Results.Forbid();
+                if (!input.ExpectedVersion.HasValue) return Results.BadRequest(new { code = "OPERATIONS_CASE_VERSION_REQUIRED" });
+                var verified = await catalog.ValidateOriginReferenceAsync("service", input.CatalogServiceId.Value,
+                    http.Request.Headers.Authorization.ToString(), ct);
+                if (verified.ErrorCode is not null) return Results.Json(new { code = verified.ErrorCode }, statusCode: verified.StatusCode);
+                if (string.IsNullOrWhiteSpace(verified.Code) || string.IsNullOrWhiteSpace(verified.Label))
+                    return Results.BadRequest(new { code = "OPERATIONS_ADDED_SERVICE_INVALID" });
+                input = input with { ServiceCode = verified.Code, ServiceName = verified.Label };
+            }
+            else if (!(OperationsCaseAccess.HasScope(http.User, "operations.case.update") ||
+                       OperationsCaseAccess.HasScope(http.User, "operations.origin.update") ||
+                       OperationsCaseAccess.HasScope(http.User, "operations.aperture.update")) ||
+                     !await access.CanReadAsync(caseId, http.User, ct)) return Results.Forbid();
             if (input.IdempotencyKey == Guid.Empty ||
                 string.IsNullOrWhiteSpace(input.ServiceCode) ||
                 input.ServiceCode.Length > 60 ||
@@ -318,16 +333,14 @@ public static class OperationsCommercialReviewEndpoints
 
             await using var tx = await db.Database.BeginTransactionAsync(
                 IsolationLevel.ReadCommitted, ct);
-            var operation = await db.Cases.SingleOrDefaultAsync(c =>
-                c.Id == caseId, ct);
-            if (operation is null) return Results.NotFound();
-            if (operation.Status is "CANCELLED" or "COMPLETED")
-                return Results.Conflict(new { code = "OPERATIONS_CASE_NOT_EDITABLE" });
-            // Serializes all additions for the same case. Event retries are
-            // idempotent even when different browser tabs submit together.
+            // Acquire the lock before reading the current case/version.
             var lockKey = "operations-added-service:" + caseId.ToString("N");
             await db.Database.ExecuteSqlInterpolatedAsync(
                 $"SELECT pg_advisory_xact_lock(hashtextextended({lockKey}, 0));", ct);
+            var operation = await db.Cases.SingleOrDefaultAsync(c => c.Id == caseId, ct);
+            if (operation is null) return Results.NotFound();
+            if (operation.Status is "CANCELLED" or "COMPLETED")
+                return Results.Conflict(new { code = "OPERATIONS_CASE_NOT_EDITABLE" });
             var existing = await db.CaseServiceLines.AsNoTracking()
                 .Where(x => x.CaseId == caseId &&
                     x.IdempotencyKey == input.IdempotencyKey &&
@@ -343,13 +356,27 @@ public static class OperationsCommercialReviewEndpoints
                 return Results.Ok(new {
                     serviceId = existing.Id, existing.ServiceCode,
                     reviewId = review.Id, review.Status, severity = "YELLOW",
-                    duplicate = true
+                    duplicate = true, version = operation.Version
                 });
+            }
+            if (input.CatalogServiceId.HasValue)
+            {
+                if (operation.Status is not ("DRAFT" or "PENDING_VALIDATION" or "APERTURA_REQUIERE_CAMBIOS"))
+                    return Results.Conflict(new { code = "OPERATIONS_CASE_ALREADY_VALIDATED" });
+                if (operation.Version != input.ExpectedVersion)
+                    return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT", currentVersion = operation.Version });
+                var canonicalCode = input.ServiceCode.Trim().ToUpperInvariant();
+                if (await db.CaseServiceLines.AnyAsync(x => x.CaseId == caseId &&
+                    (x.PricingServiceId == input.CatalogServiceId || x.ServiceCode.ToUpper() == canonicalCode), ct))
+                    return Results.Conflict(new { code = "OPERATIONS_SERVICE_ALREADY_REGISTERED" });
+                var opening = OperationsCargoMeasurements.Parse(operation.OpeningDataJson);
+                AppendOpeningService(opening, input.CatalogServiceId.Value, input.ServiceCode, input.ServiceName);
+                operation.OpeningDataJson = opening.ToJsonString();
             }
 
             var service = new OperationsCaseServiceLine
             {
-                CaseId = caseId, IdempotencyKey = input.IdempotencyKey,
+                CaseId = caseId, IdempotencyKey = input.IdempotencyKey, PricingServiceId = input.CatalogServiceId,
                 ServiceCode = input.ServiceCode.Trim().ToUpperInvariant(),
                 ServiceName = input.ServiceName.Trim(), CreatedBy = actor.Value,
                 Source = "OPERATIONS_ADDED", RequiresPricingReview = true,
@@ -396,15 +423,35 @@ public static class OperationsCommercialReviewEndpoints
                     caseId, alertId = alert.Id, reviewRequestId = reviewRequest.Id,
                     severity = "YELLOW", version = operation.Version
                 })));
-            await db.SaveChangesAsync(ct);
+            db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
+                JsonSerializer.Serialize(new { caseId, version = operation.Version })));
+            try { await db.SaveChangesAsync(ct); }
+            catch (DbUpdateConcurrencyException)
+            {
+                return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" });
+            }
             await tx.CommitAsync(ct);
             return Results.Created($"/api/operations/cases/{caseId}/services-and-reviews",
                 new { serviceId = service.Id, reviewId = reviewRequest.Id,
                     alertId = alert.Id, severity = alert.Severity,
-                    reviewStatus = reviewRequest.Status, duplicate = false });
+                    reviewStatus = reviewRequest.Status, duplicate = false, version = operation.Version });
         });
 
         return app;
+    }
+
+    public static void AppendOpeningService(JsonObject opening, Guid id, string code, string label)
+    {
+        var services = opening["services"] as JsonArray;
+        if (services is null) { services = []; opening["services"] = services; }
+        var idText = id.ToString("D");
+        if (!services.Any(x => x is JsonValue value && value.TryGetValue<string>(out var text) &&
+            string.Equals(text, idText, StringComparison.OrdinalIgnoreCase)))
+            services.Add(idText);
+        var selections = opening["serviceSelections"] as JsonArray;
+        if (selections is null) { selections = []; opening["serviceSelections"] = selections; }
+        if (!selections.OfType<JsonObject>().Any(x => string.Equals(x["id"]?.ToString(), idText, StringComparison.OrdinalIgnoreCase)))
+            selections.Add(new JsonObject { ["id"] = idText, ["code"] = code, ["label"] = label });
     }
 
     private static int CostThreshold(IConfiguration configuration) =>
