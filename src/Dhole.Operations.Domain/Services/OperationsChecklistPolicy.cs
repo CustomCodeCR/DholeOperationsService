@@ -14,7 +14,7 @@ public static class OperationsChecklistPolicy
     public sealed record Service(string Code, string Name);
     public sealed record Rule(string Code, string Title, string? Trigger = null);
     public static bool SupportsTrigger(string? trigger) => trigger is null or Weight or Planning or Booking or Departure;
-    public static Rule[] Rules(string department, string shipment, string? destinationCountry, string openingJson, IEnumerable<Service> services, string? originCountry = null)
+    public static Rule[] Rules(string department, string shipment, string? destinationCountry, string openingJson, IEnumerable<Service> services, string? originCountry = null, IReadOnlyCollection<string>? itineraryTransports = null)
     {
         JsonObject data;
         try { data = OperationsCargoMeasurements.Parse(openingJson); }
@@ -25,9 +25,15 @@ public static class OperationsChecklistPolicy
         var transport = OperationsOriginTransport.Normalize(Text("transportType"), shipment);
         var serviceRows = services.ToArray();
         var rules = new List<Rule>();
+        // Explicit itinerary transport codes take precedence for multimodal cases.
+        // Never infer a maritime or terrestrial leg from the shipment label alone.
+        var legModes = itineraryTransports ?? [];
+        bool HasMode(string mode) => transport == mode || legModes.Contains(mode, StringComparer.Ordinal);
         if (department == "APERTURAS")
         {
             rules.Add(new("OPENING_REVIEW", "Revisar datos y referencias de la apertura"));
+            rules.Add(new("OPENING_2027_INITIAL_DOCS", "Validar documentación inicial del trámite"));
+            rules.Add(new("OPENING_2027_DIGITAL_FILE", "Crear y verificar expediente digital del IDTRA"));
             foreach (var service in serviceRows.Where(s => !string.IsNullOrWhiteSpace(s.Code)).DistinctBy(s => s.Code))
                 rules.Add(new("SERVICE:" + service.Code, ("Revisar servicio contratado: " + service.Name)[..Math.Min(200, ("Revisar servicio contratado: " + service.Name).Length)]));
         }
@@ -117,7 +123,51 @@ public static class OperationsChecklistPolicy
                 rules.Add(new("NON_STACKABLE", "Coordinar manejo de carga no estibable"));
         }
         if (department == "TRANSITO")
+        {
+            void Add(string code, string title) => rules.Add(new("TRANSIT_2027_" + code, title));
+            Add("HANDOVER", "Recibir confirmación de embarque de Origen");
             rules.Add(new("TRANSIT_TRACKING", "Verificar seguimiento y novedades del tránsito"));
+            Add("ESTIMATES", "Validar ETD, ETA y tiempos de tránsito");
+            Add("ITINERARY", "Actualizar itinerario y estados en DHOLE");
+            Add("INCIDENTS", "Revisar retrasos e incidencias; comunicar novedades y escalar casos críticos cuando corresponda");
+            if (HasMode("MARITIME"))
+                Add("ROLLOVERS", "Controlar roleos y transbordos marítimos cuando correspondan");
+            if (legModes.Count > 1)
+                Add("CONNECTIONS", "Coordinar y dar seguimiento a las conexiones del itinerario");
+            else if (shipment is "LTL" or "LCL" || transport == "MULTIMODAL")
+                Add("CONNECTION_REVIEW", "Verificar si corresponden conexiones LTL Centroamérica o LCL Caribe y coordinarlas");
+            if (shipment == "FCL" && HasMode("MARITIME") && HasMode("ROAD"))
+                Add("BIMODAL_BOOKING", "Generar bookings FCL bimodales cuando correspondan");
+            Add("DELAY_NOTICE", "Verificar si procede carta de retraso y confeccionarla cuando corresponda");
+            Add("ARRIVAL_NOTICE", "Confeccionar aviso de arribo");
+            Add("DESTINATION_HANDOVER", "Transferir operación a Costa Rica, Panamá o Regional según corresponda");
+        }
+        if (department == "DOCUMENTACION")
+        {
+            void Add(string code, string title) => rules.Add(new("DOC_2027_" + code, title));
+            if (HasMode("MARITIME"))
+            {
+                Add("SEA_DRAFT", "Confeccionar y revisar draft de conocimiento marítimo");
+                Add("SEA_ORIGINAL", "Confeccionar conocimiento marítimo original según modalidad de liberación");
+                Add("SEA_RELEASE", "Validar liberación marítima y controlar originales, telex release o sea waybill según corresponda");
+            }
+            if (HasMode("AIR"))
+            {
+                Add("AIR_DRAFT", "Confeccionar y revisar draft de conocimiento aéreo");
+                Add("AIR_ORIGINAL", "Confeccionar conocimiento aéreo original según corresponda");
+            }
+            if (HasMode("ROAD"))
+            {
+                Add("ROAD_DRAFT", "Confeccionar y revisar draft de conocimiento terrestre");
+                Add("ROAD_ORIGINAL", "Confeccionar conocimiento terrestre original según corresponda");
+            }
+            Add("DRAFT_REVIEW", "Revisar drafts de origen y gestionar correcciones y aprobaciones");
+            Add("RELEASE", "Controlar liberaciones documentales y originales aplicables");
+            Add("TRACEABILITY", "Verificar si procede carta de trazabilidad y confeccionarla cuando corresponda");
+            Add("DIGITAL_FILE", "Controlar expediente digital y documentación del trámite");
+            Add("COORDINATION", "Coordinar documentación con agentes, proveedores de transporte y departamentos");
+            Add("STATUS", "Actualizar estado documental en DHOLE");
+        }
         if (destinationCountry is not null && department == OperationsItineraryPolicy.DestinationDepartment(destinationCountry) &&
             serviceRows.Any(s => OperationsOpeningDraftPolicy.IsDeliveryService(s.Code,s.Name)))
             rules.Add(new("DELIVERY", "Coordinar y confirmar entrega contratada"));
