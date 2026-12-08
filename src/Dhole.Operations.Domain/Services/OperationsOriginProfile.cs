@@ -30,6 +30,13 @@ public static class OperationsOriginProfile
         F("imo", "CARGO", "BOOLEAN")
     ];
     private static readonly Field[] Fcl = [
+        F("bookingRequestedDate", "COORDINATION", "DATE"),
+        F("cutoffSiAt", "CUTOFFS", "TEMPORAL"),
+        F("siSentAt", "CUTOFFS", "TEMPORAL"),
+        F("cutoffVgmAt", "CUTOFFS", "TEMPORAL"),
+        F("vgmSentAt", "CUTOFFS", "TEMPORAL"),
+        F("cutoffCyAt", "CUTOFFS", "TEMPORAL"),
+        F("terminalDeliveredAt", "CUTOFFS", "TEMPORAL"),
         F("estimatedLoadingDate", "EQUIPMENT", "TEMPORAL"),
         F("equipmentLoadedDate", "EQUIPMENT", "PER_EQUIPMENT_TEMPORAL", true),
         F("containerNumber", "EQUIPMENT", "EQUIPMENT_REFERENCE", true),

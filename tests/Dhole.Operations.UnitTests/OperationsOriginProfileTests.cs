@@ -16,7 +16,8 @@ public sealed class OperationsOriginProfileTests
             "hbl", "booking", "mbl", "departureVessel", "departureVoyage", "imo", "packageCount",
             "volume", "weight", "cargoDescription", "shippers", "consignee", "notify",
             "bookingConfirmedDate", "estimatedLoadingDate", "equipmentLoadedDate", "containerNumber",
-            "sealNumber", "overweight", "clientPoReference", "invoiceReference"
+            "sealNumber", "overweight", "clientPoReference", "invoiceReference",
+            "bookingRequestedDate", "cutoffSiAt", "siSentAt", "cutoffVgmAt", "vgmSentAt", "cutoffCyAt", "terminalDeliveredAt"
         }, Codes(profile));
         CollectionAssert.Contains(Codes(OperationsOriginProfile.Resolve("FCL", "MARITIME", false, true)), "gcf");
     }
