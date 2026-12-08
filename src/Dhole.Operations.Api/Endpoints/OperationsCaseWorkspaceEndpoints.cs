@@ -627,7 +627,7 @@ public static class OperationsCaseWorkspaceEndpoints
                     new { value = data["actualWeightValue"], unit = data["actualWeightUnit"] });
             }
             if (!OperationsOriginTransitDuration.TryMergePlanning(data["etm"]?.ToString(), data["eta"]?.ToString(),
-                    input.Etd, input.Eta, out var etd, out var eta))
+                    input.Etd, input.Eta, out var etd, out var eta, transportType == "AIR"))
                 return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_PLANNING_INVALID" });
             var consolidation = input.ConsolidationReference?.Trim() ?? data["consolidationReference"]?.ToString() ?? "";
             if (input.ConsolidationReference is not null && (consolidation.Length > 250 ||
