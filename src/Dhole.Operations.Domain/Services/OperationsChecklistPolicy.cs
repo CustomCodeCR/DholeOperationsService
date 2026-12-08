@@ -42,11 +42,11 @@ public static class OperationsChecklistPolicy
             rules.Add(new("ORIGIN_WEIGHT", "Confirmar peso real de la carga", Weight));
             rules.Add(new("ORIGIN_PLANNING", "Registrar fechas estimadas de salida y llegada", Planning));
             rules.Add(new("ORIGIN_DEPARTURE", shipment == "LTL" && transport == "ROAD" ? "TER-09 · Confirmar salida del consolidado y tracking con evidencia" : shipment == "FTL" && transport == "ROAD" ? "TER-09 · Confirmar cargue, salida real y tracking con evidencia" : transport == "AIR" ? "AER-09 · Confirmar salida efectiva del vuelo" : "Confirmar salida real con evidencia", Departure));
-            if (transport == "MARITIME" || shipment is "FCL" or "LCL")
+            if (transport != "AIR" && (transport == "MARITIME" || shipment is "FCL" or "LCL"))
                 rules.Add(new("ORIGIN_BOOKING", "Registrar estado Booking listo", Booking));
-            if (shipment is "FCL" or "FTL") rules.Add(new("EQUIPMENT", shipment == "FTL" && transport == "ROAD" ? "TER-06 · Verificar tipo, cantidad y referencias de furgones" : "Verificar equipo, cantidad y disponibilidad"));
-            if (shipment is "LCL" or "LTL") rules.Add(new("CONSOLIDATION", shipment == "LTL" && transport == "ROAD" ? "TER-05 · Confirmar ingreso WHS y consolidación" : "Verificar consolidado y recepción de carga"));
-            if (transport != "AIR" && shipment is "AIR" or "AIRCONSOL") rules.Add(new("AIR_DOCS", "Verificar referencias y documentación aérea"));
+            if (transport != "AIR" && shipment is ("FCL" or "FTL")) rules.Add(new("EQUIPMENT", shipment == "FTL" && transport == "ROAD" ? "TER-06 · Verificar tipo, cantidad y referencias de furgones" : "Verificar equipo, cantidad y disponibilidad"));
+            if (transport != "AIR" && shipment is ("LCL" or "LTL")) rules.Add(new("CONSOLIDATION", shipment == "LTL" && transport == "ROAD" ? "TER-05 · Confirmar ingreso WHS y consolidación" : "Verificar consolidado y recepción de carga"));
+            if (transport != "AIR" && shipment is ("AIR" or "AIRCONSOL")) rules.Add(new("AIR_DOCS", "Verificar referencias y documentación aérea"));
             if (transport == "ROAD" || shipment is "FTL" or "LTL") rules.Add(new("LAND_DOCS", "Verificar documentación de transporte terrestre"));
             if (transport != "AIR" && (Text("incoterm")?.ToUpperInvariant() == "EXW" || serviceRows.Any(s => OperationsOpeningDraftPolicy.IsPickupService(s.Code,s.Name))))
                 rules.Add(new("PICKUP", "Coordinar y confirmar recolecta de carga"));
