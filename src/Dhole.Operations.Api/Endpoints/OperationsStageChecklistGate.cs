@@ -1,0 +1,60 @@
+using Dhole.Operations.Domain.Models;
+using Dhole.Operations.Domain.Services;
+using Dhole.Operations.Persistence;
+using Dhole.Operations.Persistence.Audit;
+using Dhole.Operations.Persistence.Cases;
+using Microsoft.EntityFrameworkCore;
+
+namespace Dhole.Operations.Api.Endpoints;
+
+/// <summary>Every handoff uses the same transaction lock as checklist mutations and reconciliation.</summary>
+internal static class OperationsStageChecklistGate
+{
+    internal static Task LockAsync(OperationsDbContext db, Guid caseId, CancellationToken ct)
+    {
+        var key = "operations-collaboration:" + caseId.ToString("N");
+        return db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0));", ct);
+    }
+
+    internal static async Task<string[]> PendingAsync(OperationsDbContext db, OperationsCase operation,
+        OperationsCaseStage stage, string? transitionRule, CancellationToken ct)
+    {
+        if (stage.TeamId is null) return ["TEAM_NOT_ASSIGNED"];
+        var services = await db.CaseServiceLines.AsNoTracking().Where(s => s.CaseId == operation.Id)
+            .Select(s => new OperationsChecklistPolicy.Service(s.ServiceCode, s.ServiceName)).ToArrayAsync(ct);
+        var transports = await db.ItineraryLegs.AsNoTracking().Where(l => l.CaseId == operation.Id && l.Status != "CANCELLED")
+            .Select(l => l.TransportCode).ToArrayAsync(ct);
+        var rules = OperationsChecklistPolicy.Rules(stage.DepartmentCode, operation.ModalityCode,
+            operation.DestinationCountryCode, operation.OpeningDataJson, services, operation.OriginCountryCode, transports);
+        var tasks = await db.CaseTasks.AsNoTracking().Where(t => t.CaseId == operation.Id &&
+            (t.CaseStageId == stage.Id && (t.OwnerTeamId == null || t.OwnerTeamId == stage.TeamId) ||
+             t.CaseStageId == null && t.OwnerTeamId == stage.TeamId)).ToArrayAsync(ct);
+        return OperationsStageChecklistPolicy.Pending(rules, tasks, transitionRule);
+    }
+
+    // Reconcile persisted evidence before deciding. The enclosing transaction commits
+    // generated completions and the handoff together; rejection rolls everything back.
+    internal static async Task<IResult?> CheckAsync(OperationsDbContext db, OperationsCase operation,
+        OperationsCaseStage stage, Guid actor, string? transitionRule, CancellationToken ct)
+    {
+        await OperationsChecklistSynchronizer.ReconcileAsync(db, operation.Id, ct);
+        await db.SaveChangesAsync(ct);
+        var pending = await PendingAsync(db, operation, stage, transitionRule, ct);
+        if (pending.Length != 0)
+            return Results.Conflict(new { code = "OPERATIONS_STAGE_CHECKLIST_INCOMPLETE", stageId = stage.Id, pendingCount = pending.Length });
+        if (transitionRule is not null)
+        {
+            var tasks = await db.CaseTasks.Where(t => t.CaseId == operation.Id && t.CaseStageId == stage.Id &&
+                (t.OwnerTeamId == null || t.OwnerTeamId == stage.TeamId) && t.RuleCode == transitionRule &&
+                (t.Status == "PENDING" || t.Status == "IN_PROGRESS")).ToArrayAsync(ct);
+            foreach (var task in tasks)
+            {
+                task.Status = "COMPLETED"; task.CompletedBy = actor; task.CompletedAtUtc = DateTimeOffset.UtcNow;
+                task.CompletionSource = "AUTOMATIC"; task.UpdatedAtUtc = DateTimeOffset.UtcNow; task.Version++;
+                OperationsAuditWriter.Case(db, operation.Id, stage.Id, actor, "operations.checklist.automatically-completed",
+                    null, new { task.Id, transitionRule, task.CompletedAtUtc });
+            }
+        }
+        return null;
+    }
+}

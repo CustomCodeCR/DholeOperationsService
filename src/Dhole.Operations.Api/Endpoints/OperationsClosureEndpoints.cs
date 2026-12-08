@@ -58,6 +58,7 @@ public static class OperationsClosureEndpoints
             try
             {
                 await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+                await OperationsStageChecklistGate.LockAsync(db, id, ct);
                 var key = "operations-closure:" + id.ToString("N");
                 await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0));", ct);
                 var operation = await db.Cases.SingleOrDefaultAsync(c => c.Id == id, ct);
@@ -72,6 +73,12 @@ public static class OperationsClosureEndpoints
                         : Results.Conflict(new { code = "OPERATIONS_CLOSURE_REQUEST_CONFLICT" });
                 if (operation.Version != input.ExpectedCaseVersion)
                     return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" });
+                var finance = await db.CaseStages.SingleOrDefaultAsync(s => s.CaseId == id && s.DepartmentCode == "FINANZAS", ct);
+                if (finance is not null && finance.Status != "COMPLETED")
+                {
+                    var checklistBlocked = await OperationsStageChecklistGate.CheckAsync(db, operation, finance, actor.Value, null, ct);
+                    if (checklistBlocked is not null) return checklistBlocked;
+                }
                 var readiness = await Evaluate(db, operation, ct);
                 if (readiness.Blockers.Length != 0)
                     return Results.Conflict(new { code = "OPERATIONS_CLOSURE_BLOCKED", blockers = readiness.Blockers });

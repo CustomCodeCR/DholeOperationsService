@@ -283,6 +283,7 @@ public static class OperationsTeamValidationEndpoints
                 (decision == "REJECTED" && string.IsNullOrWhiteSpace(input.Comment)))
                 return Results.BadRequest(new { code = "VALIDATION_DECISION_INVALID" });
             await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+            await OperationsStageChecklistGate.LockAsync(db, caseId, ct);
             var key = "apertures-decision:" + caseId.ToString("N");
             await db.Database.ExecuteSqlInterpolatedAsync(
                 $"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0));", ct);
@@ -323,6 +324,8 @@ public static class OperationsTeamValidationEndpoints
                 if (operation.ExecutiveUserId == Guid.Empty) missing = missing.Append("executiveUserId").Distinct().ToArray();
                 if (missing.Length > 0)
                     return Results.Conflict(new { code = "APERTURE_MISSING_REQUIRED_FIELDS", missingFields = missing });
+                var checklistBlocked = await OperationsStageChecklistGate.CheckAsync(db, operation, stage, actor.Value, "OPENING_REVIEW", ct);
+                if (checklistBlocked is not null) return checklistBlocked;
             }
             validation.Status = decision!;
             validation.Comment = input.Comment?.Trim();

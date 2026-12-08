@@ -3,7 +3,7 @@ using System.Text.Json.Nodes;
 
 namespace Dhole.Operations.Domain.Services;
 
-/// <summary>Non-blocking starter activities. Only evidence-backed actions can auto-complete.
+/// <summary>Applicable stage activities. Only evidence-backed actions can auto-complete.
 /// Unknown dimensions or cargo flags are never inferred. Custom case activities remain independent.</summary>
 public static class OperationsChecklistPolicy
 {
@@ -58,7 +58,7 @@ public static class OperationsChecklistPolicy
             var sea = transport == "MARITIME";
             var air = transport == "AIR";
             var road = transport == "ROAD";
-            // Common activities are non-blocking; unknown routing never invents team-specific obligations.
+            // Common activities apply to the stage; unknown routing never invents team-specific obligations.
             Add("NOMINATION", "Recibir y revisar nominación");
             Add("CONTACT", "Contactar shipper o fábrica y agente");
             Add("CRD", "Confirmar fecha de carga lista (CRD)");

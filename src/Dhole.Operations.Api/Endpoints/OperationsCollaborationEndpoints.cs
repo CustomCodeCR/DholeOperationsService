@@ -189,9 +189,17 @@ public static class OperationsCollaborationEndpoints
             var visibleTaskIds = tasks.Select(t => t.Id).ToHashSet();
             var checklistTaskDepartments = summaryTasks.Where(t => visibleTaskIds.Contains(t.Id))
                 .ToDictionary(t => t.Id,t => OperationsSummaryChecklist.Group(t.Department));
+            var activeChecklistStages = await db.CaseStages.AsNoTracking().Where(s => s.CaseId == id && followStages.Contains(s.Id)).ToArrayAsync(ct);
+            var stageChecklistGates = new List<object>();
+            foreach (var stage in activeChecklistStages.Where(s => OperationsStageChecklistPolicy.IsActive(s.Status)))
+            {
+                var transitionRule = stage.DepartmentCode == "APERTURAS" ? "OPENING_REVIEW" : null;
+                var pending = await OperationsStageChecklistGate.PendingAsync(db, operation, stage, transitionRule, ct);
+                stageChecklistGates.Add(new { stageId = stage.Id, pendingCount = pending.Length, canAdvance = pending.Length == 0 });
+            }
             var people = await labels.ReadAsync(notes.Select(n => n.CreatedBy).Concat(notes.SelectMany(n => n.Attachments.Select(a => a.UploadedBy))).Concat(instructions.Select(n => n.CreatedBy))
                 .Concat(instructions.SelectMany(n => n.Followups.Select(f => f.CreatedBy))).Concat(tasks.Where(t => t.CompletedBy.HasValue).Select(t => t.CompletedBy!.Value)), ct);
-            return Results.Ok(new { caseId = id, teams = permissions, editableStages, notes, instructions, tasks, checklistPlans = plans, checklistSummary, checklistTaskDepartments, teamChecklistPlans, people, attachmentsEnabled = bool.TryParse(config["OperationsDocuments:Enabled"],out var enabled) && enabled, writable = await Writable(db,id,ct) });
+            return Results.Ok(new { caseId = id, teams = permissions, editableStages, notes, instructions, tasks, checklistPlans = plans, checklistSummary, checklistTaskDepartments, teamChecklistPlans, stageChecklistGates, people, attachmentsEnabled = bool.TryParse(config["OperationsDocuments:Enabled"],out var enabled) && enabled, writable = await Writable(db,id,ct) });
         });
         api.MapPost("/notes", async (Guid id, NoteInput input, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
         {
@@ -308,6 +316,7 @@ public static class OperationsCollaborationEndpoints
             if (actor is null || task is null || TaskTeam(task,teams) is not { CanManage: true } team || !await Writable(db,id,ct)) return Results.Forbid();
             var stage = MatchingStage(task,team);
             if (task.Version != expectedVersion || task.Status != "PENDING") return Results.Conflict();
+            if (task.RuleCode != null) return Results.Conflict(new { code = "OPERATIONS_REQUIRED_CHECKLIST_TASK" });
             task.Status = "CANCELLED"; task.UpdatedAtUtc = DateTimeOffset.UtcNow; task.Version++;
             OperationsAuditWriter.Case(db,id,stage,actor.Value,"operations.checklist.cancelled",null,new { task.Id,task.Version }); Changed(db,id);
             await db.SaveChangesAsync(ct); await tx.CommitAsync(ct); return Results.Ok(new { task.Version });
@@ -320,6 +329,9 @@ public static class OperationsCollaborationEndpoints
             var task = await db.CaseTasks.SingleOrDefaultAsync(t => t.CaseId == id && t.Id == taskId,ct);
             if (actor is null || task is null || TaskTeam(task,teams) is not { CanFollow: true } team || !await Writable(db,id,ct)) return Results.Forbid();
             var stage = MatchingStage(task,team);
+            if (!stage.HasValue || !await db.CaseStages.AnyAsync(s => s.Id == stage.Value && s.CaseId == id && s.TeamId == team.Id &&
+                (s.Status == "READY" || s.Status == "IN_PROGRESS" || s.Status == "PENDING_VALIDATION" || s.Status == "CHANGES_REQUIRED"), ct))
+                return Results.Conflict(new { code = "OPERATIONS_CHECKLIST_STAGE_NOT_ACTIVE" });
             if (!team.CanManage)
             {
                 // Never grant an operator access just because a future team was selected.

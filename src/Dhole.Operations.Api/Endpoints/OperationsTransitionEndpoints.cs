@@ -60,6 +60,7 @@ public static class OperationsTransitionEndpoints
             try
             {
                 await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+                await OperationsStageChecklistGate.LockAsync(db, id, ct);
                 // Share the case lock with the existing departure endpoint.
                 var requestLock = "origin-transfer-request:" + input.RequestId.ToString("N");
                 var caseLock = "origin-departure:" + id.ToString("N");
@@ -83,9 +84,6 @@ public static class OperationsTransitionEndpoints
                     return Results.Conflict(new { code = "OPERATIONS_TRANSFER_VERSION_CONFLICT" });
                 if (await db.OriginTransfers.AnyAsync(x => x.OriginStageId == origin.Id, ct))
                     return Results.Conflict(new { code = "OPERATIONS_TRANSFER_ALREADY_COMPLETED" });
-                var pendingTasks = await OperationsStageChecklistGate.PendingAsync(db, operation, origin, ct);
-                if (pendingTasks.Length > 0)
-                    return Results.Conflict(new { code = "OPERATIONS_STAGE_CHECKLIST_PENDING", pendingTasks });
                 var evaluation = await checklist.EvaluateAsync(db, operation, origin, http.Request.Headers.Authorization.ToString(), ct);
                 if (!evaluation.CanTransfer || evaluation.Mode != "MANUAL" ||
                     evaluation.RuleId != input.RuleId || evaluation.RuleVersion != input.RuleVersion ||
@@ -93,6 +91,8 @@ public static class OperationsTransitionEndpoints
                     evaluation.RuleSnapshotJson is null)
                     return Results.Conflict(new { code = "OPERATIONS_TRANSFER_CHECKLIST_REJECTED", evaluation });
 
+                var checklistBlocked = await OperationsStageChecklistGate.CheckAsync(db, operation, origin, actor.Value, null, ct);
+                if (checklistBlocked is not null) return checklistBlocked;
                 var transit = await db.CaseStages.SingleOrDefaultAsync(s =>
                     s.CaseId == id && s.DepartmentCode == "TRANSITO", ct);
                 if (transit is not null && (transit.Status != "PENDING" || transit.TeamId.HasValue ||

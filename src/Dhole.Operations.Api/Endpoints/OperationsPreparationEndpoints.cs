@@ -166,6 +166,7 @@ public static class OperationsPreparationEndpoints
                 input.ActualDepartureAtUtc == default || input.ActualDepartureAtUtc > DateTimeOffset.UtcNow.AddMinutes(5))
                 return Results.BadRequest(new { code = "DEPARTURE_EVIDENCE_REQUIRED" });
             await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+            await OperationsStageChecklistGate.LockAsync(db, id, ct);
             var lockKey = "origin-departure:" + id.ToString("N");
             await db.Database.ExecuteSqlInterpolatedAsync(
                 $"SELECT pg_advisory_xact_lock(hashtextextended({lockKey}, 0));", ct);
@@ -200,8 +201,8 @@ public static class OperationsPreparationEndpoints
                 return Results.Conflict(new { code = "INVALID_ORIGIN_STATE" });
             if (!checklist.EnforcementEnabled)
             {
-                var pendingTasks = await OperationsStageChecklistGate.PendingAsync(db, operation, stage, ct, ["ORIGIN_DEPARTURE"]);
-                if (pendingTasks.Length > 0) return Results.Conflict(new { code = "OPERATIONS_STAGE_CHECKLIST_PENDING", pendingTasks });
+                var checklistBlocked = await OperationsStageChecklistGate.CheckAsync(db, operation, stage, actor.Value, "ORIGIN_DEPARTURE", ct);
+                if (checklistBlocked is not null) return checklistBlocked;
             }
             if (progress is null)
             {
