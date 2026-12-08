@@ -1,5 +1,7 @@
 ## [0.67.0] - 2026-12-08
 
+- LTL: persistencia de referencia manual sin identidad de catálogo y validación de TER-05 con WHS, recepción y consolidación registrada.
+
 - Candidato Origen LTL: perfil terrestre y campos WHS/consolidación, reglas TER compartidas con FTL, documentación y validación de proveedor SRM. Pendiente de CI, integración, cobertura completa y staging.
 
 ## [0.66.0] - 2026-12-08 (candidate, incomplete)
