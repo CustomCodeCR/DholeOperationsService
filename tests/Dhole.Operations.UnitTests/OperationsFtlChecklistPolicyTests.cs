@@ -35,6 +35,19 @@ public sealed class OperationsFtlChecklistPolicyTests
     }
 
     [TestMethod]
+    public void LtlConsolidationUsesManualReferenceForOwnAndExternalLoads()
+    {
+        var data = JsonNode.Parse("""{"shipmentType":"LTL","warehouseId":"d0fd84f7-35db-4d02-bffb-499bedc960a4","warehouseEntryNumber":"WHS-1","warehouseEntryDate":"2026-12-01","actualConsolidationDate":"2026-12-02","warehouseReceivedPackageCount":3,"packageCount":3,"consolidationType":"OWN"}""")!.AsObject();
+        Assert.IsFalse(OperationsFtlChecklistPolicy.ConsolidationReady(data));
+        data["consolidationReference"] = "LTL-001";
+        Assert.IsTrue(OperationsFtlChecklistPolicy.ConsolidationReady(data));
+        data["consolidationType"] = "EXTERNAL";
+        Assert.IsFalse(OperationsFtlChecklistPolicy.ConsolidationReady(data));
+        data["externalConsolidationReference"] = "EXT-001";
+        Assert.IsTrue(OperationsFtlChecklistPolicy.ConsolidationReady(data));
+    }
+
+    [TestMethod]
     public void DepartureAndEvidenceCannotBeCompletedByAnEmptyCheckbox()
     {
         var data = new JsonObject();

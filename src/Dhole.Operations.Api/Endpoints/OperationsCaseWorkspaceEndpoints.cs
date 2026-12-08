@@ -638,7 +638,16 @@ public static class OperationsCaseWorkspaceEndpoints
             catch (ArgumentException) { return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_PLANNING_INVALID" }); }
             if (input.Etd is not null) data["etm"] = etd;
             if (input.Eta is not null) data["eta"] = eta;
-            if (operation.ModalityCode is "LCL" or "LTL")
+            if (operation.ModalityCode == "LTL" && input.ConsolidationReference is not null)
+            {
+                // Temporary manual LTL reference; never attach an LCL catalog identity.
+                if (!string.IsNullOrEmpty(input.ConsolidationId) || input.ConsolidationNumber.HasValue)
+                    return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_PLANNING_INVALID" });
+                data["consolidationId"] = null;
+                data["consolidationNumber"] = null;
+                data["consolidationReference"] = consolidation;
+            }
+            else if (operation.ModalityCode == "LCL")
             {
                 // Older clients may update dates without the new link fields.
                 if (input.ConsolidationId is not null)

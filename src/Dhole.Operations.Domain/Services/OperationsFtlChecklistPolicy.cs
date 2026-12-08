@@ -65,7 +65,7 @@ public static class OperationsFtlChecklistPolicy
         (Text(data["warehouseReceivedPackageCount"]) == Text(data["packageCount"]) || Present(data["warehouseReceptionNotes"])) &&
         (Text(data["consolidationType"]) switch
         {
-            "OWN" => Id(data["consolidationId"]) && Count(data["consolidationNumber"]),
+            "OWN" => Present(data["consolidationReference"]),
             "EXTERNAL" => Present(data["externalConsolidationReference"]),
             _ => false
         });
