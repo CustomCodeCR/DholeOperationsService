@@ -173,6 +173,18 @@ public static class OperationsChecklistPolicy
             rules.Add(new("DELIVERY", "Coordinar y confirmar entrega contratada"));
         return rules.ToArray();
     }
+    // Preview only: this does not create a task, assign a stage or grant a write permission.
+    // A future department may not have any stage yet. Completed/skipped stages must not
+    // be presented as new pending activities, and existing rules must not be duplicated.
+    public static Rule[] UnregisteredRules(bool openCase, IReadOnlyCollection<string> stageStatuses,
+        IEnumerable<string?> registeredCodes, IEnumerable<Rule> applicableRules)
+    {
+        if (!openCase || (stageStatuses.Count > 0 &&
+            stageStatuses.All(s => s is "COMPLETED" or "SKIPPED"))) return [];
+        var registered = registeredCodes.Where(code => code is not null).ToHashSet(StringComparer.Ordinal);
+        return applicableRules.Where(rule => !registered.Contains(rule.Code)).ToArray();
+    }
+
     public static bool MatchesEvidence(string? trigger, string action, string? afterJson)
     {
         if (trigger == Weight) return action == "operations.origin.weight.confirmed";

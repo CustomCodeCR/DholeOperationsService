@@ -68,6 +68,22 @@ public sealed class OperationsChecklistPolicyTests
         Assert.AreEqual(multi.Length,multi.Distinct().Count());
     }
     [TestMethod]
+    public void FutureDepartmentShowsApplicablePlanWithoutInventingPersistedTasks()
+    {
+        var docs = OperationsChecklistPolicy.Rules("DOCUMENTACION","FCL","CR","{\"transportType\":\"MARITIME\"}",[],"CN");
+        var future = OperationsChecklistPolicy.UnregisteredRules(true,[],[],docs);
+        CollectionAssert.Contains(future.Select(r => r.Code).ToArray(),"DOC_2027_SEA_DRAFT");
+        CollectionAssert.DoesNotContain(future.Select(r => r.Code).ToArray(),"DOC_2027_AIR_DRAFT");
+        var transit = OperationsChecklistPolicy.Rules("TRANSITO","FCL","CR","{\"transportType\":\"MARITIME\"}",[],"CN");
+        CollectionAssert.Contains(OperationsChecklistPolicy.UnregisteredRules(true,[],[],transit).Select(r => r.Code).ToArray(),"TRANSIT_TRACKING");
+        var assigned = OperationsChecklistPolicy.UnregisteredRules(true,["READY"],["DOC_2027_SEA_DRAFT",null],docs);
+        Assert.AreEqual(docs.Length - 1, assigned.Length);
+        CollectionAssert.DoesNotContain(assigned.Select(r => r.Code).ToArray(),"DOC_2027_SEA_DRAFT");
+        Assert.AreEqual(0, OperationsChecklistPolicy.UnregisteredRules(true,["COMPLETED"],[],docs).Length);
+        Assert.AreEqual(0, OperationsChecklistPolicy.UnregisteredRules(true,["SKIPPED"],[],docs).Length);
+        Assert.AreEqual(0, OperationsChecklistPolicy.UnregisteredRules(false,[],[],docs).Length);
+    }
+    [TestMethod]
     public void BookingRequiresAnExplicitAuditedStatusNotJustAnyStatusChange()
     {
         Assert.IsFalse(OperationsChecklistPolicy.MatchesEvidence(OperationsChecklistPolicy.Booking,"operations.origin.status.changed","{\"status\":\"ORIGIN_COORDINATION\"}"));
