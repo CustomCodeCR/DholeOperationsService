@@ -32,4 +32,20 @@ public class OperationsSummaryChecklistTests
         Assert.Equal("NOT_APPLICABLE",result.Departments.Single(x => x.DepartmentCode == "PANAMA").State);
         Assert.Equal("UNRESOLVED",result.Departments.Single(x => x.DepartmentCode == "COSTA_RICA").State);
     }
+    [Fact]
+    public void TeamProgressIsOnlyProjectedForAuthorizedTeamsAndPlansAreNotNewTasks()
+    {
+        var stage = Guid.NewGuid(); var visible = Guid.NewGuid(); var other = Guid.NewGuid();
+        var result = OperationsSummaryChecklist.Build([new(stage,"DOCUMENTACION","READY",visible)],
+            [new(Guid.NewGuid(),stage,null,"DOCUMENTACION","DRAFT","COMPLETED",null),
+             new(Guid.NewGuid(),null,other,"TRANSITO",null,"PENDING",null)],
+            [new(stage,"DOCUMENTACION","DRAFT","Draft"),new(stage,"DOCUMENTACION","RELEASE","Liberación"),new(stage,"DOCUMENTACION","RELEASE","Liberación")],
+            null,false,true,[visible]);
+        Assert.Equal(3,result.Total);
+        Assert.Single(result.Teams);
+        Assert.Equal(visible,result.Teams.Single().TeamId);
+        Assert.Equal(50,result.Teams.Single().Percent);
+        Assert.Equal("RELEASE",result.PlannedActivities.Single().Code);
+        Assert.Equal(1,result.PlannedActivities.Single().Count);
+    }
 }

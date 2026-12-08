@@ -144,7 +144,7 @@ public static class OperationsCollaborationEndpoints
             }
             // Case-level totals are available to case readers; protected task titles, IDs,
             // evidence and write permissions still use the original filtered response.
-            var summaryStages = departmentStages.Select(s => new OperationsSummaryChecklist.Stage(s.Id,s.DepartmentCode,s.Status)).ToArray();
+            var summaryStages = departmentStages.Select(s => new OperationsSummaryChecklist.Stage(s.Id,s.DepartmentCode,s.Status,s.TeamId)).ToArray();
             var stageDepartments = departmentStages.ToDictionary(s => s.Id,s => s.DepartmentCode);
             var teamDepartments = await db.Teams.AsNoTracking().Where(t => t.CompanyId == operation.CompanyId)
                 .ToDictionaryAsync(t => t.Id,t => t.DepartmentCode,ct);
@@ -168,13 +168,13 @@ public static class OperationsCollaborationEndpoints
                     var rules = OperationsChecklistPolicy.Rules(department,operation.ModalityCode,operation.DestinationCountryCode,
                         operation.OpeningDataJson,services,operation.OriginCountryCode,transports);
                     if (existing.Length == 0)
-                        summaryPlans.AddRange(rules.Select(rule => new OperationsSummaryChecklist.Planned(null,department,rule.Code)));
+                        summaryPlans.AddRange(rules.Select(rule => new OperationsSummaryChecklist.Planned(null,department,rule.Code,rule.Title)));
                     else
                         foreach (var stage in existing.Where(s => s.Status is not ("COMPLETED" or "SKIPPED")))
-                            summaryPlans.AddRange(rules.Select(rule => new OperationsSummaryChecklist.Planned(stage.Id,department,rule.Code)));
+                            summaryPlans.AddRange(rules.Select(rule => new OperationsSummaryChecklist.Planned(stage.Id,department,rule.Code,rule.Title)));
                 }
             }
-            var checklistSummary = OperationsSummaryChecklist.Build(summaryStages,summaryTasks,summaryPlans,finalDepartment,transports.Length > 0,openCase);
+            var checklistSummary = OperationsSummaryChecklist.Build(summaryStages,summaryTasks,summaryPlans,finalDepartment,transports.Length > 0,openCase,followTeams);
             var people = await labels.ReadAsync(notes.Select(n => n.CreatedBy).Concat(notes.SelectMany(n => n.Attachments.Select(a => a.UploadedBy))).Concat(instructions.Select(n => n.CreatedBy))
                 .Concat(instructions.SelectMany(n => n.Followups.Select(f => f.CreatedBy))).Concat(tasks.Where(t => t.CompletedBy.HasValue).Select(t => t.CompletedBy!.Value)), ct);
             return Results.Ok(new { caseId = id, teams = permissions, editableStages, notes, instructions, tasks, checklistPlans = plans, checklistSummary, people, attachmentsEnabled = bool.TryParse(config["OperationsDocuments:Enabled"],out var enabled) && enabled, writable = await Writable(db,id,ct) });
