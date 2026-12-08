@@ -49,4 +49,16 @@ public class OperationsSummaryChecklistTests
         Assert.AreEqual("RELEASE",result.PlannedActivities.Single().Code);
         Assert.AreEqual(1,result.PlannedActivities.Single().Count);
     }
+    [TestMethod]
+    public void ExplicitTransferIsApplicableAndUnconfiguredDepartmentsAreNotCompleted()
+    {
+        var result = OperationsSummaryChecklist.Build([],[],[],"COSTA_RICA",true,true,null,["PANAMA","COSTA_RICA"]);
+        Assert.AreEqual("UNCONFIGURED",result.Departments.Single(r => r.DepartmentCode == "PANAMA").State);
+        Assert.AreEqual("UNCONFIGURED",result.Departments.Single(r => r.DepartmentCode == "COSTA_RICA").State);
+        Assert.AreEqual("UNCONFIGURED",result.Departments.Single(r => r.DepartmentCode == "FINANZAS").State);
+        Assert.AreEqual("NOT_APPLICABLE",result.Departments.Single(r => r.DepartmentCode == "REGIONAL").State);
+        Assert.IsNull(result.Percent);
+        Assert.AreEqual("REGIONAL",OperationsSummaryChecklist.Group("DESTINO_GT"));
+        Assert.AreEqual("COSTA_RICA",OperationsSummaryChecklist.Group("DESTINO_CR"));
+    }
 }

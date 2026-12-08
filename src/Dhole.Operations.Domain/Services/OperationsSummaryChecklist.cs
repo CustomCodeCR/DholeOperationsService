@@ -12,12 +12,19 @@ public static class OperationsSummaryChecklist
     public sealed record PlannedActivity(string DepartmentCode, string Code, string Title, int Count);
     public sealed record Projection(int Total, int Completed, int Pending, int Planned, int? Percent, Row[] Departments, TeamRow[] Teams, PlannedActivity[] PlannedActivities);
     private static readonly string[] Departments = ["APERTURAS", "COORDINACION_ORIGEN", "DOCUMENTACION", "TRANSITO", "COSTA_RICA", "PANAMA", "REGIONAL", "FINANZAS"];
-    private static string Group(string department) => department.StartsWith("DESTINO_", StringComparison.Ordinal) ? "REGIONAL" : department;
+    public static string Group(string department) => department switch
+    {
+        "DESTINO_CR" => "COSTA_RICA",
+        "DESTINO_PA" => "PANAMA",
+        "REGIONAL" or "CENTROAMERICA" or "OPERACIONES_REGIONALES" => "REGIONAL",
+        _ when department.StartsWith("DESTINO_", StringComparison.Ordinal) => "REGIONAL",
+        _ => department
+    };
     private static bool Done(Task task) => task.CompletedAtUtc.HasValue || task.Status is "COMPLETED" or "DONE";
     private static int? Percent(int total, int completed) => total == 0 ? null : (int)Math.Round(100d * completed / total, MidpointRounding.AwayFromZero);
 
     public static Projection Build(IReadOnlyCollection<Stage> stages, IReadOnlyCollection<Task> tasks,
-        IReadOnlyCollection<Planned> planned, string? destinationDepartment, bool itineraryConfigured, bool openCase, IReadOnlyCollection<Guid>? visibleTeamIds = null)
+        IReadOnlyCollection<Planned> planned, string? destinationDepartment, bool itineraryConfigured, bool openCase, IReadOnlyCollection<Guid>? visibleTeamIds = null, IReadOnlyCollection<string>? itineraryDepartments = null)
     {
         var stageMap = stages.ToDictionary(s => s.Id);
         var eligible = tasks.Where(t => t.Status is not ("CANCELLED" or "SKIPPED") &&
@@ -41,12 +48,15 @@ public static class OperationsSummaryChecklist
             var total = actual.Length + upcoming;
             var completed = actual.Count(Done);
             var destination = department is "PANAMA" or "COSTA_RICA" or "REGIONAL";
+            var routeDepartments = (itineraryDepartments ?? Array.Empty<string>()).Select(Group).ToHashSet(StringComparer.Ordinal);
             var knownNotApplicable = destination && itineraryConfigured && destinationDepartment != null &&
-                Group(destinationDepartment) != department && matching.Length == 0 && total == 0;
+                Group(destinationDepartment) != department && !routeDepartments.Contains(department) && matching.Length == 0 && total == 0;
             var skipped = total == 0 && (knownNotApplicable || (matching.Length > 0 && matching.All(s => s.Status == "SKIPPED")));
-            var state = skipped ? "NOT_APPLICABLE" : matching.Any(s => s.Status is not ("COMPLETED" or "SKIPPED")) ? "ACTIVE" :
+            var applicable = !destination || (destinationDepartment != null && Group(destinationDepartment) == department) || routeDepartments.Contains(department);
+            var state = skipped ? "NOT_APPLICABLE" :
+                matching.Any(s => s.Status is not ("COMPLETED" or "SKIPPED")) ? (total == 0 ? "UNCONFIGURED" : "ACTIVE") :
                 matching.Any(s => s.Status == "COMPLETED") ? "HISTORICAL" :
-                total > 0 || (openCase && (!destination || destinationDepartment != null && Group(destinationDepartment) == department)) ? "PLANNED" : "UNRESOLVED";
+                total > 0 ? "PLANNED" : openCase && applicable ? "UNCONFIGURED" : "UNRESOLVED";
             return new Row(department, state, total, completed, total - completed, upcoming, Percent(total, completed));
         }).ToArray();
         var all = rows.Sum(r => r.Total);
