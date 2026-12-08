@@ -101,7 +101,7 @@ public static class OperationsApertureCompletenessEndpoints
         var validated = stages.Any(s => s.DepartmentCode == "APERTURAS" &&
             (s.Status == "COMPLETED" || (manual && s.Status == "SKIPPED")));
         var assigned = origins.Length > 0 && await db.StageAssignments.AsNoTracking()
-            .AnyAsync(a => origins.Contains(a.CaseStageId) && a.ReleasedAtUtc == null, ct);
+            .AnyAsync(a => origins.Contains(a.CaseStageId), ct);
         return new(true, !string.IsNullOrWhiteSpace(idtra), validated, assigned, validated && assigned);
     }
 }
