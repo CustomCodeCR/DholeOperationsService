@@ -41,7 +41,7 @@ public static class OperationsChecklistSynchronizer
         }
         foreach (var stage in stages)
         {
-            var rules = OperationsChecklistPolicy.Rules(stage.DepartmentCode,operation.ModalityCode,operation.DestinationCountryCode,operation.OpeningDataJson,serviceRows);
+            var rules = OperationsChecklistPolicy.Rules(stage.DepartmentCode,operation.ModalityCode,operation.DestinationCountryCode,operation.OpeningDataJson,serviceRows,operation.OriginCountryCode);
             if (stage.Status != "COMPLETED")
             {
                 foreach (var rule in rules)

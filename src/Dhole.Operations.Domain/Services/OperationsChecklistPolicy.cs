@@ -14,15 +14,15 @@ public static class OperationsChecklistPolicy
     public sealed record Service(string Code, string Name);
     public sealed record Rule(string Code, string Title, string? Trigger = null);
     public static bool SupportsTrigger(string? trigger) => trigger is null or Weight or Planning or Booking or Departure;
-    public static Rule[] Rules(string department, string shipment, string? destinationCountry, string openingJson, IEnumerable<Service> services)
+    public static Rule[] Rules(string department, string shipment, string? destinationCountry, string openingJson, IEnumerable<Service> services, string? originCountry = null)
     {
         JsonObject data;
         try { data = OperationsCargoMeasurements.Parse(openingJson); }
         catch (Exception ex) when (ex is JsonException or ArgumentException) { return []; }
         string? Text(string key) => data[key] is JsonValue value ? value.ToString().Trim() : null;
         bool Flag(string key, bool expected) => data[key] is JsonValue value && value.TryGetValue<bool>(out var result) && result == expected;
-        var transport = Text("transportType")?.ToUpperInvariant();
-        shipment = (Text("shipmentType") ?? shipment).ToUpperInvariant();
+        shipment = (Text("shipmentType") ?? shipment).Trim().ToUpperInvariant();
+        var transport = OperationsOriginTransport.Normalize(Text("transportType"), shipment);
         var serviceRows = services.ToArray();
         var rules = new List<Rule>();
         if (department == "APERTURAS")
@@ -41,9 +41,76 @@ public static class OperationsChecklistPolicy
             if (shipment is "FCL" or "FTL") rules.Add(new("EQUIPMENT", "Verificar equipo, cantidad y disponibilidad"));
             if (shipment is "LCL" or "LTL") rules.Add(new("CONSOLIDATION", "Verificar consolidado y recepción de carga"));
             if (transport == "AIR" || shipment is "AIR" or "AIRCONSOL") rules.Add(new("AIR_DOCS", "Verificar referencias y documentación aérea"));
-            if (transport == "LAND" || shipment is "FTL" or "LTL") rules.Add(new("LAND_DOCS", "Verificar documentación de transporte terrestre"));
-            if (Text("incoterm") == "EXW" || serviceRows.Any(s => OperationsOpeningDraftPolicy.IsPickupService(s.Code,s.Name)))
+            if (transport == "ROAD" || shipment is "FTL" or "LTL") rules.Add(new("LAND_DOCS", "Verificar documentación de transporte terrestre"));
+            if (Text("incoterm")?.ToUpperInvariant() == "EXW" || serviceRows.Any(s => OperationsOpeningDraftPolicy.IsPickupService(s.Code,s.Name)))
                 rules.Add(new("PICKUP", "Coordinar y confirmar recolecta de carga"));
+            void Add(string code, string title) => rules.Add(new("ORIGIN_2027_" + code, title));
+            var pickup = Text("incoterm")?.ToUpperInvariant() == "EXW" ||
+                serviceRows.Any(s => OperationsOpeningDraftPolicy.IsPickupService(s.Code,s.Name));
+            var country = OperationsOriginRouting.Country(originCountry, null);
+            var coverage = OperationsOriginRouting.TeamName2027(shipment == "AIRCONSOL" ? "AIR" : shipment, country, destinationCountry);
+            var sea = transport == "MARITIME";
+            var air = transport == "AIR";
+            var road = transport == "ROAD";
+            // Common activities are non-blocking; unknown routing never invents team-specific obligations.
+            Add("NOMINATION", "Recibir y revisar nominación");
+            Add("CONTACT", "Contactar shipper o fábrica y agente");
+            Add("CRD", "Confirmar fecha de carga lista (CRD)");
+            Add("INSTRUCTIONS", "Validar instrucciones especiales y restricciones");
+            Add("COSTS", "Validar costos y condiciones con Pricing");
+            Add("MEASUREMENTS", "Validar bultos, dimensiones y volumen según la carga");
+            Add("ORIGIN_DOCUMENTS", "Coordinar documentos de origen y transporte");
+            Add("PREALERT", "Enviar prealerta a Documentación y equipo correspondiente");
+            Add("HANDOVER", "Comunicar novedades y coordinar transferencia a Tránsito");
+            if (pickup) Add("PICKUP_TRANSPORT", "Confirmar transporte de recolecta y recepción");
+            if (sea || air)
+            {
+                Add("SPACE", "Solicitar y confirmar reserva y espacio");
+                Add("CUTOFF", "Validar fechas de cierre y cutoffs aplicables");
+            }
+            if (sea && shipment == "FCL")
+            {
+                Add("ROUTE", "Confirmar POL, POE, POD y ruta");
+                Add("FREE_DAYS", "Validar flete, gastos de origen, contrato y días libres");
+                Add("SI", "Coordinar instrucciones de embarque (SI) y su cutoff");
+                Add("VGM", "Coordinar VGM y su cutoff");
+                Add("CY", "Controlar cutoff CY y entrega a terminal");
+                Add("STUFFING", "Coordinar llenado del contenedor");
+                Add("EXPORT_CUSTOMS", "Dar seguimiento a aduanas de exportación en origen");
+                Add("DRAFT", "Coordinar drafts de conocimientos de embarque");
+                Add("ON_BOARD", "Confirmar carga a bordo");
+            }
+            if (shipment is "LCL" or "LTL")
+            {
+                Add("WAREHOUSE", "Confirmar recepción en bodega");
+                Add("CONSOLIDATION_CLOSE", "Validar volúmenes pendientes y cierre de consolidación");
+                Add("STACKABILITY", "Validar estibabilidad de la carga");
+            }
+            if (air)
+            {
+                Add("FLIGHT", "Confirmar aerolínea, reserva y vuelo");
+                Add("CHARGEABLE_WEIGHT", "Validar peso cobrable");
+            }
+            if (road) Add("ROAD_CARRIER", "Confirmar transportista terrestre y programación");
+            if (coverage == OperationsOriginRouting.UnitedStatesTeam)
+            {
+                if (pickup || road)
+                {
+                    Add("USA_PRO", "Registrar referencia PRO y BOL terrestre");
+                    Add("USA_POD", "Validar comprobante de entrega terrestre");
+                }
+                if (shipment is "LCL" or "AIR" or "AIRCONSOL")
+                {
+                    Add("USA_RECEIPT", "Validar warehouse receipt");
+                    Add("USA_CONSOL_PENDING", "Controlar cargas recibidas y pendientes de consolidar");
+                }
+            }
+            if (coverage == OperationsOriginRouting.LclAirTeam)
+            {
+                if (shipment == "LCL") Add("LCL_CAPACITY", "Evaluar capacidad LCL y alternativa FCL cuando corresponda");
+                if (shipment is "LCL" or "LTL") Add("LCL_CHARGEABLE_WEIGHT", "Validar peso cobrable y equivalencias CBM/CFT");
+            }
+            if (Flag("isImo",true)) Add("DG_ACCEPTANCE", "Validar MSDS y aceptación DG/IMO del proveedor");
             if (Flag("isImo",true)) rules.Add(new("IMO", "Verificar requisitos y documentación de carga IMO"));
             if (Flag("overweight",true)) rules.Add(new("OVERWEIGHT", "Verificar restricciones de sobrepeso"));
             if (shipment is "LCL" or "LTL" or "AIR" or "AIRCONSOL" && Flag("stackable",false))
