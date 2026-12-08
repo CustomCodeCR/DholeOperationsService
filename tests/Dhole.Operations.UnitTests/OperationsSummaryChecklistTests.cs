@@ -61,4 +61,23 @@ public class OperationsSummaryChecklistTests
         Assert.AreEqual("REGIONAL",OperationsSummaryChecklist.Group("DESTINO_GT"));
         Assert.AreEqual("COSTA_RICA",OperationsSummaryChecklist.Group("DESTINO_CR"));
     }
+    [TestMethod]
+    public void TeamPlansOnlyExposeAssignedAuthorizedStagesAndDoNotRepeatRegisteredRules()
+    {
+        var a = Guid.NewGuid(); var b = Guid.NewGuid(); var c = Guid.NewGuid();
+        var teamA = Guid.NewGuid(); var teamB = Guid.NewGuid();
+        OperationsSummaryChecklist.Stage[] stages = [new(a,"COORDINACION_ORIGEN","READY",teamA),
+            new(b,"COORDINACION_ORIGEN","READY",teamB),new(c,"TRANSITO","COMPLETED",teamA)];
+        OperationsSummaryChecklist.Task[] tasks = [new(Guid.NewGuid(),a,teamA,"COORDINACION_ORIGEN","REGISTERED","PENDING",null)];
+        OperationsSummaryChecklist.Planned[] plans = [new(a,"COORDINACION_ORIGEN","REGISTERED","Registered"),
+            new(a,"COORDINACION_ORIGEN","NEW","New"),new(a,"COORDINACION_ORIGEN","NEW","New"),
+            new(b,"COORDINACION_ORIGEN","NEW","Other team"),new(c,"TRANSITO","NEW","Historical"),
+            new(null,"DOCUMENTACION","NEW","Unassigned")];
+        var result = OperationsSummaryChecklist.TeamPlans(stages,tasks,plans,[teamA]);
+        Assert.AreEqual(1,result.Length);
+        Assert.AreEqual(teamA,result[0].TeamId);
+        Assert.AreEqual(a,result[0].StageId);
+        Assert.AreEqual("NEW",result[0].Code);
+        Assert.AreEqual(0,OperationsSummaryChecklist.TeamPlans(stages,tasks,plans,[]).Length);
+    }
 }

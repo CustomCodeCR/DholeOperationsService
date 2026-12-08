@@ -9,6 +9,21 @@ public static class OperationsSummaryChecklist
     public sealed record Planned(Guid? StageId, string Department, string Code, string Title = "");
     public sealed record Row(string DepartmentCode, string State, int Total, int Completed, int Pending, int Planned, int? Percent);
     public sealed record TeamRow(Guid TeamId, int Total, int Completed, int Pending, int Planned, int? Percent);
+    public sealed record TeamPlan(Guid TeamId, Guid StageId, string Code, string Title);
+    /// <summary>Only plans for assigned, authorized teams; never expand a department into all its teams.</summary>
+    public static TeamPlan[] TeamPlans(IReadOnlyCollection<Stage> stages, IReadOnlyCollection<Task> tasks,
+        IReadOnlyCollection<Planned> plans, IReadOnlyCollection<Guid> authorizedTeams)
+    {
+        var authorized = authorizedTeams.ToHashSet();
+        var assigned = stages.Where(s => s.TeamId.HasValue && s.Status is not ("SKIPPED" or "COMPLETED"))
+            .ToDictionary(s => s.Id);
+        var registered = tasks.Where(t => t.RuleCode != null && t.Status != "SKIPPED" && t.StageId.HasValue)
+            .Select(t => (t.StageId!.Value,t.RuleCode!)).ToHashSet();
+        return plans.Where(p => p.StageId.HasValue && assigned.TryGetValue(p.StageId.Value,out var stage) &&
+                authorized.Contains(stage.TeamId!.Value) && !registered.Contains((p.StageId.Value,p.Code)))
+            .Select(p => new TeamPlan(assigned[p.StageId!.Value].TeamId!.Value,p.StageId.Value,p.Code,p.Title))
+            .DistinctBy(p => (p.TeamId,p.StageId,p.Code)).ToArray();
+    }
     public sealed record PlannedActivity(string DepartmentCode, string Code, string Title, int Count);
     public sealed record Projection(int Total, int Completed, int Pending, int Planned, int? Percent, Row[] Departments, TeamRow[] Teams, PlannedActivity[] PlannedActivities);
     private static readonly string[] Departments = ["APERTURAS", "COORDINACION_ORIGEN", "DOCUMENTACION", "TRANSITO", "COSTA_RICA", "PANAMA", "REGIONAL", "FINANZAS"];
