@@ -1,5 +1,6 @@
 ## [0.62.0] - 2026-12-08
 
+- Captura de participantes en Aperturas mediante validación CRM por rol, con los mismos campos canónicos que Origen.
 - Gate por etapa y equipo en transferencias y cierres; reglas aplicables no registradas se consideran pendientes.
 - Proyección de doce actividades APE-01 a APE-12 en la completitud de Aperturas, basada en la validación existente y hechos persistidos; no modifica el estado del expediente ni crea tareas duplicadas.
 
