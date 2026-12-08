@@ -94,8 +94,16 @@ public static class OperationsOriginProfile
     private static readonly Field[] Air = [
         F("hawb", "DOCUMENTS", "REFERENCE_DOCUMENT"), F("mawb", "DOCUMENTS", "REFERENCE_DOCUMENT"),
         F("airline", "COORDINATION", "CATALOG"), F("flight", "COORDINATION", "REFERENCE"),
-        F("booking", "DOCUMENTS", "REFERENCE_DOCUMENT"),
+        F("booking", "DOCUMENTS", "REFERENCE_DOCUMENT"), F("bookingConfirmedDate", "COORDINATION", "DATE"), F("spaceConfirmed", "COORDINATION", "BOOLEAN"),
         F("departureAirport", "COORDINATION", "CATALOG"), F("arrivalAirport", "COORDINATION", "CATALOG"),
+        F("airConnectionAirport", "COORDINATION", "CATALOG"), F("airlineId", "COORDINATION", "CATALOG"), F("tracking", "COORDINATION", "REFERENCE"),
+        F("whs", "WAREHOUSE", "CATALOG"), F("warehouseEntryDate", "WAREHOUSE", "DATE"),
+        F("plannedPickupDate", "WAREHOUSE", "DATE"), F("actualPickupDate", "WAREHOUSE", "DATE"),
+        F("cutoffSiAt", "CUTOFFS", "TEMPORAL"), F("airCargoCutoffAt", "CUTOFFS", "TEMPORAL"), F("terminalDeliveredAt", "CUTOFFS", "TEMPORAL"),
+        F("airTerminalAccepted", "CUTOFFS", "BOOLEAN"), F("actualArrival", "COORDINATION", "TEMPORAL", true),
+        F("cargoLengthCm", "CARGO", "MEASUREMENT"), F("cargoWidthCm", "CARGO", "MEASUREMENT"), F("cargoHeightCm", "CARGO", "MEASUREMENT"),
+        F("airVolumetricDivisor", "CARGO", "MEASUREMENT"), F("airChargeableWeightKg", "CARGO", "MEASUREMENT"),
+        F("airWeightBasis", "CARGO", "TEXT"), F("airRestrictions", "CARGO", "TEXT"), F("airDgAccepted", "CARGO", "BOOLEAN"),
         F("volumetricWeight", "CARGO", "MEASUREMENT"), F("chargeableWeight", "CARGO", "MEASUREMENT"),
         F("cargoValue", "CARGO", "MONEY"), F("dangerousGoods", "CARGO", "BOOLEAN"), F("stackable", "CARGO", "BOOLEAN")
     ];
@@ -126,7 +134,7 @@ public static class OperationsOriginProfile
         if (mode == "LTL" && (string.IsNullOrEmpty(transportCode) || transportCode is "ROAD" or "LAND" or "TERRESTRE"))
             return new("LTL", usTeam, false, [.. Dates, .. CommonCargo, .. Parties, .. Ltl]);
         if (mode is "AIR" or "AIRCONSOL" && air)
-            return new("AIR", usTeam, true, airPreviewEnabled ? [.. Dates, .. CommonCargo, .. Parties, .. Air] : []);
+            return new("AIR", usTeam, false, [.. Dates, .. CommonCargo, .. Parties, .. Air]);
         return new("UNRESOLVED", usTeam, true, []);
     }
 
