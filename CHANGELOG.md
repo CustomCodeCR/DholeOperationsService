@@ -1,3 +1,7 @@
+## [0.61.1] - 2026-12-08
+
+- Checklist: proyección de actividades previstas por equipo asignado y etapa autorizada, sin repetir reglas registradas ni exponer planes de otros equipos.
+
 ## [0.61.0] - 2026-12-08
 
 - Proyección de checklist por departamento, identificación autorizada de actividades, aplicabilidad territorial por tramos reales y distinción de etapas sin reglas configuradas.

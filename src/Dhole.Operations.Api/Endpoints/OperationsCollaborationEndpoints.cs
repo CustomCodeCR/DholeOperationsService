@@ -182,6 +182,7 @@ public static class OperationsCollaborationEndpoints
                 .Select(l => OperationsItineraryPolicy.DestinationDepartment(l.ToCountryCode)).Distinct().ToArray();
             var itineraryConfigured = finalCountry is not null && itineraryLegs.Any(l => l.DestinationKind == "FINAL" &&
                 l.DestinationStageId.HasValue && l.ToCountryCode == finalCountry);
+            var teamChecklistPlans = OperationsSummaryChecklist.TeamPlans(summaryStages,summaryTasks,summaryPlans,followTeams);
             var checklistSummary = OperationsSummaryChecklist.Build(summaryStages,summaryTasks,summaryPlans,finalDepartment,itineraryConfigured,openCase,followTeams,routeDepartments);
             // Expose department mapping only for already authorized task IDs. This keeps
             // summary grouping aligned with the server even when stages have been reassigned.
@@ -190,7 +191,7 @@ public static class OperationsCollaborationEndpoints
                 .ToDictionary(t => t.Id,t => OperationsSummaryChecklist.Group(t.Department));
             var people = await labels.ReadAsync(notes.Select(n => n.CreatedBy).Concat(notes.SelectMany(n => n.Attachments.Select(a => a.UploadedBy))).Concat(instructions.Select(n => n.CreatedBy))
                 .Concat(instructions.SelectMany(n => n.Followups.Select(f => f.CreatedBy))).Concat(tasks.Where(t => t.CompletedBy.HasValue).Select(t => t.CompletedBy!.Value)), ct);
-            return Results.Ok(new { caseId = id, teams = permissions, editableStages, notes, instructions, tasks, checklistPlans = plans, checklistSummary, checklistTaskDepartments, people, attachmentsEnabled = bool.TryParse(config["OperationsDocuments:Enabled"],out var enabled) && enabled, writable = await Writable(db,id,ct) });
+            return Results.Ok(new { caseId = id, teams = permissions, editableStages, notes, instructions, tasks, checklistPlans = plans, checklistSummary, checklistTaskDepartments, teamChecklistPlans, people, attachmentsEnabled = bool.TryParse(config["OperationsDocuments:Enabled"],out var enabled) && enabled, writable = await Writable(db,id,ct) });
         });
         api.MapPost("/notes", async (Guid id, NoteInput input, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
         {
