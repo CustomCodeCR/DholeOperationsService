@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.60.0] - 2026-12-08
+
+- Proyección consolidada de checklists del IDTRA, etapas aplicables, tareas previstas y deduplicación por etapa sin nuevas escrituras.
+
 ## [0.59.0] - 2026-12-07
 - Completa automáticamente tareas generadas de Aperturas, Origen, Tránsito y Documentación con evidencia operativa persistida y auditada. Incluye CRD, ruta, recepción en bodega, estibabilidad, reserva marítima, estimaciones de itinerario, aviso de arribo y aprobación de draft HBL.
 - Conserva permisos, reaperturas manuales, idempotencia, trazabilidad, backfill y notificaciones realtime existentes; las tareas sin evidencia verificable siguen manuales.

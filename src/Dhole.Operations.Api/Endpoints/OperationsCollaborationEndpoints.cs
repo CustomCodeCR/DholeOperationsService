@@ -142,9 +142,42 @@ public static class OperationsCollaborationEndpoints
                 plans.Add(new(department,state,OperationsChecklistPolicy.UnregisteredRules(openCase,
                     stages.Select(s => s.Status).ToArray(),existingCodes,applicable)));
             }
+            // Case-level totals are available to case readers; protected task titles, IDs,
+            // evidence and write permissions still use the original filtered response.
+            var summaryStages = departmentStages.Select(s => new OperationsSummaryChecklist.Stage(s.Id,s.DepartmentCode,s.Status)).ToArray();
+            var stageDepartments = departmentStages.ToDictionary(s => s.Id,s => s.DepartmentCode);
+            var teamDepartments = await db.Teams.AsNoTracking().Where(t => t.CompanyId == operation.CompanyId)
+                .ToDictionaryAsync(t => t.Id,t => t.DepartmentCode,ct);
+            var taskFacts = await db.CaseTasks.AsNoTracking().Where(t => t.CaseId == id)
+                .Select(t => new { t.Id,t.CaseStageId,t.OwnerTeamId,t.RuleCode,t.Status,t.CompletedAtUtc }).ToArrayAsync(ct);
+            var summaryTasks = taskFacts.Select(t => new OperationsSummaryChecklist.Task(t.Id,t.CaseStageId,t.OwnerTeamId,
+                t.OwnerTeamId.HasValue && teamDepartments.TryGetValue(t.OwnerTeamId.Value,out var ownerDepartment) ? ownerDepartment :
+                t.CaseStageId.HasValue && stageDepartments.TryGetValue(t.CaseStageId.Value,out var stageDepartment) ? stageDepartment : "OTROS",
+                t.RuleCode,t.Status,t.CompletedAtUtc)).ToArray();
+            var finalCountry = OperationsOriginRouting.Country(operation.DestinationCountryCode,null);
+            var finalDepartment = finalCountry is null ? null : OperationsItineraryPolicy.DestinationDepartment(finalCountry);
+            var summaryPlans = new List<OperationsSummaryChecklist.Planned>();
+            if (openCase)
+            {
+                var summaryDepartments = new[] { "APERTURAS", "COORDINACION_ORIGEN", "DOCUMENTACION", "TRANSITO" }
+                    .Concat(departmentStages.Select(s => s.DepartmentCode)).Concat(finalDepartment is null ? Array.Empty<string>() : new[] { finalDepartment })
+                    .Distinct(StringComparer.Ordinal);
+                foreach (var department in summaryDepartments)
+                {
+                    var existing = departmentStages.Where(s => s.DepartmentCode == department).ToArray();
+                    var rules = OperationsChecklistPolicy.Rules(department,operation.ModalityCode,operation.DestinationCountryCode,
+                        operation.OpeningDataJson,services,operation.OriginCountryCode,transports);
+                    if (existing.Length == 0)
+                        summaryPlans.AddRange(rules.Select(rule => new OperationsSummaryChecklist.Planned(null,department,rule.Code)));
+                    else
+                        foreach (var stage in existing.Where(s => s.Status is not ("COMPLETED" or "SKIPPED")))
+                            summaryPlans.AddRange(rules.Select(rule => new OperationsSummaryChecklist.Planned(stage.Id,department,rule.Code)));
+                }
+            }
+            var checklistSummary = OperationsSummaryChecklist.Build(summaryStages,summaryTasks,summaryPlans,finalDepartment,transports.Length > 0,openCase);
             var people = await labels.ReadAsync(notes.Select(n => n.CreatedBy).Concat(notes.SelectMany(n => n.Attachments.Select(a => a.UploadedBy))).Concat(instructions.Select(n => n.CreatedBy))
                 .Concat(instructions.SelectMany(n => n.Followups.Select(f => f.CreatedBy))).Concat(tasks.Where(t => t.CompletedBy.HasValue).Select(t => t.CompletedBy!.Value)), ct);
-            return Results.Ok(new { caseId = id, teams = permissions, editableStages, notes, instructions, tasks, checklistPlans = plans, people, attachmentsEnabled = bool.TryParse(config["OperationsDocuments:Enabled"],out var enabled) && enabled, writable = await Writable(db,id,ct) });
+            return Results.Ok(new { caseId = id, teams = permissions, editableStages, notes, instructions, tasks, checklistPlans = plans, checklistSummary, people, attachmentsEnabled = bool.TryParse(config["OperationsDocuments:Enabled"],out var enabled) && enabled, writable = await Writable(db,id,ct) });
         });
         api.MapPost("/notes", async (Guid id, NoteInput input, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
         {
