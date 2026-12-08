@@ -699,7 +699,7 @@ public static class OperationsCaseWorkspaceEndpoints
                     if (validation.ErrorCode is not null)
                         return Results.Json(new { code = validation.ErrorCode, field = key }, statusCode: validation.StatusCode);
                 }
-                foreach (var key in new[] { "whs", "carrier" })
+                foreach (var key in new[] { "whs", "carrier", "airlineId", "airConnectionAirport" })
                 {
                     if (!input.OriginDetails.TryGetValue(key, out var reference) || reference.ValueKind == JsonValueKind.Null) continue;
                     if (!reference.TryGetGuid(out var catalogId))
@@ -708,7 +708,14 @@ public static class OperationsCaseWorkspaceEndpoints
                     if (validation.ErrorCode is not null)
                         return Results.Json(new { code = validation.ErrorCode, field = key }, statusCode: validation.StatusCode);
                     if (key == "whs") data["whsName"] = validation.Label;
+                    else if (key == "airlineId") data["airline"] = validation.Label;
+                    else if (key == "airConnectionAirport") data["airConnectionAirportName"] = validation.Label;
                     else { data["carrierReference"] = validation.Label; data["carrierName"] = validation.Label; }
+                }
+                if (profile.Code == "AIR")
+                {
+                    if (input.OriginDetails.ContainsKey("airlineId") && data["airlineId"] is null) data["airline"] = null;
+                    if (input.OriginDetails.ContainsKey("airConnectionAirport") && data["airConnectionAirport"] is null) data["airConnectionAirportName"] = null;
                 }
                 if ((profile.Code is "FTL" or "LTL") && input.OriginDetails.ContainsKey("roadCarrier") &&
                     !System.Text.Json.Nodes.JsonNode.DeepEquals(oldDetails["roadCarrier"], data["roadCarrierId"]) &&
