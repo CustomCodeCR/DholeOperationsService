@@ -20,6 +20,17 @@ public sealed class OperationsFtlChecklistPolicyTests
     }
 
     [TestMethod]
+    public void ContractedPickupAndDeliveryRequireTheirCanonicalAddresses()
+    {
+        var data = JsonNode.Parse("""{"shipmentType":"FTL","transportType":"ROAD","polCatalogId":"d0fd84f7-35db-4d02-bffb-499bedc960a4","poeCatalogId":"7a4dab32-f1be-4902-9e67-ce47fa553454","pol":"Origen","poe":"Destino","incoterm":"EXW","services":["Entrega"],"roadRouteConfirmed":true}""")!.AsObject();
+        Assert.IsFalse(OperationsFtlChecklistPolicy.RouteReady(data));
+        data["pickupAddress"] = "Dirección de origen";
+        Assert.IsFalse(OperationsFtlChecklistPolicy.RouteReady(data));
+        data["destinationAddress"] = "Dirección de entrega";
+        Assert.IsTrue(OperationsFtlChecklistPolicy.RouteReady(data));
+    }
+
+    [TestMethod]
     public void DepartureAndEvidenceCannotBeCompletedByAnEmptyCheckbox()
     {
         var data = new JsonObject();

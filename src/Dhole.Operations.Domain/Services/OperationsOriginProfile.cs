@@ -110,7 +110,7 @@ public static class OperationsOriginProfile
             return new(mode, usTeam, false, fields.ToArray());
         }
         if (mode == "FTL" && (string.IsNullOrEmpty(transportCode) || transportCode is "ROAD" or "LAND" or "TERRESTRE"))
-            return new("FTL", usTeam, true, [.. Dates, .. CommonCargo, .. Parties, .. Ftl]);
+            return new("FTL", usTeam, false, [.. Dates, .. CommonCargo, .. Parties, .. Ftl]);
         if (mode is "AIR" or "AIRCONSOL" && air)
             return new("AIR", usTeam, true, airPreviewEnabled ? [.. Dates, .. CommonCargo, .. Parties, .. Air] : []);
         return new("UNRESOLVED", usTeam, true, []);

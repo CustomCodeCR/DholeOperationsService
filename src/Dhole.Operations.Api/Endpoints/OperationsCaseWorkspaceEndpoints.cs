@@ -531,6 +531,11 @@ public static class OperationsCaseWorkspaceEndpoints
                         previous, new { shipment, transport = transportType, modality = nextModality });
                 }
             }
+            if (shipment == "FTL" && transportType == "ROAD")
+            {
+                data["shipmentType"] = shipment;
+                data["transportType"] = transportType;
+            }
             var consolidationType = input.OriginDetails is not null && input.OriginDetails.TryGetValue("consolidationType", out var selectedType)
                 ? selectedType.ValueKind == JsonValueKind.String ? selectedType.GetString() : null
                 : data["consolidationType"]?.ToString();

@@ -28,13 +28,23 @@ public static class OperationsFtlChecklistPolicy
         Present(data["roadReservationReference"]) && Date(data["roadReservationConfirmedDate"]) &&
         True(data["roadCapacityConfirmed"]);
 
+    private static bool HasService(JsonObject data, Func<string?[], bool> matches) =>
+        new[] { "serviceSelections", "services" }.Any(key => data[key] is JsonArray rows && rows.Any(row =>
+            row is JsonObject item ? matches(new[] { Text(item["code"]), Text(item["label"]), Text(item["name"]), Text(item["serviceCode"]), Text(item["serviceName"]) })
+                : matches(new[] { Text(row) })));
+    private static bool PickupContracted(JsonObject data) => Text(data["incoterm"]).Equals("EXW", StringComparison.OrdinalIgnoreCase) ||
+        HasService(data, OperationsOpeningDraftPolicy.IsPickupService);
+    private static bool DeliveryContracted(JsonObject data) => HasService(data, OperationsOpeningDraftPolicy.IsDeliveryService);
+
     public static bool RouteReady(JsonObject data) =>
         Id(data["polCatalogId"]) && Id(data["poeCatalogId"]) && Present(data["pol"]) && Present(data["poe"]) &&
+        (!PickupContracted(data) || Address(data, "pickupAddress", "pickupLocations")) &&
+        (!DeliveryContracted(data) || Address(data, "destinationAddress", "deliveryLocations")) &&
         True(data["roadRouteConfirmed"]);
 
     public static bool PickupReady(JsonObject data) => Id(data["roadCarrierId"]) &&
         Present(data["roadCarrierReference"]) && Date(data["plannedPickupDate"]) &&
-        (Address(data, "pickupAddress", "pickupLocations") || Present(data["pol"]));
+        (Address(data, "pickupAddress", "pickupLocations") || (!PickupContracted(data) && Present(data["pol"])));
 
     public static bool EquipmentReady(JsonObject data)
     {
