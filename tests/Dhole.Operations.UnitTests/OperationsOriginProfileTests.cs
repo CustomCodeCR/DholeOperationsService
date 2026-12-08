@@ -64,16 +64,16 @@ public sealed class OperationsOriginProfileTests
     }
 
     [TestMethod]
-    public void AirIsProvisionalAndDoesNotInheritMaritimeOrUsFields()
+    public void AirIsActiveAndDoesNotInheritMaritimeOrUsFields()
     {
         var disabled = OperationsOriginProfile.Resolve("AIR", "AIR", true, false);
-        Assert.IsTrue(disabled.IsProvisional);
-        Assert.HasCount(0, disabled.Fields);
+        Assert.IsFalse(disabled.IsProvisional);
+        Assert.IsTrue(disabled.Fields.Count > 0);
         var preview = OperationsOriginProfile.Resolve("AIR", "AIR", true, false, true);
         var codes = Codes(preview);
-        foreach (var field in new[] { "hawb", "mawb", "flight", "dangerousGoods", "volumetricWeight", "stackable" })
+        foreach (var field in new[] { "hawb", "mawb", "flight", "dangerousGoods", "volumetricWeight", "stackable", "tracking", "airConnectionAirport", "airlineId", "airCargoCutoffAt" })
             CollectionAssert.Contains(codes, field);
-        foreach (var field in new[] { "hbl", "mbl", "departureVessel", "containerNumber", "imo", "tracking", "carrier" })
+        foreach (var field in new[] { "hbl", "mbl", "departureVessel", "containerNumber", "imo", "carrier", "cutoffCyAt", "cutoffVgmAt", "sealNumber" })
             CollectionAssert.DoesNotContain(codes, field);
         Assert.AreEqual("UNRESOLVED", OperationsOriginProfile.Resolve("MULTIMODAL", "MARITIME", false, true).Code);
         Assert.AreEqual("UNRESOLVED", OperationsOriginProfile.Resolve("FCL", "AIR", false, true).Code);
