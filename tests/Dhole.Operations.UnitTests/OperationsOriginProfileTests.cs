@@ -31,7 +31,10 @@ public sealed class OperationsOriginProfileTests
             "hbl", "booking", "mbl", "departureVessel", "departureVoyage", "imo", "packageCount",
             "volume", "weight", "cargoDescription", "shippers", "consignee", "notify", "stackable",
             "warehouseEntryNumber", "warehouseEntryDate", "estimatedWarehouseEntryDate", "cargoValue",
-            "consolidationType", "consolidationId", "whs", "gcf", "bookingConfirmedDate"
+            "consolidationType", "consolidationId", "whs", "gcf", "bookingConfirmedDate",
+            "warehouseReceiptReference", "warehouseReceivedPackageCount", "warehouseReceptionNotes",
+            "consolidationCutoffDate", "actualConsolidationDate", "spaceConfirmed",
+            "cargoLengthCm", "cargoWidthCm", "cargoHeightCm", "imoClass", "unNumber"
         }, Codes(profile));
     }
 

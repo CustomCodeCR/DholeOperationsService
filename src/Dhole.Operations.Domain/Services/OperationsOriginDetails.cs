@@ -7,10 +7,11 @@ namespace Dhole.Operations.Domain.Services;
 /// <summary>Shared case fields, independent only from the immutable accepted quote. Origin is a write permission, not a separate data store.</summary>
 public static class OperationsOriginDetails
 {
-    private static readonly HashSet<string> Dates = ["cargoReadyDate", "estimatedLoadingDate", "warehouseEntryDate", "estimatedWarehouseEntryDate", "bookingRequestedDate"];
+    private static readonly HashSet<string> Dates = ["cargoReadyDate", "estimatedLoadingDate", "warehouseEntryDate", "estimatedWarehouseEntryDate", "bookingRequestedDate", "consolidationCutoffDate", "actualConsolidationDate"];
     private static readonly HashSet<string> Instants = ["cutoffSiAt", "siSentAt", "cutoffVgmAt", "vgmSentAt", "cutoffCyAt", "terminalDeliveredAt"];
-    private static readonly HashSet<string> Flags = ["imo", "overweight", "stackable"];
-    private static readonly HashSet<string> Text = ["hblNumber", "mblNumber", "departureVessel", "departureVoyage", "cargoDescription", "warehouseEntryNumber", "gcf", "tracking", "clientPoReference", "invoiceReference", "externalConsolidationReference"];
+    private static readonly HashSet<string> Flags = ["imo", "overweight", "stackable", "spaceConfirmed"];
+    private static readonly HashSet<string> Text = ["hblNumber", "mblNumber", "departureVessel", "departureVoyage", "cargoDescription", "warehouseEntryNumber", "gcf", "tracking", "clientPoReference", "invoiceReference", "externalConsolidationReference", "warehouseReceiptReference", "warehouseReceptionNotes", "imoClass", "unNumber"];
+    private static readonly HashSet<string> LclNumbers = ["warehouseReceivedPackageCount", "cargoLengthCm", "cargoWidthCm", "cargoHeightCm"];
     private static readonly HashSet<string> Units = ["volumeUnit", "cargoValueCurrency"];
 
     // Wire names are preserved for older clients; persisted fields have one canonical key.
@@ -20,7 +21,7 @@ public static class OperationsOriginDetails
         "carrier" => "carrierId", _ => key
     };
 
-    private static IEnumerable<string> WireKeys() => Dates.Concat(Instants).Concat(Flags).Concat(Text).Concat(Units)
+    private static IEnumerable<string> WireKeys() => Dates.Concat(Instants).Concat(Flags).Concat(Text).Concat(Units).Concat(LclNumbers)
         .Concat(new[] { "packageCount", "volumeValue", "cargoValue", "equipment", "shippers", "consignee", "notify", "whs", "carrier", "consolidationType" });
 
     // Lazy migration of legacy records. Never overwrite the accepted quote snapshot.
@@ -92,7 +93,7 @@ public static class OperationsOriginDetails
         IReadOnlyDictionary<string, JsonElement> patch, out string? invalidField)
     {
         invalidField = null;
-        if (profile.Code is not ("FCL" or "LCL") || patch.Count > 35)
+        if (profile.Code is not ("FCL" or "LCL") || patch.Count > (profile.Code == "LCL" ? 50 : 35))
         { invalidField = "profile"; return false; }
         var allowed = profile.Fields.Select(f => f.Code).ToHashSet(StringComparer.Ordinal);
         var details = ReadShared(opening);
@@ -177,7 +178,7 @@ public static class OperationsOriginDetails
             node = JsonValue.Create(value.GetString()); return true;
         }
         if (!Dates.Contains(key) && !Instants.Contains(key) && !Flags.Contains(key) && !Text.Contains(key) && !Units.Contains(key)
-            && key is not ("packageCount" or "volumeValue" or "cargoValue" or "equipment")) return false;
+            && !LclNumbers.Contains(key) && key is not ("packageCount" or "volumeValue" or "cargoValue" or "equipment")) return false;
         if (value.ValueKind == JsonValueKind.Null) return true;
         if (key == "equipment") return TryEquipment(value, out node);
         if (Flags.Contains(key))
@@ -185,10 +186,11 @@ public static class OperationsOriginDetails
             if (value.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return false;
             node = JsonValue.Create(value.GetBoolean()); return true;
         }
-        if (key is "packageCount" or "volumeValue" or "cargoValue")
+        if (LclNumbers.Contains(key) || key is "packageCount" or "volumeValue" or "cargoValue")
         {
             if (value.ValueKind != JsonValueKind.Number || !value.TryGetDecimal(out var number) || number < 0 || number > 1_000_000_000_000m
-                || (key == "packageCount" && (decimal.Truncate(number) != number || number > int.MaxValue))) return false;
+                || ((key is "packageCount" or "warehouseReceivedPackageCount") && (decimal.Truncate(number) != number || number > int.MaxValue))
+                || ((key is "cargoLengthCm" or "cargoWidthCm" or "cargoHeightCm") && number <= 0)) return false;
             node = JsonValue.Create(number); return true;
         }
         if (value.ValueKind != JsonValueKind.String) return false;
@@ -199,7 +201,9 @@ public static class OperationsOriginDetails
             !DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.None, out _))) return false;
         if (key == "volumeUnit" && text is not ("CBM" or "CFT")) return false;
         if (key == "cargoValueCurrency" && (text.Length != 3 || text.Any(ch => ch < 'A' || ch > 'Z'))) return false;
-        if (text.Length > (key == "cargoDescription" ? 4000 : 250)) return false;
+        if (key == "unNumber" && !System.Text.RegularExpressions.Regex.IsMatch(text, @"^[0-9]{4}$")) return false;
+        if (key == "imoClass" && !System.Text.RegularExpressions.Regex.IsMatch(text, @"^(?:[1-9]|1\.[1-6]|2\.[1-3]|4\.[1-3]|5\.[12]|6\.[12])$")) return false;
+        if (text.Length > (key is "cargoDescription" or "warehouseReceptionNotes" ? 4000 : 250)) return false;
         node = JsonValue.Create(text); return true;
     }
 

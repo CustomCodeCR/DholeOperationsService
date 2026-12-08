@@ -88,6 +88,24 @@ public sealed class OperationsOriginDetailsTests
         Assert.IsTrue(OperationsOriginDetails.TryApply(opening, OperationsOriginProfile.Resolve("LCL", "SEA", true, false), Patch(JsonSerializer.Serialize(new { carrier = id })), out _));
     }
     [TestMethod]
+    public void LclWarehouseAndConsolidationFactsPersistOnlyInSharedCase()
+    {
+        var opening = OperationsCargoMeasurements.Parse("""{"consolidationNumber":42,"packageCount":8}""");
+        var lcl = OperationsOriginProfile.Resolve("LCL", "SEA", false, false);
+        var fcl = OperationsOriginProfile.Resolve("FCL", "SEA", false, false);
+        Assert.IsTrue(OperationsOriginDetails.TryApply(opening, lcl,
+            Patch("""{"warehouseReceiptReference":"WR-01","warehouseReceivedPackageCount":7,"warehouseReceptionNotes":"Falta un bulto","consolidationCutoffDate":"2026-12-10","actualConsolidationDate":"2026-12-11","spaceConfirmed":true,"cargoLengthCm":120,"cargoWidthCm":80,"cargoHeightCm":100,"imoClass":"3","unNumber":"1203"}"""), out _));
+        Assert.AreEqual("42", opening["consolidationNumber"]!.ToString());
+        Assert.AreEqual("8", opening["packageCount"]!.ToString());
+        Assert.AreEqual("7", OperationsOriginDetails.ProjectDetails(opening)["warehouseReceivedPackageCount"]!.ToString());
+        Assert.IsNull(opening["originDetails"]);
+        Assert.IsFalse(OperationsOriginDetails.TryApply(opening, lcl, Patch("""{"warehouseReceivedPackageCount":2.5}"""), out _));
+        Assert.IsFalse(OperationsOriginDetails.TryApply(opening, lcl, Patch("""{"cargoLengthCm":0}"""), out _));
+        Assert.IsFalse(OperationsOriginDetails.TryApply(opening, lcl, Patch("""{"unNumber":"abc"}"""), out _));
+        Assert.IsFalse(OperationsOriginDetails.TryApply(opening, fcl, Patch("""{"spaceConfirmed":true}"""), out _));
+    }
+
+    [TestMethod]
     public void EquipmentCountIsInheritedAndAllowsPendingIdentifiers()
     {
         var opening = OperationsCargoMeasurements.Parse("""{"equipment":[{"equipmentType":"40HC","quantity":2},{"equipmentType":"20GP","quantity":1}]}""");
