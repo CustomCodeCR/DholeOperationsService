@@ -198,6 +198,11 @@ public static class OperationsPreparationEndpoints
                 return Results.Conflict(new { code = "ORIGIN_VERSION_CONFLICT", currentVersion = progress?.Version ?? 0L });
             if (operation.Status is "CANCELLED" or "COMPLETED" || stage.Status is "SKIPPED" or "COMPLETED")
                 return Results.Conflict(new { code = "INVALID_ORIGIN_STATE" });
+            if (!checklist.EnforcementEnabled)
+            {
+                var pendingTasks = await OperationsStageChecklistGate.PendingAsync(db, operation, stage, ct, ["ORIGIN_DEPARTURE"]);
+                if (pendingTasks.Length > 0) return Results.Conflict(new { code = "OPERATIONS_STAGE_CHECKLIST_PENDING", pendingTasks });
+            }
             if (progress is null)
             {
                 progress = new OperationsOriginProgress { CaseStageId = stage.Id, Version = 0 };

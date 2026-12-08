@@ -83,6 +83,9 @@ public static class OperationsTransitionEndpoints
                     return Results.Conflict(new { code = "OPERATIONS_TRANSFER_VERSION_CONFLICT" });
                 if (await db.OriginTransfers.AnyAsync(x => x.OriginStageId == origin.Id, ct))
                     return Results.Conflict(new { code = "OPERATIONS_TRANSFER_ALREADY_COMPLETED" });
+                var pendingTasks = await OperationsStageChecklistGate.PendingAsync(db, operation, origin, ct);
+                if (pendingTasks.Length > 0)
+                    return Results.Conflict(new { code = "OPERATIONS_STAGE_CHECKLIST_PENDING", pendingTasks });
                 var evaluation = await checklist.EvaluateAsync(db, operation, origin, http.Request.Headers.Authorization.ToString(), ct);
                 if (!evaluation.CanTransfer || evaluation.Mode != "MANUAL" ||
                     evaluation.RuleId != input.RuleId || evaluation.RuleVersion != input.RuleVersion ||

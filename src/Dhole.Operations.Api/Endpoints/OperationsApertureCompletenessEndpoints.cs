@@ -102,6 +102,6 @@ public static class OperationsApertureCompletenessEndpoints
             (s.Status == "COMPLETED" || (manual && s.Status == "SKIPPED")));
         var assigned = origins.Length > 0 && await db.StageAssignments.AsNoTracking()
             .AnyAsync(a => origins.Contains(a.CaseStageId) && a.ReleasedAtUtc == null, ct);
-        return new(true, !string.IsNullOrWhiteSpace(idtra), validated, assigned, validated && origins.Length > 0);
+        return new(true, !string.IsNullOrWhiteSpace(idtra), validated, assigned, validated && assigned);
     }
 }
