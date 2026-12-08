@@ -1,3 +1,7 @@
+## 0.66.0 — 2026-12-08 (candidate, incomplete)
+
+- Add provisional ROAD FTL origin profile, shared reservation and pickup/loading fields, and validated per-vehicle detail using existing equipment allocation. Provider, route/evidence checklist and staging validation remain pending.
+
 ## [0.65.0] - 2026-12-08
 
 - Candidato parcial Origen LCL: campos compartidos de recepción WHS, referencia de recibo, diferencias, fechas de consolidación, espacio confirmado, dimensiones e identificación IMO/UN. Valida tipos y modalidad sin alterar gate ni crear evidencias automáticas falsas. Pendientes: catálogo de consolidador, capacidad y mediciones cobrables, documentos específicos y reglas completas.
