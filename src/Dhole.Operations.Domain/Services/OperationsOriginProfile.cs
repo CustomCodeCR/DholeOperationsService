@@ -49,7 +49,15 @@ public static class OperationsOriginProfile
         F("warehouseEntryDate", "WAREHOUSE", "TEMPORAL"),
         F("estimatedWarehouseEntryDate", "WAREHOUSE", "TEMPORAL"),
         F("cargoValue", "CARGO", "MONEY"), F("consolidationType", "WAREHOUSE", "CATALOG"),
-        F("consolidationId", "WAREHOUSE", "CONSOLIDATION"), F("whs", "WAREHOUSE", "CATALOG")
+        F("consolidationId", "WAREHOUSE", "CONSOLIDATION"), F("whs", "WAREHOUSE", "CATALOG"),
+        F("warehouseReceiptReference", "WAREHOUSE", "REFERENCE"),
+        F("warehouseReceivedPackageCount", "WAREHOUSE", "INTEGER"),
+        F("warehouseReceptionNotes", "WAREHOUSE", "TEXT"),
+        F("consolidationCutoffDate", "CONSOLIDATION", "DATE"),
+        F("actualConsolidationDate", "CONSOLIDATION", "DATE"),
+        F("spaceConfirmed", "CONSOLIDATION", "BOOLEAN"),
+        F("cargoLengthCm", "CARGO", "MEASUREMENT"), F("cargoWidthCm", "CARGO", "MEASUREMENT"),
+        F("cargoHeightCm", "CARGO", "MEASUREMENT"), F("imoClass", "CARGO", "TEXT"), F("unNumber", "CARGO", "REFERENCE")
     ];
     private static readonly Field[] Air = [
         F("hawb", "DOCUMENTS", "REFERENCE_DOCUMENT"), F("mawb", "DOCUMENTS", "REFERENCE_DOCUMENT"),
