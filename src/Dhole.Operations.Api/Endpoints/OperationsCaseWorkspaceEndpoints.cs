@@ -531,7 +531,7 @@ public static class OperationsCaseWorkspaceEndpoints
                         previous, new { shipment, transport = transportType, modality = nextModality });
                 }
             }
-            if (shipment == "FTL" && transportType == "ROAD")
+            if ((shipment is "FTL" or "LTL") && transportType == "ROAD")
             {
                 data["shipmentType"] = shipment;
                 data["transportType"] = transportType;
@@ -605,7 +605,7 @@ public static class OperationsCaseWorkspaceEndpoints
                     data["incoterm"] = term;
                     data["incotermName"] = term;
                 }
-                if (shipment == "FTL" && transportType == "ROAD" &&
+                if ((shipment is "FTL" or "LTL") && transportType == "ROAD" &&
                     (!System.Text.Json.Nodes.JsonNode.DeepEquals(beforeRoute["polCatalogId"], data["polCatalogId"]) ||
                      !System.Text.Json.Nodes.JsonNode.DeepEquals(beforeRoute["poeCatalogId"], data["poeCatalogId"])))
                 {
@@ -638,7 +638,7 @@ public static class OperationsCaseWorkspaceEndpoints
             catch (ArgumentException) { return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_PLANNING_INVALID" }); }
             if (input.Etd is not null) data["etm"] = etd;
             if (input.Eta is not null) data["eta"] = eta;
-            if (operation.ModalityCode == "LCL")
+            if (operation.ModalityCode is "LCL" or "LTL")
             {
                 // Older clients may update dates without the new link fields.
                 if (input.ConsolidationId is not null)
@@ -652,7 +652,6 @@ public static class OperationsCaseWorkspaceEndpoints
                 else if (input.ConsolidationReference is not null && string.IsNullOrWhiteSpace(data["consolidationId"]?.ToString()) && data["consolidationNumber"] is null)
                     data["consolidationReference"] = consolidation;
             }
-            else if (operation.ModalityCode == "LTL" && input.ConsolidationReference is not null) data["consolidationReference"] = consolidation;
             var bookingChanged = input.BookingNumber is not null || input.BookingConfirmedDate is not null || input.ShippingOrderDate is not null;
             if (bookingChanged && (!OperationsOriginBookingPolicy.Applies(operation.ModalityCode, data["transportType"]?.ToString()) ||
                 !OperationsOriginBookingPolicy.ValidReference(input.BookingNumber) ||
@@ -702,11 +701,11 @@ public static class OperationsCaseWorkspaceEndpoints
                     if (key == "whs") data["whsName"] = validation.Label;
                     else { data["carrierReference"] = validation.Label; data["carrierName"] = validation.Label; }
                 }
-                if (profile.Code == "FTL" && input.OriginDetails.ContainsKey("roadCarrier") &&
+                if ((profile.Code is "FTL" or "LTL") && input.OriginDetails.ContainsKey("roadCarrier") &&
                     !System.Text.Json.Nodes.JsonNode.DeepEquals(oldDetails["roadCarrier"], data["roadCarrierId"]) &&
                     !input.OriginDetails.ContainsKey("roadCapacityConfirmed"))
                     data["roadCapacityConfirmed"] = null;
-                if (profile.Code == "FTL" && data["roadCarrierId"] is not null)
+                if ((profile.Code is "FTL" or "LTL") && data["roadCarrierId"] is not null)
                 {
                     if (!Guid.TryParse(data["roadCarrierId"]?.ToString(), out var supplierId) ||
                         !Guid.TryParse(data["polCatalogId"]?.ToString(), out var from) ||

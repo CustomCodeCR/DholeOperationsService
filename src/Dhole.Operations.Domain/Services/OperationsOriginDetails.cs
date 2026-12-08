@@ -10,7 +10,7 @@ public static class OperationsOriginDetails
     private static readonly HashSet<string> Dates = ["cargoReadyDate", "estimatedLoadingDate", "warehouseEntryDate", "estimatedWarehouseEntryDate", "bookingRequestedDate", "consolidationCutoffDate", "actualConsolidationDate", "roadReservationConfirmedDate", "plannedPickupDate", "actualPickupDate", "actualLoadingDate", "roadBorderDate"];
     private static readonly HashSet<string> Instants = ["cutoffSiAt", "siSentAt", "cutoffVgmAt", "vgmSentAt", "cutoffCyAt", "terminalDeliveredAt"];
     private static readonly HashSet<string> Flags = ["imo", "overweight", "stackable", "spaceConfirmed", "roadCapacityConfirmed", "roadRouteConfirmed"];
-    private static readonly HashSet<string> Text = ["hblNumber", "mblNumber", "departureVessel", "departureVoyage", "cargoDescription", "warehouseEntryNumber", "gcf", "tracking", "clientPoReference", "invoiceReference", "externalConsolidationReference", "warehouseReceiptReference", "warehouseReceptionNotes", "imoClass", "unNumber", "roadReservationReference", "roadWaybillNumber", "cartaPorteReference", "roadBorderNotes"];
+    private static readonly HashSet<string> Text = ["hblNumber", "mblNumber", "departureVessel", "departureVoyage", "cargoDescription", "warehouseEntryNumber", "gcf", "tracking", "clientPoReference", "invoiceReference", "externalConsolidationReference", "warehouseReceiptReference", "warehouseReceptionNotes", "imoClass", "unNumber", "roadReservationReference", "roadWaybillNumber", "cartaPorteReference", "roadBorderNotes", "roadItinerary"];
     private static readonly HashSet<string> LclNumbers = ["warehouseReceivedPackageCount", "cargoLengthCm", "cargoWidthCm", "cargoHeightCm"];
     private static readonly HashSet<string> Units = ["volumeUnit", "cargoValueCurrency"];
 
@@ -94,7 +94,7 @@ public static class OperationsOriginDetails
         IReadOnlyDictionary<string, JsonElement> patch, out string? invalidField)
     {
         invalidField = null;
-        if (profile.Code is not ("FCL" or "LCL" or "FTL") || patch.Count > (profile.Code == "LCL" ? 50 : 35))
+        if (profile.Code is not ("FCL" or "LCL" or "FTL" or "LTL") || patch.Count > (profile.Code is "LCL" or "LTL" ? 50 : 35))
         { invalidField = "profile"; return false; }
         var allowed = profile.Fields.Select(f => f.Code).ToHashSet(StringComparer.Ordinal);
         var details = ReadShared(opening);
@@ -204,7 +204,7 @@ public static class OperationsOriginDetails
         if (key == "cargoValueCurrency" && (text.Length != 3 || text.Any(ch => ch < 'A' || ch > 'Z'))) return false;
         if (key == "unNumber" && !System.Text.RegularExpressions.Regex.IsMatch(text, @"^[0-9]{4}$")) return false;
         if (key == "imoClass" && !System.Text.RegularExpressions.Regex.IsMatch(text, @"^(?:[1-9]|1\.[1-6]|2\.[1-3]|4\.[1-3]|5\.[12]|6\.[12])$")) return false;
-        if (text.Length > (key is "cargoDescription" or "warehouseReceptionNotes" or "roadBorderNotes" ? 4000 : 250)) return false;
+        if (text.Length > (key is "cargoDescription" or "warehouseReceptionNotes" or "roadBorderNotes" or "roadItinerary" ? 4000 : 250)) return false;
         node = JsonValue.Create(text); return true;
     }
 

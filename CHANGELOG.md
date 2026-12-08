@@ -1,3 +1,7 @@
+## [0.67.0] - 2026-12-08
+
+- Candidato Origen LTL: perfil terrestre y campos WHS/consolidación, reglas TER compartidas con FTL, documentación y validación de proveedor SRM. Pendiente de CI, integración, cobertura completa y staging.
+
 ## [0.66.0] - 2026-12-08 (candidate, incomplete)
 
 - Integrate SRM route coverage and audited FTL-specific checklist activities; preserve stage ownership and existing evidence gates.

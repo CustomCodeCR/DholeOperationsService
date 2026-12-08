@@ -79,6 +79,18 @@ public static class OperationsOriginProfile
         F("equipmentLoadedDate", "EQUIPMENT", "PER_EQUIPMENT_TEMPORAL"),
         F("imo", "CARGO", "BOOLEAN"), F("overweight", "CARGO", "BOOLEAN")
     ];
+    private static readonly Field[] Ltl = [
+        .. Ftl.Where(f => f.Code is "roadCarrier" or "roadRouteConfirmed" or "roadBorderNotes" or "roadBorderDate" or
+            "roadReservationReference" or "roadReservationConfirmedDate" or "roadCapacityConfirmed" or
+            "plannedPickupDate" or "actualPickupDate" or "tracking" or "roadWaybillNumber" or "cartaPorteReference" or
+            "clientPoReference" or "invoiceReference" or "imo"),
+        .. Lcl.Where(f => f.Code is "stackable" or "warehouseEntryNumber" or "warehouseEntryDate" or "estimatedWarehouseEntryDate" or
+            "consolidationType" or "consolidationId" or "whs" or "warehouseReceiptReference" or "warehouseReceivedPackageCount" or
+            "warehouseReceptionNotes" or "consolidationCutoffDate" or "actualConsolidationDate" or
+            "cargoLengthCm" or "cargoWidthCm" or "cargoHeightCm" or "imoClass" or "unNumber"),
+        F("roadItinerary", "COORDINATION", "TEXT"), F("actualArrival", "COORDINATION", "TEMPORAL"),
+        F("chargeableQuantity", "CARGO", "CALCULATED")
+    ];
     private static readonly Field[] Air = [
         F("hawb", "DOCUMENTS", "REFERENCE_DOCUMENT"), F("mawb", "DOCUMENTS", "REFERENCE_DOCUMENT"),
         F("airline", "COORDINATION", "CATALOG"), F("flight", "COORDINATION", "REFERENCE"),
@@ -111,6 +123,8 @@ public static class OperationsOriginProfile
         }
         if (mode == "FTL" && (string.IsNullOrEmpty(transportCode) || transportCode is "ROAD" or "LAND" or "TERRESTRE"))
             return new("FTL", usTeam, false, [.. Dates, .. CommonCargo, .. Parties, .. Ftl]);
+        if (mode == "LTL" && (string.IsNullOrEmpty(transportCode) || transportCode is "ROAD" or "LAND" or "TERRESTRE"))
+            return new("LTL", usTeam, false, [.. Dates, .. CommonCargo, .. Parties, .. Ltl]);
         if (mode is "AIR" or "AIRCONSOL" && air)
             return new("AIR", usTeam, true, airPreviewEnabled ? [.. Dates, .. CommonCargo, .. Parties, .. Air] : []);
         return new("UNRESOLVED", usTeam, true, []);

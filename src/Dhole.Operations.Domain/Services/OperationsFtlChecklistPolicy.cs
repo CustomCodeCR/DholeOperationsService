@@ -4,7 +4,7 @@ using Dhole.Operations.Domain.Models;
 
 namespace Dhole.Operations.Domain.Services;
 
-/// <summary>Shared FTL facts used by checklist reconciliation and handoff gates.
+/// <summary>Shared terrestrial FTL/LTL facts used by checklist reconciliation and handoff gates.
 /// A completed row cannot hide subsequently missing operational data.</summary>
 public static class OperationsFtlChecklistPolicy
 {
@@ -19,8 +19,8 @@ public static class OperationsFtlChecklistPolicy
     {
         var shipment = Text(data["shipmentType"]);
         if (shipment.Length == 0) shipment = modality ?? "";
-        return shipment.Equals("FTL", StringComparison.OrdinalIgnoreCase) &&
-            OperationsOriginTransport.Normalize(Text(data["transportType"]), "FTL") == "ROAD";
+        return (shipment.Equals("FTL", StringComparison.OrdinalIgnoreCase) || shipment.Equals("LTL", StringComparison.OrdinalIgnoreCase)) &&
+            OperationsOriginTransport.Normalize(Text(data["transportType"]), shipment.ToUpperInvariant()) == "ROAD";
     }
 
     public static bool CarrierReady(JsonObject data) =>
@@ -55,7 +55,29 @@ public static class OperationsFtlChecklistPolicy
         return refs.All(r => r.Length > 0) && refs.Distinct(StringComparer.OrdinalIgnoreCase).Count() == count;
     }
 
-    public static bool MeasurementsReady(JsonObject data) => EquipmentReady(data) &&
+    private static bool IsLtl(JsonObject data) => Text(data["shipmentType"]).Equals("LTL", StringComparison.OrdinalIgnoreCase);
+    private static bool Boolean(JsonNode? node) => node is JsonValue value && value.TryGetValue<bool>(out _);
+    private static bool Count(JsonNode? node) => int.TryParse(Text(node), out var count) && count > 0;
+    public static bool ConsolidationReady(JsonObject data) =>
+        IsLtl(data) && Id(data["warehouseId"]) && Present(data["warehouseEntryNumber"]) &&
+        Date(data["warehouseEntryDate"]) && Date(data["actualConsolidationDate"]) &&
+        Count(data["warehouseReceivedPackageCount"]) &&
+        (Text(data["warehouseReceivedPackageCount"]) == Text(data["packageCount"]) || Present(data["warehouseReceptionNotes"])) &&
+        (Text(data["consolidationType"]) switch
+        {
+            "OWN" => Id(data["consolidationId"]) && Count(data["consolidationNumber"]),
+            "EXTERNAL" => Present(data["externalConsolidationReference"]),
+            _ => false
+        });
+    private static bool LtlMeasurementsReady(JsonObject data)
+    {
+        var dimensions = new[] { "cargoLengthCm", "cargoWidthCm", "cargoHeightCm" };
+        return Positive(data["actualWeightKg"]) && Positive(data["volumeValue"]) &&
+            (Text(data["volumeUnit"]) is "CBM" or "CFT") && Count(data["packageCount"]) &&
+            Present(data["cargoDescription"]) && Boolean(data["stackable"]) && Boolean(data["isImo"]) &&
+            (dimensions.All(k => !Present(data[k])) || dimensions.All(k => Positive(data[k])));
+    }
+    public static bool MeasurementsReady(JsonObject data) => IsLtl(data) ? LtlMeasurementsReady(data) : EquipmentReady(data) &&
         data["equipmentUnits"] is JsonArray units && units.All(u => u is JsonObject row &&
             Positive(row["weightValue"]) && (Text(row["weightUnit"]) is "KG" or "LB") &&
             Positive(row["volumeValue"]) && (Text(row["volumeUnit"]) is "CBM" or "CFT") &&
@@ -63,7 +85,8 @@ public static class OperationsFtlChecklistPolicy
             Present(row["cargoDescription"]) &&
             (Text(row["dangerousGoods"]) is "true" or "false") && (Text(row["overweight"]) is "true" or "false"));
 
-    public static bool DepartureReady(JsonObject data) => Date(data["actualLoadingDate"]) && Present(data["tracking"]);
+    public static bool DepartureReady(JsonObject data) =>
+        (IsLtl(data) ? ConsolidationReady(data) : Date(data["actualLoadingDate"])) && Present(data["tracking"]);
 
     public static bool DocumentReady(IReadOnlyCollection<OperationsDocument> docs, string type) =>
         docs.Any(d => d.AccessClass == OperationsDocumentPolicy.Operational && d.DocumentTypeCode == type &&
@@ -73,7 +96,7 @@ public static class OperationsFtlChecklistPolicy
         "ORIGIN_2027_TER_11" or "TRANSIT_2027_TER_10" or "DESTINATION_FTL_TER_12";
 
     public static bool AutomaticOnly(string? code) => code is "ORIGIN_2027_TER_01" or "ORIGIN_2027_ROAD_CARRIER" or
-        "ORIGIN_2027_TER_03" or "EQUIPMENT" or "ORIGIN_DEPARTURE";
+        "ORIGIN_2027_TER_03" or "EQUIPMENT" or "CONSOLIDATION" or "ORIGIN_DEPARTURE";
 
     public static bool CurrentFacts(string? code, JsonObject data, IReadOnlyCollection<OperationsDocument> docs) => code switch
     {
@@ -82,8 +105,10 @@ public static class OperationsFtlChecklistPolicy
         "ORIGIN_2027_TER_03" => PickupReady(data),
         "ORIGIN_2027_TER_04" => MeasurementsReady(data),
         "EQUIPMENT" => EquipmentReady(data),
+        "CONSOLIDATION" => !IsLtl(data) || ConsolidationReady(data),
         "ORIGIN_2027_TER_07" => Present(data["roadWaybillNumber"]) && Present(data["invoiceReference"]) &&
-            DocumentReady(docs, "ROAD_WAYBILL") && DocumentReady(docs, "COMMERCIAL_INVOICE") && DocumentReady(docs, "PACKING_LIST"),
+            DocumentReady(docs, "ROAD_WAYBILL") && DocumentReady(docs, "COMMERCIAL_INVOICE") && DocumentReady(docs, "PACKING_LIST") &&
+            (!IsLtl(data) || (Present(data["warehouseReceiptReference"]) && DocumentReady(docs, "WAREHOUSE_RECEIPT"))),
         "ORIGIN_DEPARTURE" => DepartureReady(data),
         "DESTINATION_FTL_TER_12" => DocumentReady(docs, "PROOF_OF_DELIVERY"),
         _ => true

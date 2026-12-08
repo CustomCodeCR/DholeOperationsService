@@ -16,7 +16,11 @@ public sealed class OperationsFtlChecklistPolicyTests
         Assert.IsTrue(transit.Any(x => x.Code == "TRANSIT_2027_TER_10"));
         var domestic = OperationsChecklistPolicy.Rules("COORDINACION_ORIGEN","FTL","US","{}",[],"US");
         Assert.IsFalse(domestic.Any(x => x.Code == "ORIGIN_2027_TER_08"));
-        Assert.IsFalse(OperationsChecklistPolicy.Rules("COORDINACION_ORIGEN","LTL","CR","{}",[],"MX").Any(x => x.Code.Contains("TER_")));
+        var ltl = OperationsChecklistPolicy.Rules("COORDINACION_ORIGEN","LTL","CR","{}",[],"MX");
+        Assert.IsTrue(ltl.Any(x => x.Code == "ORIGIN_2027_TER_01"));
+        Assert.IsTrue(ltl.Any(x => x.Code == "CONSOLIDATION" && x.Title.StartsWith("TER-05")));
+        Assert.IsFalse(ltl.Any(x => x.Code == "EQUIPMENT"));
+        Assert.AreEqual(ltl.Length, ltl.Select(x => x.Code).Distinct().Count());
     }
 
     [TestMethod]
