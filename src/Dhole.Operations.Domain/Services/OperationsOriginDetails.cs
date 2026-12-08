@@ -7,7 +7,8 @@ namespace Dhole.Operations.Domain.Services;
 /// <summary>Shared case fields, independent only from the immutable accepted quote. Origin is a write permission, not a separate data store.</summary>
 public static class OperationsOriginDetails
 {
-    private static readonly HashSet<string> Dates = ["cargoReadyDate", "estimatedLoadingDate", "warehouseEntryDate", "estimatedWarehouseEntryDate"];
+    private static readonly HashSet<string> Dates = ["cargoReadyDate", "estimatedLoadingDate", "warehouseEntryDate", "estimatedWarehouseEntryDate", "bookingRequestedDate"];
+    private static readonly HashSet<string> Instants = ["cutoffSiAt", "siSentAt", "cutoffVgmAt", "vgmSentAt", "cutoffCyAt", "terminalDeliveredAt"];
     private static readonly HashSet<string> Flags = ["imo", "overweight", "stackable"];
     private static readonly HashSet<string> Text = ["hblNumber", "mblNumber", "departureVessel", "departureVoyage", "cargoDescription", "warehouseEntryNumber", "gcf", "tracking", "clientPoReference", "invoiceReference", "externalConsolidationReference"];
     private static readonly HashSet<string> Units = ["volumeUnit", "cargoValueCurrency"];
@@ -19,7 +20,7 @@ public static class OperationsOriginDetails
         "carrier" => "carrierId", _ => key
     };
 
-    private static IEnumerable<string> WireKeys() => Dates.Concat(Flags).Concat(Text).Concat(Units)
+    private static IEnumerable<string> WireKeys() => Dates.Concat(Instants).Concat(Flags).Concat(Text).Concat(Units)
         .Concat(new[] { "packageCount", "volumeValue", "cargoValue", "equipment", "shippers", "consignee", "notify", "whs", "carrier", "consolidationType" });
 
     // Lazy migration of legacy records. Never overwrite the accepted quote snapshot.
@@ -175,7 +176,7 @@ public static class OperationsOriginDetails
             if (value.ValueKind != JsonValueKind.String || value.GetString() is not ("OWN" or "EXTERNAL")) return false;
             node = JsonValue.Create(value.GetString()); return true;
         }
-        if (!Dates.Contains(key) && !Flags.Contains(key) && !Text.Contains(key) && !Units.Contains(key)
+        if (!Dates.Contains(key) && !Instants.Contains(key) && !Flags.Contains(key) && !Text.Contains(key) && !Units.Contains(key)
             && key is not ("packageCount" or "volumeValue" or "cargoValue" or "equipment")) return false;
         if (value.ValueKind == JsonValueKind.Null) return true;
         if (key == "equipment") return TryEquipment(value, out node);
@@ -194,6 +195,8 @@ public static class OperationsOriginDetails
         var text = value.GetString()!.Trim();
         if (text.Length == 0) return true;
         if (Dates.Contains(key) && !IsDate(text)) return false;
+        if (Instants.Contains(key) && (!System.Text.RegularExpressions.Regex.IsMatch(text, @"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,7})?)?(Z|[+-]\d{2}:\d{2})$") ||
+            !DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.None, out _))) return false;
         if (key == "volumeUnit" && text is not ("CBM" or "CFT")) return false;
         if (key == "cargoValueCurrency" && (text.Length != 3 || text.Any(ch => ch < 'A' || ch > 'Z'))) return false;
         if (text.Length > (key == "cargoDescription" ? 4000 : 250)) return false;

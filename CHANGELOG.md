@@ -1,3 +1,7 @@
+## [0.64.0] - 2026-12-08
+
+- Candidato parcial Origen FCL: persistencia compartida de solicitud de booking y fechas límite/reales SI, VGM y CY con zona horaria explícita. No altera el gate ni marca tareas sin evidencia.
+
 ## [0.63.2] - 2026-12-08
 
 - Permite agregar servicios de catálogo en aperturas editables mediante la solicitud de revisión comercial existente, con identidad Config, autorización de etapa, concurrencia, deduplicación y actualización del expediente en la misma transacción.

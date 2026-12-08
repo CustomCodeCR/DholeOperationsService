@@ -9,6 +9,21 @@ public sealed class OperationsOriginDetailsTests
         JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(json)!;
 
     [TestMethod]
+    public void FclBookingAndCutoffsUseSharedFieldsWithExplicitOffsets()
+    {
+        var opening = OperationsCargoMeasurements.Parse("{}");
+        var fcl = OperationsOriginProfile.Resolve("FCL", "SEA", false, false);
+        var lcl = OperationsOriginProfile.Resolve("LCL", "SEA", false, false);
+        Assert.IsTrue(OperationsOriginDetails.TryApply(opening, fcl,
+            Patch("""{"bookingRequestedDate":"2026-12-08","cutoffSiAt":"2026-12-10T14:00:00+08:00","siSentAt":"2026-12-10T12:00:00+08:00"}"""), out _));
+        Assert.AreEqual("2026-12-10T14:00:00+08:00", opening["cutoffSiAt"]!.ToString());
+        Assert.IsNotNull(OperationsOriginDetails.ProjectDetails(opening)["bookingRequestedDate"]);
+        Assert.IsFalse(OperationsOriginDetails.TryApply(opening, fcl, Patch("""{"cutoffSiAt":"2026-12-10T14:00"}"""), out _));
+        Assert.IsFalse(OperationsOriginDetails.TryApply(opening, lcl, Patch("""{"bookingRequestedDate":"2026-12-08"}"""), out _));
+        Assert.AreEqual("2026-12-10T14:00:00+08:00", opening["cutoffSiAt"]!.ToString());
+    }
+
+    [TestMethod]
     public void PersistsOperationalFactsInSharedCaseWithoutDuplicatingFields()
     {
         var opening = OperationsCargoMeasurements.Parse("""{"packageCount":10,"cargoDescription":"quoted"}""");
