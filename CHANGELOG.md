@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.58.0] - 2026-12-07
+- Amplía los checklists de Aperturas, Tránsito y Documentación conforme al manual GCF 2027; actividades por transporte e itinerario explícito, sin nuevos bloqueos ni cambios de permisos.
+- Conserva reconciliación, auditoría y outbox de colaboración.
+
 ## [0.57.0] - 2026-12-07
 - Checklist de origen 2027 por modalidad, país, servicios e Incoterm; conserva los disparadores auditados y no altera bloqueos de transferencia.
 - Reutiliza reconciliación, backfill y eventos de colaboración existentes.

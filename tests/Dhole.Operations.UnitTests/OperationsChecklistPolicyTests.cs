@@ -37,6 +37,37 @@ public sealed class OperationsChecklistPolicyTests
         Assert.AreEqual(ltl.Length,ltl.Distinct().Count());
     }
     [TestMethod]
+    public void OpeningTransitAndDocumentationUseDistinctApplicableRules()
+    {
+        string[] Codes(string department,string shipment,string json,string[]? legs = null) =>
+            OperationsChecklistPolicy.Rules(department,shipment,"CR",json,[new("FREIGHT","Flete")],"MX",legs).Select(r => r.Code).ToArray();
+        var opening = Codes("APERTURAS","FCL","{}");
+        CollectionAssert.Contains(opening,"OPENING_2027_INITIAL_DOCS");
+        CollectionAssert.Contains(opening,"OPENING_2027_DIGITAL_FILE");
+        CollectionAssert.Contains(opening,"SERVICE:FREIGHT");
+        CollectionAssert.DoesNotContain(opening,"DOC_2027_SEA_DRAFT");
+        var transit = Codes("TRANSITO","FCL","{\"transportType\":\"MULTIMODAL\"}",["MARITIME","ROAD"]);
+        CollectionAssert.Contains(transit,"TRANSIT_TRACKING");
+        CollectionAssert.Contains(transit,"TRANSIT_2027_BIMODAL_BOOKING");
+        CollectionAssert.Contains(transit,"TRANSIT_2027_CONNECTIONS");
+        CollectionAssert.DoesNotContain(Codes("TRANSITO","AIR","{}"),"TRANSIT_2027_ROLLOVERS");
+        CollectionAssert.DoesNotContain(Codes("TRANSITO","FCL","{\"transportType\":\"MULTIMODAL\"}"),"TRANSIT_2027_BIMODAL_BOOKING");
+        var air = Codes("DOCUMENTACION","AIR","{}");
+        CollectionAssert.Contains(air,"DOC_2027_AIR_DRAFT");
+        CollectionAssert.DoesNotContain(air,"DOC_2027_SEA_RELEASE");
+        CollectionAssert.DoesNotContain(air,"DOC_2027_ROAD_DRAFT");
+        var road = Codes("DOCUMENTACION","LTL","{}");
+        CollectionAssert.Contains(road,"DOC_2027_ROAD_DRAFT");
+        CollectionAssert.DoesNotContain(road,"DOC_2027_AIR_DRAFT");
+        var multi = Codes("DOCUMENTACION","FCL","{\"transportType\":\"MULTIMODAL\"}",["MARITIME","ROAD"]);
+        CollectionAssert.Contains(multi,"DOC_2027_SEA_DRAFT");
+        CollectionAssert.Contains(multi,"DOC_2027_ROAD_DRAFT");
+        CollectionAssert.DoesNotContain(multi,"DOC_2027_AIR_DRAFT");
+        var unknown = Codes("DOCUMENTACION","FCL","{\"transportType\":\"MULTIMODAL\"}");
+        CollectionAssert.DoesNotContain(unknown,"DOC_2027_SEA_DRAFT");
+        Assert.AreEqual(multi.Length,multi.Distinct().Count());
+    }
+    [TestMethod]
     public void BookingRequiresAnExplicitAuditedStatusNotJustAnyStatusChange()
     {
         Assert.IsFalse(OperationsChecklistPolicy.MatchesEvidence(OperationsChecklistPolicy.Booking,"operations.origin.status.changed","{\"status\":\"ORIGIN_COORDINATION\"}"));

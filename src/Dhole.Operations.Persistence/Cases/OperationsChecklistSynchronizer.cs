@@ -39,9 +39,11 @@ public static class OperationsChecklistSynchronizer
             if (task.CaseStageId == target) continue;
             task.CaseStageId = target; task.Version++; task.UpdatedAtUtc = DateTimeOffset.UtcNow; changed = true;
         }
+        var itineraryTransports = await db.ItineraryLegs.AsNoTracking().Where(l => l.CaseId == caseId)
+            .OrderBy(l => l.Sequence).Select(l => l.TransportCode).ToArrayAsync(ct);
         foreach (var stage in stages)
         {
-            var rules = OperationsChecklistPolicy.Rules(stage.DepartmentCode,operation.ModalityCode,operation.DestinationCountryCode,operation.OpeningDataJson,serviceRows,operation.OriginCountryCode);
+            var rules = OperationsChecklistPolicy.Rules(stage.DepartmentCode,operation.ModalityCode,operation.DestinationCountryCode,operation.OpeningDataJson,serviceRows,operation.OriginCountryCode,itineraryTransports);
             if (stage.Status != "COMPLETED")
             {
                 foreach (var rule in rules)
