@@ -100,6 +100,7 @@ public static class OperationsOriginDetails
         var details = ReadShared(opening);
         foreach (var (key, value) in patch)
         {
+            if (profile.Code != "AIR" && key is ("bookingNumber" or "bookingConfirmedDate")) { invalidField = key; return false; }
             var mapped = key switch {
                 "bookingNumber" => "booking", "hblNumber" => "hbl", "mblNumber" => "mbl", "volumeValue" or "volumeUnit" => "volume",
                 "cargoValueCurrency" => "cargoValue", "equipment" => "containerNumber",
