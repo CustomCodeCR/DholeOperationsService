@@ -7,22 +7,22 @@ namespace Dhole.Operations.Domain.Services;
 /// <summary>Shared case fields, independent only from the immutable accepted quote. Origin is a write permission, not a separate data store.</summary>
 public static class OperationsOriginDetails
 {
-    private static readonly HashSet<string> Dates = ["cargoReadyDate", "estimatedLoadingDate", "warehouseEntryDate", "estimatedWarehouseEntryDate", "bookingRequestedDate", "consolidationCutoffDate", "actualConsolidationDate", "roadReservationConfirmedDate", "plannedPickupDate", "actualPickupDate", "actualLoadingDate", "roadBorderDate"];
-    private static readonly HashSet<string> Instants = ["cutoffSiAt", "siSentAt", "cutoffVgmAt", "vgmSentAt", "cutoffCyAt", "terminalDeliveredAt"];
-    private static readonly HashSet<string> Flags = ["imo", "overweight", "stackable", "spaceConfirmed", "roadCapacityConfirmed", "roadRouteConfirmed"];
-    private static readonly HashSet<string> Text = ["hblNumber", "mblNumber", "departureVessel", "departureVoyage", "cargoDescription", "warehouseEntryNumber", "gcf", "tracking", "clientPoReference", "invoiceReference", "externalConsolidationReference", "warehouseReceiptReference", "warehouseReceptionNotes", "imoClass", "unNumber", "roadReservationReference", "roadWaybillNumber", "cartaPorteReference", "roadBorderNotes", "roadItinerary"];
-    private static readonly HashSet<string> LclNumbers = ["warehouseReceivedPackageCount", "cargoLengthCm", "cargoWidthCm", "cargoHeightCm"];
+    private static readonly HashSet<string> Dates = ["cargoReadyDate", "estimatedLoadingDate", "warehouseEntryDate", "estimatedWarehouseEntryDate", "bookingRequestedDate", "consolidationCutoffDate", "actualConsolidationDate", "roadReservationConfirmedDate", "plannedPickupDate", "actualPickupDate", "actualLoadingDate", "roadBorderDate", "bookingConfirmedDate"];
+    private static readonly HashSet<string> Instants = ["cutoffSiAt", "siSentAt", "cutoffVgmAt", "vgmSentAt", "cutoffCyAt", "terminalDeliveredAt", "airCargoCutoffAt"];
+    private static readonly HashSet<string> Flags = ["imo", "overweight", "stackable", "spaceConfirmed", "roadCapacityConfirmed", "roadRouteConfirmed", "dangerousGoods", "airTerminalAccepted", "airDgAccepted"];
+    private static readonly HashSet<string> Text = ["hblNumber", "mblNumber", "departureVessel", "departureVoyage", "cargoDescription", "warehouseEntryNumber", "gcf", "tracking", "clientPoReference", "invoiceReference", "externalConsolidationReference", "warehouseReceiptReference", "warehouseReceptionNotes", "imoClass", "unNumber", "roadReservationReference", "roadWaybillNumber", "cartaPorteReference", "roadBorderNotes", "roadItinerary", "flight", "bookingNumber", "hawb", "mawb", "airWeightBasis", "airRestrictions"];
+    private static readonly HashSet<string> LclNumbers = ["warehouseReceivedPackageCount", "cargoLengthCm", "cargoWidthCm", "cargoHeightCm", "airVolumetricDivisor", "airChargeableWeightKg"];
     private static readonly HashSet<string> Units = ["volumeUnit", "cargoValueCurrency"];
 
     // Wire names are preserved for older clients; persisted fields have one canonical key.
     private static string Canonical(string key) => key switch
     {
         "equipment" => "equipmentUnits", "imo" => "isImo", "whs" => "warehouseId",
-        "carrier" => "carrierId", "roadCarrier" => "roadCarrierId", _ => key
+        "carrier" => "carrierId", "roadCarrier" => "roadCarrierId", "dangerousGoods" => "isImo", _ => key
     };
 
     private static IEnumerable<string> WireKeys() => Dates.Concat(Instants).Concat(Flags).Concat(Text).Concat(Units).Concat(LclNumbers)
-        .Concat(new[] { "packageCount", "volumeValue", "cargoValue", "equipment", "shippers", "consignee", "notify", "whs", "carrier", "roadCarrier", "consolidationType" });
+        .Concat(new[] { "packageCount", "volumeValue", "cargoValue", "equipment", "shippers", "consignee", "notify", "whs", "carrier", "roadCarrier", "consolidationType", "airlineId", "airConnectionAirport" });
 
     // Lazy migration of legacy records. Never overwrite the accepted quote snapshot.
     // Old nested values were the latest operational edit, and take precedence.
@@ -94,14 +94,14 @@ public static class OperationsOriginDetails
         IReadOnlyDictionary<string, JsonElement> patch, out string? invalidField)
     {
         invalidField = null;
-        if (profile.Code is not ("FCL" or "LCL" or "FTL" or "LTL") || patch.Count > (profile.Code is "LCL" or "LTL" ? 50 : 35))
+        if (profile.Code is not ("FCL" or "LCL" or "FTL" or "LTL" or "AIR") || patch.Count > (profile.Code is "LCL" or "LTL" or "AIR" ? 50 : 35))
         { invalidField = "profile"; return false; }
         var allowed = profile.Fields.Select(f => f.Code).ToHashSet(StringComparer.Ordinal);
         var details = ReadShared(opening);
         foreach (var (key, value) in patch)
         {
             var mapped = key switch {
-                "hblNumber" => "hbl", "mblNumber" => "mbl", "volumeValue" or "volumeUnit" => "volume",
+                "bookingNumber" => "booking", "hblNumber" => "hbl", "mblNumber" => "mbl", "volumeValue" or "volumeUnit" => "volume",
                 "cargoValueCurrency" => "cargoValue", "equipment" => "containerNumber",
                 "externalConsolidationReference" => "consolidationType",
                 "clientPoReference" or "invoiceReference" when profile.Code == "LCL" => "hbl",
@@ -165,7 +165,7 @@ public static class OperationsOriginDetails
             else node = JsonValue.Create(ids[0].ToString("D"));
             return true;
         }
-        if (key is "whs" or "carrier" or "roadCarrier")
+        if (key is "whs" or "carrier" or "roadCarrier" or "airlineId" or "airConnectionAirport")
         {
             if (value.ValueKind == JsonValueKind.Null) return true;
             if (value.ValueKind != JsonValueKind.String || !value.TryGetGuid(out var catalogId) || catalogId == Guid.Empty) return false;
@@ -191,7 +191,7 @@ public static class OperationsOriginDetails
         {
             if (value.ValueKind != JsonValueKind.Number || !value.TryGetDecimal(out var number) || number < 0 || number > 1_000_000_000_000m
                 || ((key is "packageCount" or "warehouseReceivedPackageCount") && (decimal.Truncate(number) != number || number > int.MaxValue))
-                || ((key is "cargoLengthCm" or "cargoWidthCm" or "cargoHeightCm") && number <= 0)) return false;
+                || ((key is "cargoLengthCm" or "cargoWidthCm" or "cargoHeightCm" or "airVolumetricDivisor" or "airChargeableWeightKg") && number <= 0)) return false;
             node = JsonValue.Create(number); return true;
         }
         if (value.ValueKind != JsonValueKind.String) return false;
