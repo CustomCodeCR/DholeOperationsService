@@ -52,6 +52,7 @@ public static class OperationsWorkflow2027Endpoints
             try
             {
                 await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+                await OperationsStageChecklistGate.LockAsync(db, id, ct);
                 await Lock(db, id, ct);
                 var operation = await db.Cases.SingleOrDefaultAsync(x => x.Id == id, ct);
                 if (operation is null || !Open(operation) || !await CanPlanAsync(http, db, operation, ct))
@@ -107,6 +108,7 @@ public static class OperationsWorkflow2027Endpoints
             try
             {
                 await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+                await OperationsStageChecklistGate.LockAsync(db, id, ct);
                 await Lock(db, id, ct);
                 var operation = await db.Cases.SingleOrDefaultAsync(c => c.Id == id, ct);
                 var legs = await db.ItineraryLegs.Where(l => l.CaseId == id).OrderBy(l => l.Sequence).ToListAsync(ct);
@@ -138,6 +140,11 @@ public static class OperationsWorkflow2027Endpoints
                 {
                     if (!OperationsWorkflow2027Policy.CanArrive(leg.Status, leg.ActualDepartureAtUtc, leg.ActualArrivalAtUtc, actual, now))
                         return Results.Conflict(new { code = "OPERATIONS_ARRIVAL_BLOCKED" });
+                    if (leg.DestinationKind != "NONE" || legs.Where(x => x.TransitStageId == transit.Id && x.Id != leg.Id).All(x => x.Status == "COMPLETED"))
+                    {
+                        var checklistBlocked = await OperationsStageChecklistGate.CheckAsync(db, operation, transit, actor.Value, null, ct);
+                        if (checklistBlocked is not null) return checklistBlocked;
+                    }
                     if (leg.DestinationKind != "NONE")
                     {
                         var destination = stages.SingleOrDefault(s => s.Id == leg.DestinationStageId &&
@@ -177,6 +184,7 @@ public static class OperationsWorkflow2027Endpoints
             try
             {
                 await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+                await OperationsStageChecklistGate.LockAsync(db, id, ct);
                 await Lock(db, id, ct);
                 var operation = await db.Cases.SingleOrDefaultAsync(c => c.Id == id, ct);
                 var legs = await db.ItineraryLegs.Where(l => l.CaseId == id).OrderBy(l => l.Sequence).ToListAsync(ct);
@@ -196,8 +204,8 @@ public static class OperationsWorkflow2027Endpoints
                     profile.ProfileId != input.ProfileId || profile.Version != input.ProfileVersion ||
                     !OperationsWorkflow2027Policy.ValidProfileFields(profile.Fields, input.Fields))
                     return Results.Conflict(new { code = "OPERATIONS_DESTINATION_PROFILE_UNVERIFIED" });
-                if (await db.CaseTasks.AnyAsync(t => t.CaseStageId == stage.Id && t.Status != "COMPLETED" && t.Status != "CANCELLED" && t.Status != "SKIPPED", ct))
-                    return Results.Conflict(new { code = "OPERATIONS_DESTINATION_TASKS_PENDING" });
+                var checklistBlocked = await OperationsStageChecklistGate.CheckAsync(db, operation, stage, actor.Value, null, ct);
+                if (checklistBlocked is not null) return checklistBlocked;
                 var now = DateTimeOffset.UtcNow;
                 leg.DestinationExecutionJson = JsonSerializer.Serialize(new { input.ProfileId, input.ProfileVersion,
                     fields = input.Fields.ToDictionary(x => x.Key, x => x.Value.Trim()), evidence = input.Evidence.Trim(), completedBy = actor.Value, completedAtUtc = now });
@@ -224,6 +232,7 @@ public static class OperationsWorkflow2027Endpoints
             try
             {
                 await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+                await OperationsStageChecklistGate.LockAsync(db, id, ct);
                 await Lock(db, id, ct);
                 var operation = await db.Cases.SingleOrDefaultAsync(c => c.Id == id, ct);
                 var stages = await db.CaseStages.Where(s => s.CaseId == id).ToListAsync(ct);
@@ -236,9 +245,10 @@ public static class OperationsWorkflow2027Endpoints
                     !stages.Any(s => OperationsItineraryPolicy.DestinationCountry(s.DepartmentCode) == operation.DestinationCountryCode && s.Status == "COMPLETED") ||
                     stages.Any(s => OperationsItineraryPolicy.DestinationCountry(s.DepartmentCode) != null && s.Status != "COMPLETED") ||
                     !await db.Documents.AnyAsync(d => d.CaseId == id && d.OwnerStageId != null, ct) ||
-                    await db.Documents.AnyAsync(d => d.CaseId == id && (d.Status != "APPROVED" || d.OwnerStageId == null), ct) ||
-                    await db.CaseTasks.AnyAsync(t => t.CaseStageId == stage.Id && t.Status != "COMPLETED" && t.Status != "CANCELLED" && t.Status != "SKIPPED", ct))
+                    await db.Documents.AnyAsync(d => d.CaseId == id && (d.Status != "APPROVED" || d.OwnerStageId == null), ct))
                     return Results.Conflict(new { code = "OPERATIONS_DOCUMENTATION_PENDING" });
+                var checklistBlocked = await OperationsStageChecklistGate.CheckAsync(db, operation, stage, actor.Value, null, ct);
+                if (checklistBlocked is not null) return checklistBlocked;
                 await Complete(db, stage, DateTimeOffset.UtcNow, ct);
                 OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.documentation.completed", null,
                     new { evidence = input.Evidence.Trim(), stage.Version });

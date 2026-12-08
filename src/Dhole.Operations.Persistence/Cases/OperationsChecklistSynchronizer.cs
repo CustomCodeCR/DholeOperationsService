@@ -55,7 +55,7 @@ public static class OperationsChecklistSynchronizer
                     var existing = tasks.SingleOrDefault(t => t.CaseStageId == stage.Id && t.RuleCode == rule.Code);
                     if (existing is not null)
                     {
-                        if (existing.Status == "SKIPPED" && existing.CompletedAtUtc is null)
+                        if (existing.Status is ("SKIPPED" or "CANCELLED") && existing.CompletedAtUtc is null)
                         {
                             existing.Status = "PENDING"; existing.Version++; existing.UpdatedAtUtc = DateTimeOffset.UtcNow; changed = true;
                         }

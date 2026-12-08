@@ -1,3 +1,7 @@
+## [0.62.0] - 2026-12-08
+
+- Enforce applicable stage checklist completion at Aperturas, origin transfer/departure, transit handoff, destination, documentation and financial closure. Preserve stage/team authorization, evidence-backed atomic transition tasks, shared transaction locking and realtime events.
+
 ## [0.61.1] - 2026-12-08
 
 - Checklist: proyección de actividades previstas por equipo asignado y etapa autorizada, sin repetir reglas registradas ni exponer planes de otros equipos.
