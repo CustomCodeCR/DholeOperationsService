@@ -1,3 +1,7 @@
+## [0.68.0] - 2026-12-08
+
+- Coordinación de Origen Aéreo y checklist AER: corrige aserción MSTest y sincroniza versión del perfil operativo.
+
 ## [0.67.0] - 2026-12-08
 
 - LTL: persistencia de referencia manual sin identidad de catálogo y validación de TER-05 con WHS, recepción y consolidación registrada.
