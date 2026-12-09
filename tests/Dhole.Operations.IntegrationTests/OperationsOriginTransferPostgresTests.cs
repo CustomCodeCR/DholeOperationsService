@@ -264,4 +264,90 @@ public sealed class OperationsOriginTransferPostgresTests
         Assert.AreEqual("PENDING", await db.CaseStages.AsNoTracking()
             .Where(x => x.Id == origin.Id).Select(x => x.Status).SingleAsync());
     }
+    [TestMethod]
+    [DataRow("FTL")]
+    [DataRow("LTL")]
+    [DataRow("AIR")]
+    public async Task DateOnlyDepartureWaitsForApplicableFactsAndTransfersOnce(string mode)
+    {
+        await using var db = Db();
+        await db.Database.MigrateAsync();
+        var company = Guid.NewGuid(); var actor = Guid.NewGuid(); var docUser = Guid.NewGuid(); var transitUser = Guid.NewGuid();
+        var created = await new CreateManualCaseHandler(new OperationsCaseStore(db)).HandleAsync(
+            new CreateManualCaseCommand(company, Guid.NewGuid(), Guid.NewGuid(), mode, 1, 2m, actor, "CR", "GT"), CancellationToken.None);
+        var operation = await db.Cases.SingleAsync(x => x.Id == created.Id);
+        operation.Status = "ACTIVE";
+        var data = System.Text.Json.Nodes.JsonNode.Parse("""{"transportType":"ROAD","shipmentType":"FTL","incoterm":"DAP","pol":"Origen","poe":"Destino","polCatalogId":"d0fd84f7-35db-4d02-bffb-499bedc960a4","poeCatalogId":"7a4dab32-f1be-4902-9e67-ce47fa553454","roadRouteConfirmed":true,"roadCarrierId":"e53455dc-abf9-46b1-a0fd-ef5cfe1abf83","roadCarrierReference":"Carrier","roadReservationReference":"RES","roadReservationConfirmedDate":"2020-01-01","roadCapacityConfirmed":true,"equipment":[{"quantity":1,"equipmentType":"53","equipmentCatalogId":"e53455dc-abf9-46b1-a0fd-ef5cfe1abf83"}],"equipmentUnits":[{"containerNumber":"TR-1","weightValue":100,"weightUnit":"KG","volumeValue":1,"volumeUnit":"CBM","packageCount":1,"cargoDescription":"Cargo","dangerousGoods":false,"overweight":false}],"actualWeightKg":100,"volumeValue":1,"volumeUnit":"CBM","packageCount":1,"cargoDescription":"Cargo","stackable":true,"isImo":false,"actualLoadingDate":"2020-01-01","tracking":"TR-1","roadWaybillNumber":"BOL","invoiceReference":"INV","roadBorderDate":"2020-01-01","roadExportConfirmedDate":"2020-01-01","etm":"2020-01-01","eta":"2020-01-02"}""")!.AsObject();
+        data["shipmentType"] = mode;
+        if (mode == "LTL")
+        {
+            data["warehouseId"] = "d0fd84f7-35db-4d02-bffb-499bedc960a4";
+            data["warehouseEntryNumber"] = "WHS"; data["warehouseEntryDate"] = "2020-01-01";
+            data["actualConsolidationDate"] = "2020-01-01"; data["warehouseReceivedPackageCount"] = 1;
+            data["consolidationType"] = "OWN"; data["consolidationReference"] = "CON"; data["warehouseReceiptReference"] = "WR";
+        }
+        if (mode == "AIR")
+        {
+            data = System.Text.Json.Nodes.JsonNode.Parse("""{"shipmentType":"AIR","transportType":"AIR","incoterm":"DAP","polCatalogId":"d0fd84f7-35db-4d02-bffb-499bedc960a4","poeCatalogId":"7a4dab32-f1be-4902-9e67-ce47fa553454","airlineId":"e53455dc-abf9-46b1-a0fd-ef5cfe1abf83","airline":"Airline","bookingNumber":"BK","bookingConfirmedDate":"2020-01-01","spaceConfirmed":true,"flight":"F1","hawb":"H1","mawb":"M1","actualWeightKg":100,"cargoLengthCm":100,"cargoWidthCm":100,"cargoHeightCm":100,"volumeCbm":1,"packageCount":1,"airVolumetricDivisor":6000,"airChargeableWeightKg":200,"airWeightBasis":"Tarifa","isImo":false,"airCargoReceivedDate":"2020-01-01","etm":"2020-01-02T00:00:00Z","eta":"2020-01-03T00:00:00Z","cutoffSiAt":"2020-01-01T00:00:00Z","airCargoCutoffAt":"2020-01-01T00:00:00Z","terminalDeliveredAt":"2020-01-01T00:00:00Z","airTerminalAccepted":true}""")!.AsObject();
+        }
+        operation.OpeningDataJson = data.ToJsonString();
+        var originTeam = new OperationsTeam { CompanyId = company, DepartmentCode = "COORDINACION_ORIGEN", Name = "Origin", Members = [new OperationsTeamMember { UserId = actor }] };
+        var docTeam = new OperationsTeam { CompanyId = company, DepartmentCode = "DOCUMENTACION", Name = "Docs", Members = [new OperationsTeamMember { UserId = docUser }] };
+        var transitTeam = new OperationsTeam { CompanyId = company, DepartmentCode = "TRANSITO", Name = "Transit", Members = [new OperationsTeamMember { UserId = transitUser }] };
+        db.Teams.AddRange(originTeam, docTeam, transitTeam);
+        var origin = new OperationsCaseStage { CaseId = created.Id, DepartmentCode = "COORDINACION_ORIGEN", Status = "IN_PROGRESS", TeamId = originTeam.Id };
+        db.CaseStages.Add(origin);
+        db.StageAssignments.Add(new OperationsStageAssignment { CaseStageId = origin.Id, TeamId = originTeam.Id, UserId = actor, AssignedBy = actor, AssignedPoints = 1 });
+        var eventId = Guid.NewGuid();
+        db.OriginProgress.Add(new OperationsOriginProgress { CaseStageId = origin.Id, StatusCode = "IN_TRANSIT", ActualDepartureAtUtc = DateTimeOffset.UtcNow.AddDays(-1), DepartureSource = "MANUAL_DATE", DepartureEventId = eventId });
+        Dhole.Operations.Persistence.Audit.OperationsAuditWriter.Case(db, created.Id, origin.Id, actor, "operations.origin.departure.confirmed", null, new { eventId });
+        var rules = Dhole.Operations.Domain.Services.OperationsChecklistPolicy.Rules("COORDINACION_ORIGEN", mode, "GT", operation.OpeningDataJson, [], "CR", [], originTeam.Name);
+        var blockedCode = mode == "AIR" ? "ORIGIN_2027_ORIGIN_DOCUMENTS" : "ORIGIN_2027_TER_07";
+        foreach (var rule in rules)
+        {
+            var pending = rule.Code == blockedCode || rule.Code is "ORIGIN_DEPARTURE" or "ORIGIN_2027_PREALERT" or "ORIGIN_2027_HANDOVER";
+            db.CaseTasks.Add(new OperationsCaseTask { CaseId = created.Id, CaseStageId = origin.Id, RuleCode = rule.Code, Title = rule.Title, AutomaticTrigger = rule.Trigger, Status = pending ? "PENDING" : "COMPLETED", CompletedAtUtc = pending ? null : DateTimeOffset.UtcNow, CreatedBy = actor });
+        }
+        var types = mode == "AIR" ? new[] { "HAWB", "MAWB", "SHIPPING_INSTRUCTIONS", "COMMERCIAL_INVOICE", "PACKING_LIST" } :
+            mode == "LTL" ? new[] { "ROAD_WAYBILL", "COMMERCIAL_INVOICE", "PACKING_LIST", "WAREHOUSE_RECEIPT" } : new[] { "ROAD_WAYBILL", "COMMERCIAL_INVOICE", "PACKING_LIST" };
+        foreach (var type in types)
+            db.Documents.Add(new OperationsDocument { CaseId = created.Id, OwnerStageId = origin.Id, DocumentDepartmentCode = "COORDINACION_ORIGEN", DocumentTypeCode = type, AccessClass = Dhole.Operations.Domain.Services.OperationsDocumentPolicy.Operational, Status = "APPROVED" });
+        await db.SaveChangesAsync();
+        async Task Reconcile()
+        {
+            await using var repair = Db(); await using var tx = await repair.Database.BeginTransactionAsync();
+            await OperationsChecklistSynchronizer.ReconcileAsync(repair, created.Id, CancellationToken.None);
+            await repair.SaveChangesAsync(); await tx.CommitAsync();
+        }
+        await Reconcile();
+        await using (var verify = Db())
+        {
+            Assert.AreEqual("IN_PROGRESS", await verify.CaseStages.Where(x => x.Id == origin.Id).Select(x => x.Status).SingleAsync());
+            Assert.AreEqual("COMPLETED", await verify.CaseTasks.Where(x => x.CaseStageId == origin.Id && x.RuleCode == "ORIGIN_DEPARTURE").Select(x => x.Status).SingleAsync());
+            if (mode == "AIR")
+            {
+                var task = await verify.CaseTasks.SingleAsync(x => x.CaseStageId == origin.Id && x.RuleCode == blockedCode);
+                task.Status = "COMPLETED"; task.CompletedAtUtc = DateTimeOffset.UtcNow; task.Details = "Documentos verificados";
+            }
+            else
+            {
+                data["roadDocumentsSentDate"] = "2020-01-01";
+                (await verify.Cases.SingleAsync(x => x.Id == created.Id)).OpeningDataJson = data.ToJsonString();
+            }
+            await verify.SaveChangesAsync();
+        }
+        await Reconcile(); await Reconcile();
+        await using var final = Db();
+        Assert.AreEqual("COMPLETED", await final.CaseStages.Where(x => x.Id == origin.Id).Select(x => x.Status).SingleAsync());
+        var transit = await final.CaseStages.SingleAsync(x => x.CaseId == created.Id && x.DepartmentCode == "TRANSITO");
+        Assert.AreEqual(1, await final.CaseAuditEntries.CountAsync(x => x.CaseStageId == transit.Id && (x.ActionCode == "operations.origin.road.transit.queued" || x.ActionCode == "operations.origin.air.transit.queued")));
+        var assigned = await new AssignStageHandler(new OperationsCaseStore(final, new EligibleUsers())).HandleAsync(new AssignStageCommand(created.Id, transit.Id, actor), CancellationToken.None);
+        Assert.IsNotNull(assigned);
+        Assert.AreEqual(transitTeam.Id, assigned.TeamId);
+        Assert.AreEqual(transitUser, assigned.UserId);
+        Assert.AreEqual(1, await final.StageAssignments.CountAsync(x => x.CaseStageId == transit.Id && x.ReleasedAtUtc == null));
+        Assert.AreEqual(0, await final.StageAssignments.CountAsync(x => x.CaseStageId == origin.Id && x.ReleasedAtUtc == null));
+        var notifications = await final.OutboxMessages.Where(x => x.EventName == "notifications.notification.requested").Select(x => x.PayloadJson).ToArrayAsync();
+        Assert.AreEqual(4, notifications.Count(json => { using var doc = System.Text.Json.JsonDocument.Parse(json); var root = doc.RootElement; return root.GetProperty("entityId").GetString() == created.Id.ToString("D") && root.GetProperty("notificationType").GetString() == "operations.origin.prealert"; }));
+    }
 }

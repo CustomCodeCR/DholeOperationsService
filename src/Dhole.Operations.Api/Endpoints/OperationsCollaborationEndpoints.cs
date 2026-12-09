@@ -382,12 +382,14 @@ public static class OperationsCollaborationEndpoints
             task.UpdatedAtUtc = DateTimeOffset.UtcNow; task.Version++;
             OperationsAuditWriter.Case(db,id,stage,actor.Value,"operations.checklist.completion.changed",before,new { task.Id,task.Status,task.CompletedBy,task.CompletedAtUtc,task.CompletionSource,task.Details }); Changed(db,id);
             await db.SaveChangesAsync(ct);
-            if (fclOrigin)
+            if (fclOrigin || OperationsFtlChecklistPolicy.Applies(operation.ModalityCode, opening) || OperationsAirChecklistPolicy.Applies(operation.ModalityCode, opening))
             {
                 await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);
                 await db.SaveChangesAsync(ct);
             }
-            await tx.CommitAsync(ct); return Results.Ok(new { task.Version });
+            await tx.CommitAsync(ct);
+            await OperationsPreparationEndpoints.AssignQueuedTransitAsync(id, http, ct);
+            return Results.Ok(new { task.Version });
         });
         return app;
     }

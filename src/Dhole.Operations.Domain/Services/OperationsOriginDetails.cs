@@ -7,7 +7,7 @@ namespace Dhole.Operations.Domain.Services;
 /// <summary>Shared case fields, independent only from the immutable accepted quote. Origin is a write permission, not a separate data store.</summary>
 public static class OperationsOriginDetails
 {
-    private static readonly HashSet<string> Dates = ["cargoReadyDate", "estimatedLoadingDate", "warehouseEntryDate", "estimatedWarehouseEntryDate", "bookingRequestedDate", "consolidationCutoffDate", "actualConsolidationDate", "roadReservationConfirmedDate", "plannedPickupDate", "actualPickupDate", "actualLoadingDate", "roadBorderDate", "bookingConfirmedDate", "airCargoReceivedDate", "estimatedLocalDeliveryDate", "actualLocalDeliveryDate", "pickupTrackingUpdatedDate"];
+    private static readonly HashSet<string> Dates = ["cargoReadyDate", "estimatedLoadingDate", "warehouseEntryDate", "estimatedWarehouseEntryDate", "bookingRequestedDate", "consolidationCutoffDate", "actualConsolidationDate", "roadReservationConfirmedDate", "plannedPickupDate", "actualPickupDate", "actualLoadingDate", "roadBorderDate", "roadDocumentsSentDate", "roadExportConfirmedDate", "bookingConfirmedDate", "airCargoReceivedDate", "estimatedLocalDeliveryDate", "actualLocalDeliveryDate", "pickupTrackingUpdatedDate"];
     private static readonly HashSet<string> Instants = ["cutoffSiAt", "siSentAt", "cutoffVgmAt", "vgmSentAt", "cutoffCyAt", "terminalDeliveredAt", "airCargoCutoffAt"];
     private static readonly HashSet<string> Flags = ["imo", "overweight", "stackable", "spaceConfirmed", "roadCapacityConfirmed", "roadRouteConfirmed", "dangerousGoods", "airTerminalAccepted", "airDgAccepted"];
     private static readonly HashSet<string> Text = ["hblNumber", "mblNumber", "departureVessel", "departureVoyage", "cargoDescription", "warehouseEntryNumber", "gcf", "tracking", "clientPoReference", "invoiceReference", "externalConsolidationReference", "warehouseReceiptReference", "warehouseReceptionNotes", "imoClass", "unNumber", "roadReservationReference", "roadWaybillNumber", "cartaPorteReference", "roadBorderNotes", "roadItinerary", "flight", "bookingNumber", "hawb", "mawb", "airWeightBasis", "airRestrictions", "airPickupProvider", "proNumber", "pickupReference", "localDeliveryReceiptReference", "localPickupCarrier"];
@@ -199,6 +199,7 @@ public static class OperationsOriginDetails
         var text = value.GetString()!.Trim();
         if (text.Length == 0) return true;
         if (Dates.Contains(key) && !IsDate(text)) return false;
+        if (key is ("roadDocumentsSentDate" or "roadExportConfirmedDate" or "roadBorderDate") && DateOnly.ParseExact(text, "yyyy-MM-dd", CultureInfo.InvariantCulture) > DateOnly.FromDateTime(DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(-6)).DateTime)) return false;
         if (Instants.Contains(key) && (!System.Text.RegularExpressions.Regex.IsMatch(text, @"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,7})?)?(Z|[+-]\d{2}:\d{2})$") ||
             !DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.None, out _))) return false;
         if (key == "volumeUnit" && text is not ("CBM" or "CFT")) return false;

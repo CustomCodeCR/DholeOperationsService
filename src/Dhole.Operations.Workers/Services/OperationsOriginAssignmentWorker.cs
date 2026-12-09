@@ -102,7 +102,7 @@ public sealed class OperationsOriginAssignmentWorker(
                     select new { transfer.CaseId, StageId = stage.Id, transfer.ActorUserId }).ToArrayAsync(stoppingToken);
                 var automaticFclTransit = await (from entry in db.CaseAuditEntries.AsNoTracking()
                     join stage in db.CaseStages.AsNoTracking() on entry.CaseStageId equals (Guid?)stage.Id
-                    where entry.CaseId == stage.CaseId && (entry.ActionCode == "operations.origin.fcl.transit.queued" || entry.ActionCode == "operations.origin.lcl.transit.queued") && entry.ActorUserId != null &&
+                    where entry.CaseId == stage.CaseId && (entry.ActionCode == "operations.origin.fcl.transit.queued" || entry.ActionCode == "operations.origin.lcl.transit.queued" || entry.ActionCode == "operations.origin.road.transit.queued" || entry.ActionCode == "operations.origin.air.transit.queued") && entry.ActorUserId != null &&
                         stage.DepartmentCode == "TRANSITO" && stage.Status == "PENDING" && stage.Case.Status == "ACTIVE"
                     select new { stage.CaseId, StageId = stage.Id, ActorUserId = entry.ActorUserId!.Value }).ToArrayAsync(stoppingToken);
                 foreach (var stage in pendingTransit.Concat(automaticFclTransit).DistinctBy(x => x.StageId))

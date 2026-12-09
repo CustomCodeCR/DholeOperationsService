@@ -756,14 +756,20 @@ public static class OperationsCaseWorkspaceEndpoints
             try
             {
                 await db.SaveChangesAsync(ct);
-                if (OperationsMaritimeChecklistPolicy.Applies(operation.ModalityCode, data))
+                if (OperationsMaritimeChecklistPolicy.Applies(operation.ModalityCode, data) || OperationsFtlChecklistPolicy.Applies(operation.ModalityCode, data) || OperationsAirChecklistPolicy.Applies(operation.ModalityCode, data))
                 {
                     await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);
                     await db.SaveChangesAsync(ct);
+                    if (OperationsFtlChecklistPolicy.Applies(operation.ModalityCode, data) || OperationsAirChecklistPolicy.Applies(operation.ModalityCode, data))
+                    {
+                        await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);
+                        await db.SaveChangesAsync(ct);
+                    }
                 }
                 await tx.CommitAsync(ct);
             }
             catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" }); }
+            await OperationsPreparationEndpoints.AssignQueuedTransitAsync(id, http, ct);
             return Results.Ok(new { operation.Id, operation.Version });
         });
 
