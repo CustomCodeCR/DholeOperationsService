@@ -187,6 +187,63 @@ public sealed class OperationsOriginTransferPostgresTests
     }
 
     [TestMethod]
+    [DataRow("FTL")]
+    [DataRow("LTL")]
+    public async Task DirectLandOriginUsesExplicitRouteAndRetainsTeamUntilOperatorAvailable(string modality)
+    {
+        await using var db = Db();
+        await db.Database.MigrateAsync();
+        var company = Guid.NewGuid();
+        var actor = Guid.NewGuid();
+        var user = Guid.NewGuid();
+        var created = await new CreateManualCaseHandler(new OperationsCaseStore(db)).HandleAsync(
+            new CreateManualCaseCommand(company, Guid.NewGuid(), Guid.NewGuid(), modality, 1, 2m, actor, "CR", "CR"),
+            CancellationToken.None);
+        var operation = await db.Cases.SingleAsync(x => x.Id == created.Id);
+        operation.Status = "OPEN";
+        operation.OpeningDataJson = """{"openingValidationVersion":6,"operationDirection":"OTHER","transportType":"LAND","pol":"San José, Costa Rica","poe":"Heredia, Costa Rica"}""";
+        var opening = await db.CaseStages.SingleAsync(x => x.CaseId == created.Id && x.DepartmentCode == "APERTURAS");
+        opening.Status = "SKIPPED";
+        opening.CompletedAtUtc = DateTimeOffset.UtcNow;
+        var stage = new OperationsCaseStage { CaseId = created.Id, DepartmentCode = "COORDINACION_ORIGEN", Status = "PENDING" };
+        var team = new OperationsTeam { CompanyId = company, DepartmentCode = "COORDINACION_ORIGEN", Name = "Terrestre local",
+            Members = [new OperationsTeamMember { UserId = user, IsAvailable = false }] };
+        var unrelated = new OperationsTeam { CompanyId = company, DepartmentCode = "COORDINACION_ORIGEN", Name = "Unrelated",
+            Members = [new OperationsTeamMember { UserId = Guid.NewGuid() }] };
+        db.CaseStages.Add(stage);
+        db.Teams.AddRange(team, unrelated);
+        db.AssignmentRules.AddRange(
+            new OperationsAssignmentRule { TeamId = team.Id, DepartmentCode = "COORDINACION_ORIGEN", ModalityCode = modality, OriginCountryCode = "CR", DestinationCountryCode = "CR" },
+            new OperationsAssignmentRule { TeamId = unrelated.Id, DepartmentCode = "COORDINACION_ORIGEN", ModalityCode = modality, OriginCountryCode = "CR" });
+        await db.SaveChangesAsync();
+        await using (var pending = Db())
+        {
+            var handler = new AssignStageHandler(new OperationsCaseStore(pending, new EligibleUsers()));
+            Assert.IsNull(await handler.HandleAsync(new AssignStageCommand(created.Id, stage.Id, actor), CancellationToken.None));
+            Assert.AreEqual(team.Id, (await pending.CaseStages.AsNoTracking().SingleAsync(x => x.Id == stage.Id)).TeamId);
+            Assert.AreEqual("PENDING", (await pending.CaseStages.AsNoTracking().SingleAsync(x => x.Id == stage.Id)).Status);
+            Assert.AreEqual(0, await pending.StageAssignments.CountAsync(x => x.CaseStageId == stage.Id));
+            var member = await pending.TeamMembers.SingleAsync(x => x.TeamId == team.Id && x.UserId == user);
+            member.IsAvailable = true;
+            await pending.SaveChangesAsync();
+        }
+        await using (var assign = Db())
+        {
+            var handler = new AssignStageHandler(new OperationsCaseStore(assign, new EligibleUsers()));
+            var result = await handler.HandleAsync(new AssignStageCommand(created.Id, stage.Id, actor), CancellationToken.None);
+            Assert.IsNotNull(result);
+            Assert.AreEqual(team.Id, result.TeamId);
+            Assert.AreEqual(user, result.UserId);
+            Assert.IsNull(await handler.HandleAsync(new AssignStageCommand(created.Id, stage.Id, actor), CancellationToken.None));
+        }
+        await using var verify = Db();
+        Assert.AreEqual("READY", (await verify.CaseStages.SingleAsync(x => x.Id == stage.Id)).Status);
+        Assert.AreEqual(1, await verify.StageAssignments.CountAsync(x => x.CaseStageId == stage.Id && x.ReleasedAtUtc == null));
+        Assert.IsTrue(await verify.CaseTasks.AnyAsync(x => x.CaseStageId == stage.Id && x.RuleCode != null));
+        Assert.AreEqual(1, await verify.CaseAuditEntries.CountAsync(x => x.CaseStageId == stage.Id && x.ActionCode == "operations.origin.team.assigned"));
+    }
+
+    [TestMethod]
     public async Task NoPoolLeavesValidatedOriginUnassignedForLaterReconciliation()
     {
         await using var db = Db();

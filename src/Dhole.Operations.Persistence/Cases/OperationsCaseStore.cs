@@ -695,6 +695,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                 destination ??= OperationsOriginRouting.Country(StringProperty(route, "destinationCountryCode"), StringProperty(route, "podName"));
             }
         }
+        var terrestrialOrigin = isOrigin && operation.ModalityCode is ("FTL" or "LTL");
         var manualRouting = false;
         string? expectedTeamName = null;
         if (isOrigin && operation.ApertureType == "MANUAL")
@@ -793,8 +794,26 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                         t.IsActive && t.Name == expectedTeamName).ToListAsync(ct);
                 pools.AddRange(teams.Select(team => (Team: team, Priority: 0)));
             }
+            // Explicit, active route-specific rules are the only fallback for land
+            // when the standard coverage team is undefined or not configured.
+            // Never guess coverage or use a generic maritime/unrelated pool.
+            if (terrestrialOrigin && pools.Count == 0 && origin != null && destination != null)
+            {
+                var explicitLandRules = rules.Where(r => r.ModalityCode == operation.ModalityCode &&
+                    r.OriginCountryCode == origin && r.DestinationCountryCode == destination).ToArray();
+                if (explicitLandRules.Length > 0)
+                {
+                    var priority = explicitLandRules.Max(r => r.Priority);
+                    pools.AddRange(explicitLandRules.Where(r => r.Priority == priority)
+                        .Select(r => (Team: r.Team, Priority: r.Priority)));
+                }
+            }
         }
 
+        // The team is known independently of the availability of its operators.
+        // Keep the stage pending when the pool cannot supply an authorized user.
+        if (terrestrialOrigin && stage.TeamId.HasValue)
+            pools = pools.Where(pool => pool.Team.Id == stage.TeamId.Value).ToList();
         var load = await db.StageAssignments.AsNoTracking()
             .Where(x => x.ReleasedAtUtc == null && x.CaseStage.Case.CompanyId == operation.CompanyId &&
                 x.CaseStage.Status != "COMPLETED" && x.CaseStage.Status != "SKIPPED")
@@ -830,6 +849,23 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         }
         if (selected is null)
         {
+            if (terrestrialOrigin && stage.TeamId == null)
+            {
+                var teamIds = pools.Select(p => p.Team.Id).Distinct().ToArray();
+                if (teamIds.Length == 1)
+                {
+                    stage.TeamId = teamIds[0];
+                    stage.Version++;
+                    operation.Version++;
+                    operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
+                    OperationsAuditWriter.Case(db, operation.Id, stage.Id, input.ActorUserId,
+                        "operations.origin.team.assigned", null, new { teamId = stage.TeamId, operation.ModalityCode });
+                    Enqueue("operations.case.updated.v1", new { caseId = operation.Id, stageId = stage.Id, version = operation.Version, teamId = stage.TeamId });
+                    await db.SaveChangesAsync(ct);
+                    await OperationsChecklistSynchronizer.ReconcileAsync(db, operation.Id, ct);
+                    await db.SaveChangesAsync(ct);
+                }
+            }
             if (isOrigin && !await db.CaseTasks.AnyAsync(t => t.CaseStageId == stage.Id &&
                 t.Title == "Pendiente de asignación a Coordinación Origen" && t.Status == "PENDING", ct))
             {
@@ -947,6 +983,12 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         Enqueue("operations.case.assigned.v1",
             new { caseId = operation.Id, stageId = stage.Id, actorId = input.ActorUserId, version = operation.Version });
         await db.SaveChangesAsync(ct);
+        if (terrestrialOrigin)
+        {
+            // Generate the receiving checklist in the assignment transaction, not on a later refresh.
+            await OperationsChecklistSynchronizer.ReconcileAsync(db, operation.Id, ct);
+            await db.SaveChangesAsync(ct);
+        }
         await transaction.CommitAsync(ct);
         return new StageAssignedResult(assignment.Id, selected.TeamId, selected.UserId, selected.RelativeLoad);
     }
