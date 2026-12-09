@@ -68,7 +68,10 @@ public sealed class OperationsOriginAssignmentWorker(
                 var confirmedOrigins = await (from progress in db.OriginProgress.AsNoTracking()
                     join stage in db.CaseStages.AsNoTracking() on progress.CaseStageId equals stage.Id
                     where stage.DepartmentCode == "COORDINACION_ORIGEN" && stage.TeamId != null &&
-                        (stage.Status == "READY" || stage.Status == "IN_PROGRESS") &&
+                        (stage.Status == "READY" || stage.Status == "IN_PROGRESS" ||
+                         (stage.Status == "COMPLETED" &&
+                          db.CaseAuditEntries.Any(a => a.CaseStageId == stage.Id && a.ActionCode == "operations.origin.prealert.dispatch.registered") &&
+                          !db.CaseAuditEntries.Any(a => a.CaseStageId == stage.Id && a.ActionCode == "operations.origin.prealert.queued"))) &&
                         stage.Case.Status != "CANCELLED" && stage.Case.Status != "COMPLETED" &&
                         progress.ActualDepartureAtUtc != null && progress.DepartureEventId != null
                     select stage.CaseId).Distinct().ToArrayAsync(stoppingToken);

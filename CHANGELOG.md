@@ -1,3 +1,7 @@
+## [0.73.4] - 2026-12-09
+
+- PATCH: registrar prealerta con destinatario real y separar pendientes de enrutamiento por departamento del traspaso a Tránsito. Recuperar destinatarios faltantes incluso después de cerrar Origen sin duplicar notificaciones; no implica entrega SMTP confirmada. CI y staging pendientes.
+
 ## [0.73.3] - 2026-12-09
 
 - PATCH: prealerta marítima siempre genera solicitudes Sistema y Email separadas en el mismo Outbox; resolución de email autorizado mediante Auth al publicar, recuperación de prealertas recientes de expedientes activos y claves idempotentes por canal. CI y staging pendientes.
