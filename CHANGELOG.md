@@ -1,3 +1,7 @@
+## [0.72.1] - 2026-12-09
+
+- FCL: prealerta a miembros autorizados de cada departamento incluso sin supervisor o asignación previa, recibos separados idempotentes y recuperación de transferencias existentes. Reutiliza pool de Tránsito; fallback solo para equipo activo único sin reglas configuradas. Prueba PostgreSQL de recuperación y asignación sin duplicados. CI y staging pendientes.
+
 ## [0.72.0] - 2026-12-09
 
 - FCL: confirmación de zarpe por fecha sin adjunto, prealerta interna duradera a Documentación y Tránsito, transferencia automática cuando se completa el checklist y asignación mediante pool. CI y staging pendientes.

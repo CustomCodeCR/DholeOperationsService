@@ -100,6 +100,68 @@ public sealed class OperationsOriginTransferPostgresTests
     }
 
     [TestMethod]
+    public async Task FclDepartureWithOrdinaryDepartmentMembersRecoversAndAssignsTransitOnce()
+    {
+        await using var db = Db();
+        await db.Database.MigrateAsync();
+        var company = Guid.NewGuid(); var actor = Guid.NewGuid(); var docUser = Guid.NewGuid(); var transitUser = Guid.NewGuid();
+        var created = await new CreateManualCaseHandler(new OperationsCaseStore(db)).HandleAsync(
+            new CreateManualCaseCommand(company, Guid.NewGuid(), Guid.NewGuid(), "FCL", 1, 2m, actor, "CN", "CR"), CancellationToken.None);
+        var operation = await db.Cases.SingleAsync(x => x.Id == created.Id);
+        operation.Status = "ACTIVE";
+        operation.OpeningDataJson = """{"shipmentType":"FCL","transportType":"MARITIME","pol":"Qingdao","poe":"Balboa","pod":"San Jose","incoterm":"FOB","equipment":[{"quantity":1,"equipmentType":"40HC"}],"equipmentUnits":[{"containerNumber":"ABC","sealNumber":"SEAL","equipmentLoadedDate":"2020-01-01"}],"packageCount":1,"actualWeightKg":100,"volumeCbm":1,"bookingNumber":"BK","bookingConfirmedDate":"2020-01-01","shippingOrderDate":"2020-01-01","cargoReadyDate":"2020-01-01","etm":"2020-01-02","eta":"2020-01-03","cutoffSiAt":"2020-01-01T00:00Z","siSentAt":"2020-01-01T00:00Z","cutoffVgmAt":"2020-01-01T00:00Z","vgmSentAt":"2020-01-01T00:00Z","cutoffCyAt":"2020-01-01T00:00Z","terminalDeliveredAt":"2020-01-01T00:00Z"}""";
+        var originTeam = new OperationsTeam { CompanyId = company, DepartmentCode = "COORDINACION_ORIGEN", Name = "Origin", Members = [new OperationsTeamMember { UserId = actor }] };
+        var docTeam = new OperationsTeam { CompanyId = company, DepartmentCode = "DOCUMENTACION", Name = "Docs", Members = [new OperationsTeamMember { UserId = docUser }] };
+        var transitTeam = new OperationsTeam { CompanyId = company, DepartmentCode = "TRANSITO", Name = "Transit", Members = [new OperationsTeamMember { UserId = transitUser }] };
+        db.Teams.AddRange(originTeam,docTeam,transitTeam);
+        var origin = new OperationsCaseStage { CaseId = created.Id, DepartmentCode = "COORDINACION_ORIGEN", Status = "IN_PROGRESS", TeamId = originTeam.Id };
+        db.CaseStages.Add(origin);
+        db.StageAssignments.Add(new OperationsStageAssignment { CaseStageId = origin.Id, TeamId = originTeam.Id, UserId = actor, AssignedBy = actor, AssignedPoints = 1 });
+        var eventId = Guid.NewGuid();
+        db.OriginProgress.Add(new OperationsOriginProgress { CaseStageId = origin.Id, StatusCode = "IN_TRANSIT", ActualDepartureAtUtc = DateTimeOffset.UtcNow.AddDays(-1), DepartureSource = "MANUAL_DATE", DepartureEventId = eventId });
+        Dhole.Operations.Persistence.Audit.OperationsAuditWriter.Case(db, created.Id, origin.Id, actor, "operations.origin.departure.confirmed", null, new { eventId });
+        var rules = Dhole.Operations.Domain.Services.OperationsChecklistPolicy.Rules("COORDINACION_ORIGEN","FCL","CR",operation.OpeningDataJson, [], "CN", []);
+        foreach (var rule in rules)
+        {
+            var automatic = rule.Code is "ORIGIN_2027_PREALERT" or "ORIGIN_2027_HANDOVER";
+            db.CaseTasks.Add(new OperationsCaseTask { CaseId = created.Id, CaseStageId = origin.Id, RuleCode = rule.Code, Title = rule.Title, AutomaticTrigger = rule.Trigger, Status = automatic ? "PENDING" : "COMPLETED", CompletedAtUtc = automatic ? null : DateTimeOffset.UtcNow, CreatedBy = actor });
+        }
+        await db.SaveChangesAsync();
+        await using (var repair = Db())
+        {
+            await using var tx = await repair.Database.BeginTransactionAsync();
+            await OperationsChecklistSynchronizer.ReconcileAsync(repair, created.Id, CancellationToken.None);
+            await repair.SaveChangesAsync(); await tx.CommitAsync();
+        }
+        await using var verify = Db();
+        Assert.AreEqual("COMPLETED", await verify.CaseStages.Where(x => x.Id == origin.Id).Select(x => x.Status).SingleAsync());
+        var transit = await verify.CaseStages.SingleAsync(x => x.CaseId == created.Id && x.DepartmentCode == "TRANSITO");
+        Assert.AreEqual("PENDING", transit.Status);
+        var result = await new AssignStageHandler(new OperationsCaseStore(verify,new EligibleUsers())).HandleAsync(new AssignStageCommand(created.Id, transit.Id, actor), CancellationToken.None);
+        Assert.IsNotNull(result); Assert.AreEqual(transitTeam.Id, result.TeamId); Assert.AreEqual(transitUser,result.UserId);
+        await using (var repair = Db())
+        {
+            await using var tx = await repair.Database.BeginTransactionAsync();
+            await OperationsChecklistSynchronizer.ReconcileAsync(repair, created.Id, CancellationToken.None);
+            await repair.SaveChangesAsync(); await tx.CommitAsync();
+        }
+        await using var final = Db();
+        Assert.AreEqual(2, await final.CaseTasks.CountAsync(x => x.CaseStageId == origin.Id && (x.RuleCode == "ORIGIN_2027_PREALERT" || x.RuleCode == "ORIGIN_2027_HANDOVER") && x.Status == "COMPLETED"));
+        Assert.AreEqual(0,await final.StageAssignments.CountAsync(x => x.CaseStageId == origin.Id && x.ReleasedAtUtc == null));
+        Assert.AreEqual(1,await final.StageAssignments.CountAsync(x => x.CaseStageId == transit.Id && x.ReleasedAtUtc == null));
+        var notifications = await final.OutboxMessages.Where(x => x.EventName == "notifications.notification.requested").Select(x => x.PayloadJson).ToArrayAsync();
+        var recipients = new List<string>();
+        foreach(var json in notifications)
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            if (root.GetProperty("entityId").GetString() == created.Id.ToString("D") && root.GetProperty("notificationType").GetString() == "operations.origin.prealert")
+                recipients.Add(root.GetProperty("recipients")[0].GetProperty("userId").GetString()!);
+        }
+        CollectionAssert.AreEquivalent(new[] {docUser.ToString("D"),transitUser.ToString("D")},recipients.ToArray());
+    }
+
+    [TestMethod]
     public async Task NoPoolLeavesValidatedOriginUnassignedForLaterReconciliation()
     {
         await using var db = Db();

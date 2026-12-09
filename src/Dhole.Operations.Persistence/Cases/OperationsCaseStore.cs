@@ -774,6 +774,13 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         // subsequent stages continue to use configured rules.
         // Never fall back to an unrelated team when the designated pool is empty.
         var pools = rules.Select(rule => (Team: rule.Team, Priority: rule.Priority)).ToList();
+        // Repair legacy FCL cases when the standard Transit team exists but its default rule was never seeded.
+        // Never override explicit (including disabled or nonmatching) routing rules or pick between ambiguous teams.
+        if (automaticFclTransit is not null && pools.Count == 0 && !await db.AssignmentRules.AnyAsync(x => x.Team.CompanyId == operation.CompanyId && x.DepartmentCode == "TRANSITO", ct))
+        {
+            var teams = await db.Teams.AsNoTracking().Include(t => t.Members).Where(t => t.CompanyId == operation.CompanyId && t.DepartmentCode == "TRANSITO" && t.IsActive).ToListAsync(ct);
+            if (teams.Count == 1) pools.Add((teams[0], 0));
+        }
         if (manualRouting)
         {
             pools.Clear();
@@ -792,6 +799,8 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             .GroupBy(x => x.UserId).Select(g => new { UserId = g.Key, Points = g.Sum(x => x.AssignedPoints) })
             .ToDictionaryAsync(x => x.UserId, x => x.Points, ct);
 
+        if (automaticFclTransit is not null && stage.TeamId.HasValue)
+            pools = pools.Where(pool => pool.Team.Id == stage.TeamId.Value).ToList();
         var candidates = pools.SelectMany(pool => pool.Team.Members
                 .Where(member => member.IsAvailable && member.CapacityPoints > 0)
                 .Select(member => new

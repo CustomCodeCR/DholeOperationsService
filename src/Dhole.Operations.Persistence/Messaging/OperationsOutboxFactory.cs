@@ -62,7 +62,7 @@ public static class OperationsOutboxFactory
         return Create(NotificationRequested, JsonSerializer.Serialize(new {
             notificationType = "operations.origin.prealert", channel = "System", entityType = "OperationsCase", entityId = caseId.ToString("D"),
             subject = $"Prealerta de zarpe: {idtra}", body = $"El expediente {idtra} confirmó salida el {departureDate}. Revisa el expediente en DHOLE.",
-            idempotencyKey = $"operations:fcl:prealert:{departureEventId:D}:{userId:D}", recipients = new[] { new { userId = userId.ToString("D"), address = (string?)null } },
+            idempotencyKey = $"operations:fcl:prealert:{departureEventId:D}:{department}:{userId:D}", recipients = new[] { new { userId = userId.ToString("D"), address = (string?)null } },
             payload = new { caseId, idtra, department, route = $"/operations/cases/{caseId:D}" }
         }));
     }
