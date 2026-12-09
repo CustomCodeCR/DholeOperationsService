@@ -68,7 +68,7 @@ public sealed class OperationsOriginProfileTests
     {
         var disabled = OperationsOriginProfile.Resolve("AIR", "AIR", true, false);
         Assert.IsFalse(disabled.IsProvisional);
-        Assert.IsTrue(disabled.Fields.Count > 0);
+        Assert.IsNotEmpty(disabled.Fields);
         var preview = OperationsOriginProfile.Resolve("AIR", "AIR", true, false, true);
         var codes = Codes(preview);
         foreach (var field in new[] { "hawb", "mawb", "flight", "dangerousGoods", "volumetricWeight", "stackable", "tracking", "airConnectionAirport", "airlineId", "airCargoCutoffAt" })
