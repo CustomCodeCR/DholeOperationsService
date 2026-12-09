@@ -69,7 +69,16 @@ public sealed class Operations2027RoutingTests
     {
         var teams = OperationsTeamCatalogEndpoints.StandardTeams;
         Assert.IsTrue(teams.Contains(("COORDINACION_ORIGEN", OperationsOriginRouting.CostaRicaOriginTeam)));
-        Assert.IsTrue(teams.Contains(("COORDINACION_ORIGEN", OperationsOriginRouting.PanamaOriginTeam)));
+        Assert.IsTrue(teams.Contains(("PANAMA", OperationsOriginRouting.PanamaOriginTeam)));
+        Assert.IsFalse(teams.Contains(("COORDINACION_ORIGEN", OperationsOriginRouting.LegacyPanamaOriginTeam)));
+        Assert.AreEqual("PANAMA", OperationsOriginRouting.OriginTeamDepartment(OperationsOriginRouting.PanamaOriginTeam));
+        Assert.AreEqual("COORDINACION_ORIGEN", OperationsOriginRouting.OriginTeamDepartment(OperationsOriginRouting.CentralAmericaTeam));
+        Assert.IsTrue(OperationsOriginRouting.IsRetiredOriginTeam("COORDINACION_ORIGEN", OperationsOriginRouting.LegacyPanamaOriginTeam));
+        var panamaScopes = OperationsTeamCatalogEndpoints.OperatorScopes("PANAMA", OperationsOriginRouting.PanamaOriginTeam);
+        CollectionAssert.Contains(panamaScopes, "operations.origin.update");
+        CollectionAssert.Contains(panamaScopes, "operations.land.manage");
+        CollectionAssert.Contains(panamaScopes, "operations.destination.pa");
+        CollectionAssert.DoesNotContain(panamaScopes, "operations.destination.all");
         foreach (var department in new[] { "INVENTARIOS", "CUENTAS_CORPORATIVAS", "PRICING" })
         {
             Assert.IsTrue(teams.Any(t => t.Department == department));

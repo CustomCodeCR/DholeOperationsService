@@ -662,7 +662,9 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             return null;
 
         // Serialize assignments for this department: no simultaneous stale workload calculations.
-        var lockKey = operation.CompanyId.ToString("N") + ":" + stage.DepartmentCode;
+        // Panama shares its pool with Origin, so serialize both departments.
+        var lockKey = operation.CompanyId.ToString("N") + ":" +
+            (stage.DepartmentCode == "PANAMA" ? "COORDINACION_ORIGEN" : stage.DepartmentCode);
         await db.Database.ExecuteSqlInterpolatedAsync(
             $"SELECT pg_advisory_xact_lock(hashtextextended({lockKey}, 0));", ct);
 
@@ -729,6 +731,14 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                 expectedTeamName = OperationsOriginRouting.TeamName2027(operation.ModalityCode, origin, destination);
             }
         }
+        // Repair known Panama land routes even for previously submitted manual or
+        // historical cases. Never infer a country from an intermediate stop.
+        if (terrestrialOrigin && stage.Status == "PENDING" &&
+            OperationsOriginRouting.TeamName2027(operation.ModalityCode, origin, destination) == OperationsOriginRouting.PanamaOriginTeam)
+        {
+            manualRouting = true;
+            expectedTeamName = OperationsOriginRouting.PanamaOriginTeam;
+        }
         if (isOrigin)
         {
             operation.OriginCountryCode = origin;
@@ -793,14 +803,15 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             if (expectedTeamName is not null)
             {
                 var teams = await db.Teams.AsNoTracking().Include(t => t.Members)
-                    .Where(t => t.CompanyId == operation.CompanyId && t.DepartmentCode == stage.DepartmentCode &&
+                    .Where(t => t.CompanyId == operation.CompanyId &&
+                        t.DepartmentCode == OperationsOriginRouting.OriginTeamDepartment(expectedTeamName) &&
                         t.IsActive && t.Name == expectedTeamName).ToListAsync(ct);
                 pools.AddRange(teams.Select(team => (Team: team, Priority: 0)));
             }
             // Explicit, active route-specific rules are the only fallback for land
             // when the standard coverage team is undefined or not configured.
             // Never guess coverage or use a generic maritime/unrelated pool.
-            if (terrestrialOrigin && pools.Count == 0 && origin != null && destination != null)
+            if (terrestrialOrigin && expectedTeamName != OperationsOriginRouting.PanamaOriginTeam && pools.Count == 0 && origin != null && destination != null)
             {
                 var explicitLandRules = rules.Where(r => r.ModalityCode == operation.ModalityCode &&
                     r.OriginCountryCode == origin && r.DestinationCountryCode == destination).ToArray();
@@ -815,7 +826,15 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
 
         // The team is known independently of the availability of its operators.
         // Keep the stage pending when the pool cannot supply an authorized user.
-        if (terrestrialOrigin && stage.TeamId.HasValue)
+        // No live assignment exists (checked above). Only a pending designation
+        // of the retired Panama pool may be repaired automatically.
+        var replaceLegacyPanama = isOrigin && stage.Status == "PENDING" &&
+            expectedTeamName == OperationsOriginRouting.PanamaOriginTeam && stage.TeamId.HasValue &&
+            pools.Select(p => p.Team.Id).Distinct().Count() == 1 &&
+            await db.Teams.AsNoTracking().AnyAsync(t => t.Id == stage.TeamId.Value &&
+                t.CompanyId == operation.CompanyId && t.DepartmentCode == "COORDINACION_ORIGEN" &&
+                t.Name == OperationsOriginRouting.LegacyPanamaOriginTeam, ct);
+        if (terrestrialOrigin && stage.TeamId.HasValue && !replaceLegacyPanama)
             pools = pools.Where(pool => pool.Team.Id == stage.TeamId.Value).ToList();
         var load = await db.StageAssignments.AsNoTracking()
             .Where(x => x.ReleasedAtUtc == null && x.CaseStage.Case.CompanyId == operation.CompanyId &&
@@ -852,17 +871,18 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         }
         if (selected is null)
         {
-            if (terrestrialOrigin && stage.TeamId == null)
+            if ((terrestrialOrigin || expectedTeamName == OperationsOriginRouting.PanamaOriginTeam) && (stage.TeamId == null || replaceLegacyPanama))
             {
                 var teamIds = pools.Select(p => p.Team.Id).Distinct().ToArray();
                 if (teamIds.Length == 1)
                 {
+                    var previousTeamId = stage.TeamId;
                     stage.TeamId = teamIds[0];
                     stage.Version++;
                     operation.Version++;
                     operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
                     OperationsAuditWriter.Case(db, operation.Id, stage.Id, input.ActorUserId,
-                        "operations.origin.team.assigned", null, new { teamId = stage.TeamId, operation.ModalityCode });
+                        "operations.origin.team.assigned", new { teamId = previousTeamId }, new { teamId = stage.TeamId, operation.ModalityCode });
                     Enqueue("operations.case.updated.v1", new { caseId = operation.Id, stageId = stage.Id, version = operation.Version, teamId = stage.TeamId });
                     await db.SaveChangesAsync(ct);
                     await OperationsChecklistSynchronizer.ReconcileAsync(db, operation.Id, ct);
