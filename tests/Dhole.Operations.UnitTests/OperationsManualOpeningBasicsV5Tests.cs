@@ -32,11 +32,38 @@ public sealed class OperationsManualOpeningBasicsV5Tests
     }
 
     [TestMethod]
-    public void FullContainerRequiresCarrierNotWarehouseAndKeepsMeasurements()
+    public void FullContainerRequiresCarrierNotWarehouseAndAllowsMissingMeasurements()
     {
         CollectionAssert.AreEqual(Array.Empty<string>(), OperationsOpeningDraftPolicy.MissingFields("FCL", Fcl, true));
         CollectionAssert.Contains(OperationsOpeningDraftPolicy.MissingFields("FCL", Fcl.Replace("\"carrierReference\":\"Carrier\"", "\"carrierReference\":\"\""), true), "carrierReference");
-        CollectionAssert.Contains(OperationsOpeningDraftPolicy.MissingFields("FCL", Fcl.Replace("\"volumeValue\":\"2\"", "\"volumeValue\":\"\""), true), "volume");
+        CollectionAssert.DoesNotContain(OperationsOpeningDraftPolicy.MissingFields("FCL", Fcl.Replace("\"volumeValue\":\"2\"", "\"volumeValue\":\"\""), true), "volume");
+    }
+
+    [TestMethod]
+    public void BlankMeasurementsAndGeneralAccountDoNotBlockManualOpening()
+    {
+        var json = Fcl.Replace("\"estimatedWeightValue\":\"100\"", "\"estimatedWeightValue\":\"\"")
+            .Replace("\"volumeValue\":\"2\"", "\"volumeValue\":\"\"")
+            .Replace("\"packageCount\":\"4\"", "\"packageCount\":\"\"")
+            .Replace("\"incoterm\":\"FCA\"", "\"incoterm\":\"FOB\"");
+        CollectionAssert.AreEqual(Array.Empty<string>(), OperationsOpeningDraftPolicy.MissingFields("FCL", json, true));
+        var fields = OperationsOpeningDraftPolicy.EvaluateFields("FCL", json, true);
+        foreach (var key in new[] { "estimatedWeight", "volume", "packageCount" })
+            Assert.AreEqual("PENDIENTE_PERMITIDO", fields.Single(x => x.FieldCode == key).CompletionStatus);
+        Assert.AreEqual("NO_APLICA", fields.Single(x => x.FieldCode == "crmDivisionId").CompletionStatus);
+    }
+
+    [TestMethod]
+    public void ContainerConditionsValidateEachUnitAndKeepUnknownDeferred()
+    {
+        var json = Fcl.Replace("\"quantity\":1", """
+            "quantity":2,"unitConditions":[{"unitNumber":1,"isImo":true,"imoClass":"3","unNumber":"1203","overweight":false},{"unitNumber":2,"isImo":false,"overweight":null}]
+            """).Replace("\"incoterm\":\"FCA\"", "\"incoterm\":\"FOB\",\"isImo\":true");
+        CollectionAssert.AreEqual(Array.Empty<string>(), OperationsOpeningDraftPolicy.MissingFields("FCL", json, true));
+        Assert.AreEqual("PENDIENTE_PERMITIDO", OperationsOpeningDraftPolicy.EvaluateFields("FCL", json, true).Single(x => x.FieldCode == "overweight").CompletionStatus);
+        CollectionAssert.Contains(OperationsOpeningDraftPolicy.MissingFields("FCL", json.Replace("\"unitNumber\":2", "\"unitNumber\":1"), true), "equipmentConditions");
+        CollectionAssert.Contains(OperationsOpeningDraftPolicy.MissingFields("FCL", json.Replace("\"unNumber\":\"1203\"", "\"unNumber\":\"\""), true), "unNumber");
+        CollectionAssert.Contains(OperationsOpeningDraftPolicy.MissingFields("FCL", json.Replace("\"incoterm\":\"FOB\",\"isImo\":true", "\"incoterm\":\"FOB\",\"isImo\":false"), true), "equipmentConditions");
     }
 
     [TestMethod]
