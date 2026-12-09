@@ -1,3 +1,7 @@
+## [0.74.1] - 2026-12-09
+
+- PATCH DH-20261209-REGIONAL-ORIGIN-LAND-3294: Origen regional conserva el alcance regional y obtiene gestión terrestre FTL/LTL; pruebas de importación, exportación, rutas intrarregionales y excepciones Panamá/México/USA. No amplía visibilidad global ni reasigna expedientes. Ecosistema 3.29.4; CI y staging pendientes.
+
 ## [0.74.0] - 2026-12-09
 
 - MINOR DH-20261209-ORIGIN-ALL-MODES-DEPARTURE-3290: confirmación de salida por fecha en FCL, LCL, FTL, LTL y aéreo; fechas de coordinación documental/exportación/fronteras terrestres con checklist automático. Reutiliza prealerta System/Email, Outbox y pool de Tránsito con control de requisitos e idempotencia. Ecosistema 3.28.10 → 3.29.0, Operations 0.73.5 → 0.74.0. CI/staging pendientes; producción no autorizada.

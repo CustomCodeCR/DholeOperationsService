@@ -54,7 +54,7 @@ public static class OperationsTeamCatalogEndpoints
         "COORDINACION_ORIGEN" => ["operations.case.read", "operations.origin.read", "operations.origin.update",
             "operations.origin.departure.confirm", "operations.internal-note.read",
             "operations.internal-note.create", "operations.document.manage", "operations.realtime.read",
-            .. (teamName == OperationsOriginRouting.CentralAmericaTeam ? new[] { "operations.central-america.manage" } :
+            .. (teamName == OperationsOriginRouting.CentralAmericaTeam ? new[] { "operations.central-america.manage", "operations.land.manage" } :
                 teamName is "Origen · Transporte terrestre" or OperationsOriginRouting.FtlTeam or OperationsOriginRouting.LtlTeam or OperationsOriginRouting.FclTeam or OperationsOriginRouting.LclAirTeam ? new[] { "operations.land.manage" } : Array.Empty<string>())],
         "DOCUMENTACION" => ["operations.case.read", "operations.document.manage", "operations.realtime.read"],
         "TRANSITO" => ["operations.case.read", "operations.transit.manage", "operations.transit.read", "operations.transit.update", "operations.realtime.read"],
