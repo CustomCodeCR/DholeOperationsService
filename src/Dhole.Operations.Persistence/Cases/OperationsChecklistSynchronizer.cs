@@ -99,6 +99,29 @@ public static class OperationsChecklistSynchronizer
                     }
                 }
             }
+            if (stage.DepartmentCode == "COORDINACION_ORIGEN" && stage.Status is ("READY" or "IN_PROGRESS" or "PENDING_VALIDATION" or "CHANGES_REQUIRED") && OperationsFclChecklistPolicy.Applies(operation.ModalityCode, opening))
+            {
+                var now = DateTimeOffset.UtcNow;
+                foreach (var task in tasks.Where(t => t.CaseStageId == stage.Id && (t.OwnerTeamId == null || t.OwnerTeamId == stage.TeamId) &&
+                    rules.Any(r => r.Code == t.RuleCode) && OperationsFclChecklistPolicy.FactAutomatic(t.RuleCode)))
+                {
+                    var valid = OperationsFclChecklistPolicy.CurrentFacts(task.RuleCode, opening, now);
+                    if (valid && task.Status is ("PENDING" or "IN_PROGRESS"))
+                    {
+                        task.Status = "COMPLETED"; task.CompletedBy = null; task.CompletedAtUtc = now; task.CompletionSource = "AUTOMATIC";
+                        task.Version++; task.UpdatedAtUtc = now; changed = true;
+                        OperationsAuditWriter.Case(db, caseId, stage.Id, Guid.Empty, "operations.checklist.automatically-completed", null,
+                            new { task.Id, task.RuleCode, source = "FCL_CURRENT_FACTS" });
+                    }
+                    else if (!valid && task.Status == "COMPLETED")
+                    {
+                        task.Status = "PENDING"; task.CompletedBy = null; task.CompletedAtUtc = null; task.CompletionSource = null;
+                        task.Version++; task.UpdatedAtUtc = now; changed = true;
+                        OperationsAuditWriter.Case(db, caseId, stage.Id, Guid.Empty, "operations.checklist.evidence.invalidated", null,
+                            new { task.Id, task.RuleCode, source = "FCL_CURRENT_FACTS" });
+                    }
+                }
+            }
             if (stage.Status != "COMPLETED" && OperationsFtlChecklistPolicy.Applies(operation.ModalityCode, opening))
                 foreach (var row in tasks.Where(t => t.CaseStageId == stage.Id && t.Status == "COMPLETED" &&
                     rules.Any(r => r.Code == t.RuleCode) && !OperationsFtlChecklistPolicy.CurrentFacts(t.RuleCode, opening, stageDocuments)))
@@ -111,6 +134,7 @@ public static class OperationsChecklistSynchronizer
                 (t.OwnerTeamId == null || t.OwnerTeamId == stage.TeamId) &&
                 (t.Status is "PENDING" or "IN_PROGRESS") &&
                 OperationsGeneratedChecklistEvidence.Supports(t.RuleCode) &&
+                !(stage.DepartmentCode == "COORDINACION_ORIGEN" && OperationsFclChecklistPolicy.Applies(operation.ModalityCode, opening) && OperationsFclChecklistPolicy.FactAutomatic(t.RuleCode)) &&
                 rules.Any(r => r.Code == t.RuleCode)))
             {
                 var source = evidence.FirstOrDefault(a => a.CaseStageId == stage.Id &&

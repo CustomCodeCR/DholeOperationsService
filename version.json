@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "0.70.0",
-  "ecosystemVersion": "3.26.0",
-  "releaseId": "DH-20261209-APERTURAS-CONTAINER-CONDITIONS-3260",
+  "version": "0.70.1",
+  "ecosystemVersion": "3.26.2",
+  "releaseId": "DH-20261209-FCL-CHECKLIST-CUTOFFS-3262",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261209-APERTURAS-CONTAINER-CONDITIONS-3260"
+  "businessReleaseId": "DH-20261209-FCL-CHECKLIST-CUTOFFS-3262"
 }

@@ -744,8 +744,8 @@ public static class OperationsCaseWorkspaceEndpoints
             {
                 OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.origin.booking.updated", previousBooking,
                     new { number = data["bookingNumber"], confirmedDate = data["bookingConfirmedDate"], shippingOrderDate = data["shippingOrderDate"] });
-                await TryAdvanceBookingAsync(operation, actor.Value, db, false, ct);
             }
+            await TryAdvanceBookingAsync(operation, actor.Value, db, false, ct);
             OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.origin.planning.updated",
                 before, new { etd, eta, consolidation, po = data["clientPoReference"], invoice = data["invoiceReference"] });
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
@@ -832,7 +832,10 @@ public static class OperationsCaseWorkspaceEndpoints
             s.DepartmentCode == "COORDINACION_ORIGEN", ct);
         if (stage is null || stage.Status is not ("READY" or "IN_PROGRESS")) return;
         var progress = await db.OriginProgress.SingleOrDefaultAsync(x => x.CaseStageId == stage.Id, ct);
-        if (!OperationsOriginBookingPolicy.CanAdvance(progress?.StatusCode, progress?.ActualDepartureAtUtc is not null)) return;
+        var advanceBooking = OperationsOriginBookingPolicy.CanAdvance(progress?.StatusCode, progress?.ActualDepartureAtUtc is not null);
+        var advanceTerminal = progress?.ActualDepartureAtUtc is null && progress?.StatusCode == "BOOKING_READY" &&
+            OperationsFclChecklistPolicy.Applies(operation.ModalityCode, data) && OperationsFclChecklistPolicy.TerminalDelivered(data, DateTimeOffset.UtcNow);
+        if (!advanceBooking && !advanceTerminal) return;
         var hasShippingOrder = incomingShippingOrder || await db.Documents.AsNoTracking().AnyAsync(d =>
             d.CaseId == operation.Id && d.OwnerStageId != null && d.OwnerStage != null &&
             d.OwnerStage.CaseId == operation.Id && d.AccessClass == OperationsDocumentPolicy.Operational &&
@@ -846,7 +849,7 @@ public static class OperationsCaseWorkspaceEndpoints
             db.OriginProgress.Add(progress);
         }
         var before = progress.StatusCode;
-        progress.StatusCode = "BOOKING_READY";
+        progress.StatusCode = advanceTerminal ? "PORT_OF_LOADING" : "BOOKING_READY";
         progress.UpdatedAtUtc = DateTimeOffset.UtcNow;
         progress.Version++;
         if (stage.Status == "READY")
@@ -856,7 +859,7 @@ public static class OperationsCaseWorkspaceEndpoints
             stage.Version++;
         }
         OperationsAuditWriter.Case(db, operation.Id, stage.Id, actor, "operations.origin.status.changed",
-            new { status = before }, new { status = progress.StatusCode, progress.Version, source = "BOOKING_EVIDENCE" });
+            new { status = before }, new { status = progress.StatusCode, progress.Version, source = advanceTerminal ? "TERMINAL_EVIDENCE" : "BOOKING_EVIDENCE" });
         db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.origin.status-changed.v1",
             JsonSerializer.Serialize(new { caseId = operation.Id, stageId = stage.Id,
                 statusCode = progress.StatusCode, version = operation.Version })));
