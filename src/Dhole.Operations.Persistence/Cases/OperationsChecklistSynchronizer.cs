@@ -102,10 +102,27 @@ public static class OperationsChecklistSynchronizer
             if (stage.DepartmentCode == "COORDINACION_ORIGEN" && stage.Status is ("READY" or "IN_PROGRESS" or "PENDING_VALIDATION" or "CHANGES_REQUIRED") && OperationsFclChecklistPolicy.Applies(operation.ModalityCode, opening))
             {
                 var now = DateTimeOffset.UtcNow;
+                var shippingOrder = OperationsFclChecklistPolicy.HasShippingOrder(documents, stage.Id);
+                var progress = await db.OriginProgress.SingleOrDefaultAsync(p => p.CaseStageId == stage.Id, ct);
+                var departed = progress?.ActualDepartureAtUtc is not null && progress.EvidenceStorageFileId is not null;
+                if (stage.Status is ("READY" or "IN_PROGRESS") && OperationsFclChecklistPolicy.NextStatus(progress?.StatusCode, progress?.ActualDepartureAtUtc is not null, opening, now, shippingOrder) is string next)
+                {
+                    var trackedCase = await db.Cases.SingleAsync(c => c.Id == caseId, ct);
+                    var trackedStage = await db.CaseStages.SingleAsync(x => x.Id == stage.Id, ct);
+                    if (progress is null) { progress = new OperationsOriginProgress { CaseStageId = stage.Id, Version = 0 }; db.OriginProgress.Add(progress); }
+                    var previous = progress.StatusCode;
+                    progress.StatusCode = next; progress.Version++; progress.UpdatedAtUtc = now;
+                    if (trackedStage.Status == "READY") { trackedStage.Status = "IN_PROGRESS"; trackedStage.StartedAtUtc ??= now; trackedStage.Version++; }
+                    trackedCase.Version++; trackedCase.UpdatedAtUtc = now;
+                    OperationsAuditWriter.Case(db, caseId, stage.Id, Guid.Empty, "operations.origin.status.changed", new { status = previous }, new { status = next, progress.Version, source = "FCL_CURRENT_FACTS" });
+                    db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.origin.status-changed.v1", JsonSerializer.Serialize(new { caseId, stageId = stage.Id, statusCode = next, version = trackedCase.Version })));
+                    db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1", JsonSerializer.Serialize(new { caseId, stageId = stage.Id, version = trackedCase.Version })));
+                    changed = true;
+                }
                 foreach (var task in tasks.Where(t => t.CaseStageId == stage.Id && (t.OwnerTeamId == null || t.OwnerTeamId == stage.TeamId) &&
                     rules.Any(r => r.Code == t.RuleCode) && OperationsFclChecklistPolicy.FactAutomatic(t.RuleCode)))
                 {
-                    var valid = OperationsFclChecklistPolicy.CurrentFacts(task.RuleCode, opening, now, OperationsFclChecklistPolicy.HasShippingOrder(documents, stage.Id));
+                    var valid = OperationsFclChecklistPolicy.CurrentFacts(task.RuleCode, opening, now, shippingOrder, departed);
                     if (valid && task.Status is ("PENDING" or "IN_PROGRESS"))
                     {
                         task.Status = "COMPLETED"; task.CompletedBy = null; task.CompletedAtUtc = now; task.CompletionSource = "AUTOMATIC";

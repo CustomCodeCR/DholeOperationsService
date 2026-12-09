@@ -24,6 +24,21 @@ public class OperationsFclChecklistPolicyTests
     }
 
     [TestMethod]
+    public void FclBookingDateAdvancesHistoricalCasesAndNeverInventsDeparture()
+    {
+        var now = DateTimeOffset.Parse("2026-12-09T15:00:00Z");
+        var data = JsonNode.Parse("""{"bookingNumber":"281123484","bookingConfirmedDate":"2026-11-06","shippingOrderDate":"2026-11-06","cutoffCyAt":"2026-12-09T08:59-06:00","terminalDeliveredAt":"2026-12-09T08:59-06:00"}""")!.AsObject();
+        Assert.IsTrue(OperationsFclChecklistPolicy.CurrentFacts("ORIGIN_BOOKING", data, now));
+        Assert.AreEqual("BOOKING_READY", OperationsFclChecklistPolicy.NextStatus(null, false, data, now));
+        Assert.AreEqual("PORT_OF_LOADING", OperationsFclChecklistPolicy.NextStatus("BOOKING_READY", false, data, now));
+        Assert.IsNull(OperationsFclChecklistPolicy.NextStatus("IN_TRANSIT", true, data, now));
+        Assert.IsFalse(OperationsFclChecklistPolicy.CurrentFacts("ORIGIN_DEPARTURE", data, now));
+        Assert.IsTrue(OperationsFclChecklistPolicy.CurrentFacts("ORIGIN_2027_ON_BOARD", data, now, false, true));
+        data["shippingOrderDate"] = "2026-12-10";
+        Assert.IsFalse(OperationsFclChecklistPolicy.BookingReady(data, now));
+    }
+
+    [TestMethod]
     public void CutoffsAndActualActionsAreDistinct()
     {
         var now = DateTimeOffset.Parse("2026-12-09T12:00:00Z");
@@ -36,6 +51,6 @@ public class OperationsFclChecklistPolicyTests
         data["cutoffSiAt"] = null;
         Assert.IsFalse(OperationsFclChecklistPolicy.CurrentFacts("ORIGIN_2027_CUTOFF", data, now));
         Assert.IsFalse(OperationsFclChecklistPolicy.CurrentFacts("ORIGIN_2027_SI", data, now));
-        Assert.IsFalse(OperationsFclChecklistPolicy.FactAutomatic("ORIGIN_2027_ON_BOARD"));
+        Assert.IsTrue(OperationsFclChecklistPolicy.FactAutomatic("ORIGIN_2027_ON_BOARD"));
     }
 }
