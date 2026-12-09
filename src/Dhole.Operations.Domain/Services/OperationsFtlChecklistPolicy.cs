@@ -92,11 +92,16 @@ public static class OperationsFtlChecklistPolicy
         docs.Any(d => d.AccessClass == OperationsDocumentPolicy.Operational && d.DocumentTypeCode == type &&
             d.Status is "APPROVED" or "PENDING_REVIEW");
 
-    public static bool NeedsEvidence(string? code) => code is "ORIGIN_2027_TER_07" or "ORIGIN_2027_TER_08" or
+    private static bool PastDate(JsonNode? node) => DateOnly.TryParseExact(Text(node), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day) && day <= DateOnly.FromDateTime(DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(-6)).DateTime);
+    public static bool ExportCoordinationRequired(JsonObject data) =>
+        (Text(data["incoterm"]).ToUpperInvariant() is "FCA" or "FAS" or "FOB" or "CFR" or "CIF" or "CPT" or "CIP" or "DAP" or "DPU" or "DDP") ||
+        HasService(data, values => System.Text.RegularExpressions.Regex.IsMatch(string.Join(" ", values), @"(aduana|customs|despacho).*(export|origen)|(export|origen).*(aduana|customs|despacho)", System.Text.RegularExpressions.RegexOptions.IgnoreCase));
+    public static bool CoordinationAutomatic(string? code) => code is "ORIGIN_2027_TER_07" or "ORIGIN_2027_TER_08";
+    public static bool NeedsEvidence(string? code) => code is
         "ORIGIN_2027_TER_11" or "TRANSIT_2027_TER_10" or "DESTINATION_FTL_TER_12";
 
     public static bool AutomaticOnly(string? code) => code is "ORIGIN_2027_TER_01" or "ORIGIN_2027_ROAD_CARRIER" or
-        "ORIGIN_2027_TER_03" or "EQUIPMENT" or "CONSOLIDATION" or "ORIGIN_DEPARTURE";
+        "ORIGIN_2027_TER_03" or "EQUIPMENT" or "CONSOLIDATION" or "ORIGIN_DEPARTURE" or "ORIGIN_2027_PREALERT" or "ORIGIN_2027_HANDOVER" || CoordinationAutomatic(code);
 
     public static bool CurrentFacts(string? code, JsonObject data, IReadOnlyCollection<OperationsDocument> docs) => code switch
     {
@@ -106,7 +111,8 @@ public static class OperationsFtlChecklistPolicy
         "ORIGIN_2027_TER_04" => MeasurementsReady(data),
         "EQUIPMENT" => EquipmentReady(data),
         "CONSOLIDATION" => !IsLtl(data) || ConsolidationReady(data),
-        "ORIGIN_2027_TER_07" => Present(data["roadWaybillNumber"]) && Present(data["invoiceReference"]) &&
+        "ORIGIN_2027_TER_08" => PastDate(data["roadBorderDate"]) && (!ExportCoordinationRequired(data) || PastDate(data["roadExportConfirmedDate"])),
+        "ORIGIN_2027_TER_07" => PastDate(data["roadDocumentsSentDate"]) && Present(data["roadWaybillNumber"]) && Present(data["invoiceReference"]) &&
             DocumentReady(docs, "ROAD_WAYBILL") && DocumentReady(docs, "COMMERCIAL_INVOICE") && DocumentReady(docs, "PACKING_LIST") &&
             (!IsLtl(data) || (Present(data["warehouseReceiptReference"]) && DocumentReady(docs, "WAREHOUSE_RECEIPT"))),
         "ORIGIN_DEPARTURE" => DepartureReady(data),
