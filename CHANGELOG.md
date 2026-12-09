@@ -1,3 +1,7 @@
+## [0.72.0] - 2026-12-09
+
+- FCL: confirmación de zarpe por fecha sin adjunto, prealerta interna duradera a Documentación y Tránsito, transferencia automática cuando se completa el checklist y asignación mediante pool. CI y staging pendientes.
+
 ## [0.71.0] - 2026-12-09
 
 - FCL: Booking listo por número y fechas válidas, reconciliación de estados históricos mediante checklist y outbox; confirmación de zarpe con documento aprobado completa carga a bordo y salida real. Mantiene validación de transferencia. CI y staging pendientes.

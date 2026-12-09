@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "0.71.0",
-  "ecosystemVersion": "3.26.5",
-  "releaseId": "DH-20261209-FCL-BOOKING-DEPARTURE-3265",
+  "version": "0.72.0",
+  "ecosystemVersion": "3.27.0",
+  "releaseId": "DH-20261209-FCL-DATE-PREALERT-HANDOFF-3267",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261209-FCL-BOOKING-DEPARTURE-3265"
+  "businessReleaseId": "DH-20261209-FCL-DATE-PREALERT-HANDOFF-3267"
 }

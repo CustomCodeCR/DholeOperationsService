@@ -27,7 +27,12 @@ public static class OperationsFclChecklistPolicy
     }
     public static bool FactAutomatic(string? code) => code is "ORIGIN_2027_CRD" or "ORIGIN_2027_ROUTE" or
         "ORIGIN_2027_MEASUREMENTS" or "ORIGIN_2027_SPACE" or "ORIGIN_2027_CUTOFF" or "ORIGIN_2027_SI" or
-        "ORIGIN_2027_VGM" or "ORIGIN_2027_CY" or "ORIGIN_2027_STUFFING" or "ORIGIN_WEIGHT" or "ORIGIN_PLANNING" or "ORIGIN_BOOKING" or "EQUIPMENT" or "ORIGIN_2027_ON_BOARD" or "ORIGIN_DEPARTURE";
+        "ORIGIN_2027_VGM" or "ORIGIN_2027_CY" or "ORIGIN_2027_STUFFING" or "ORIGIN_WEIGHT" or "ORIGIN_PLANNING" or "ORIGIN_BOOKING" or "EQUIPMENT" or "ORIGIN_2027_ON_BOARD" or "ORIGIN_DEPARTURE" or "ORIGIN_2027_PREALERT" or "ORIGIN_2027_HANDOVER";
+    public static bool DepartureConfirmed(OperationsOriginProgress? progress, DateTimeOffset now) =>
+        progress?.ActualDepartureAtUtc is DateTimeOffset date && date <= now && progress.DepartureEventId.HasValue &&
+        (progress.DepartureSource == "MANUAL_DATE" || progress.EvidenceStorageFileId.HasValue);
+    public static bool HandoffReady(IEnumerable<OperationsChecklistPolicy.Rule> rules, IEnumerable<OperationsCaseTask> tasks) =>
+        OperationsStageChecklistPolicy.Pending(rules, tasks, "ORIGIN_2027_HANDOVER").Length == 0;
     public static bool TerminalDelivered(JsonObject data, DateTimeOffset now) =>
         Instant(data["cutoffCyAt"], out _) && PastInstant(data["terminalDeliveredAt"], now);
     public static bool HasShippingOrder(IEnumerable<OperationsDocument> documents, Guid stageId) => documents.Any(d =>
@@ -48,7 +53,7 @@ public static class OperationsFclChecklistPolicy
         if (OperationsOriginBookingPolicy.CanAdvance(current, false)) return "BOOKING_READY";
         return current == "BOOKING_READY" && TerminalDelivered(data, now) ? "PORT_OF_LOADING" : null;
     }
-    public static bool CurrentFacts(string? code, JsonObject data, DateTimeOffset now, bool hasShippingOrder = false, bool departureConfirmed = false) => code switch
+    public static bool CurrentFacts(string? code, JsonObject data, DateTimeOffset now, bool hasShippingOrder = false, bool departureConfirmed = false, bool prealertQueued = false, bool transferred = false) => code switch
     {
         "ORIGIN_2027_CRD" => Date(data["cargoReadyDate"]),
         // Historical accepted routes can have persisted labels without catalog IDs.
@@ -57,6 +62,8 @@ public static class OperationsFclChecklistPolicy
         "ORIGIN_PLANNING" => OperationsOriginTransitDuration.Calculate(Text(data["etm"]), Text(data["eta"])).State == "CALCULATED",
         "ORIGIN_BOOKING" => BookingReady(data, now, hasShippingOrder),
         "ORIGIN_2027_ON_BOARD" or "ORIGIN_DEPARTURE" => departureConfirmed,
+        "ORIGIN_2027_PREALERT" => prealertQueued,
+        "ORIGIN_2027_HANDOVER" => transferred,
         "EQUIPMENT" => EquipmentIdentified(data),
         "ORIGIN_2027_MEASUREMENTS" => int.TryParse(Text(data["packageCount"]), out var count) && count > 0 &&
             OperationsCargoMeasurements.Positive(data["volumeCbm"]) is not null && OperationsCargoMeasurements.Positive(data["actualWeightKg"]) is not null,

@@ -16,7 +16,7 @@ namespace Dhole.Operations.Api.Endpoints;
 public static class OperationsPreparationEndpoints
 {
     public sealed record NewCarrierConnection(Guid CompanyId, string CarrierCode, string Environment, Guid? SrmProviderId);
-    public sealed record ConfirmDeparture(long ExpectedVersion, Guid EventId, DateTimeOffset ActualDepartureAtUtc, Guid EvidenceStorageFileId);
+    public sealed record ConfirmDeparture(long ExpectedVersion, Guid EventId, DateTimeOffset ActualDepartureAtUtc, Guid? EvidenceStorageFileId, string? ActualDepartureDate = null);
     public sealed record CreateInternalNote(string Body);
 
     public static IEndpointRouteBuilder MapOperationsPreparationEndpoints(this IEndpointRouteBuilder app)
@@ -163,9 +163,8 @@ public static class OperationsPreparationEndpoints
             if (actor is null || !OperationsCaseAccess.HasScope(http.User, "operations.origin.departure.confirm") ||
                 !await CanModifyOriginAsync(id, actor.Value, http, access, db, ct))
                 return Results.Forbid();
-            if (input.EventId == Guid.Empty || input.EvidenceStorageFileId == Guid.Empty ||
-                input.ActualDepartureAtUtc == default || input.ActualDepartureAtUtc > DateTimeOffset.UtcNow.AddMinutes(5))
-                return Results.BadRequest(new { code = "DEPARTURE_EVIDENCE_REQUIRED" });
+            if (input.EventId == Guid.Empty)
+                return Results.BadRequest(new { code = "DEPARTURE_INVALID" });
             await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
             await OperationsStageChecklistGate.LockAsync(db, id, ct);
             var lockKey = "origin-departure:" + id.ToString("N");
@@ -175,12 +174,26 @@ public static class OperationsPreparationEndpoints
             var stage = await db.CaseStages.SingleOrDefaultAsync(x =>
                 x.CaseId == id && x.DepartmentCode == "COORDINACION_ORIGEN", ct);
             if (operation is null || stage is null) return Results.NotFound();
+            var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
+            var fcl = OperationsFclChecklistPolicy.Applies(operation.ModalityCode, opening);
+            var dateOnly = fcl && input.ActualDepartureDate is not null;
+            var actualAt = input.ActualDepartureAtUtc;
+            if (dateOnly)
+            {
+                if (!DateOnly.TryParseExact(input.ActualDepartureDate, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var day) ||
+                    day > DateOnly.FromDateTime(DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(-6)).DateTime))
+                    return Results.BadRequest(new { code = "DEPARTURE_DATE_INVALID" });
+                // Date precision is explicit; midnight is only the persisted date representation, not a verified time.
+                actualAt = new DateTimeOffset(day.ToDateTime(TimeOnly.MinValue), TimeSpan.FromHours(-6));
+            }
+            if (actualAt == default || actualAt > DateTimeOffset.UtcNow || (!dateOnly && (!input.EvidenceStorageFileId.HasValue || input.EvidenceStorageFileId == Guid.Empty)))
+                return Results.BadRequest(new { code = "DEPARTURE_EVIDENCE_REQUIRED" });
             // When the new workflow is enabled, departure evidence and transfer
             // are separate commands. No legacy shortcut may complete the stage.
             if (checklist.EnforcementEnabled &&
                 (stage.Status is not ("READY" or "IN_PROGRESS") ||
                  !await access.CanEditAssignedStageAsync(stage.Id, http.User, ct))) return Results.Forbid();
-            if ((checklist.EnforcementEnabled || operation.ModalityCode == "FCL") &&
+            if (!dateOnly && (checklist.EnforcementEnabled || fcl) &&
                 !await db.Documents.AsNoTracking().AnyAsync(d => d.CaseId == id && d.OwnerStageId == stage.Id &&
                     d.AccessClass == OperationsDocumentPolicy.Operational && d.Status == "APPROVED" &&
                     d.Versions.Any(v => v.StorageFileId == input.EvidenceStorageFileId &&
@@ -191,8 +204,8 @@ public static class OperationsPreparationEndpoints
             {
                 // Returning the same result for retries avoids duplicate transitions and Outbox.
                 if (progress.DepartureEventId == input.EventId &&
-                    progress.ActualDepartureAtUtc == input.ActualDepartureAtUtc.ToUniversalTime() &&
-                    progress.EvidenceStorageFileId == input.EvidenceStorageFileId)
+                    progress.ActualDepartureAtUtc == actualAt.ToUniversalTime() &&
+                    progress.EvidenceStorageFileId == (dateOnly ? null : input.EvidenceStorageFileId))
                     return Results.Ok(new { progress.StatusCode, progress.Version, duplicate = true });
                 return Results.Conflict(new { code = "DEPARTURE_ALREADY_CONFIRMED" });
             }
@@ -200,10 +213,8 @@ public static class OperationsPreparationEndpoints
                 return Results.Conflict(new { code = "ORIGIN_VERSION_CONFLICT", currentVersion = progress?.Version ?? 0L });
             if (operation.Status is "CANCELLED" or "COMPLETED" || stage.Status is "SKIPPED" or "COMPLETED")
                 return Results.Conflict(new { code = "INVALID_ORIGIN_STATE" });
-            var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
             if (OperationsFtlChecklistPolicy.Applies(operation.ModalityCode, opening) && !OperationsFtlChecklistPolicy.DepartureReady(opening))
                 return Results.BadRequest(new { code = "OPERATIONS_FTL_LOADING_AND_TRACKING_REQUIRED" });
-            var fcl = OperationsFclChecklistPolicy.Applies(operation.ModalityCode, opening);
             if (fcl && !OperationsFclChecklistPolicy.BookingReady(opening, DateTimeOffset.UtcNow,
                 OperationsFclChecklistPolicy.HasShippingOrder(await db.Documents.AsNoTracking().Where(d => d.CaseId == id).ToArrayAsync(ct), stage.Id)))
                 return Results.Conflict(new { code = "OPERATIONS_BOOKING_REQUIRED" });
@@ -218,10 +229,10 @@ public static class OperationsPreparationEndpoints
                 db.OriginProgress.Add(progress);
             }
             progress.StatusCode = "IN_TRANSIT";
-            progress.ActualDepartureAtUtc = input.ActualDepartureAtUtc.ToUniversalTime();
-            progress.DepartureSource = "MANUAL";
+            progress.ActualDepartureAtUtc = actualAt.ToUniversalTime();
+            progress.DepartureSource = dateOnly ? "MANUAL_DATE" : "MANUAL";
             progress.DepartureEventId = input.EventId;
-            progress.EvidenceStorageFileId = input.EvidenceStorageFileId;
+            progress.EvidenceStorageFileId = dateOnly ? null : input.EvidenceStorageFileId;
             progress.UpdatedAtUtc = DateTimeOffset.UtcNow;
             progress.Version++;
             if (!checklist.EnforcementEnabled && !fcl)
@@ -241,23 +252,14 @@ public static class OperationsPreparationEndpoints
                     eventId = input.EventId, version = operation.Version })));
             OperationsAuditWriter.Case(db, id, stage.Id, actor.Value,
                 "operations.origin.departure.confirmed", null,
-                new { input.EventId, input.ActualDepartureAtUtc, input.EvidenceStorageFileId,
+                new { input.EventId, ActualDepartureAtUtc = actualAt, input.ActualDepartureDate, EvidenceStorageFileId = progress.EvidenceStorageFileId, progress.DepartureSource,
                     progress.Version, stage.Status });
             await db.SaveChangesAsync(ct);
             if (fcl)
             {
                 await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);
                 await db.SaveChangesAsync(ct);
-                if (!checklist.EnforcementEnabled)
-                {
-                    var blocked = await OperationsStageChecklistGate.CheckAsync(db, operation, stage, actor.Value, null, ct);
-                    if (blocked is not null) return blocked;
-                    stage.Status = "COMPLETED"; stage.CompletedAtUtc = DateTimeOffset.UtcNow; stage.Version++;
-                    if (!await db.CaseStages.AnyAsync(x => x.CaseId == id && x.DepartmentCode == "TRANSITO", ct))
-                        db.CaseStages.Add(new OperationsCaseStage { CaseId = id, DepartmentCode = "TRANSITO", Status = "READY" });
-                    operation.Status = "ACTIVE";
-                    await db.SaveChangesAsync(ct);
-                }
+
             }
             await tx.CommitAsync(ct);
             return Results.Ok(new { progress.StatusCode, progress.Version, duplicate = false });
