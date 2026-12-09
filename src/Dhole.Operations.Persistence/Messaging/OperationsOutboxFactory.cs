@@ -56,12 +56,12 @@ public static class OperationsOutboxFactory
         }));
     }
 
-    public static OutboxMessage CreateFclPrealert(Guid caseId, string idtra, Guid departureEventId, Guid userId, string department, string departureDate)
+    public static OutboxMessage CreateFclPrealert(Guid caseId, string idtra, Guid departureEventId, Guid userId, string department, string departureDate, string mode = "fcl")
     {
         if (caseId == Guid.Empty || departureEventId == Guid.Empty || userId == Guid.Empty) throw new ArgumentException("Prealert requires persisted departure and recipient.");
         return Create(NotificationRequested, JsonSerializer.Serialize(new {
             notificationType = "operations.origin.prealert", channel = "System", entityType = "OperationsCase", entityId = caseId.ToString("D"),
-            subject = $"Prealerta de zarpe: {idtra}", body = $"El expediente {idtra} confirmó salida el {departureDate}. Revisa el expediente en DHOLE.",
+            subject = $"Prealerta de {(mode is "road" or "air" ? "salida" : "zarpe")}: {idtra}", body = $"El expediente {idtra} confirmó salida el {departureDate}. Revisa el expediente en DHOLE.",
             idempotencyKey = $"operations:fcl:prealert:{departureEventId:D}:{department}:{userId:D}", recipients = new[] { new { userId = userId.ToString("D"), address = (string?)null } },
             payload = new { caseId, idtra, department, route = $"/operations/cases/{caseId:D}" }
         }));
@@ -69,9 +69,9 @@ public static class OperationsOutboxFactory
 
     // The System event retains its historic business key. The email intent
     // uses an independent stable key and is resolved against Auth before publish.
-    public static OutboxMessage CreateFclPrealertEmail(Guid caseId, string idtra, Guid departureEventId, Guid userId, string department, string departureDate)
+    public static OutboxMessage CreateFclPrealertEmail(Guid caseId, string idtra, Guid departureEventId, Guid userId, string department, string departureDate, string mode = "fcl")
     {
-        var system = CreateFclPrealert(caseId, idtra, departureEventId, userId, department, departureDate);
+        var system = CreateFclPrealert(caseId, idtra, departureEventId, userId, department, departureDate, mode);
         var payload = JsonNode.Parse(system.PayloadJson)!.AsObject();
         payload["channel"] = "Email";
         payload["idempotencyKey"] = payload["idempotencyKey"]!.GetValue<string>() + ":email";
