@@ -1,3 +1,7 @@
+## [0.74.3] - 2026-12-09
+
+- PATCH DH-20261209-PANAMA-SINGLE-TEAM-3296: Origen de rutas Panamá asignado al equipo existente Operaciones Panamá; conservar etapa, ACL por equipo, pool, outbox y checklist. Recuperar designaciones terrestres pendientes sin asignación activa; no crear equipo Origen Panamá. Listado prioriza etapa vigente sobre Aperturas omitida. CI/staging pendientes.
+
 ## [0.74.2] - 2026-12-09
 
 - PATCH DH-20261209-ORGANIGRAM-TEAM-CATALOG-3295: no aprovisionar equipos terrestres genéricos FTL/LTL/Terrestres; retirar de nuevas asignaciones, archivar sin expedientes abiertos bajo el bloqueo de asignación, conservar historial y emitir auditoría/Outbox. Los equipos con expedientes abiertos permanecen disponibles para concluirlos. CI/staging pendientes.

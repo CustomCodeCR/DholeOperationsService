@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "0.74.2",
-  "ecosystemVersion": "3.29.5",
-  "releaseId": "DH-20261209-ORGANIGRAM-TEAM-CATALOG-3295",
+  "version": "0.74.3",
+  "ecosystemVersion": "3.29.6",
+  "releaseId": "DH-20261209-PANAMA-SINGLE-TEAM-3296",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261209-ORGANIGRAM-TEAM-CATALOG-3295"
+  "businessReleaseId": "DH-20261209-PANAMA-SINGLE-TEAM-3296"
 }

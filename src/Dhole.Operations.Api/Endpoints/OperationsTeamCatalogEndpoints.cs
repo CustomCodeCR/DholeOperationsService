@@ -24,11 +24,10 @@ public static class OperationsTeamCatalogEndpoints
         ("COORDINACION_ORIGEN", "Origen · LCL y Aéreo internacional"),
         ("COORDINACION_ORIGEN", OperationsOriginRouting.CentralAmericaTeam),
         ("COORDINACION_ORIGEN", OperationsOriginRouting.CostaRicaOriginTeam),
-        ("COORDINACION_ORIGEN", OperationsOriginRouting.PanamaOriginTeam),
         ("COORDINACION_ORIGEN", OperationsOriginRouting.TransitTeam),
         ("DOCUMENTACION", "Documentación"),
         ("TRANSITO", "Tránsito"),
-        ("PANAMA", "Operaciones Panamá"),
+        ("PANAMA", OperationsOriginRouting.PanamaOriginTeam),
         ("COSTA_RICA", "Operaciones Costa Rica"),
         ("DESTINO_NI", "Operaciones Nicaragua"),
         ("DESTINO_HN", "Operaciones Honduras"),
@@ -55,7 +54,8 @@ public static class OperationsTeamCatalogEndpoints
                 teamName is "Origen · Transporte terrestre" or OperationsOriginRouting.FtlTeam or OperationsOriginRouting.LtlTeam or OperationsOriginRouting.FclTeam or OperationsOriginRouting.LclAirTeam ? new[] { "operations.land.manage" } : Array.Empty<string>())],
         "DOCUMENTACION" => ["operations.case.read", "operations.document.manage", "operations.realtime.read"],
         "TRANSITO" => ["operations.case.read", "operations.transit.manage", "operations.transit.read", "operations.transit.update", "operations.realtime.read"],
-        "PANAMA" => ["operations.case.read", "operations.panama.manage", "operations.destination.read", "operations.destination.update", "operations.destination.pa", "operations.realtime.read"],
+        "PANAMA" => ["operations.case.read", "operations.panama.manage", "operations.destination.read", "operations.destination.update", "operations.destination.pa", "operations.realtime.read",
+            .. (teamName == OperationsOriginRouting.PanamaOriginTeam ? new[] { "operations.origin.read", "operations.origin.update", "operations.origin.departure.confirm", "operations.internal-note.read", "operations.internal-note.create", "operations.document.manage", "operations.land.manage" } : Array.Empty<string>())],
         "COSTA_RICA" => ["operations.case.read", "operations.costa-rica.manage", "operations.destination.read", "operations.destination.update", "operations.destination.cr", "operations.realtime.read"],
         "DESTINO_NI" => ["operations.case.read", "operations.destination.read", "operations.destination.update", "operations.destination.ni", "operations.realtime.read"],
         "DESTINO_HN" => ["operations.case.read", "operations.destination.read", "operations.destination.update", "operations.destination.hn", "operations.realtime.read"],
@@ -133,7 +133,7 @@ public static class OperationsTeamCatalogEndpoints
             var retired = 0;
             var retained = 0;
             foreach (var legacy in existing.Where(t => t.IsActive &&
-                OperationsOriginRouting.IsRetiredLandTeam(t.DepartmentCode, t.Name)))
+                OperationsOriginRouting.IsRetiredOriginTeam(t.DepartmentCode, t.Name)))
             {
                 if (await db.CaseStages.AsNoTracking().AnyAsync(s =>
                     (s.TeamId == legacy.Id || db.StageAssignments.Any(a => a.CaseStageId == s.Id &&
@@ -217,7 +217,7 @@ public static class OperationsTeamCatalogEndpoints
                 await db.SaveChangesAsync(ct);
             }
             await tx.CommitAsync(ct);
-            return Results.Ok(new { created, retired, retained, total = existing.Count(t => !OperationsOriginRouting.IsRetiredLandTeam(t.DepartmentCode, t.Name) || t.IsActive) });
+            return Results.Ok(new { created, retired, retained, total = existing.Count(t => !OperationsOriginRouting.IsRetiredOriginTeam(t.DepartmentCode, t.Name) || t.IsActive) });
         }).RequireAuthorization();
         return app;
     }

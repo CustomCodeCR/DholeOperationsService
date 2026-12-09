@@ -48,7 +48,8 @@ public static class OperationsOriginRouting
     public const string TransitTeam = "Origen · Tránsito";
     public const string FtlTeam = "Origen · FTL";
     public const string CostaRicaOriginTeam = "Origen · Costa Rica";
-    public const string PanamaOriginTeam = "Origen · Panamá";
+    public const string PanamaOriginTeam = "Operaciones Panamá";
+    public const string LegacyPanamaOriginTeam = "Origen · Panamá";
     public const string LtlTeam = "Origen · LTL";
 
     // Historical generic pools are not organizational teams in the 2027 matrix.
@@ -57,8 +58,15 @@ public static class OperationsOriginRouting
     public static bool IsRetiredLandTeam(string department, string name) =>
         department == "COORDINACION_ORIGEN" && RetiredLandTeamNames.Contains(name, StringComparer.OrdinalIgnoreCase);
 
+    public static bool IsRetiredOriginTeam(string department, string name) =>
+        IsRetiredLandTeam(department, name) ||
+        (department == "COORDINACION_ORIGEN" && string.Equals(name, LegacyPanamaOriginTeam, StringComparison.OrdinalIgnoreCase));
+
     public static bool CanRouteToTeam(string department, string name, Guid teamId, Guid? currentTeamId) =>
-        !IsRetiredLandTeam(department, name) || currentTeamId == teamId;
+        !IsRetiredOriginTeam(department, name) || currentTeamId == teamId;
+
+    public static string OriginTeamDepartment(string teamName) =>
+        teamName == PanamaOriginTeam ? "PANAMA" : "COORDINACION_ORIGEN";
 
     private static readonly HashSet<string> CentralAmerica = new(StringComparer.Ordinal)
         { "BZ", "GT", "SV", "HN", "NI", "CR", "PA" };

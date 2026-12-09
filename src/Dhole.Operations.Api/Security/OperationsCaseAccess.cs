@@ -148,7 +148,9 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
             (admin || (s.TeamId.HasValue && db.TeamMembers.Any(m =>
                 m.TeamId == s.TeamId.Value && m.UserId == actor.Value &&
                 m.Team.IsActive && m.Team.CompanyId == s.Case.CompanyId &&
-                m.Team.DepartmentCode == s.DepartmentCode &&
+                (m.Team.DepartmentCode == s.DepartmentCode ||
+                    (s.DepartmentCode == "COORDINACION_ORIGEN" && m.Team.DepartmentCode == "PANAMA" &&
+                     m.Team.Name == OperationsOriginRouting.PanamaOriginTeam)) &&
                 ((m.IsSupervisor && m.IsAvailable) || db.StageAssignments.Any(a =>
                     a.CaseStageId == s.Id && a.TeamId == m.TeamId &&
                     a.UserId == actor.Value && a.ReleasedAtUtc == null))))), ct);

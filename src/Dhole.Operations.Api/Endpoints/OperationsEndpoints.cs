@@ -274,20 +274,40 @@ public static class OperationsEndpoints
                         c.Status == "PENDING_VALIDATION").OrderBy(v => v.Slot).Take(1).Select(v => v.UserId).ToArray(),
                     DepartmentCode = c.Stages.OrderByDescending(s => s.Status == "IN_PROGRESS")
                         .ThenByDescending(s => s.Status == "READY")
+                        .ThenByDescending(s => s.Status != "COMPLETED" && s.Status != "SKIPPED")
+                        .ThenByDescending(s => s.Status == "PENDING_VALIDATION" || s.Status == "CHANGES_REQUIRED")
+                        .ThenByDescending(s => s.Status == "PENDING" && s.DepartmentCode == "COORDINACION_ORIGEN")
+                        .ThenByDescending(s => s.Status == "PENDING" && s.TeamId != null)
                         .ThenByDescending(s => s.StartedAtUtc)
+                        .ThenBy(s => s.Id)
                         .Select(s => s.DepartmentCode).FirstOrDefault(),
                     DepartmentStatus = c.Stages.OrderByDescending(s => s.Status == "IN_PROGRESS")
                         .ThenByDescending(s => s.Status == "READY")
+                        .ThenByDescending(s => s.Status != "COMPLETED" && s.Status != "SKIPPED")
+                        .ThenByDescending(s => s.Status == "PENDING_VALIDATION" || s.Status == "CHANGES_REQUIRED")
+                        .ThenByDescending(s => s.Status == "PENDING" && s.DepartmentCode == "COORDINACION_ORIGEN")
+                        .ThenByDescending(s => s.Status == "PENDING" && s.TeamId != null)
                         .ThenByDescending(s => s.StartedAtUtc)
+                        .ThenBy(s => s.Id)
                         .Select(s => s.Status).FirstOrDefault(),
                     TeamName = c.Stages.OrderByDescending(s => s.Status == "IN_PROGRESS")
                         .ThenByDescending(s => s.Status == "READY")
+                        .ThenByDescending(s => s.Status != "COMPLETED" && s.Status != "SKIPPED")
+                        .ThenByDescending(s => s.Status == "PENDING_VALIDATION" || s.Status == "CHANGES_REQUIRED")
+                        .ThenByDescending(s => s.Status == "PENDING" && s.DepartmentCode == "COORDINACION_ORIGEN")
+                        .ThenByDescending(s => s.Status == "PENDING" && s.TeamId != null)
                         .ThenByDescending(s => s.StartedAtUtc)
+                        .ThenBy(s => s.Id)
                         .Select(s => db.Teams.Where(t => t.Id == s.TeamId)
                             .Select(t => t.Name).FirstOrDefault()).FirstOrDefault(),
                     AssignedUserId = c.Stages.OrderByDescending(s => s.Status == "IN_PROGRESS")
                         .ThenByDescending(s => s.Status == "READY")
+                        .ThenByDescending(s => s.Status != "COMPLETED" && s.Status != "SKIPPED")
+                        .ThenByDescending(s => s.Status == "PENDING_VALIDATION" || s.Status == "CHANGES_REQUIRED")
+                        .ThenByDescending(s => s.Status == "PENDING" && s.DepartmentCode == "COORDINACION_ORIGEN")
+                        .ThenByDescending(s => s.Status == "PENDING" && s.TeamId != null)
                         .ThenByDescending(s => s.StartedAtUtc)
+                        .ThenBy(s => s.Id)
                         .Select(s => db.StageAssignments.Where(a =>
                             a.CaseStageId == s.Id && a.ReleasedAtUtc == null)
                             .Select(a => (Guid?)a.UserId).FirstOrDefault()).FirstOrDefault() ??
@@ -338,7 +358,7 @@ public static class OperationsEndpoints
             if (input.CompanyId == Guid.Empty || string.IsNullOrWhiteSpace(input.Name) ||
                 input.Name.Length > 150 || string.IsNullOrWhiteSpace(input.DepartmentCode) ||
                 input.DepartmentCode.Length > 30) return Results.BadRequest();
-            if (OperationsOriginRouting.IsRetiredLandTeam(input.DepartmentCode.Trim().ToUpperInvariant(), input.Name.Trim()))
+            if (OperationsOriginRouting.IsRetiredOriginTeam(input.DepartmentCode.Trim().ToUpperInvariant(), input.Name.Trim()))
                 return Results.Conflict(new { code = "OPERATIONS_TEAM_RETIRED" });
             var team = new OperationsTeam
             {
@@ -365,7 +385,7 @@ public static class OperationsEndpoints
                 .Select(x => new { x.Id, x.CompanyId, x.DepartmentCode, x.Name, x.IsActive,
                     Members = x.Members.Select(m => new { m.UserId, m.CapacityPoints, m.IsAvailable, m.IsSupervisor, m.RoleCode }) })
                 .ToArrayAsync(ct);
-            return Results.Ok(teams.Where(t => t.IsActive || !OperationsOriginRouting.IsRetiredLandTeam(t.DepartmentCode, t.Name))
+            return Results.Ok(teams.Where(t => t.IsActive || !OperationsOriginRouting.IsRetiredOriginTeam(t.DepartmentCode, t.Name))
                 .Select(t => new { t.Id, t.CompanyId, t.DepartmentCode, t.Name, t.IsActive,
                 t.Members, OperatorScopes = OperationsTeamCatalogEndpoints.OperatorScopes(t.DepartmentCode, t.Name),
                 SupervisorScopes = OperationsTeamCatalogEndpoints.SupervisorScopes(t.DepartmentCode, t.Name),
@@ -494,7 +514,7 @@ public static class OperationsEndpoints
             if (team is null) return Results.NotFound();
             if (!OperationsCaseAccess.IsSystemAdministrator(http.User) && team.CompanyId != await access.ResolveCompanyIdAsync(http.User, ct))
                 return Results.Forbid();
-            if (OperationsOriginRouting.IsRetiredLandTeam(team.DepartmentCode, team.Name))
+            if (OperationsOriginRouting.IsRetiredOriginTeam(team.DepartmentCode, team.Name))
                 return Results.Conflict(new { code = "OPERATIONS_TEAM_RETIRED" });
             if (!string.Equals(team.DepartmentCode, input.DepartmentCode, StringComparison.OrdinalIgnoreCase) ||
                 input.ModalityCode?.Length > 30 || input.OriginCountryCode?.Length > 2 ||
