@@ -57,6 +57,26 @@ public sealed class OperationsFtlChecklistPolicyTests
         Assert.IsTrue(OperationsFtlChecklistPolicy.DepartureReady(data));
         Assert.IsFalse(OperationsFtlChecklistPolicy.ValidEvidence("TRANSIT_2027_TER_10", "Crossing", null));
         Assert.IsTrue(OperationsFtlChecklistPolicy.ValidEvidence("TRANSIT_2027_TER_10", "Crossing", "2020-01-01"));
-        Assert.IsFalse(OperationsFtlChecklistPolicy.ValidEvidence("ORIGIN_2027_TER_07", " ", null));
+        Assert.IsTrue(OperationsFtlChecklistPolicy.ValidEvidence("ORIGIN_2027_TER_07", null, null));
+        Assert.IsTrue(OperationsFtlChecklistPolicy.AutomaticOnly("ORIGIN_2027_TER_07"));
+        Assert.IsFalse(OperationsFtlChecklistPolicy.CurrentFacts("ORIGIN_2027_TER_07", data, []));
+    }
+    [TestMethod]
+    public void RoadCoordinationRequiresActualDatesNotModalEvidence()
+    {
+        var data = JsonNode.Parse("""{"shipmentType":"FTL","incoterm":"DAP","roadWaybillNumber":"BOL","invoiceReference":"INV","roadDocumentsSentDate":"2020-01-01","roadBorderDate":"2020-01-01"}""")!.AsObject();
+        var docs = new[] { "ROAD_WAYBILL", "COMMERCIAL_INVOICE", "PACKING_LIST" }.Select(type => new Dhole.Operations.Domain.Models.OperationsDocument { DocumentTypeCode = type, AccessClass = OperationsDocumentPolicy.Operational, Status = "APPROVED" }).ToArray();
+        Assert.IsTrue(OperationsFtlChecklistPolicy.CurrentFacts("ORIGIN_2027_TER_07", data, docs));
+        data["roadDocumentsSentDate"] = "2999-01-01";
+        Assert.IsFalse(OperationsFtlChecklistPolicy.CurrentFacts("ORIGIN_2027_TER_07", data, docs));
+        Assert.IsFalse(OperationsFtlChecklistPolicy.CurrentFacts("ORIGIN_2027_TER_08", data, docs));
+        data["roadExportConfirmedDate"] = "2020-01-01";
+        Assert.IsTrue(OperationsFtlChecklistPolicy.CurrentFacts("ORIGIN_2027_TER_08", data, docs));
+        data["incoterm"] = "EXW"; data.Remove("roadExportConfirmedDate");
+        Assert.IsTrue(OperationsFtlChecklistPolicy.CurrentFacts("ORIGIN_2027_TER_08", data, docs));
+        data["services"] = new JsonArray(JsonValue.Create("Despacho de exportación"));
+        Assert.IsFalse(OperationsFtlChecklistPolicy.CurrentFacts("ORIGIN_2027_TER_08", data, docs));
+        Assert.IsTrue(OperationsFtlChecklistPolicy.AutomaticOnly("ORIGIN_2027_TER_08"));
+        Assert.IsFalse(OperationsFtlChecklistPolicy.NeedsEvidence("ORIGIN_2027_TER_08"));
     }
 }
