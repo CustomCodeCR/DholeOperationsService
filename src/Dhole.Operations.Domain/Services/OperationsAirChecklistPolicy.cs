@@ -42,8 +42,8 @@ public static class OperationsAirChecklistPolicy
         types.All(type => OperationsFtlChecklistPolicy.DocumentReady(docs, type));
     public static bool AutomaticOnly(string? code) => code is "ORIGIN_2027_AER_01" or "ORIGIN_2027_FLIGHT" or
         "ORIGIN_2027_MEASUREMENTS" or "ORIGIN_2027_CHARGEABLE_WEIGHT" or "ORIGIN_2027_AER_05" or
-        "ORIGIN_2027_CUTOFF" or "ORIGIN_2027_AER_08" or "ORIGIN_DEPARTURE";
-    public static bool FactAutomatic(string? code) => AutomaticOnly(code) && code != "ORIGIN_DEPARTURE";
+        "ORIGIN_2027_CUTOFF" or "ORIGIN_2027_AER_08" or "ORIGIN_DEPARTURE" or "ORIGIN_2027_PREALERT" or "ORIGIN_2027_HANDOVER";
+    public static bool FactAutomatic(string? code) => AutomaticOnly(code) && code is not ("ORIGIN_DEPARTURE" or "ORIGIN_2027_PREALERT" or "ORIGIN_2027_HANDOVER");
     public static bool NeedsEvidence(string? code) => code is "ORIGIN_2027_ORIGIN_DOCUMENTS" or "ORIGIN_2027_AER_10" or "ORIGIN_2027_AER_11";
     public static bool CurrentFacts(string? code, JsonObject data, IReadOnlyCollection<OperationsDocument> docs) => code switch
     {
