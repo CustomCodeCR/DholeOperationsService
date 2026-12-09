@@ -177,7 +177,8 @@ public static class OperationsPreparationEndpoints
             if (operation is null || stage is null) return Results.NotFound();
             var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
             var fcl = OperationsMaritimeChecklistPolicy.Applies(operation.ModalityCode, opening);
-            var dateOnly = fcl && input.ActualDepartureDate is not null;
+            var unifiedOrigin = fcl || OperationsFtlChecklistPolicy.Applies(operation.ModalityCode, opening) || OperationsAirChecklistPolicy.Applies(operation.ModalityCode, opening);
+            var dateOnly = unifiedOrigin && input.ActualDepartureDate is not null;
             var actualAt = input.ActualDepartureAtUtc;
             if (dateOnly)
             {
@@ -214,12 +215,12 @@ public static class OperationsPreparationEndpoints
                 return Results.Conflict(new { code = "ORIGIN_VERSION_CONFLICT", currentVersion = progress?.Version ?? 0L });
             if (operation.Status is "CANCELLED" or "COMPLETED" || stage.Status is "SKIPPED" or "COMPLETED")
                 return Results.Conflict(new { code = "INVALID_ORIGIN_STATE" });
-            if (OperationsFtlChecklistPolicy.Applies(operation.ModalityCode, opening) && !OperationsFtlChecklistPolicy.DepartureReady(opening))
+            if (!dateOnly && OperationsFtlChecklistPolicy.Applies(operation.ModalityCode, opening) && !OperationsFtlChecklistPolicy.DepartureReady(opening))
                 return Results.BadRequest(new { code = "OPERATIONS_FTL_LOADING_AND_TRACKING_REQUIRED" });
             if (fcl && !OperationsFclChecklistPolicy.BookingReady(opening, DateTimeOffset.UtcNow,
                 OperationsFclChecklistPolicy.HasShippingOrder(await db.Documents.AsNoTracking().Where(d => d.CaseId == id).ToArrayAsync(ct), stage.Id)))
                 return Results.Conflict(new { code = "OPERATIONS_BOOKING_REQUIRED" });
-            if (!checklist.EnforcementEnabled && !fcl)
+            if (!checklist.EnforcementEnabled && !unifiedOrigin)
             {
                 var checklistBlocked = await OperationsStageChecklistGate.CheckAsync(db, operation, stage, actor.Value, "ORIGIN_DEPARTURE", ct);
                 if (checklistBlocked is not null) return checklistBlocked;
@@ -236,7 +237,7 @@ public static class OperationsPreparationEndpoints
             progress.EvidenceStorageFileId = dateOnly ? null : input.EvidenceStorageFileId;
             progress.UpdatedAtUtc = DateTimeOffset.UtcNow;
             progress.Version++;
-            if (!checklist.EnforcementEnabled && !fcl)
+            if (!checklist.EnforcementEnabled && !unifiedOrigin)
             {
                 // Preserve the previous workflow until business approval and validation.
                 stage.Status = "COMPLETED";
@@ -256,7 +257,7 @@ public static class OperationsPreparationEndpoints
                 new { input.EventId, ActualDepartureAtUtc = actualAt, input.ActualDepartureDate, EvidenceStorageFileId = progress.EvidenceStorageFileId, progress.DepartureSource,
                     progress.Version, stage.Status });
             await db.SaveChangesAsync(ct);
-            if (fcl)
+            if (unifiedOrigin)
             {
                 await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);
                 await db.SaveChangesAsync(ct);
@@ -265,7 +266,7 @@ public static class OperationsPreparationEndpoints
             await tx.CommitAsync(ct);
             // The durable transfer receipt is committed before invoking the existing authorized pool.
             // Do not wait for the periodic worker on the normal departure path.
-            if (fcl)
+            if (unifiedOrigin)
             {
                 try
                 {
@@ -277,7 +278,7 @@ public static class OperationsPreparationEndpoints
                     if (pending is Guid transitId && await assignmentDb.CaseAuditEntries.AnyAsync(e =>
                         e.CaseId == id && e.CaseStageId == transitId &&
                         (e.ActionCode == "operations.origin.fcl.transit.queued" ||
-                         e.ActionCode == "operations.origin.lcl.transit.queued"), ct))
+                         e.ActionCode == "operations.origin.lcl.transit.queued" || e.ActionCode == "operations.origin.road.transit.queued" || e.ActionCode == "operations.origin.air.transit.queued"), ct))
                         await scope.ServiceProvider.GetRequiredService<AssignStageHandler>()
                             .HandleAsync(new AssignStageCommand(id, transitId, actor.Value), ct);
                 }
