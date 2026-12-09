@@ -27,7 +27,7 @@ public static class OperationsFclChecklistPolicy
     }
     public static bool FactAutomatic(string? code) => code is "ORIGIN_2027_CRD" or "ORIGIN_2027_ROUTE" or
         "ORIGIN_2027_MEASUREMENTS" or "ORIGIN_2027_SPACE" or "ORIGIN_2027_CUTOFF" or "ORIGIN_2027_SI" or
-        "ORIGIN_2027_VGM" or "ORIGIN_2027_CY" or "ORIGIN_2027_STUFFING" or "ORIGIN_WEIGHT" or "ORIGIN_PLANNING" or "ORIGIN_BOOKING" or "EQUIPMENT";
+        "ORIGIN_2027_VGM" or "ORIGIN_2027_CY" or "ORIGIN_2027_STUFFING" or "ORIGIN_WEIGHT" or "ORIGIN_PLANNING" or "ORIGIN_BOOKING" or "EQUIPMENT" or "ORIGIN_2027_ON_BOARD" or "ORIGIN_DEPARTURE";
     public static bool TerminalDelivered(JsonObject data, DateTimeOffset now) =>
         Instant(data["cutoffCyAt"], out _) && PastInstant(data["terminalDeliveredAt"], now);
     public static bool HasShippingOrder(IEnumerable<OperationsDocument> documents, Guid stageId) => documents.Any(d =>
@@ -39,14 +39,24 @@ public static class OperationsFclChecklistPolicy
         var refs = units.Select(u => u is JsonObject row ? Text(row["containerNumber"]) : "").ToArray();
         return refs.All(r => r.Length > 0) && refs.Distinct(StringComparer.OrdinalIgnoreCase).Count() == count;
     }
-    public static bool CurrentFacts(string? code, JsonObject data, DateTimeOffset now, bool hasShippingOrder = false) => code switch
+    public static bool BookingReady(JsonObject data, DateTimeOffset now, bool hasShippingOrder = false) =>
+        OperationsOriginBookingPolicy.HasBookingData(Text(data["bookingNumber"]), Text(data["bookingConfirmedDate"])) &&
+        PastDate(data["bookingConfirmedDate"], now) && (hasShippingOrder || PastDate(data["shippingOrderDate"], now));
+    public static string? NextStatus(string? current, bool departed, JsonObject data, DateTimeOffset now, bool hasShippingOrder = false)
+    {
+        if (departed || !BookingReady(data, now, hasShippingOrder)) return null;
+        if (OperationsOriginBookingPolicy.CanAdvance(current, false)) return "BOOKING_READY";
+        return current == "BOOKING_READY" && TerminalDelivered(data, now) ? "PORT_OF_LOADING" : null;
+    }
+    public static bool CurrentFacts(string? code, JsonObject data, DateTimeOffset now, bool hasShippingOrder = false, bool departureConfirmed = false) => code switch
     {
         "ORIGIN_2027_CRD" => Date(data["cargoReadyDate"]),
         // Historical accepted routes can have persisted labels without catalog IDs.
         "ORIGIN_2027_ROUTE" => new[] { "pol", "poe", "pod" }.All(k => Present(data[k])),
         "ORIGIN_WEIGHT" => OperationsCargoMeasurements.Positive(data["actualWeightKg"]) is not null,
         "ORIGIN_PLANNING" => OperationsOriginTransitDuration.Calculate(Text(data["etm"]), Text(data["eta"])).State == "CALCULATED",
-        "ORIGIN_BOOKING" => hasShippingOrder && OperationsOriginBookingPolicy.HasBookingData(Text(data["bookingNumber"]), Text(data["bookingConfirmedDate"])) && PastDate(data["bookingConfirmedDate"], now),
+        "ORIGIN_BOOKING" => BookingReady(data, now, hasShippingOrder),
+        "ORIGIN_2027_ON_BOARD" or "ORIGIN_DEPARTURE" => departureConfirmed,
         "EQUIPMENT" => EquipmentIdentified(data),
         "ORIGIN_2027_MEASUREMENTS" => int.TryParse(Text(data["packageCount"]), out var count) && count > 0 &&
             OperationsCargoMeasurements.Positive(data["volumeCbm"]) is not null && OperationsCargoMeasurements.Positive(data["actualWeightKg"]) is not null,

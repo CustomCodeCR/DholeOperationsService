@@ -1,3 +1,7 @@
+## [0.71.0] - 2026-12-09
+
+- FCL: Booking listo por número y fechas válidas, reconciliación de estados históricos mediante checklist y outbox; confirmación de zarpe con documento aprobado completa carga a bordo y salida real. Mantiene validación de transferencia. CI y staging pendientes.
+
 ## [0.70.2] - 2026-12-09
 
 - FCL: reconciliación de checklist dentro de la transacción de planificación y registro/revisión documental, además del flujo outbox/inbox existente. Evidencia persistida para peso, fechas, reserva y todos los contenedores. Rutas históricas con etiquetas conservadas. CI y staging pendientes.

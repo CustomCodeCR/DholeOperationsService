@@ -1,4 +1,5 @@
 using Dhole.Operations.Persistence.Audit;
+using Dhole.Operations.Persistence.Cases;
 using Dhole.Operations.Api.Integrations;
 using Dhole.Operations.Domain.Services;
 using System.Data;
@@ -179,7 +180,7 @@ public static class OperationsPreparationEndpoints
             if (checklist.EnforcementEnabled &&
                 (stage.Status is not ("READY" or "IN_PROGRESS") ||
                  !await access.CanEditAssignedStageAsync(stage.Id, http.User, ct))) return Results.Forbid();
-            if (checklist.EnforcementEnabled &&
+            if ((checklist.EnforcementEnabled || operation.ModalityCode == "FCL") &&
                 !await db.Documents.AsNoTracking().AnyAsync(d => d.CaseId == id && d.OwnerStageId == stage.Id &&
                     d.AccessClass == OperationsDocumentPolicy.Operational && d.Status == "APPROVED" &&
                     d.Versions.Any(v => v.StorageFileId == input.EvidenceStorageFileId &&
@@ -202,7 +203,11 @@ public static class OperationsPreparationEndpoints
             var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
             if (OperationsFtlChecklistPolicy.Applies(operation.ModalityCode, opening) && !OperationsFtlChecklistPolicy.DepartureReady(opening))
                 return Results.BadRequest(new { code = "OPERATIONS_FTL_LOADING_AND_TRACKING_REQUIRED" });
-            if (!checklist.EnforcementEnabled)
+            var fcl = OperationsFclChecklistPolicy.Applies(operation.ModalityCode, opening);
+            if (fcl && !OperationsFclChecklistPolicy.BookingReady(opening, DateTimeOffset.UtcNow,
+                OperationsFclChecklistPolicy.HasShippingOrder(await db.Documents.AsNoTracking().Where(d => d.CaseId == id).ToArrayAsync(ct), stage.Id)))
+                return Results.Conflict(new { code = "OPERATIONS_BOOKING_REQUIRED" });
+            if (!checklist.EnforcementEnabled && !fcl)
             {
                 var checklistBlocked = await OperationsStageChecklistGate.CheckAsync(db, operation, stage, actor.Value, "ORIGIN_DEPARTURE", ct);
                 if (checklistBlocked is not null) return checklistBlocked;
@@ -219,7 +224,7 @@ public static class OperationsPreparationEndpoints
             progress.EvidenceStorageFileId = input.EvidenceStorageFileId;
             progress.UpdatedAtUtc = DateTimeOffset.UtcNow;
             progress.Version++;
-            if (!checklist.EnforcementEnabled)
+            if (!checklist.EnforcementEnabled && !fcl)
             {
                 // Preserve the previous workflow until business approval and validation.
                 stage.Status = "COMPLETED";
@@ -239,6 +244,21 @@ public static class OperationsPreparationEndpoints
                 new { input.EventId, input.ActualDepartureAtUtc, input.EvidenceStorageFileId,
                     progress.Version, stage.Status });
             await db.SaveChangesAsync(ct);
+            if (fcl)
+            {
+                await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);
+                await db.SaveChangesAsync(ct);
+                if (!checklist.EnforcementEnabled)
+                {
+                    var blocked = await OperationsStageChecklistGate.CheckAsync(db, operation, stage, actor.Value, null, ct);
+                    if (blocked is not null) return blocked;
+                    stage.Status = "COMPLETED"; stage.CompletedAtUtc = DateTimeOffset.UtcNow; stage.Version++;
+                    if (!await db.CaseStages.AnyAsync(x => x.CaseId == id && x.DepartmentCode == "TRANSITO", ct))
+                        db.CaseStages.Add(new OperationsCaseStage { CaseId = id, DepartmentCode = "TRANSITO", Status = "READY" });
+                    operation.Status = "ACTIVE";
+                    await db.SaveChangesAsync(ct);
+                }
+            }
             await tx.CommitAsync(ct);
             return Results.Ok(new { progress.StatusCode, progress.Version, duplicate = false });
         });
