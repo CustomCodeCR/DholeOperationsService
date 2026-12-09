@@ -105,7 +105,7 @@ public static class OperationsChecklistSynchronizer
                 foreach (var task in tasks.Where(t => t.CaseStageId == stage.Id && (t.OwnerTeamId == null || t.OwnerTeamId == stage.TeamId) &&
                     rules.Any(r => r.Code == t.RuleCode) && OperationsFclChecklistPolicy.FactAutomatic(t.RuleCode)))
                 {
-                    var valid = OperationsFclChecklistPolicy.CurrentFacts(task.RuleCode, opening, now);
+                    var valid = OperationsFclChecklistPolicy.CurrentFacts(task.RuleCode, opening, now, OperationsFclChecklistPolicy.HasShippingOrder(documents, stage.Id));
                     if (valid && task.Status is ("PENDING" or "IN_PROGRESS"))
                     {
                         task.Status = "COMPLETED"; task.CompletedBy = null; task.CompletedAtUtc = now; task.CompletionSource = "AUTOMATIC";
@@ -154,6 +154,7 @@ public static class OperationsChecklistSynchronizer
             if (stage.DepartmentCode != "COORDINACION_ORIGEN") continue;
             foreach (var task in tasks.Where(t => t.CaseStageId == stage.Id && (t.OwnerTeamId == null || t.OwnerTeamId == stage.TeamId) && t.AutomaticTrigger != null && t.Status is "PENDING" or "IN_PROGRESS"))
             {
+                if (OperationsFclChecklistPolicy.Applies(operation.ModalityCode, opening) && OperationsFclChecklistPolicy.FactAutomatic(task.RuleCode)) continue;
                 if (task.AutomaticTrigger == OperationsChecklistPolicy.Weight && OperationsCargoMeasurements.Positive(opening["actualWeightKg"]) is null) continue;
                 if (task.AutomaticTrigger == OperationsChecklistPolicy.Planning &&
                     OperationsOriginTransitDuration.Calculate(opening["etm"]?.ToString(),opening["eta"]?.ToString()).State != "CALCULATED") continue;

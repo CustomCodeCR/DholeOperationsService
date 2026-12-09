@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
+using Dhole.Operations.Domain.Models;
 
 namespace Dhole.Operations.Domain.Services;
 
@@ -26,13 +27,27 @@ public static class OperationsFclChecklistPolicy
     }
     public static bool FactAutomatic(string? code) => code is "ORIGIN_2027_CRD" or "ORIGIN_2027_ROUTE" or
         "ORIGIN_2027_MEASUREMENTS" or "ORIGIN_2027_SPACE" or "ORIGIN_2027_CUTOFF" or "ORIGIN_2027_SI" or
-        "ORIGIN_2027_VGM" or "ORIGIN_2027_CY" or "ORIGIN_2027_STUFFING";
+        "ORIGIN_2027_VGM" or "ORIGIN_2027_CY" or "ORIGIN_2027_STUFFING" or "ORIGIN_WEIGHT" or "ORIGIN_PLANNING" or "ORIGIN_BOOKING" or "EQUIPMENT";
     public static bool TerminalDelivered(JsonObject data, DateTimeOffset now) =>
         Instant(data["cutoffCyAt"], out _) && PastInstant(data["terminalDeliveredAt"], now);
-    public static bool CurrentFacts(string? code, JsonObject data, DateTimeOffset now) => code switch
+    public static bool HasShippingOrder(IEnumerable<OperationsDocument> documents, Guid stageId) => documents.Any(d =>
+        d.AccessClass == OperationsDocumentPolicy.Operational && (d.DocumentDepartmentCode == "COORDINACION_ORIGEN" || (d.DocumentDepartmentCode is null && d.OwnerStageId == stageId)) &&
+        OperationsOriginBookingPolicy.IsShippingOrder(d.DocumentTypeCode) && d.Status is ("APPROVED" or "PENDING_REVIEW"));
+    public static bool EquipmentIdentified(JsonObject data)
+    {
+        if (OperationsOriginDetails.ExpectedEquipmentCount(data) is not int count || data["equipmentUnits"] is not JsonArray units || units.Count != count) return false;
+        var refs = units.Select(u => u is JsonObject row ? Text(row["containerNumber"]) : "").ToArray();
+        return refs.All(r => r.Length > 0) && refs.Distinct(StringComparer.OrdinalIgnoreCase).Count() == count;
+    }
+    public static bool CurrentFacts(string? code, JsonObject data, DateTimeOffset now, bool hasShippingOrder = false) => code switch
     {
         "ORIGIN_2027_CRD" => Date(data["cargoReadyDate"]),
-        "ORIGIN_2027_ROUTE" => new[] { "pol", "poe", "pod" }.All(k => Present(data[k]) && Id(data[k + "CatalogId"])),
+        // Historical accepted routes can have persisted labels without catalog IDs.
+        "ORIGIN_2027_ROUTE" => new[] { "pol", "poe", "pod" }.All(k => Present(data[k])),
+        "ORIGIN_WEIGHT" => OperationsCargoMeasurements.Positive(data["actualWeightKg"]) is not null,
+        "ORIGIN_PLANNING" => OperationsOriginTransitDuration.Calculate(Text(data["etm"]), Text(data["eta"])).State == "CALCULATED",
+        "ORIGIN_BOOKING" => hasShippingOrder && OperationsOriginBookingPolicy.HasBookingData(Text(data["bookingNumber"]), Text(data["bookingConfirmedDate"])) && PastDate(data["bookingConfirmedDate"], now),
+        "EQUIPMENT" => EquipmentIdentified(data),
         "ORIGIN_2027_MEASUREMENTS" => int.TryParse(Text(data["packageCount"]), out var count) && count > 0 &&
             OperationsCargoMeasurements.Positive(data["volumeCbm"]) is not null && OperationsCargoMeasurements.Positive(data["actualWeightKg"]) is not null,
         "ORIGIN_2027_SPACE" => OperationsOriginBookingPolicy.HasBookingData(Text(data["bookingNumber"]), Text(data["bookingConfirmedDate"])) &&
@@ -41,7 +56,7 @@ public static class OperationsFclChecklistPolicy
         "ORIGIN_2027_SI" => Instant(data["cutoffSiAt"], out _) && PastInstant(data["siSentAt"], now),
         "ORIGIN_2027_VGM" => Instant(data["cutoffVgmAt"], out _) && PastInstant(data["vgmSentAt"], now),
         "ORIGIN_2027_CY" => TerminalDelivered(data, now),
-        "ORIGIN_2027_STUFFING" => OperationsFtlChecklistPolicy.EquipmentReady(data) &&
+        "ORIGIN_2027_STUFFING" => EquipmentIdentified(data) &&
             data["equipmentUnits"] is JsonArray units && units.All(u => u is JsonObject row &&
                 Present(row["sealNumber"]) && PastDate(row["equipmentLoadedDate"], now)),
         _ => true
