@@ -1,3 +1,7 @@
+## [0.73.1] - 2026-12-09
+
+- Origen: requisitos por modalidad, servicio, Incoterm y equipo asignado; referencias BL automáticas y reconciliación de tareas generadas no aplicables conservando historial. CI y staging pendientes.
+
 ## [0.73.0] - 2026-12-09
 
 - LCL marítimo: checklist automático por datos reales, recepción y consolidación, sin dimensiones obligatorias; confirmación de zarpe por fecha, prealerta y transferencia idempotente a Tránsito mediante el flujo existente. Pruebas de política añadidas; CI y staging pendientes.
