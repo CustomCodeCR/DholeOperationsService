@@ -169,8 +169,8 @@ public static class OperationsChecklistSynchronizer
                         foreach (var user in users)
                         {
                             var departureDate = progress.ActualDepartureAtUtc!.Value.ToOffset(TimeSpan.FromHours(-6)).ToString("yyyy-MM-dd");
-                            db.OutboxMessages.Add(OperationsOutboxFactory.CreateFclPrealert(caseId, operation.Idtra, departureId, user, department, departureDate));
-                            db.OutboxMessages.Add(OperationsOutboxFactory.CreateFclPrealertEmail(caseId, operation.Idtra, departureId, user, department, departureDate));
+                            db.OutboxMessages.Add(OperationsOutboxFactory.CreateFclPrealert(caseId, operation.Idtra, departureId, user, department, departureDate, mode));
+                            db.OutboxMessages.Add(OperationsOutboxFactory.CreateFclPrealertEmail(caseId, operation.Idtra, departureId, user, department, departureDate, mode));
                         }
                         OperationsAuditWriter.Case(db, caseId, stage.Id, prealertActor, action, null, new { departureId, department, recipientCount = users.Length });
                         queued.Add(action); changed = true;
