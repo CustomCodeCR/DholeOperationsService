@@ -1,6 +1,6 @@
 ## [0.73.1] - 2026-12-09
 
-- PATCH: prealerta departamental sin bloqueo por múltiples equipos de la misma compañía, intento de asignación a Tránsito inmediatamente después del commit de zarpe y recuperación dirigida de expedientes históricos. Conserva reglas y elegibilidad del pool; prueba PostgreSQL de múltiples equipos de Documentación. CI y staging pendientes.
+- PATCH: prealerta departamental sin bloqueo por múltiples equipos de la misma compañía, intento de asignación e inicio de Tránsito inmediatamente después del commit de zarpe y recuperación dirigida de expedientes históricos. Conserva reglas y elegibilidad del pool; prueba PostgreSQL de múltiples equipos de Documentación. CI y staging pendientes.
 
 ## [0.73.0] - 2026-12-09
 

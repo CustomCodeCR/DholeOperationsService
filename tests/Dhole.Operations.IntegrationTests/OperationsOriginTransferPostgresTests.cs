@@ -153,6 +153,9 @@ public sealed class OperationsOriginTransferPostgresTests
         Assert.AreEqual(2, await final.CaseTasks.CountAsync(x => x.CaseStageId == origin.Id && (x.RuleCode == "ORIGIN_2027_PREALERT" || x.RuleCode == "ORIGIN_2027_HANDOVER") && x.Status == "COMPLETED"));
         Assert.AreEqual(0,await final.StageAssignments.CountAsync(x => x.CaseStageId == origin.Id && x.ReleasedAtUtc == null));
         Assert.AreEqual(1,await final.StageAssignments.CountAsync(x => x.CaseStageId == transit.Id && x.ReleasedAtUtc == null));
+        var activeTransit = await final.CaseStages.SingleAsync(x => x.Id == transit.Id);
+        Assert.AreEqual("IN_PROGRESS", activeTransit.Status);
+        Assert.IsNotNull(activeTransit.StartedAtUtc);
         var notifications = await final.OutboxMessages.Where(x => x.EventName == "notifications.notification.requested").Select(x => x.PayloadJson).ToArrayAsync();
         var recipients = new List<string>();
         foreach(var json in notifications)

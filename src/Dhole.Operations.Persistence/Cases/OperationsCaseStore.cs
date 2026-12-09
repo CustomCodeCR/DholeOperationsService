@@ -887,7 +887,10 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             AssignedPoints = operation.ComplexityPoints, AssignedBy = input.ActorUserId
         };
         stage.TeamId = selected.TeamId;
-        stage.Status = "READY";
+        // A confirmed maritime departure already starts Transit; assigning the
+        // authorized operator is not a second manual start requirement.
+        stage.Status = automaticFclTransit is not null ? "IN_PROGRESS" : "READY";
+        if (automaticFclTransit is not null) stage.StartedAtUtc ??= DateTimeOffset.UtcNow;
         stage.Version++;
         operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
         operation.Version++;

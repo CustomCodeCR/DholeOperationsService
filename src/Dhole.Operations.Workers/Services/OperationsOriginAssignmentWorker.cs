@@ -71,7 +71,6 @@ public sealed class OperationsOriginAssignmentWorker(
                         (stage.Status == "READY" || stage.Status == "IN_PROGRESS") &&
                         stage.Case.Status != "CANCELLED" && stage.Case.Status != "COMPLETED" &&
                         progress.ActualDepartureAtUtc != null && progress.DepartureEventId != null
-                    orderby progress.UpdatedAtUtc, stage.Id
                     select stage.CaseId).Distinct().ToArrayAsync(stoppingToken);
                 foreach (var caseId in confirmedOrigins)
                 {
