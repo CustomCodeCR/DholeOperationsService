@@ -49,6 +49,22 @@ public sealed class Operations2027RoutingTests
     }
 
     [TestMethod]
+    public void GenericLandPoolsAreNoLongerProvisionedOrEligibleForNewAssignments()
+    {
+        var legacyId = Guid.NewGuid();
+        foreach (var name in OperationsOriginRouting.RetiredLandTeamNames)
+        {
+            Assert.IsFalse(OperationsTeamCatalogEndpoints.StandardTeams.Contains(("COORDINACION_ORIGEN", name)));
+            Assert.IsFalse(OperationsOriginRouting.CanRouteToTeam("COORDINACION_ORIGEN", name, legacyId, null));
+            Assert.IsFalse(OperationsOriginRouting.CanRouteToTeam("COORDINACION_ORIGEN", name, legacyId, Guid.NewGuid()));
+            Assert.IsTrue(OperationsOriginRouting.CanRouteToTeam("COORDINACION_ORIGEN", name, legacyId, legacyId));
+        }
+        Assert.IsTrue(OperationsOriginRouting.CanRouteToTeam("COORDINACION_ORIGEN", OperationsOriginRouting.CentralAmericaTeam, Guid.NewGuid(), null));
+        Assert.IsTrue(OperationsOriginRouting.CanRouteToTeam("COORDINACION_ORIGEN", OperationsOriginRouting.FclTeam, Guid.NewGuid(), null));
+        Assert.IsTrue(OperationsOriginRouting.CanRouteToTeam("COORDINACION_ORIGEN", OperationsOriginRouting.LclAirTeam, Guid.NewGuid(), null));
+    }
+
+    [TestMethod]
     public void CatalogContainsLocalOriginAndIndependentConfigurationQueues()
     {
         var teams = OperationsTeamCatalogEndpoints.StandardTeams;

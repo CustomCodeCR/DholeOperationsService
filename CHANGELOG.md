@@ -1,3 +1,7 @@
+## [0.74.2] - 2026-12-09
+
+- PATCH DH-20261209-ORGANIGRAM-TEAM-CATALOG-3295: no aprovisionar equipos terrestres genéricos FTL/LTL/Terrestres; retirar de nuevas asignaciones, archivar sin expedientes abiertos bajo el bloqueo de asignación, conservar historial y emitir auditoría/Outbox. Los equipos con expedientes abiertos permanecen disponibles para concluirlos. CI/staging pendientes.
+
 ## [0.74.1] - 2026-12-09
 
 - PATCH DH-20261209-REGIONAL-ORIGIN-LAND-3294: Origen regional conserva el alcance regional y obtiene gestión terrestre FTL/LTL; pruebas de importación, exportación, rutas intrarregionales y excepciones Panamá/México/USA. No amplía visibilidad global ni reasigna expedientes. Ecosistema 3.29.4; CI y staging pendientes.

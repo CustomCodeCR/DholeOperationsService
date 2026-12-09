@@ -22,13 +22,10 @@ public static class OperationsTeamCatalogEndpoints
         ("COORDINACION_ORIGEN", "Origen · Estados Unidos"),
         ("COORDINACION_ORIGEN", "Origen · FCL internacional"),
         ("COORDINACION_ORIGEN", "Origen · LCL y Aéreo internacional"),
-        ("COORDINACION_ORIGEN", "Origen · Transporte terrestre"),
         ("COORDINACION_ORIGEN", OperationsOriginRouting.CentralAmericaTeam),
         ("COORDINACION_ORIGEN", OperationsOriginRouting.CostaRicaOriginTeam),
         ("COORDINACION_ORIGEN", OperationsOriginRouting.PanamaOriginTeam),
         ("COORDINACION_ORIGEN", OperationsOriginRouting.TransitTeam),
-        ("COORDINACION_ORIGEN", OperationsOriginRouting.FtlTeam),
-        ("COORDINACION_ORIGEN", OperationsOriginRouting.LtlTeam),
         ("DOCUMENTACION", "Documentación"),
         ("TRANSITO", "Tránsito"),
         ("PANAMA", "Operaciones Panamá"),
@@ -127,6 +124,29 @@ public static class OperationsTeamCatalogEndpoints
                 $"SELECT pg_advisory_xact_lock(hashtextextended({lockKey}, 0));", ct);
 
             var existing = await db.Teams.Where(t => t.CompanyId == company.Value).ToListAsync(ct);
+            // Same department lock as AssignStageAsync: a team cannot be archived
+            // concurrently with a new pool assignment. Existing open stages retain
+            // their team, membership and access until they finish.
+            var originPoolKey = company.Value.ToString("N") + ":COORDINACION_ORIGEN";
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"SELECT pg_advisory_xact_lock(hashtextextended({originPoolKey}, 0));", ct);
+            var retired = 0;
+            var retained = 0;
+            foreach (var legacy in existing.Where(t => t.IsActive &&
+                OperationsOriginRouting.IsRetiredLandTeam(t.DepartmentCode, t.Name)))
+            {
+                if (await db.CaseStages.AsNoTracking().AnyAsync(s =>
+                    s.TeamId == legacy.Id && s.Status != "COMPLETED" && s.Status != "SKIPPED" &&
+                    s.Case.Status != "COMPLETED" && s.Case.Status != "CANCELLED", ct))
+                {
+                    retained++;
+                    continue;
+                }
+                legacy.IsActive = false;
+                OperationsAuditWriter.Team(db, legacy.Id, actor.Value, "operations.team.active.changed",
+                    new { isActive = true }, new { isActive = false, reason = "organigram-2027-retired-land-pool" });
+                retired++;
+            }
             var created = 0;
             foreach (var template in StandardTeams)
             {
@@ -191,11 +211,11 @@ public static class OperationsTeamCatalogEndpoints
             {
                 db.OutboxMessages.Add(OperationsOutboxFactory.Create(
                     "operations.team.catalog.initialized.v1",
-                    JsonSerializer.Serialize(new { companyId = company.Value, created })));
+                    JsonSerializer.Serialize(new { companyId = company.Value, created, retired, retained })));
                 await db.SaveChangesAsync(ct);
             }
             await tx.CommitAsync(ct);
-            return Results.Ok(new { created, total = existing.Count });
+            return Results.Ok(new { created, retired, retained, total = existing.Count(t => !OperationsOriginRouting.IsRetiredLandTeam(t.DepartmentCode, t.Name) || t.IsActive) });
         }).RequireAuthorization();
         return app;
     }
