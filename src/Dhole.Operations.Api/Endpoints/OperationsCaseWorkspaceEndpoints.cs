@@ -756,7 +756,7 @@ public static class OperationsCaseWorkspaceEndpoints
             try
             {
                 await db.SaveChangesAsync(ct);
-                if (OperationsFclChecklistPolicy.Applies(operation.ModalityCode, data))
+                if (OperationsMaritimeChecklistPolicy.Applies(operation.ModalityCode, data))
                 {
                     await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);
                     await db.SaveChangesAsync(ct);
@@ -839,7 +839,7 @@ public static class OperationsCaseWorkspaceEndpoints
         if (operation.Status is "CANCELLED" or "COMPLETED") return;
         var data = OperationsCargoMeasurements.Parse(operation.OpeningDataJson);
         // FCL uses the shared persisted-facts reconciler (including backfill), not this legacy LCL command.
-        if (OperationsFclChecklistPolicy.Applies(operation.ModalityCode, data)) return;
+        if (OperationsMaritimeChecklistPolicy.Applies(operation.ModalityCode, data)) return;
         if (!OperationsOriginBookingPolicy.Applies(operation.ModalityCode, data["transportType"]?.ToString()) ||
             !OperationsOriginBookingPolicy.HasBookingData(data["bookingNumber"]?.ToString(), data["bookingConfirmedDate"]?.ToString())) return;
         var stage = await db.CaseStages.SingleOrDefaultAsync(s => s.CaseId == operation.Id &&

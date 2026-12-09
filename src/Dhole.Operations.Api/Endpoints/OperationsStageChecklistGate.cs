@@ -31,15 +31,15 @@ internal static class OperationsStageChecklistGate
              t.CaseStageId == null && t.OwnerTeamId == stage.TeamId)).ToArrayAsync(ct);
         var pending = OperationsStageChecklistPolicy.Pending(rules, tasks, transitionRule);
         var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
-        if (stage.DepartmentCode == "COORDINACION_ORIGEN" && OperationsFclChecklistPolicy.Applies(operation.ModalityCode, opening))
+        if (stage.DepartmentCode == "COORDINACION_ORIGEN" && OperationsMaritimeChecklistPolicy.Applies(operation.ModalityCode, opening))
         {
             var fclDocuments = await db.Documents.AsNoTracking().Where(d => d.CaseId == operation.Id && d.AccessClass == OperationsDocumentPolicy.Operational).ToArrayAsync(ct);
             var hasShippingOrder = OperationsFclChecklistPolicy.HasShippingOrder(fclDocuments, stage.Id);
             var departureConfirmed = OperationsFclChecklistPolicy.DepartureConfirmed(await db.OriginProgress.AsNoTracking().SingleOrDefaultAsync(p => p.CaseStageId == stage.Id, ct), DateTimeOffset.UtcNow);
             var prealert = await db.CaseAuditEntries.AnyAsync(x => x.CaseStageId == stage.Id && x.ActionCode == "operations.origin.prealert.queued", ct);
-            var transferred = await db.CaseAuditEntries.AnyAsync(x => x.CaseStageId == stage.Id && x.ActionCode == "operations.origin.fcl.transferred", ct);
-            return pending.Concat(rules.Where(r => OperationsFclChecklistPolicy.FactAutomatic(r.Code) &&
-                !OperationsFclChecklistPolicy.CurrentFacts(r.Code, opening, DateTimeOffset.UtcNow, hasShippingOrder, departureConfirmed, prealert, transferred)).Select(r => r.Code)).Distinct(StringComparer.Ordinal).ToArray();
+            var transferred = await db.CaseAuditEntries.AnyAsync(x => x.CaseStageId == stage.Id && (x.ActionCode == "operations.origin.fcl.transferred" || x.ActionCode == "operations.origin.lcl.transferred"), ct);
+            return pending.Concat(rules.Where(r => OperationsMaritimeChecklistPolicy.FactAutomatic(r.Code, operation.ModalityCode, opening) &&
+                !OperationsMaritimeChecklistPolicy.CurrentFacts(r.Code, operation.ModalityCode, opening, DateTimeOffset.UtcNow, hasShippingOrder, departureConfirmed, prealert, transferred)).Select(r => r.Code)).Distinct(StringComparer.Ordinal).ToArray();
         }
         if (stage.DepartmentCode == "COORDINACION_ORIGEN" && OperationsAirChecklistPolicy.Applies(operation.ModalityCode, opening))
         {
