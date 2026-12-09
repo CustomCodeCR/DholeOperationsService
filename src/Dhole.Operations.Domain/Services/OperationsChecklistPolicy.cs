@@ -123,14 +123,14 @@ public static class OperationsChecklistPolicy
             {
                 if (pickup || road)
                 {
-                    Add("USA_PRO", "Registrar referencia PRO y BOL terrestre");
-                    Add("USA_POD", "Validar comprobante de entrega terrestre");
+                    Add("USA_PRO", "USA-02 · Registrar PRO, BOL terrestre o tracking");
+                    Add("USA_TRACKING", "USA-03 · Revisar seguimiento diario de pickups");
+                    Add("USA_POD", "USA-04 · Validar fecha real y comprobante de entrega local");
                 }
-                if (shipment is "LCL" or "AIR" or "AIRCONSOL")
-                {
-                    Add("USA_RECEIPT", "Validar warehouse receipt");
-                    Add("USA_CONSOL_PENDING", "Controlar cargas recibidas y pendientes de consolidar");
-                }
+                if (shipment is "LCL" or "LTL" || (air && !string.IsNullOrWhiteSpace(Text("warehouseId"))))
+                    Add("USA_RECEIPT", "USA-05 · Validar warehouse receipt y recepción efectiva");
+                if (shipment is "LCL" or "LTL")
+                    Add("USA_CONSOL_PENDING", "USA-06 · Controlar cargas recibidas y pendientes de consolidar");
             }
             if (coverage == OperationsOriginRouting.LclAirTeam)
             {

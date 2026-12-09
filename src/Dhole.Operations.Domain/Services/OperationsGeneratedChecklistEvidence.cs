@@ -17,7 +17,7 @@ public static class OperationsGeneratedChecklistEvidence
     ];
 
     public static bool Supports(string? code) => code is
-        "OPENING_REVIEW" or "ORIGIN_2027_CRD" or "ORIGIN_2027_ROUTE" or
+        "ORIGIN_2027_USA_PRO" or "OPENING_REVIEW" or "ORIGIN_2027_CRD" or "ORIGIN_2027_ROUTE" or
         "ORIGIN_2027_TER_01" or "ORIGIN_2027_TER_03" or "ORIGIN_2027_ROAD_CARRIER" or "ORIGIN_2027_WAREHOUSE" or "ORIGIN_2027_STACKABILITY" or "ORIGIN_2027_SPACE" or "EQUIPMENT" or "CONSOLIDATION" or
         "TRANSIT_2027_ESTIMATES" or "TRANSIT_2027_ARRIVAL_NOTICE" or "DOC_2027_SEA_DRAFT";
 
@@ -74,6 +74,8 @@ public static class OperationsGeneratedChecklistEvidence
         bool RoadProvider() => Id(opening["roadCarrierId"], out _) && Present(opening["roadCarrierReference"]);
         return code switch
         {
+            "ORIGIN_2027_USA_PRO" => new[] { "proNumber", "roadWaybillNumber", "tracking" }
+                .Any(key => Details(key) && Present(opening[key]) && Same(key)),
             "OPENING_REVIEW" => stageStatus == "COMPLETED" &&
                 action == "operations.aperture.validation.reviewed" && True(after["approved"]),
             "EQUIPMENT" => FtlEquipmentRecorded(),
