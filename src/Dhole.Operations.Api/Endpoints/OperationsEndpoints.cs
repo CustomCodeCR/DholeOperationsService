@@ -338,6 +338,8 @@ public static class OperationsEndpoints
             if (input.CompanyId == Guid.Empty || string.IsNullOrWhiteSpace(input.Name) ||
                 input.Name.Length > 150 || string.IsNullOrWhiteSpace(input.DepartmentCode) ||
                 input.DepartmentCode.Length > 30) return Results.BadRequest();
+            if (OperationsOriginRouting.IsRetiredLandTeam(input.DepartmentCode.Trim().ToUpperInvariant(), input.Name.Trim()))
+                return Results.Conflict(new { code = "OPERATIONS_TEAM_RETIRED" });
             var team = new OperationsTeam
             {
                 CompanyId = input.CompanyId, DepartmentCode = input.DepartmentCode.Trim().ToUpperInvariant(),
@@ -363,7 +365,8 @@ public static class OperationsEndpoints
                 .Select(x => new { x.Id, x.CompanyId, x.DepartmentCode, x.Name, x.IsActive,
                     Members = x.Members.Select(m => new { m.UserId, m.CapacityPoints, m.IsAvailable, m.IsSupervisor, m.RoleCode }) })
                 .ToArrayAsync(ct);
-            return Results.Ok(teams.Select(t => new { t.Id, t.CompanyId, t.DepartmentCode, t.Name, t.IsActive,
+            return Results.Ok(teams.Where(t => t.IsActive || !OperationsOriginRouting.IsRetiredLandTeam(t.DepartmentCode, t.Name))
+                .Select(t => new { t.Id, t.CompanyId, t.DepartmentCode, t.Name, t.IsActive,
                 t.Members, OperatorScopes = OperationsTeamCatalogEndpoints.OperatorScopes(t.DepartmentCode, t.Name),
                 SupervisorScopes = OperationsTeamCatalogEndpoints.SupervisorScopes(t.DepartmentCode, t.Name),
                 RoleProfiles = OperationsTeamCatalogEndpoints.RoleProfiles(t.DepartmentCode, t.Name) }));
@@ -491,6 +494,8 @@ public static class OperationsEndpoints
             if (team is null) return Results.NotFound();
             if (!OperationsCaseAccess.IsSystemAdministrator(http.User) && team.CompanyId != await access.ResolveCompanyIdAsync(http.User, ct))
                 return Results.Forbid();
+            if (OperationsOriginRouting.IsRetiredLandTeam(team.DepartmentCode, team.Name))
+                return Results.Conflict(new { code = "OPERATIONS_TEAM_RETIRED" });
             if (!string.Equals(team.DepartmentCode, input.DepartmentCode, StringComparison.OrdinalIgnoreCase) ||
                 input.ModalityCode?.Length > 30 || input.OriginCountryCode?.Length > 2 ||
                 input.DestinationCountryCode?.Length > 2) return Results.BadRequest();

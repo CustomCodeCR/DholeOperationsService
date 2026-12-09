@@ -743,6 +743,9 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                 (x.DestinationCountryCode == null || x.DestinationCountryCode == destination))
             .ToListAsync(ct);
 
+        if (isOrigin)
+            rules = rules.Where(r => OperationsOriginRouting.CanRouteToTeam(r.Team.DepartmentCode, r.Team.Name, r.Team.Id, stage.TeamId)).ToList();
+
         if (!manualRouting && isOrigin && OperationsOriginRouting.IsSpecialized(operation.ModalityCode))
         {
             // US routes must never fall through to the international pool; unknown countries require review.
