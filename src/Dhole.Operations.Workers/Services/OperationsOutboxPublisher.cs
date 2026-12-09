@@ -1,4 +1,7 @@
 using System.Diagnostics.Metrics;
+using System.Text.Json.Nodes;
+using Dhole.Operations.Application.Cases;
+using Dhole.Operations.Persistence.Messaging;
 using CustomCodeFramework.Messaging.Outbox;
 using Dhole.Operations.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -31,7 +34,7 @@ public sealed class OperationsOutboxPublisher(
                 var db = scope.ServiceProvider.GetRequiredService<OperationsDbContext>();
                 var pending = db.OutboxMessages.AsNoTracking().Where(x => x.Status == OutboxMessageStatus.Pending);
                 Backlog.Record(await pending.LongCountAsync(stoppingToken));
-                var ids = await pending.OrderBy(x => x.CreatedAtUtc).ThenBy(x => x.EventId)
+                var ids = await pending.OrderBy(x => x.RetryCount).ThenBy(x => x.CreatedAtUtc).ThenBy(x => x.EventId)
                     .Take(50).Select(x => x.EventId).ToArrayAsync(stoppingToken);
                 var failed = false;
                 foreach (var id in ids)
@@ -60,11 +63,25 @@ public sealed class OperationsOutboxPublisher(
                         }
                         else if (entry.EventName == Dhole.Operations.Persistence.Messaging.OperationsOutboxFactory.NotificationRequested)
                         {
+                            var notificationJson = entry.PayloadJson;
+                            var payload = JsonNode.Parse(notificationJson)?.AsObject()
+                                ?? throw new InvalidOperationException("Notification payload is invalid.");
+                            if (OperationsOutboxFactory.IsPrealertEmail(payload))
+                            {
+                                var userText = payload["recipients"]?[0]?["userId"]?.ToString();
+                                if (!Guid.TryParse(userText, out var userId) || userId == Guid.Empty)
+                                    throw new InvalidOperationException("Prealert recipient is invalid.");
+                                var recipient = await entryScope.ServiceProvider.GetRequiredService<IOperationsAssignmentEligibility>()
+                                    .GetRecipientAsync(userId, stoppingToken);
+                                // Missing/ineligible Auth recipient stays pending with retry.
+                                // Do not publish a fake address or mark email as delivered.
+                                notificationJson = OperationsOutboxFactory.ResolvePrealertEmail(payload, recipient?.Email);
+                            }
                             await redis.GetDatabase().StreamAddAsync(
                                 config["Redis:Streams:NotificationsStreamName"] ?? "dhole.notifications.events",
                                 new NameValueEntry[] {
                                     new("message_type", entry.EventName),
-                                    new("payload_json", entry.PayloadJson),
+                                    new("payload_json", notificationJson),
                                     new("header:source_service", "DholeOperationsService"),
                                     new("header:message_id", entry.EventId.ToString("D")),
                                     new("header:event_id", entry.EventId.ToString("D"))

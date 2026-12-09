@@ -1,3 +1,7 @@
+## [0.73.3] - 2026-12-09
+
+- PATCH: prealerta marítima siempre genera solicitudes Sistema y Email separadas en el mismo Outbox; resolución de email autorizado mediante Auth al publicar, recuperación de prealertas recientes de expedientes activos y claves idempotentes por canal. CI y staging pendientes.
+
 ## [0.73.2] - 2026-12-09
 
 - PATCH Origen: checklist aplicable por modalidad, Incoterm, servicio y equipo; referencias BL automáticas. Conserva la corrección de Tránsito de 3.28.1. CI y staging pendientes.

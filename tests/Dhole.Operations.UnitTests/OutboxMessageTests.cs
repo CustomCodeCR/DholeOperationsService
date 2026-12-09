@@ -66,6 +66,26 @@ public sealed class OutboxMessageTests
     }
 
     [TestMethod]
+    public void MaritimePrealertHasIndependentStableEmailKeyAndRequiresVerifiedAddress()
+    {
+        var caseId = Guid.NewGuid(); var departure = Guid.NewGuid(); var user = Guid.NewGuid();
+        var system = OperationsOutboxFactory.CreateFclPrealert(caseId, "IDTRA123", departure, user, "TRANSITO", "2026-12-09");
+        var email = OperationsOutboxFactory.CreateFclPrealertEmail(caseId, "IDTRA123", departure, user, "TRANSITO", "2026-12-09");
+        var retry = OperationsOutboxFactory.CreateFclPrealertEmail(caseId, "IDTRA123", departure, user, "TRANSITO", "2026-12-09");
+        var s = System.Text.Json.Nodes.JsonNode.Parse(system.PayloadJson)!.AsObject();
+        var e = System.Text.Json.Nodes.JsonNode.Parse(email.PayloadJson)!.AsObject();
+        var r = System.Text.Json.Nodes.JsonNode.Parse(retry.PayloadJson)!.AsObject();
+        Assert.AreEqual("System", s["channel"]!.ToString());
+        Assert.AreEqual("Email", e["channel"]!.ToString());
+        Assert.AreEqual(s["idempotencyKey"]!.ToString() + ":email", e["idempotencyKey"]!.ToString());
+        Assert.AreEqual(e["idempotencyKey"]!.ToString(), r["idempotencyKey"]!.ToString());
+        Assert.ThrowsExactly<InvalidOperationException>(() => OperationsOutboxFactory.ResolvePrealertEmail(e, null));
+        var resolved = System.Text.Json.Nodes.JsonNode.Parse(OperationsOutboxFactory.ResolvePrealertEmail(e, "operator@example.test"))!;
+        Assert.AreEqual("operator@example.test", resolved["recipients"]![0]!["address"]!.ToString());
+        Assert.AreEqual(user.ToString("D"), resolved["recipients"]![0]!["userId"]!.ToString());
+    }
+
+    [TestMethod]
     public void FactoryValidatesNameAndJson()
     {
         Assert.ThrowsExactly<ArgumentException>(() => OperationsOutboxFactory.Create("", "{}"));
