@@ -69,7 +69,12 @@ public sealed class OperationsOriginAssignmentWorker(
                         stage.Status == "PENDING" && stage.Case.Status == "ACTIVE"
                     orderby transfer.TransferredAtUtc, transfer.Id
                     select new { transfer.CaseId, StageId = stage.Id, transfer.ActorUserId }).ToArrayAsync(stoppingToken);
-                foreach (var stage in pendingTransit)
+                var automaticFclTransit = await (from entry in db.CaseAuditEntries.AsNoTracking()
+                    join stage in db.CaseStages.AsNoTracking() on entry.CaseStageId equals (Guid?)stage.Id
+                    where entry.CaseId == stage.CaseId && entry.ActionCode == "operations.origin.fcl.transit.queued" && entry.ActorUserId != null &&
+                        stage.DepartmentCode == "TRANSITO" && stage.Status == "PENDING" && stage.Case.Status == "ACTIVE"
+                    select new { stage.CaseId, StageId = stage.Id, ActorUserId = entry.ActorUserId!.Value }).ToArrayAsync(stoppingToken);
+                foreach (var stage in pendingTransit.Concat(automaticFclTransit).DistinctBy(x => x.StageId))
                 {
                     try
                     {

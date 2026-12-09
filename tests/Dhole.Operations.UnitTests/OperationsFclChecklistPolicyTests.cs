@@ -24,6 +24,22 @@ public class OperationsFclChecklistPolicyTests
     }
 
     [TestMethod]
+    public void DateOnlyDepartureAndAutomaticHandoffRequirePersistedFacts()
+    {
+        var now = DateTimeOffset.Parse("2026-12-09T15:00:00Z");
+        var progress = new Dhole.Operations.Domain.Models.OperationsOriginProgress { ActualDepartureAtUtc = now.AddDays(-1), DepartureEventId = Guid.NewGuid(), DepartureSource = "MANUAL_DATE" };
+        Assert.IsTrue(OperationsFclChecklistPolicy.DepartureConfirmed(progress, now));
+        progress.DepartureSource = "MANUAL";
+        Assert.IsFalse(OperationsFclChecklistPolicy.DepartureConfirmed(progress, now));
+        var data = new JsonObject();
+        Assert.IsFalse(OperationsFclChecklistPolicy.CurrentFacts("ORIGIN_2027_PREALERT", data, now, departureConfirmed: true));
+        Assert.IsTrue(OperationsFclChecklistPolicy.CurrentFacts("ORIGIN_2027_PREALERT", data, now, prealertQueued: true));
+        Assert.IsFalse(OperationsFclChecklistPolicy.CurrentFacts("ORIGIN_2027_HANDOVER", data, now, prealertQueued: true));
+        Assert.IsTrue(OperationsFclChecklistPolicy.CurrentFacts("ORIGIN_2027_HANDOVER", data, now, transferred: true));
+        Assert.IsTrue(OperationsFclChecklistPolicy.FactAutomatic("ORIGIN_2027_HANDOVER"));
+    }
+
+    [TestMethod]
     public void FclBookingDateAdvancesHistoricalCasesAndNeverInventsDeparture()
     {
         var now = DateTimeOffset.Parse("2026-12-09T15:00:00Z");

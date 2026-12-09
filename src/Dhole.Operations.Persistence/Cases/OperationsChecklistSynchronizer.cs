@@ -104,7 +104,25 @@ public static class OperationsChecklistSynchronizer
                 var now = DateTimeOffset.UtcNow;
                 var shippingOrder = OperationsFclChecklistPolicy.HasShippingOrder(documents, stage.Id);
                 var progress = await db.OriginProgress.SingleOrDefaultAsync(p => p.CaseStageId == stage.Id, ct);
-                var departed = progress?.ActualDepartureAtUtc is not null && progress.EvidenceStorageFileId is not null;
+                var departed = OperationsFclChecklistPolicy.DepartureConfirmed(progress, now);
+                var prealertQueued = await db.CaseAuditEntries.AnyAsync(x => x.CaseStageId == stage.Id && x.ActionCode == "operations.origin.prealert.queued", ct);
+                var transferred = await db.CaseAuditEntries.AnyAsync(x => x.CaseStageId == stage.Id && x.ActionCode == "operations.origin.fcl.transferred", ct);
+                var departureActor = evidence.FirstOrDefault(x => x.CaseStageId == stage.Id && x.ActionCode == "operations.origin.departure.confirmed")?.ActorUserId;
+                if (departed && !prealertQueued && departureActor is Guid prealertActor && prealertActor != Guid.Empty && progress?.DepartureEventId is Guid departureId)
+                {
+                    var recipients = await db.TeamMembers.AsNoTracking().Where(m => m.Team.IsActive && m.Team.CompanyId == operation.CompanyId && m.UserId != Guid.Empty &&
+                        (m.Team.DepartmentCode == "DOCUMENTACION" || m.Team.DepartmentCode == "TRANSITO") &&
+                        (m.IsSupervisor || db.StageAssignments.Any(a => a.CaseStage.CaseId == caseId && a.ReleasedAtUtc == null && a.TeamId == m.TeamId && a.UserId == m.UserId)))
+                        .Select(m => new { m.UserId, m.Team.DepartmentCode }).Distinct().ToArrayAsync(ct);
+                    // No successful prealert without recipients for both departments. Retry when teams are configured.
+                    if (recipients.Any(x => x.DepartmentCode == "DOCUMENTACION") && recipients.Any(x => x.DepartmentCode == "TRANSITO"))
+                    {
+                        foreach (var recipient in recipients.DistinctBy(x => x.UserId))
+                            db.OutboxMessages.Add(OperationsOutboxFactory.CreateFclPrealert(caseId, operation.Idtra, departureId, recipient.UserId, recipient.DepartmentCode, progress.ActualDepartureAtUtc!.Value.ToOffset(TimeSpan.FromHours(-6)).ToString("yyyy-MM-dd")));
+                        OperationsAuditWriter.Case(db, caseId, stage.Id, prealertActor, "operations.origin.prealert.queued", null, new { departureId, recipientCount = recipients.Select(x => x.UserId).Distinct().Count() });
+                        prealertQueued = true; changed = true;
+                    }
+                }
                 if (stage.Status is ("READY" or "IN_PROGRESS") && OperationsFclChecklistPolicy.NextStatus(progress?.StatusCode, progress?.ActualDepartureAtUtc is not null, opening, now, shippingOrder) is string next)
                 {
                     var trackedCase = await db.Cases.SingleAsync(c => c.Id == caseId, ct);
@@ -122,7 +140,7 @@ public static class OperationsChecklistSynchronizer
                 foreach (var task in tasks.Where(t => t.CaseStageId == stage.Id && (t.OwnerTeamId == null || t.OwnerTeamId == stage.TeamId) &&
                     rules.Any(r => r.Code == t.RuleCode) && OperationsFclChecklistPolicy.FactAutomatic(t.RuleCode)))
                 {
-                    var valid = OperationsFclChecklistPolicy.CurrentFacts(task.RuleCode, opening, now, shippingOrder, departed);
+                    var valid = OperationsFclChecklistPolicy.CurrentFacts(task.RuleCode, opening, now, shippingOrder, departed, prealertQueued, transferred);
                     if (valid && task.Status is ("PENDING" or "IN_PROGRESS"))
                     {
                         task.Status = "COMPLETED"; task.CompletedBy = null; task.CompletedAtUtc = now; task.CompletionSource = "AUTOMATIC";
@@ -136,6 +154,32 @@ public static class OperationsChecklistSynchronizer
                         task.Version++; task.UpdatedAtUtc = now; changed = true;
                         OperationsAuditWriter.Case(db, caseId, stage.Id, Guid.Empty, "operations.checklist.evidence.invalidated", null,
                             new { task.Id, task.RuleCode, source = "FCL_CURRENT_FACTS" });
+                    }
+                }
+                // FCL handoff is explicitly authorized by the workflow: actual departure, prealert and every other checklist item.
+                var originTasks = tasks.Where(t => t.CaseStageId == stage.Id && (t.OwnerTeamId == null || t.OwnerTeamId == stage.TeamId) || t.CaseStageId == null && t.OwnerTeamId == stage.TeamId).ToArray();
+                if (departed && prealertQueued && !transferred && stage.Status is ("READY" or "IN_PROGRESS") && departureActor is Guid actor && actor != Guid.Empty &&
+                    OperationsFclChecklistPolicy.HandoffReady(rules, originTasks))
+                {
+                    var transit = await db.CaseStages.SingleOrDefaultAsync(x => x.CaseId == caseId && x.DepartmentCode == "TRANSITO", ct);
+                    if (transit is null || transit.Status == "PENDING" && !transit.TeamId.HasValue && !await db.StageAssignments.AnyAsync(x => x.CaseStageId == transit.Id && x.ReleasedAtUtc == null, ct))
+                    {
+                        if (transit is null) { transit = new OperationsCaseStage { CaseId = caseId, DepartmentCode = "TRANSITO", Status = "PENDING" }; db.CaseStages.Add(transit); }
+                        var trackedCase = await db.Cases.SingleAsync(c => c.Id == caseId, ct);
+                        var trackedOrigin = await db.CaseStages.SingleAsync(x => x.Id == stage.Id, ct);
+                        trackedOrigin.Status = "COMPLETED"; trackedOrigin.StartedAtUtc ??= now; trackedOrigin.CompletedAtUtc = now; trackedOrigin.Version++;
+                        foreach (var assignment in await db.StageAssignments.Where(x => x.CaseStageId == stage.Id && x.ReleasedAtUtc == null).ToArrayAsync(ct)) assignment.ReleasedAtUtc = now;
+                        foreach (var task in originTasks.Where(t => t.RuleCode == "ORIGIN_2027_HANDOVER" && t.Status is ("PENDING" or "IN_PROGRESS")))
+                        {
+                            task.Status = "COMPLETED"; task.CompletedBy = actor; task.CompletedAtUtc = now; task.CompletionSource = "AUTOMATIC"; task.Version++; task.UpdatedAtUtc = now;
+                            OperationsAuditWriter.Case(db, caseId, stage.Id, actor, "operations.checklist.automatically-completed", null, new { task.Id, task.RuleCode, source = "FCL_HANDOFF" });
+                        }
+                        trackedCase.Status = "ACTIVE"; trackedCase.Version++; trackedCase.UpdatedAtUtc = now;
+                        OperationsAuditWriter.Case(db, caseId, stage.Id, actor, "operations.origin.fcl.transferred", null, new { transitStageId = transit.Id, departureEventId = progress!.DepartureEventId });
+                        OperationsAuditWriter.Case(db, caseId, transit.Id, actor, "operations.origin.fcl.transit.queued", null, new { originStageId = stage.Id });
+                        db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.origin.transferred.v1", JsonSerializer.Serialize(new { caseId, stageId = stage.Id, transitStageId = transit.Id, version = trackedCase.Version })));
+                        db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1", JsonSerializer.Serialize(new { caseId, stageId = transit.Id, version = trackedCase.Version })));
+                        changed = true;
                     }
                 }
             }

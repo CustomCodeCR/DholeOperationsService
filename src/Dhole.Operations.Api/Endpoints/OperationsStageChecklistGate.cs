@@ -35,9 +35,11 @@ internal static class OperationsStageChecklistGate
         {
             var fclDocuments = await db.Documents.AsNoTracking().Where(d => d.CaseId == operation.Id && d.AccessClass == OperationsDocumentPolicy.Operational).ToArrayAsync(ct);
             var hasShippingOrder = OperationsFclChecklistPolicy.HasShippingOrder(fclDocuments, stage.Id);
-            var departureConfirmed = await db.OriginProgress.AsNoTracking().AnyAsync(p => p.CaseStageId == stage.Id && p.ActualDepartureAtUtc != null && p.EvidenceStorageFileId != null, ct);
+            var departureConfirmed = OperationsFclChecklistPolicy.DepartureConfirmed(await db.OriginProgress.AsNoTracking().SingleOrDefaultAsync(p => p.CaseStageId == stage.Id, ct), DateTimeOffset.UtcNow);
+            var prealert = await db.CaseAuditEntries.AnyAsync(x => x.CaseStageId == stage.Id && x.ActionCode == "operations.origin.prealert.queued", ct);
+            var transferred = await db.CaseAuditEntries.AnyAsync(x => x.CaseStageId == stage.Id && x.ActionCode == "operations.origin.fcl.transferred", ct);
             return pending.Concat(rules.Where(r => OperationsFclChecklistPolicy.FactAutomatic(r.Code) &&
-                !OperationsFclChecklistPolicy.CurrentFacts(r.Code, opening, DateTimeOffset.UtcNow, hasShippingOrder, departureConfirmed)).Select(r => r.Code)).Distinct(StringComparer.Ordinal).ToArray();
+                !OperationsFclChecklistPolicy.CurrentFacts(r.Code, opening, DateTimeOffset.UtcNow, hasShippingOrder, departureConfirmed, prealert, transferred)).Select(r => r.Code)).Distinct(StringComparer.Ordinal).ToArray();
         }
         if (stage.DepartmentCode == "COORDINACION_ORIGEN" && OperationsAirChecklistPolicy.Applies(operation.ModalityCode, opening))
         {

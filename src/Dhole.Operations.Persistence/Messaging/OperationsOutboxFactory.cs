@@ -56,6 +56,17 @@ public static class OperationsOutboxFactory
         }));
     }
 
+    public static OutboxMessage CreateFclPrealert(Guid caseId, string idtra, Guid departureEventId, Guid userId, string department, string departureDate)
+    {
+        if (caseId == Guid.Empty || departureEventId == Guid.Empty || userId == Guid.Empty) throw new ArgumentException("Prealert requires persisted departure and recipient.");
+        return Create(NotificationRequested, JsonSerializer.Serialize(new {
+            notificationType = "operations.origin.prealert", channel = "System", entityType = "OperationsCase", entityId = caseId.ToString("D"),
+            subject = $"Prealerta de zarpe: {idtra}", body = $"El expediente {idtra} confirmó salida el {departureDate}. Revisa el expediente en DHOLE.",
+            idempotencyKey = $"operations:fcl:prealert:{departureEventId:D}:{userId:D}", recipients = new[] { new { userId = userId.ToString("D"), address = (string?)null } },
+            payload = new { caseId, idtra, department, route = $"/operations/cases/{caseId:D}" }
+        }));
+    }
+
     public static OutboxMessage CreateTransitNotification(Guid caseId, string idtra, Guid referenceId,
         Guid userId, bool pending, string? email = null)
     {

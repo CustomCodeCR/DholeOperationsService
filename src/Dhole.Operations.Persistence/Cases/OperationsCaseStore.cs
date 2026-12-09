@@ -679,7 +679,9 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         var transfer = stage.DepartmentCode == "TRANSITO"
             ? await db.OriginTransfers.AsNoTracking().SingleOrDefaultAsync(t => t.TransitStageId == stage.Id && t.CaseId == operation.Id, ct)
             : null;
-        if (transfer is not null && (stage.Status != "PENDING" || operation.Status != "ACTIVE"))
+        var automaticFclTransit = stage.DepartmentCode == "TRANSITO" ? await db.CaseAuditEntries.AsNoTracking().FirstOrDefaultAsync(a => a.CaseStageId == stage.Id && a.CaseId == operation.Id && a.ActionCode == "operations.origin.fcl.transit.queued", ct) : null;
+        var transitHandoff = transfer is not null || automaticFclTransit is not null;
+        if (transitHandoff && (stage.Status != "PENDING" || operation.Status != "ACTIVE"))
             return null;
         if (isOrigin && operation.ApertureType == "AUTOMATIC" && (origin == null || destination == null))
         {
@@ -757,7 +759,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             rules = rules.Where(r => r.Priority == priority).ToList();
         }
 
-        if (transfer is not null && rules.Count > 0)
+        if (transitHandoff && rules.Count > 0)
         {
             // Geographic/modality match before load, as in the existing Origin pool.
             int Specificity(OperationsAssignmentRule r) =>
@@ -805,7 +807,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         OperationsAssignmentRecipient? recipient = null;
         var workflowStage = stage.DepartmentCode is "DOCUMENTACION" or "FINANZAS" ||
             OperationsItineraryPolicy.DestinationCountry(stage.DepartmentCode) is not null;
-        if (isOrigin || transfer is not null || workflowStage)
+        if (isOrigin || transitHandoff || workflowStage)
         {
             selected = null;
             if (eligibility != null)
@@ -833,7 +835,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                 Enqueue("operations.case.updated.v1", new { caseId = operation.Id, stageId = stage.Id, version = operation.Version });
                 await db.SaveChangesAsync(ct);
             }
-            if (transfer is not null && eligibility is not null)
+            if (transitHandoff && eligibility is not null)
             {
                 // Notify only an available supervisor from a matching pool, or an
                 // explicit company operations head/manager when no pool supervisor exists.
@@ -854,13 +856,13 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                     {
                         if (await eligibility.GetRecipientAsync(supervisor, ct) is null) continue;
                         db.OutboxMessages.Add(OperationsOutboxFactory.CreateTransitNotification(
-                            operation.Id, operation.Idtra, transfer.Id, supervisor, pending: true));
+                            operation.Id, operation.Idtra, transfer?.Id ?? automaticFclTransit!.EventId, supervisor, pending: true));
                         notified.Add(supervisor);
                     }
                     if (notified.Count > 0)
                     {
-                        OperationsAuditWriter.Case(db, operation.Id, stage.Id, transfer.ActorUserId, action, null,
-                            new { transferId = transfer.Id, recipientCount = notified.Count });
+                        OperationsAuditWriter.Case(db, operation.Id, stage.Id, transfer?.ActorUserId ?? automaticFclTransit!.ActorUserId!.Value, action, null,
+                            new { transferId = transfer?.Id, recipientCount = notified.Count });
                         await db.SaveChangesAsync(ct);
                     }
                 }
@@ -902,7 +904,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                 assignedUserId = assignment.UserId
             });
         }
-        if (transfer is not null)
+        if (transitHandoff)
         {
             foreach (var task in await db.CaseTasks.Where(t => t.CaseStageId == stage.Id &&
                 t.Title == "Pendiente de asignación a Tránsito" && t.Status == "PENDING").ToListAsync(ct))
