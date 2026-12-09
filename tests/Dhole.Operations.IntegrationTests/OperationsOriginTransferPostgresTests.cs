@@ -341,6 +341,11 @@ public sealed class OperationsOriginTransferPostgresTests
         Assert.AreEqual("COMPLETED", await final.CaseStages.Where(x => x.Id == origin.Id).Select(x => x.Status).SingleAsync());
         var transit = await final.CaseStages.SingleAsync(x => x.CaseId == created.Id && x.DepartmentCode == "TRANSITO");
         Assert.AreEqual(1, await final.CaseAuditEntries.CountAsync(x => x.CaseStageId == transit.Id && (x.ActionCode == "operations.origin.road.transit.queued" || x.ActionCode == "operations.origin.air.transit.queued")));
+        var assigned = await new AssignStageHandler(new OperationsCaseStore(final, new EligibleUsers())).HandleAsync(new AssignStageCommand(created.Id, transit.Id, actor), CancellationToken.None);
+        Assert.IsNotNull(assigned);
+        Assert.AreEqual(transitTeam.Id, assigned.TeamId);
+        Assert.AreEqual(transitUser, assigned.UserId);
+        Assert.AreEqual(1, await final.StageAssignments.CountAsync(x => x.CaseStageId == transit.Id && x.ReleasedAtUtc == null));
         Assert.AreEqual(0, await final.StageAssignments.CountAsync(x => x.CaseStageId == origin.Id && x.ReleasedAtUtc == null));
         var notifications = await final.OutboxMessages.Where(x => x.EventName == "notifications.notification.requested").Select(x => x.PayloadJson).ToArrayAsync();
         Assert.AreEqual(4, notifications.Count(json => { using var doc = System.Text.Json.JsonDocument.Parse(json); var root = doc.RootElement; return root.GetProperty("entityId").GetString() == created.Id.ToString("D") && root.GetProperty("notificationType").GetString() == "operations.origin.prealert"; }));
