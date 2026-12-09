@@ -199,6 +199,7 @@ public static class OperationsOriginDetails
         var text = value.GetString()!.Trim();
         if (text.Length == 0) return true;
         if (Dates.Contains(key) && !IsDate(text)) return false;
+        if (key is ("roadDocumentsSentDate" or "roadExportConfirmedDate" or "roadBorderDate") && DateOnly.ParseExact(text, "yyyy-MM-dd", CultureInfo.InvariantCulture) > DateOnly.FromDateTime(DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(-6)).DateTime)) return false;
         if (Instants.Contains(key) && (!System.Text.RegularExpressions.Regex.IsMatch(text, @"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,7})?)?(Z|[+-]\d{2}:\d{2})$") ||
             !DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.None, out _))) return false;
         if (key == "volumeUnit" && text is not ("CBM" or "CFT")) return false;
