@@ -90,4 +90,38 @@ public sealed class OperationsChecklistPolicyTests
         Assert.IsTrue(OperationsChecklistPolicy.MatchesEvidence(OperationsChecklistPolicy.Booking,"operations.origin.status.changed","{\"status\":\"BOOKING_READY\"}"));
         Assert.IsFalse(OperationsChecklistPolicy.MatchesEvidence(OperationsChecklistPolicy.Weight,"operations.case.updated",null));
     }
+    [TestMethod]
+    public void OriginRulesUseAssignedTeamAndContractedPickupNotGenericCapacity()
+    {
+        string[] Codes(string mode, string json, string team, params OperationsChecklistPolicy.Service[] services) =>
+            OperationsChecklistPolicy.Rules("COORDINACION_ORIGEN", mode, "CR", json, services, "CN", null, team).Select(r => r.Code).ToArray();
+        var own = Codes("LCL", """{"incoterm":"FOB","consolidationType":"OWN"}""", OperationsOriginRouting.LclAirTeam);
+        CollectionAssert.DoesNotContain(own, "ORIGIN_2027_LCL_CAPACITY");
+        CollectionAssert.DoesNotContain(own, "PICKUP");
+        CollectionAssert.Contains(own, "ORIGIN_2027_ORIGIN_DOCUMENTS");
+        var usa = Codes("LCL", """{"incoterm":"EXW"}""", OperationsOriginRouting.UnitedStatesTeam);
+        CollectionAssert.Contains(usa, "PICKUP");
+        CollectionAssert.Contains(usa, "ORIGIN_2027_USA_PRO");
+        CollectionAssert.DoesNotContain(usa, "ORIGIN_2027_USA_POD");
+        var fca = Codes("LCL", """{"incoterm":"FCA"}""", OperationsOriginRouting.UnitedStatesTeam);
+        CollectionAssert.DoesNotContain(fca, "ORIGIN_2027_USA_PRO");
+        var road = Codes("FTL", """{"incoterm":"FCA"}""", OperationsOriginRouting.FtlTeam);
+        CollectionAssert.DoesNotContain(road, "ORIGIN_2027_TER_03");
+        CollectionAssert.DoesNotContain(road, "LAND_DOCS");
+        CollectionAssert.Contains(road, "ORIGIN_2027_TER_07");
+        var air = Codes("AIR", """{"incoterm":"FCA"}""", OperationsOriginRouting.LclAirTeam);
+        CollectionAssert.DoesNotContain(air, "ORIGIN_2027_AER_11");
+        CollectionAssert.Contains(air, "ORIGIN_2027_AER_01");
+    }
+    [TestMethod]
+    public void MaritimeDocumentReferencesAreConditional()
+    {
+        var data = System.Text.Json.Nodes.JsonNode.Parse("""{"shipmentType":"LCL","consolidationType":"OWN","hblNumber":"H1"}""")!.AsObject();
+        Assert.IsFalse(OperationsMaritimeChecklistPolicy.CurrentFacts("ORIGIN_2027_ORIGIN_DOCUMENTS","LCL",data,DateTimeOffset.UtcNow));
+        data["mblNumber"] = "M1";
+        Assert.IsTrue(OperationsMaritimeChecklistPolicy.CurrentFacts("ORIGIN_2027_ORIGIN_DOCUMENTS","LCL",data,DateTimeOffset.UtcNow));
+        data["mblNumber"] = null;
+        data["consolidationType"] = "EXTERNAL";
+        Assert.IsTrue(OperationsMaritimeChecklistPolicy.CurrentFacts("ORIGIN_2027_ORIGIN_DOCUMENTS","LCL",data,DateTimeOffset.UtcNow));
+    }
 }

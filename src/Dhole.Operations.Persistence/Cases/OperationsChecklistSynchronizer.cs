@@ -42,12 +42,13 @@ public static class OperationsChecklistSynchronizer
         }
         var itinerary = await db.ItineraryLegs.AsNoTracking().Where(l => l.CaseId == caseId)
             .OrderBy(l => l.Sequence).ToArrayAsync(ct);
-        var itineraryTransports = itinerary.Select(l => l.TransportCode).ToArray();
+        var itineraryTransports = itinerary.Where(l => l.Status != "CANCELLED").Select(l => l.TransportCode).ToArray();
+        var teamNames = await db.Teams.AsNoTracking().Where(t => t.CompanyId == operation.CompanyId).ToDictionaryAsync(t => t.Id, t => t.Name, ct);
         var documents = await db.Documents.AsNoTracking().Where(d => d.CaseId == caseId &&
             d.AccessClass == OperationsDocumentPolicy.Operational).ToArrayAsync(ct);
         foreach (var stage in stages)
         {
-            var rules = OperationsChecklistPolicy.Rules(stage.DepartmentCode,operation.ModalityCode,operation.DestinationCountryCode,operation.OpeningDataJson,serviceRows,operation.OriginCountryCode,itineraryTransports);
+            var rules = OperationsChecklistPolicy.Rules(stage.DepartmentCode,operation.ModalityCode,operation.DestinationCountryCode,operation.OpeningDataJson,serviceRows,operation.OriginCountryCode,itineraryTransports, stage.TeamId is Guid owner && teamNames.TryGetValue(owner, out var teamName) ? teamName : null);
             if (stage.Status != "COMPLETED")
             {
                 foreach (var rule in rules)
@@ -55,13 +56,11 @@ public static class OperationsChecklistSynchronizer
                     var existing = tasks.SingleOrDefault(t => t.CaseStageId == stage.Id && t.RuleCode == rule.Code);
                     if (existing is not null)
                     {
-                        if (existing.Status is ("SKIPPED" or "CANCELLED") && existing.CompletedAtUtc is null)
+                        if (existing.Status == "SKIPPED" && stage.DepartmentCode == "COORDINACION_ORIGEN" && existing.CreatedBy == Guid.Empty || existing.Status is ("SKIPPED" or "CANCELLED") && existing.CompletedAtUtc is null)
                         {
-                            existing.Status = "PENDING"; existing.Version++; existing.UpdatedAtUtc = DateTimeOffset.UtcNow; changed = true;
+                            existing.Status = existing.CompletedAtUtc.HasValue ? "COMPLETED" : "PENDING"; existing.Version++; existing.UpdatedAtUtc = DateTimeOffset.UtcNow; changed = true;
                         }
-                        if (existing.Title != rule.Title && ((OperationsFtlChecklistPolicy.Applies(operation.ModalityCode, opening) && rule.Title.StartsWith("TER-", StringComparison.Ordinal)) ||
-                            (OperationsAirChecklistPolicy.Applies(operation.ModalityCode, opening) && rule.Title.StartsWith("AER-", StringComparison.Ordinal)) ||
-                            (stage.DepartmentCode == "COORDINACION_ORIGEN" && OperationsMaritimeChecklistPolicy.Applies(operation.ModalityCode, opening) && (rule.Code == "ORIGIN_DEPARTURE" || OperationsMaritimeChecklistPolicy.LclApplies(operation.ModalityCode, opening)))))
+                        if (existing.Title != rule.Title && (stage.DepartmentCode == "COORDINACION_ORIGEN" && existing.CreatedBy == Guid.Empty || rule.Title.StartsWith("TER-", StringComparison.Ordinal) || rule.Title.StartsWith("AER-", StringComparison.Ordinal)))
                         { existing.Title = rule.Title; existing.Version++; existing.UpdatedAtUtc = DateTimeOffset.UtcNow; changed = true; }
                         continue;
                     }
@@ -71,10 +70,11 @@ public static class OperationsChecklistSynchronizer
                 }
                 // If the underlying condition disappears, cancel only untouched generated activities.
                 // Do not silently remove completed work or a user-edited activity.
-                foreach (var task in tasks.Where(t => t.CaseStageId == stage.Id && t.RuleCode != null && t.Status == "PENDING" && t.Version == 1 &&
+                foreach (var task in tasks.Where(t => t.CaseStageId == stage.Id && t.RuleCode != null && (stage.DepartmentCode == "COORDINACION_ORIGEN" && t.CreatedBy == Guid.Empty && t.Status is ("PENDING" or "IN_PROGRESS" or "COMPLETED") || t.Status == "PENDING" && t.Version == 1) &&
                     !rules.Any(r => r.Code == t.RuleCode)).ToArray())
                 {
                     task.Status = "SKIPPED"; task.Version++; task.UpdatedAtUtc = DateTimeOffset.UtcNow; changed = true;
+                    OperationsAuditWriter.Case(db, caseId, stage.Id, Guid.Empty, "operations.checklist.not-applicable", null, new { task.Id, task.RuleCode });
                 }
             }
             // Generated rules are separate from user-defined automatic triggers.
@@ -144,10 +144,7 @@ public static class OperationsChecklistSynchronizer
                         var ruleTeamIds = matchingRules.Where(x => x.DepartmentCode == department).Select(x => x.TeamId).ToHashSet();
                         if (assignedTeamIds.Count > 0) members = members.Where(m => assignedTeamIds.Contains(m.TeamId)).ToArray();
                         else if (ruleTeamIds.Count > 0) members = members.Where(m => ruleTeamIds.Contains(m.TeamId)).ToArray();
-                        // A prealert is a department-level notice, not a pool assignment.
-                        // If no case team or matching route exists, notify active members of the
-                        // same company and department (prefer supervisors below). Ambiguity
-                        // must not silently discard a durable operational notification.
+                        // Department-level prealert may notify eligible active members of the same company and department when no specific route/team is configured.
                         var recipients = members.Where(m => assignedUsers.Any(a => a.UserId == m.UserId && a.TeamId == m.TeamId)).ToArray();
                         if (recipients.Length == 0) recipients = members.Where(m => m.IsSupervisor).ToArray();
                         if (recipients.Length == 0) recipients = members.Where(m => m.IsAvailable).ToArray();

@@ -26,7 +26,7 @@ public static class OperationsFclChecklistPolicy
         return shipment.Equals("FCL", StringComparison.OrdinalIgnoreCase) && OperationsOriginTransport.Normalize(Text(data["transportType"]), "FCL") == "MARITIME";
     }
     public static bool FactAutomatic(string? code) => code is "ORIGIN_2027_CRD" or "ORIGIN_2027_ROUTE" or
-        "ORIGIN_2027_MEASUREMENTS" or "ORIGIN_2027_SPACE" or "ORIGIN_2027_CUTOFF" or "ORIGIN_2027_SI" or
+        "ORIGIN_2027_MEASUREMENTS" or "ORIGIN_2027_ORIGIN_DOCUMENTS" or "ORIGIN_2027_SPACE" or "ORIGIN_2027_CUTOFF" or "ORIGIN_2027_SI" or
         "ORIGIN_2027_VGM" or "ORIGIN_2027_CY" or "ORIGIN_2027_STUFFING" or "ORIGIN_WEIGHT" or "ORIGIN_PLANNING" or "ORIGIN_BOOKING" or "EQUIPMENT" or "ORIGIN_2027_ON_BOARD" or "ORIGIN_DEPARTURE" or "ORIGIN_2027_PREALERT" or "ORIGIN_2027_HANDOVER";
     public static bool DepartureConfirmed(OperationsOriginProgress? progress, DateTimeOffset now) =>
         progress?.ActualDepartureAtUtc is DateTimeOffset date && date <= now && progress.DepartureEventId.HasValue &&
@@ -67,6 +67,7 @@ public static class OperationsFclChecklistPolicy
         "EQUIPMENT" => EquipmentIdentified(data),
         "ORIGIN_2027_MEASUREMENTS" => int.TryParse(Text(data["packageCount"]), out var count) && count > 0 &&
             OperationsCargoMeasurements.Positive(data["volumeCbm"]) is not null && OperationsCargoMeasurements.Positive(data["actualWeightKg"]) is not null,
+        "ORIGIN_2027_ORIGIN_DOCUMENTS" => Present(data["hblNumber"]) || Present(data["mblNumber"]),
         "ORIGIN_2027_SPACE" => OperationsOriginBookingPolicy.HasBookingData(Text(data["bookingNumber"]), Text(data["bookingConfirmedDate"])) &&
             PastDate(data["bookingConfirmedDate"], now),
         "ORIGIN_2027_CUTOFF" => new[] { "cutoffSiAt", "cutoffVgmAt", "cutoffCyAt" }.All(k => Instant(data[k], out _)),

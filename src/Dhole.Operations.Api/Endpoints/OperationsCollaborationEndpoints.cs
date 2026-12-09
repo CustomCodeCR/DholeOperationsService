@@ -119,6 +119,8 @@ public static class OperationsCollaborationEndpoints
             var itineraryLegs = await db.ItineraryLegs.AsNoTracking().Where(l => l.CaseId == id && l.Status != "CANCELLED")
                 .OrderBy(l => l.Sequence).Select(l => new { l.TransportCode,l.DestinationKind,l.DestinationStageId,l.ToCountryCode }).ToArrayAsync(ct);
             var transports = itineraryLegs.Select(l => l.TransportCode).ToArray();
+            var originTeamNames = await db.Teams.AsNoTracking().Where(t => t.CompanyId == operation.CompanyId && t.DepartmentCode == "COORDINACION_ORIGEN").ToDictionaryAsync(t => t.Id, t => t.Name, ct);
+            string? OriginTeam(Guid? id) => id is Guid key && originTeamNames.TryGetValue(key, out var name) ? name : null;
             var plans = new List<ChecklistPlan>();
             foreach (var department in new[] { "APERTURAS", "COORDINACION_ORIGEN", "TRANSITO", "DOCUMENTACION" })
             {
@@ -140,7 +142,7 @@ public static class OperationsCollaborationEndpoints
                     : !liveStages.Any(s => followStages.Contains(s.Id)) ? "REFERENCE_ONLY"
                     : "REGISTERED_STAGE";
                 var applicable = OperationsChecklistPolicy.Rules(department,operation.ModalityCode,
-                    operation.DestinationCountryCode,operation.OpeningDataJson,services,operation.OriginCountryCode,transports);
+                    operation.DestinationCountryCode,operation.OpeningDataJson,services,operation.OriginCountryCode,transports, OriginTeam(liveStages.FirstOrDefault()?.TeamId));
                 plans.Add(new(department,state,OperationsChecklistPolicy.UnregisteredRules(openCase,
                     stages.Select(s => s.Status).ToArray(),existingCodes,applicable)));
             }
@@ -173,7 +175,7 @@ public static class OperationsCollaborationEndpoints
                         summaryPlans.AddRange(rules.Select(rule => new OperationsSummaryChecklist.Planned(null,department,rule.Code,rule.Title)));
                     else
                         foreach (var stage in existing.Where(s => s.Status is not ("COMPLETED" or "SKIPPED")))
-                            summaryPlans.AddRange(rules.Select(rule => new OperationsSummaryChecklist.Planned(stage.Id,department,rule.Code,rule.Title)));
+                            summaryPlans.AddRange(OperationsChecklistPolicy.Rules(department, operation.ModalityCode, operation.DestinationCountryCode, operation.OpeningDataJson, services, operation.OriginCountryCode, transports, OriginTeam(stage.TeamId)).Select(rule => new OperationsSummaryChecklist.Planned(stage.Id,department,rule.Code,rule.Title)));
                 }
             }
             // A port call alone is not a destination operation. Only a validated final/transfer

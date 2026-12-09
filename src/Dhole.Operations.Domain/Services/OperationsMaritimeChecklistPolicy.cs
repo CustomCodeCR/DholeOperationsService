@@ -36,7 +36,7 @@ public static class OperationsMaritimeChecklistPolicy
     }
     public static bool Applies(string? modality, JsonObject data) => LclApplies(modality, data) || OperationsFclChecklistPolicy.Applies(modality, data);
     public static bool FactAutomatic(string? code, string? modality, JsonObject data) => LclApplies(modality, data)
-        ? code is "ORIGIN_2027_CRD" or "ORIGIN_2027_ROUTE" or "ORIGIN_2027_MEASUREMENTS" or "ORIGIN_2027_SPACE" or "ORIGIN_2027_CUTOFF"
+        ? code is "ORIGIN_2027_ORIGIN_DOCUMENTS" or "ORIGIN_2027_CRD" or "ORIGIN_2027_ROUTE" or "ORIGIN_2027_MEASUREMENTS" or "ORIGIN_2027_SPACE" or "ORIGIN_2027_CUTOFF"
             or "ORIGIN_WEIGHT" or "ORIGIN_PLANNING" or "ORIGIN_BOOKING" or "ORIGIN_DEPARTURE" or "ORIGIN_2027_PREALERT" or "ORIGIN_2027_HANDOVER"
             or "ORIGIN_2027_WAREHOUSE" or "CONSOLIDATION" or "ORIGIN_2027_CONSOLIDATION_CLOSE" or "ORIGIN_2027_STACKABILITY" or "ORIGIN_2027_LCL_CHARGEABLE_WEIGHT"
         : OperationsFclChecklistPolicy.FactAutomatic(code);
@@ -47,6 +47,7 @@ public static class OperationsMaritimeChecklistPolicy
         if (!LclApplies(modality, data)) return OperationsFclChecklistPolicy.CurrentFacts(code, data, now, hasShippingOrder, departureConfirmed, prealertQueued, transferred);
         return code switch
         {
+            "ORIGIN_2027_ORIGIN_DOCUMENTS" => Present(data["hblNumber"]) && (Text(data["consolidationType"]).Equals("EXTERNAL", StringComparison.OrdinalIgnoreCase) || Present(data["mblNumber"])),
             "ORIGIN_2027_CRD" => Date(data["cargoReadyDate"], out _) || Warehouse(data, now),
             "ORIGIN_2027_WAREHOUSE" => Warehouse(data, now),
             "CONSOLIDATION" => Consolidation(data) && Warehouse(data, now),
