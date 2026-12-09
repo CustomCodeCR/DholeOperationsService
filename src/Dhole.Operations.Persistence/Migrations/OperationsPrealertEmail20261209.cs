@@ -16,14 +16,23 @@ public sealed class OperationsPrealertEmail20261209 : Migration
             jsonb_set(jsonb_set(o.payload_json,'{channel}','"Email"'::jsonb),
                 '{idempotencyKey}',to_jsonb((o.payload_json->>'idempotencyKey') || ':email')),
             now(),0,'Pending'
-        FROM operations.outbox_messages o
+        FROM (
+            SELECT DISTINCT ON (payload_json->>'idempotencyKey') *
+            FROM operations.outbox_messages
+            WHERE event_name = 'notifications.notification.requested'
+              AND payload_json->>'notificationType' = 'operations.origin.prealert'
+              AND payload_json->>'channel' = 'System'
+              AND payload_json->>'idempotencyKey' IS NOT NULL
+              AND created_at >= now() - interval '24 hours'
+            ORDER BY payload_json->>'idempotencyKey',created_at DESC,event_id
+        ) o
         JOIN operations.operations_cases c ON c.id::text = o.payload_json->>'entityId'
         WHERE o.event_name = 'notifications.notification.requested'
           AND o.payload_json->>'notificationType' = 'operations.origin.prealert'
           AND o.payload_json->>'channel' = 'System'
           AND o.payload_json->>'idempotencyKey' IS NOT NULL
           AND o.created_at >= now() - interval '24 hours'
-          AND c.status NOT IN ('CANCELLED','COMPLETED')
+          AND to_jsonb(c)->>'status' NOT IN ('CANCELLED','COMPLETED')
           AND NOT EXISTS (SELECT 1 FROM operations.outbox_messages e
             WHERE e.event_name = o.event_name
               AND e.payload_json->>'idempotencyKey' = (o.payload_json->>'idempotencyKey') || ':email');
