@@ -346,6 +346,8 @@ public static class OperationsCollaborationEndpoints
             {
                 var operation = await db.Cases.AsNoTracking().SingleAsync(c => c.Id == id, ct);
                 var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
+                if (OperationsFclChecklistPolicy.Applies(operation.ModalityCode, opening) && OperationsFclChecklistPolicy.FactAutomatic(task.RuleCode))
+                    return Results.Conflict(new { code = "OPERATIONS_CHECKLIST_AUTOMATIC_EVIDENCE_REQUIRED" });
                 if (OperationsAirChecklistPolicy.Applies(operation.ModalityCode, opening))
                 {
                     if (OperationsAirChecklistPolicy.AutomaticOnly(task.RuleCode))

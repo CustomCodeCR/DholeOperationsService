@@ -1,3 +1,7 @@
+## [0.70.1] - 2026-12-09
+
+- FCL: reconciliar CRD, ruta, medidas, reserva, cutoffs, SI, VGM, CY y cargue con datos persistidos; reabrir al retirar evidencia; auditar y publicar por outbox. Avanzar Booking listo y puerto de carga según evidencia, sin simular zarpe. CI y staging pendientes.
+
 ## [0.70.0] - 2026-12-09
 
 - Aperturas: bultos, peso estimado y volumen ausentes pasan a confirmación de Origen; valores proporcionados inválidos siguen bloqueando. La cuenta general no necesita división. Validación de condiciones IMO y sobrepeso por unidad FCL planificada, manteniendo flags de expediente y contratos históricos. CI y staging pendientes; producción no autorizada.
