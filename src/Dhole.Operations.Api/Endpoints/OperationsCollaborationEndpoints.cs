@@ -5,6 +5,7 @@ using Dhole.Operations.Domain.Models;
 using Dhole.Operations.Domain.Services;
 using Dhole.Operations.Persistence;
 using Dhole.Operations.Persistence.Audit;
+using Dhole.Operations.Persistence.Cases;
 using Dhole.Operations.Persistence.Messaging;
 using Microsoft.EntityFrameworkCore;
 
@@ -342,12 +343,13 @@ public static class OperationsCollaborationEndpoints
                 if (!editable) return Results.Forbid();
             }
             if (task.Version != input.ExpectedVersion || task.Status is not ("PENDING" or "IN_PROGRESS" or "COMPLETED")) return Results.Conflict();
+            var operation = await db.Cases.AsNoTracking().SingleAsync(c => c.Id == id, ct);
+            var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
+            var fclOrigin = OperationsFclChecklistPolicy.Applies(operation.ModalityCode, opening) && await db.CaseStages.AsNoTracking().AnyAsync(s => s.Id == stage.Value && s.DepartmentCode == "COORDINACION_ORIGEN", ct);
+            if (fclOrigin && OperationsFclChecklistPolicy.FactAutomatic(task.RuleCode))
+                return Results.Conflict(new { code = "OPERATIONS_CHECKLIST_AUTOMATIC_EVIDENCE_REQUIRED" });
             if (input.Completed)
             {
-                var operation = await db.Cases.AsNoTracking().SingleAsync(c => c.Id == id, ct);
-                var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
-                if (OperationsFclChecklistPolicy.Applies(operation.ModalityCode, opening) && OperationsFclChecklistPolicy.FactAutomatic(task.RuleCode))
-                    return Results.Conflict(new { code = "OPERATIONS_CHECKLIST_AUTOMATIC_EVIDENCE_REQUIRED" });
                 if (OperationsAirChecklistPolicy.Applies(operation.ModalityCode, opening))
                 {
                     if (OperationsAirChecklistPolicy.AutomaticOnly(task.RuleCode))
@@ -377,7 +379,13 @@ public static class OperationsCollaborationEndpoints
             task.CompletedBy = input.Completed ? actor : null; task.CompletionSource = input.Completed ? "MANUAL" : null;
             task.UpdatedAtUtc = DateTimeOffset.UtcNow; task.Version++;
             OperationsAuditWriter.Case(db,id,stage,actor.Value,"operations.checklist.completion.changed",before,new { task.Id,task.Status,task.CompletedBy,task.CompletedAtUtc,task.CompletionSource,task.Details }); Changed(db,id);
-            await db.SaveChangesAsync(ct); await tx.CommitAsync(ct); return Results.Ok(new { task.Version });
+            await db.SaveChangesAsync(ct);
+            if (fclOrigin)
+            {
+                await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);
+                await db.SaveChangesAsync(ct);
+            }
+            await tx.CommitAsync(ct); return Results.Ok(new { task.Version });
         });
         return app;
     }
