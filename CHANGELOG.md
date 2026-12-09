@@ -1,3 +1,7 @@
+## [0.73.5] - 2026-12-09
+
+- PATCH FTL/LTL: aceptar reglas explícitas por modalidad y países cuando el equipo estándar no está disponible; conservar equipo único aunque no exista operativo disponible; inicializar checklist en la transacción de asignación. Reintentos por el worker existente; CI y staging pendientes.
+
 ## [0.73.4] - 2026-12-09
 
 - PATCH: registrar prealerta con destinatario real y separar pendientes de enrutamiento por departamento del traspaso a Tránsito. Recuperar destinatarios faltantes incluso después de cerrar Origen sin duplicar notificaciones; no implica entrega SMTP confirmada. CI y staging pendientes.
