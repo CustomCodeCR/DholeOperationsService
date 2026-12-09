@@ -111,16 +111,50 @@ public static class OperationsChecklistSynchronizer
                 var departureActor = evidence.FirstOrDefault(x => x.CaseStageId == stage.Id && x.ActionCode == "operations.origin.departure.confirmed")?.ActorUserId;
                 if (departed && !prealertQueued && departureActor is Guid prealertActor && prealertActor != Guid.Empty && progress?.DepartureEventId is Guid departureId)
                 {
-                    var recipients = await db.TeamMembers.AsNoTracking().Where(m => m.Team.IsActive && m.Team.CompanyId == operation.CompanyId && m.UserId != Guid.Empty &&
-                        (m.Team.DepartmentCode == "DOCUMENTACION" || m.Team.DepartmentCode == "TRANSITO") &&
-                        (m.IsSupervisor || db.StageAssignments.Any(a => a.CaseStage.CaseId == caseId && a.ReleasedAtUtc == null && a.TeamId == m.TeamId && a.UserId == m.UserId)))
-                        .Select(m => new { m.UserId, m.Team.DepartmentCode }).Distinct().ToArrayAsync(ct);
-                    // No successful prealert without recipients for both departments. Retry when teams are configured.
-                    if (recipients.Any(x => x.DepartmentCode == "DOCUMENTACION") && recipients.Any(x => x.DepartmentCode == "TRANSITO"))
+                    // A team can receive prealert before its stage is assigned. Resolve persisted company-scoped
+                    // department membership, preferring the case's assignee, then supervisor, then operators.
+                    var departmentMembers = await db.TeamMembers.AsNoTracking().Where(m => m.Team.IsActive && m.Team.CompanyId == operation.CompanyId && m.UserId != Guid.Empty &&
+                        (m.Team.DepartmentCode == "DOCUMENTACION" || m.Team.DepartmentCode == "TRANSITO"))
+                        .Select(m => new { m.UserId, m.Team.DepartmentCode, m.TeamId, m.IsSupervisor, m.IsAvailable }).ToArrayAsync(ct);
+                    var assignedUsers = await db.StageAssignments.AsNoTracking().Where(a => a.CaseStage.CaseId == caseId && a.ReleasedAtUtc == null &&
+                        (a.CaseStage.DepartmentCode == "DOCUMENTACION" || a.CaseStage.DepartmentCode == "TRANSITO"))
+                        .Select(a => new { a.UserId, a.TeamId }).ToArrayAsync(ct);
+                    var departmentStages = await db.CaseStages.AsNoTracking().Where(x => x.CaseId == caseId && x.TeamId != null &&
+                        (x.DepartmentCode == "DOCUMENTACION" || x.DepartmentCode == "TRANSITO")).Select(x => new { x.DepartmentCode, x.TeamId }).ToArrayAsync(ct);
+                    var matchingRules = await db.AssignmentRules.AsNoTracking().Where(x => x.IsActive && x.Team.IsActive && x.Team.CompanyId == operation.CompanyId &&
+                        (x.DepartmentCode == "DOCUMENTACION" || x.DepartmentCode == "TRANSITO") && x.DepartmentCode == x.Team.DepartmentCode &&
+                        (x.ModalityCode == null || x.ModalityCode == operation.ModalityCode) &&
+                        (x.OriginCountryCode == null || x.OriginCountryCode == operation.OriginCountryCode) &&
+                        (x.DestinationCountryCode == null || x.DestinationCountryCode == operation.DestinationCountryCode))
+                        .Select(x => new { x.DepartmentCode, x.TeamId }).ToArrayAsync(ct);
+                    var queuedDepartments = await db.CaseAuditEntries.AsNoTracking().Where(x => x.CaseStageId == stage.Id &&
+                        (x.ActionCode == "operations.origin.prealert.documentation.queued" || x.ActionCode == "operations.origin.prealert.transit.queued"))
+                        .Select(x => x.ActionCode).ToArrayAsync(ct);
+                    var queued = queuedDepartments.ToHashSet(StringComparer.Ordinal);
+                    foreach (var department in new[] { "DOCUMENTACION", "TRANSITO" })
                     {
-                        foreach (var recipient in recipients.DistinctBy(x => x.UserId))
-                            db.OutboxMessages.Add(OperationsOutboxFactory.CreateFclPrealert(caseId, operation.Idtra, departureId, recipient.UserId, recipient.DepartmentCode, progress.ActualDepartureAtUtc!.Value.ToOffset(TimeSpan.FromHours(-6)).ToString("yyyy-MM-dd")));
-                        OperationsAuditWriter.Case(db, caseId, stage.Id, prealertActor, "operations.origin.prealert.queued", null, new { departureId, recipientCount = recipients.Select(x => x.UserId).Distinct().Count() });
+                        var action = department == "DOCUMENTACION" ? "operations.origin.prealert.documentation.queued" : "operations.origin.prealert.transit.queued";
+                        if (queued.Contains(action)) continue;
+                        var members = departmentMembers.Where(m => m.DepartmentCode == department).ToArray();
+                        var assignedTeamIds = departmentStages.Where(x => x.DepartmentCode == department).Select(x => x.TeamId!.Value).ToHashSet();
+                        var ruleTeamIds = matchingRules.Where(x => x.DepartmentCode == department).Select(x => x.TeamId).ToHashSet();
+                        if (assignedTeamIds.Count > 0) members = members.Where(m => assignedTeamIds.Contains(m.TeamId)).ToArray();
+                        else if (ruleTeamIds.Count > 0) members = members.Where(m => ruleTeamIds.Contains(m.TeamId)).ToArray();
+                        else if (members.Select(m => m.TeamId).Distinct().Count() != 1) continue;
+                        var recipients = members.Where(m => assignedUsers.Any(a => a.UserId == m.UserId && a.TeamId == m.TeamId)).ToArray();
+                        if (recipients.Length == 0) recipients = members.Where(m => m.IsSupervisor).ToArray();
+                        if (recipients.Length == 0) recipients = members.Where(m => m.IsAvailable).ToArray();
+                        if (recipients.Length == 0) recipients = members; // availability controls assignments, not internal notifications
+                        var users = recipients.Select(m => m.UserId).Distinct().ToArray();
+                        if (users.Length == 0) continue;
+                        foreach (var user in users)
+                            db.OutboxMessages.Add(OperationsOutboxFactory.CreateFclPrealert(caseId, operation.Idtra, departureId, user, department, progress.ActualDepartureAtUtc!.Value.ToOffset(TimeSpan.FromHours(-6)).ToString("yyyy-MM-dd")));
+                        OperationsAuditWriter.Case(db, caseId, stage.Id, prealertActor, action, null, new { departureId, department, recipientCount = users.Length });
+                        queued.Add(action); changed = true;
+                    }
+                    if (queued.Contains("operations.origin.prealert.documentation.queued") && queued.Contains("operations.origin.prealert.transit.queued"))
+                    {
+                        OperationsAuditWriter.Case(db, caseId, stage.Id, prealertActor, "operations.origin.prealert.queued", null, new { departureId, departments = new[] { "DOCUMENTACION", "TRANSITO" } });
                         prealertQueued = true; changed = true;
                     }
                 }
@@ -163,9 +197,16 @@ public static class OperationsChecklistSynchronizer
                     OperationsFclChecklistPolicy.HandoffReady(rules, originTasks))
                 {
                     var transit = await db.CaseStages.SingleOrDefaultAsync(x => x.CaseId == caseId && x.DepartmentCode == "TRANSITO", ct);
-                    if (transit is null || transit.Status == "PENDING" && !transit.TeamId.HasValue && !await db.StageAssignments.AnyAsync(x => x.CaseStageId == transit.Id && x.ReleasedAtUtc == null, ct))
+                    var transitAssigned = transit is not null && await db.StageAssignments.AnyAsync(x => x.CaseStageId == transit.Id && x.ReleasedAtUtc == null, ct);
+                    if (transit is null || transit.Status is ("PENDING" or "READY" or "IN_PROGRESS"))
                     {
                         if (transit is null) { transit = new OperationsCaseStage { CaseId = caseId, DepartmentCode = "TRANSITO", Status = "PENDING" }; db.CaseStages.Add(transit); }
+                        if (!transitAssigned)
+                        {
+                            transit.Status = "PENDING"; transit.Version++;
+                            if (!await db.CaseTasks.AnyAsync(t => t.CaseStageId == transit.Id && t.Title == "Pendiente de asignación a Tránsito" && t.Status == "PENDING", ct))
+                                db.CaseTasks.Add(new OperationsCaseTask { CaseId = caseId, CaseStageId = transit.Id, Title = "Pendiente de asignación a Tránsito", Details = "Resolver mediante el pool autorizado de Tránsito.", CreatedBy = actor, Status = "PENDING", Priority = 1 });
+                        }
                         var trackedCase = await db.Cases.SingleAsync(c => c.Id == caseId, ct);
                         var trackedOrigin = await db.CaseStages.SingleAsync(x => x.Id == stage.Id, ct);
                         trackedOrigin.Status = "COMPLETED"; trackedOrigin.StartedAtUtc ??= now; trackedOrigin.CompletedAtUtc = now; trackedOrigin.Version++;
@@ -177,7 +218,8 @@ public static class OperationsChecklistSynchronizer
                         }
                         trackedCase.Status = "ACTIVE"; trackedCase.Version++; trackedCase.UpdatedAtUtc = now;
                         OperationsAuditWriter.Case(db, caseId, stage.Id, actor, "operations.origin.fcl.transferred", null, new { transitStageId = transit.Id, departureEventId = progress!.DepartureEventId });
-                        OperationsAuditWriter.Case(db, caseId, transit.Id, actor, "operations.origin.fcl.transit.queued", null, new { originStageId = stage.Id });
+                        if (!transitAssigned)
+                            OperationsAuditWriter.Case(db, caseId, transit.Id, actor, "operations.origin.fcl.transit.queued", null, new { originStageId = stage.Id });
                         db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.origin.transferred.v1", JsonSerializer.Serialize(new { caseId, stageId = stage.Id, transitStageId = transit.Id, version = trackedCase.Version })));
                         db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1", JsonSerializer.Serialize(new { caseId, stageId = transit.Id, version = trackedCase.Version })));
                         changed = true;
