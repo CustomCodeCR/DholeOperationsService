@@ -26,6 +26,28 @@ public sealed class Operations2027RoutingTests
     public void OriginPoolFollowsConfirmedCoverage(string mode, string? origin, string destination, string? expected)
         => Assert.AreEqual(expected, OperationsOriginRouting.TeamName2027(mode, origin, destination));
 
+    [DataRow("FTL")]
+    [DataRow("LTL")]
+    [TestMethod]
+    public void RegionalRoadCoverageIsBidirectional(string mode)
+    {
+        foreach (var country in new[] { "GT", "SV", "HN", "NI" })
+        {
+            Assert.AreEqual(OperationsOriginRouting.CentralAmericaTeam, OperationsOriginRouting.TeamName2027(mode, country, "CR"));
+            Assert.AreEqual(OperationsOriginRouting.CentralAmericaTeam, OperationsOriginRouting.TeamName2027(mode, "CR", country));
+            Assert.AreEqual(OperationsOriginRouting.CentralAmericaTeam, OperationsOriginRouting.ManualTeamName(mode, country, "CR", "IMPORT"));
+            Assert.AreEqual(OperationsOriginRouting.CentralAmericaTeam, OperationsOriginRouting.ManualTeamName(mode, "CR", country, "EXPORT"));
+            Assert.AreEqual(OperationsOriginRouting.PanamaOriginTeam, OperationsOriginRouting.TeamName2027(mode, country, "PA"));
+            Assert.AreEqual(OperationsOriginRouting.PanamaOriginTeam, OperationsOriginRouting.TeamName2027(mode, "PA", country));
+        }
+        Assert.AreEqual(OperationsOriginRouting.CentralAmericaTeam, OperationsOriginRouting.TeamName2027(mode, "GT", "HN"));
+        Assert.AreEqual(OperationsOriginRouting.CentralAmericaTeam, OperationsOriginRouting.TeamName2027(mode, "HN", "GT"));
+        Assert.AreEqual(mode == "FTL" ? OperationsOriginRouting.FclTeam : OperationsOriginRouting.LclAirTeam,
+            OperationsOriginRouting.TeamName2027(mode, "MX", "CR"));
+        Assert.AreEqual(OperationsOriginRouting.UnitedStatesTeam, OperationsOriginRouting.TeamName2027(mode, "US", "US"));
+        Assert.IsNull(OperationsOriginRouting.TeamName2027(mode, "DE", "CR"));
+    }
+
     [TestMethod]
     public void CatalogContainsLocalOriginAndIndependentConfigurationQueues()
     {

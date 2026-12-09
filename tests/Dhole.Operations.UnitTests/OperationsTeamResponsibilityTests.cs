@@ -36,6 +36,17 @@ public sealed class OperationsTeamResponsibilityTests
     }
 
     [TestMethod]
+    public void RegionalOriginCanManageLandWithoutGlobalCaseAccess()
+    {
+        var scopes = OperationsTeamCatalogEndpoints.OperatorScopes("COORDINACION_ORIGEN", OperationsOriginRouting.CentralAmericaTeam);
+        CollectionAssert.Contains(scopes, "operations.central-america.manage");
+        CollectionAssert.Contains(scopes, "operations.land.manage");
+        CollectionAssert.DoesNotContain(scopes, "operations.case.read-all");
+        CollectionAssert.DoesNotContain(scopes, "operations.destination.all");
+        CollectionAssert.DoesNotContain(OperationsTeamCatalogEndpoints.OperatorScopes("COORDINACION_ORIGEN"), "operations.land.manage");
+    }
+
+    [TestMethod]
     public void ProfilesSeparateGlobalAndLocalScopeGrants()
     {
         var profiles = OperationsTeamCatalogEndpoints.RoleProfiles("COORDINACION_ORIGEN");
