@@ -56,7 +56,7 @@ public static class OperationsApertureChecklistProjection
             Group("APE-05", "Validar ruta", 1, "pol", "poe", "pod", "polTerminalType", "poeTerminalType", "podTerminalType"),
             Group("APE-06", "Validar Incoterm y servicios", 1, "incoterm", "services", "pickupAddress", "pickupLocations", "deliveryLocations"),
             Group("APE-07", "Registrar proveedores", 1, "agentReference", "carrierReference", "airline", "roadCarrierReference", "whsName"),
-            Group("APE-08", "Registrar información de carga y equipos", 2, "cargoDescription", "estimatedWeight", "volume", "packageCount", "equipment", "consolidation", "isImo", "imoClass", "unNumber", "overweight", "overweightNotes", "stackable", "cargoNature", "packageType", "dimensions"),
+            Group("APE-08", "Registrar información de carga y equipos", 2, "cargoDescription", "estimatedWeight", "volume", "packageCount", "equipment", "equipmentConditions", "consolidation", "isImo", "imoClass", "unNumber", "overweight", "overweightNotes", "stackable", "cargoNature", "packageType", "dimensions"),
             participantsAndDocs,
             new("APE-10", "Validar información inicial", facts.Validated && missing.Length == 0 ? confirmed : permitted, [], 3, "VALIDATE",
                 missing.Length > 0 ? "Resuelve los datos obligatorios antes de validar" : facts.Validated ? null : "Al confirmar la revisión de Aperturas"),

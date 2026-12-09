@@ -123,7 +123,9 @@ public static class OperationsOpeningDraftPolicy
                     else NotApplicable("pod", "Air and road use only POL and POE");
                 }
                 else NotApplicable("podTerminalType", "Optional maritime POD not selected");
-                Required("estimatedWeight", Positive("estimatedWeightValue") && Text("estimatedWeightUnit") is "KG" or "LB");
+                if (manualOpening && !HasValue("estimatedWeightValue"))
+                    Deferred("estimatedWeight", false, "Origin can confirm weight");
+                else Required("estimatedWeight", Positive("estimatedWeightValue") && Text("estimatedWeightUnit") is "KG" or "LB");
                 if (shipment == "AIR" && basicManual)
                     Deferred("dimensions", Positive("lengthCm") && Positive("widthCm") && Positive("heightCm"), "Origin confirms dimensions");
                 else if (shipment == "AIR")
@@ -216,7 +218,62 @@ public static class OperationsOpeningDraftPolicy
                 NotApplicable("pickupAddress", "No collection service selected");
             }
 
-            if (Flag("isImo"))
+            // FCL conditions belong to each planned container, before actual equipment numbers exist.
+            var units = new List<JsonElement>();
+            long plannedUnits = 0;
+            var hasUnitConditions = false;
+            var validUnitConditions = true;
+            if (shipment == "FCL" && data.TryGetProperty("equipment", out var conditionEquipment) &&
+                conditionEquipment.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var row in conditionEquipment.EnumerateArray())
+                {
+                    if (row.ValueKind != JsonValueKind.Object ||
+                        !row.TryGetProperty("quantity", out var quantityNode) ||
+                        quantityNode.ValueKind != JsonValueKind.Number || !quantityNode.TryGetInt32(out var quantity) || quantity <= 0)
+                        continue; // equipment validation handles malformed rows
+                    plannedUnits += quantity;
+                    if (!row.TryGetProperty("unitConditions", out var list)) continue;
+                    hasUnitConditions = true;
+                    if (list.ValueKind != JsonValueKind.Array) { validUnitConditions = false; continue; }
+                    var seen = new HashSet<int>();
+                    foreach (var unit in list.EnumerateArray())
+                    {
+                        if (unit.ValueKind != JsonValueKind.Object ||
+                            !unit.TryGetProperty("unitNumber", out var number) ||
+                            number.ValueKind != JsonValueKind.Number || !number.TryGetInt32(out var index) ||
+                            index < 1 || index > quantity || !seen.Add(index))
+                        { validUnitConditions = false; continue; }
+                        foreach (var key in new[] { "isImo", "overweight" })
+                            if (unit.TryGetProperty(key, out var flag) &&
+                                flag.ValueKind is not (JsonValueKind.True or JsonValueKind.False or JsonValueKind.Null))
+                                validUnitConditions = false;
+                        foreach (var key in new[] { "imoClass", "unNumber", "overweightNotes" })
+                            if (unit.TryGetProperty(key, out var detail) &&
+                                detail.ValueKind is not (JsonValueKind.String or JsonValueKind.Null))
+                                validUnitConditions = false;
+                        units.Add(unit);
+                    }
+                }
+            }
+            bool UnitTrue(JsonElement unit, string key) => unit.TryGetProperty(key, out var flag) && flag.ValueKind == JsonValueKind.True;
+            bool UnitKnown(JsonElement unit, string key) => unit.TryGetProperty(key, out var flag) && flag.ValueKind is JsonValueKind.True or JsonValueKind.False;
+            bool UnitText(JsonElement unit, string key) => unit.TryGetProperty(key, out var value) &&
+                value.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(value.GetString());
+            bool AllUnitFlagsKnown(string key) => plannedUnits > 0 && units.Count == plannedUnits && units.All(unit => UnitKnown(unit, key));
+            var imoUnits = units.Where(unit => UnitTrue(unit, "isImo")).ToArray();
+            var overweightUnits = units.Where(unit => UnitTrue(unit, "overweight")).ToArray();
+            if (hasUnitConditions)
+                Required("equipmentConditions", validUnitConditions &&
+                    (imoUnits.Length == 0 || Flag("isImo")) &&
+                    (overweightUnits.Length == 0 || Flag("overweight")),
+                    "Container conditions must match planned equipment and shipment flags");
+            if (hasUnitConditions && imoUnits.Length > 0)
+            {
+                Required("imoClass", imoUnits.All(unit => UnitText(unit, "imoClass")));
+                Required("unNumber", imoUnits.All(unit => UnitText(unit, "unNumber")));
+            }
+            else if (Flag("isImo"))
             {
                 Required("imoClass", !string.IsNullOrWhiteSpace(Text("imoClass")));
                 Required("unNumber", !string.IsNullOrWhiteSpace(Text("unNumber")));
@@ -227,7 +284,9 @@ public static class OperationsOpeningDraftPolicy
                 NotApplicable("unNumber", "Cargo is not declared IMO");
             }
 
-            if (Flag("overweight"))
+            if (hasUnitConditions && overweightUnits.Length > 0)
+                Required("overweightNotes", overweightUnits.All(unit => UnitText(unit, "overweightNotes")));
+            else if (Flag("overweight"))
                 Required("overweightNotes", !string.IsNullOrWhiteSpace(Text("overweightNotes")));
             else NotApplicable("overweightNotes", "No overweight declared");
 
@@ -239,11 +298,15 @@ public static class OperationsOpeningDraftPolicy
             // Optional opening fields retain their own state without adding mandatory business rules.
             bool NonEmptyArray(string key) => data.TryGetProperty(key, out var array) &&
                 array.ValueKind == JsonValueKind.Array && array.GetArrayLength() > 0;
-            foreach (var key in new[] { "provenance", "clientPoReference", "crmDivisionId", "cargoNature",
+            foreach (var key in new[] { "provenance", "clientPoReference", "cargoNature",
                 "cabysCode", "packageType", "agentReference", "etm", "eta", "observations" })
                 if (key != "agentReference" || !requiresLinkedWarehouse)
                     Deferred(key, !string.IsNullOrWhiteSpace(Text(key)), "Optional opening information");
-            if (basicManual) Required("packageCount", Positive("packageCount") && decimal.TryParse(data.GetProperty("packageCount").ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var packages) && packages == decimal.Truncate(packages));
+            // A general CRM account is a valid division scope, not missing evidence.
+            if (HasValue("crmDivisionId")) Required("crmDivisionId", Guid.TryParse(Text("crmDivisionId"), out var division) && division != Guid.Empty);
+            else NotApplicable("crmDivisionId", "General account; division is optional");
+            if (manualOpening && HasValue("packageCount"))
+                Required("packageCount", Positive("packageCount") && decimal.TryParse(data.GetProperty("packageCount").ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var packages) && packages == decimal.Truncate(packages));
             else Deferred("packageCount", Positive("packageCount"), "Origin can confirm package count");
             Deferred("contactIds", NonEmptyArray("contactIds"), "Operational contacts may be registered later");
             if (manualOpening && revision >= 4)
@@ -253,8 +316,8 @@ public static class OperationsOpeningDraftPolicy
             else Deferred("services", NonEmptyArray("services"), "Optional service information");
             if (shipment is "FTL" or "LTL") Deferred("roadCarrierReference", HasValue("roadCarrierReference"), "Origin confirms road carrier");
             else NotApplicable("roadCarrierReference", "Not a road shipment");
-            Deferred("isImo", data.TryGetProperty("isImo", out var imoFlag) && imoFlag.ValueKind is JsonValueKind.True or JsonValueKind.False, "Cargo classification may need confirmation");
-            Deferred("overweight", data.TryGetProperty("overweight", out var overweightFlag) && overweightFlag.ValueKind is JsonValueKind.True or JsonValueKind.False, "Origin confirms overweight");
+            Deferred("isImo", hasUnitConditions ? AllUnitFlagsKnown("isImo") : data.TryGetProperty("isImo", out var imoFlag) && imoFlag.ValueKind is JsonValueKind.True or JsonValueKind.False, "Cargo classification may need confirmation");
+            Deferred("overweight", hasUnitConditions ? AllUnitFlagsKnown("overweight") : data.TryGetProperty("overweight", out var overweightFlag) && overweightFlag.ValueKind is JsonValueKind.True or JsonValueKind.False, "Origin confirms overweight");
             Deferred("supportDocuments", NonEmptyArray("supportDocuments"), "Documents can be supplied later");
             if (!strictManual)
             {
@@ -278,7 +341,9 @@ public static class OperationsOpeningDraftPolicy
 
             // Real weight belongs exclusively to Coordinación Origen on manual openings.
             Deferred("actualWeight", Positive("actualWeightValue") && Text("actualWeightUnit") is "KG" or "LB", "Coordinación Origen confirms actual weight");
-            if (basicManual || (strictManual && (shipment is "LCL" or "LTL" or "AIR")))
+            if (manualOpening && !HasValue("volumeValue"))
+                Deferred("volume", false, "Volume may be confirmed during origin coordination");
+            else if (basicManual || (strictManual && (shipment is "LCL" or "LTL" or "AIR")) || (manualOpening && HasValue("volumeValue")))
                 Required("volume", Positive("volumeValue") && Text("volumeUnit") is "CBM" or "CFT");
             else
                 Deferred("volume", Positive("volume") || Positive("volumeCbm") || Positive("volumeValue"),
