@@ -100,7 +100,9 @@ public sealed class OperationsOriginTransferPostgresTests
     }
 
     [TestMethod]
-    public async Task FclDepartureWithOrdinaryDepartmentMembersRecoversAndAssignsTransitOnce()
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task FclDepartureWithOrdinaryDepartmentMembersRecoversAndAssignsTransitOnce(bool missingDocumentation)
     {
         await using var db = Db();
         await db.Database.MigrateAsync();
@@ -117,7 +119,8 @@ public sealed class OperationsOriginTransferPostgresTests
         // prevented prealert and therefore stranded the confirmed departure.
         var otherDocUser = Guid.NewGuid();
         var otherDocTeam = new OperationsTeam { CompanyId = company, DepartmentCode = "DOCUMENTACION", Name = "Other Docs", Members = [new OperationsTeamMember { UserId = otherDocUser }] };
-        db.Teams.AddRange(originTeam,docTeam,otherDocTeam,transitTeam);
+        db.Teams.AddRange(originTeam,transitTeam);
+        if (!missingDocumentation) db.Teams.AddRange(docTeam,otherDocTeam);
         var origin = new OperationsCaseStage { CaseId = created.Id, DepartmentCode = "COORDINACION_ORIGEN", Status = "IN_PROGRESS", TeamId = originTeam.Id };
         db.CaseStages.Add(origin);
         db.StageAssignments.Add(new OperationsStageAssignment { CaseStageId = origin.Id, TeamId = originTeam.Id, UserId = actor, AssignedBy = actor, AssignedPoints = 1 });
@@ -143,6 +146,14 @@ public sealed class OperationsOriginTransferPostgresTests
         Assert.AreEqual("PENDING", transit.Status);
         var result = await new AssignStageHandler(new OperationsCaseStore(verify,new EligibleUsers())).HandleAsync(new AssignStageCommand(created.Id, transit.Id, actor), CancellationToken.None);
         Assert.IsNotNull(result); Assert.AreEqual(transitTeam.Id, result.TeamId); Assert.AreEqual(transitUser,result.UserId);
+        if (missingDocumentation)
+        {
+            Assert.IsTrue(await verify.CaseAuditEntries.AnyAsync(x => x.CaseStageId == origin.Id && x.ActionCode == "operations.origin.prealert.documentation.routing-pending"));
+            Assert.IsFalse(await verify.CaseAuditEntries.AnyAsync(x => x.CaseStageId == origin.Id && x.ActionCode == "operations.origin.prealert.queued"));
+            await using var setup = Db();
+            setup.Teams.AddRange(docTeam,otherDocTeam);
+            await setup.SaveChangesAsync();
+        }
         await using (var repair = Db())
         {
             await using var tx = await repair.Database.BeginTransactionAsync();
@@ -171,6 +182,8 @@ public sealed class OperationsOriginTransferPostgresTests
         }
         CollectionAssert.AreEquivalent(new[] {docUser.ToString("D"),otherDocUser.ToString("D"),transitUser.ToString("D")},recipients.ToArray());
         CollectionAssert.AreEquivalent(recipients.ToArray(), emailRecipients.ToArray());
+        Assert.AreEqual(1, await final.CaseAuditEntries.CountAsync(x => x.CaseStageId == origin.Id && x.ActionCode == "operations.origin.prealert.queued"));
+        Assert.AreEqual(1, await final.CaseAuditEntries.CountAsync(x => x.CaseStageId == origin.Id && x.ActionCode == "operations.origin.prealert.dispatch.registered"));
     }
 
     [TestMethod]

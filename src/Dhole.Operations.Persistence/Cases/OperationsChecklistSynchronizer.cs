@@ -100,7 +100,7 @@ public static class OperationsChecklistSynchronizer
                     }
                 }
             }
-            if (stage.DepartmentCode == "COORDINACION_ORIGEN" && stage.Status is ("READY" or "IN_PROGRESS" or "PENDING_VALIDATION" or "CHANGES_REQUIRED") && OperationsMaritimeChecklistPolicy.Applies(operation.ModalityCode, opening))
+            if (stage.DepartmentCode == "COORDINACION_ORIGEN" && stage.Status is ("READY" or "IN_PROGRESS" or "PENDING_VALIDATION" or "CHANGES_REQUIRED" or "COMPLETED") && OperationsMaritimeChecklistPolicy.Applies(operation.ModalityCode, opening))
             {
                 var now = DateTimeOffset.UtcNow;
                 var lcl = OperationsMaritimeChecklistPolicy.LclApplies(operation.ModalityCode, opening);
@@ -111,6 +111,7 @@ public static class OperationsChecklistSynchronizer
                 var progress = await db.OriginProgress.SingleOrDefaultAsync(p => p.CaseStageId == stage.Id, ct);
                 var departed = OperationsFclChecklistPolicy.DepartureConfirmed(progress, now);
                 var prealertQueued = await db.CaseAuditEntries.AnyAsync(x => x.CaseStageId == stage.Id && x.ActionCode == "operations.origin.prealert.queued", ct);
+                var prealertRegistered = prealertQueued || await db.CaseAuditEntries.AnyAsync(x => x.CaseStageId == stage.Id && x.ActionCode == "operations.origin.prealert.dispatch.registered", ct);
                 var transferred = await db.CaseAuditEntries.AnyAsync(x => x.CaseStageId == stage.Id && x.ActionCode == transferAction, ct);
                 var departureActor = evidence.FirstOrDefault(x => x.CaseStageId == stage.Id && x.ActionCode == "operations.origin.departure.confirmed")?.ActorUserId;
                 if (departed && !prealertQueued && departureActor is Guid prealertActor && prealertActor != Guid.Empty && progress?.DepartureEventId is Guid departureId)
@@ -150,7 +151,17 @@ public static class OperationsChecklistSynchronizer
                         if (recipients.Length == 0) recipients = members.Where(m => m.IsAvailable).ToArray();
                         if (recipients.Length == 0) recipients = members; // availability controls assignments, not internal notifications
                         var users = recipients.Select(m => m.UserId).Distinct().ToArray();
-                        if (users.Length == 0) continue;
+                        if (users.Length == 0)
+                        {
+                            var pendingAction = action.Replace(".queued", ".routing-pending", StringComparison.Ordinal);
+                            if (!await db.CaseAuditEntries.AnyAsync(x => x.CaseStageId == stage.Id && x.ActionCode == pendingAction, ct))
+                            {
+                                OperationsAuditWriter.Case(db, caseId, stage.Id, prealertActor, pendingAction, null,
+                                    new { departureId, department, reason = "NO_CONFIGURED_RECIPIENT", channels = new[] { "System", "Email" } });
+                                changed = true;
+                            }
+                            continue;
+                        }
                         foreach (var user in users)
                         {
                             var departureDate = progress.ActualDepartureAtUtc!.Value.ToOffset(TimeSpan.FromHours(-6)).ToString("yyyy-MM-dd");
@@ -165,7 +176,20 @@ public static class OperationsChecklistSynchronizer
                         OperationsAuditWriter.Case(db, caseId, stage.Id, prealertActor, "operations.origin.prealert.queued", null, new { departureId, departments = new[] { "DOCUMENTACION", "TRANSITO" } });
                         prealertQueued = true; changed = true;
                     }
+                    // Register the operational dispatch once at least one real department
+                    // has durable notification intents. Missing department routing remains
+                    // independently recoverable, even after Origin has closed.
+                    if (!prealertRegistered && queued.Count > 0)
+                    {
+                        OperationsAuditWriter.Case(db, caseId, stage.Id, prealertActor, "operations.origin.prealert.dispatch.registered", null,
+                            new { departureId, queuedDepartments = queued.ToArray(), deliveryConfirmed = false });
+                        prealertRegistered = true; changed = true;
+                    }
                 }
+                prealertRegistered |= prealertQueued;
+                // Completed stages may recover missing dispatch recipients, but never
+                // reopen or mutate their already finalized checklist.
+                if (stage.Status == "COMPLETED") continue;
                 if (stage.Status is ("READY" or "IN_PROGRESS") && OperationsMaritimeChecklistPolicy.NextStatus(progress?.StatusCode, progress?.ActualDepartureAtUtc is not null, operation.ModalityCode, opening, now, shippingOrder) is string next)
                 {
                     var trackedCase = await db.Cases.SingleAsync(c => c.Id == caseId, ct);
@@ -183,7 +207,12 @@ public static class OperationsChecklistSynchronizer
                 foreach (var task in tasks.Where(t => t.CaseStageId == stage.Id && (t.OwnerTeamId == null || t.OwnerTeamId == stage.TeamId) &&
                     rules.Any(r => r.Code == t.RuleCode) && OperationsMaritimeChecklistPolicy.FactAutomatic(t.RuleCode, operation.ModalityCode, opening)))
                 {
-                    var valid = OperationsMaritimeChecklistPolicy.CurrentFacts(task.RuleCode, operation.ModalityCode, opening, now, shippingOrder, departed, prealertQueued, transferred);
+                    if (task.RuleCode == "ORIGIN_2027_PREALERT" && task.Title != "Registrar prealerta para envío a Documentación y equipo correspondiente")
+                    {
+                        task.Title = "Registrar prealerta para envío a Documentación y equipo correspondiente";
+                        task.Version++; task.UpdatedAtUtc = now; changed = true;
+                    }
+                    var valid = OperationsMaritimeChecklistPolicy.CurrentFacts(task.RuleCode, operation.ModalityCode, opening, now, shippingOrder, departed, prealertRegistered, transferred);
                     if (valid && task.Status is ("PENDING" or "IN_PROGRESS"))
                     {
                         task.Status = "COMPLETED"; task.CompletedBy = null; task.CompletedAtUtc = now; task.CompletionSource = "AUTOMATIC";
@@ -201,7 +230,7 @@ public static class OperationsChecklistSynchronizer
                 }
                 // FCL handoff is explicitly authorized by the workflow: actual departure, prealert and every other checklist item.
                 var originTasks = tasks.Where(t => t.CaseStageId == stage.Id && (t.OwnerTeamId == null || t.OwnerTeamId == stage.TeamId) || t.CaseStageId == null && t.OwnerTeamId == stage.TeamId).ToArray();
-                if (departed && prealertQueued && !transferred && stage.Status is ("READY" or "IN_PROGRESS") && departureActor is Guid actor && actor != Guid.Empty &&
+                if (departed && prealertRegistered && !transferred && stage.Status is ("READY" or "IN_PROGRESS") && departureActor is Guid actor && actor != Guid.Empty &&
                     OperationsFclChecklistPolicy.HandoffReady(rules, originTasks))
                 {
                     var transit = await db.CaseStages.SingleOrDefaultAsync(x => x.CaseId == caseId && x.DepartmentCode == "TRANSITO", ct);
