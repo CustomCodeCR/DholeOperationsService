@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "0.67.0",
-  "ecosystemVersion": "3.23.0",
-  "releaseId": "DH-20261208-ORIGIN-LTL-BENTO-3230",
-  "releaseStatus": "candidate-implementation-incomplete",
-  "businessReleaseId": "DH-20261208-ORIGIN-LTL-BENTO-3230"
+  "version": "0.68.0",
+  "ecosystemVersion": "3.24.0",
+  "releaseId": "DH-20261208-ORIGIN-AIR-BENTO-3240",
+  "releaseStatus": "candidate-ci-validation-pending",
+  "businessReleaseId": "DH-20261208-ORIGIN-AIR-BENTO-3240"
 }
