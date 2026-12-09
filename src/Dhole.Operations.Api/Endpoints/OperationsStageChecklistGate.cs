@@ -32,8 +32,12 @@ internal static class OperationsStageChecklistGate
         var pending = OperationsStageChecklistPolicy.Pending(rules, tasks, transitionRule);
         var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
         if (stage.DepartmentCode == "COORDINACION_ORIGEN" && OperationsFclChecklistPolicy.Applies(operation.ModalityCode, opening))
+        {
+            var fclDocuments = await db.Documents.AsNoTracking().Where(d => d.CaseId == operation.Id && d.AccessClass == OperationsDocumentPolicy.Operational).ToArrayAsync(ct);
+            var hasShippingOrder = OperationsFclChecklistPolicy.HasShippingOrder(fclDocuments, stage.Id);
             return pending.Concat(rules.Where(r => OperationsFclChecklistPolicy.FactAutomatic(r.Code) &&
-                !OperationsFclChecklistPolicy.CurrentFacts(r.Code, opening, DateTimeOffset.UtcNow)).Select(r => r.Code)).Distinct(StringComparer.Ordinal).ToArray();
+                !OperationsFclChecklistPolicy.CurrentFacts(r.Code, opening, DateTimeOffset.UtcNow, hasShippingOrder)).Select(r => r.Code)).Distinct(StringComparer.Ordinal).ToArray();
+        }
         if (stage.DepartmentCode == "COORDINACION_ORIGEN" && OperationsAirChecklistPolicy.Applies(operation.ModalityCode, opening))
         {
             var airDocuments = await db.Documents.AsNoTracking().Where(d => d.CaseId == operation.Id && d.AccessClass == OperationsDocumentPolicy.Operational).ToArrayAsync(ct);

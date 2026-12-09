@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "0.70.1",
-  "ecosystemVersion": "3.26.2",
-  "releaseId": "DH-20261209-FCL-CHECKLIST-CUTOFFS-3262",
+  "version": "0.70.2",
+  "ecosystemVersion": "3.26.3",
+  "releaseId": "DH-20261209-FCL-WORKSPACE-3263",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261209-FCL-CHECKLIST-CUTOFFS-3262"
+  "businessReleaseId": "DH-20261209-FCL-WORKSPACE-3263"
 }

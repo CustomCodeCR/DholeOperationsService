@@ -5,6 +5,7 @@ using Dhole.Operations.Api.Security;
 using Dhole.Operations.Domain.Models;
 using Dhole.Operations.Persistence;
 using Dhole.Operations.Persistence.Audit;
+using Dhole.Operations.Persistence.Cases;
 using Dhole.Operations.Persistence.Messaging;
 using Microsoft.EntityFrameworkCore;
 
@@ -482,6 +483,8 @@ public static class OperationsCaseWorkspaceEndpoints
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null || !OperationsCaseAccess.HasScope(http.User, "operations.origin.update") ||
                 !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
+            await OperationsStageChecklistGate.LockAsync(db, id, ct);
             var operation = await db.Cases.SingleOrDefaultAsync(x => x.Id == id, ct);
             var stage = await db.CaseStages.SingleOrDefaultAsync(x =>
                 x.CaseId == id && x.DepartmentCode == "COORDINACION_ORIGEN", ct);
@@ -750,7 +753,16 @@ public static class OperationsCaseWorkspaceEndpoints
                 before, new { etd, eta, consolidation, po = data["clientPoReference"], invoice = data["invoiceReference"] });
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
                 JsonSerializer.Serialize(new { caseId = id, stageId = stage.Id, version = operation.Version })));
-            try { await db.SaveChangesAsync(ct); }
+            try
+            {
+                await db.SaveChangesAsync(ct);
+                if (OperationsFclChecklistPolicy.Applies(operation.ModalityCode, data))
+                {
+                    await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);
+                    await db.SaveChangesAsync(ct);
+                }
+                await tx.CommitAsync(ct);
+            }
             catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" }); }
             return Results.Ok(new { operation.Id, operation.Version });
         });
@@ -833,7 +845,7 @@ public static class OperationsCaseWorkspaceEndpoints
         if (stage is null || stage.Status is not ("READY" or "IN_PROGRESS")) return;
         var progress = await db.OriginProgress.SingleOrDefaultAsync(x => x.CaseStageId == stage.Id, ct);
         var advanceBooking = OperationsOriginBookingPolicy.CanAdvance(progress?.StatusCode, progress?.ActualDepartureAtUtc is not null);
-        var advanceTerminal = progress?.ActualDepartureAtUtc is null && progress?.StatusCode == "BOOKING_READY" &&
+        var advanceTerminal = progress?.ActualDepartureAtUtc is null && (advanceBooking || progress?.StatusCode == "BOOKING_READY") &&
             OperationsFclChecklistPolicy.Applies(operation.ModalityCode, data) && OperationsFclChecklistPolicy.TerminalDelivered(data, DateTimeOffset.UtcNow);
         if (!advanceBooking && !advanceTerminal) return;
         var hasShippingOrder = incomingShippingOrder || await db.Documents.AsNoTracking().AnyAsync(d =>

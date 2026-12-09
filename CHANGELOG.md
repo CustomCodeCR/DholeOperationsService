@@ -1,3 +1,7 @@
+## [0.70.2] - 2026-12-09
+
+- FCL: reconciliación de checklist dentro de la transacción de planificación y registro/revisión documental, además del flujo outbox/inbox existente. Evidencia persistida para peso, fechas, reserva y todos los contenedores. Rutas históricas con etiquetas conservadas. CI y staging pendientes.
+
 ## [0.70.1] - 2026-12-09
 
 - FCL: reconciliar CRD, ruta, medidas, reserva, cutoffs, SI, VGM, CY y cargue con datos persistidos; reabrir al retirar evidencia; auditar y publicar por outbox. Avanzar Booking listo y puerto de carga según evidencia, sin simular zarpe. CI y staging pendientes.

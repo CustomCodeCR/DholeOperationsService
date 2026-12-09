@@ -6,6 +6,7 @@ using Dhole.Operations.Domain.Models;
 using Dhole.Operations.Domain.Services;
 using Dhole.Operations.Persistence;
 using Dhole.Operations.Persistence.Audit;
+using Dhole.Operations.Persistence.Cases;
 using Dhole.Operations.Persistence.Messaging;
 using Microsoft.EntityFrameworkCore;
 
@@ -150,6 +151,7 @@ public static class OperationsDocumentEndpoints
                 await tx.CommitAsync(ct);
                 return Results.Ok(new { documentId = previous.DocumentId, versionId = previous.Id, duplicate = true });
             }
+            await OperationsStageChecklistGate.LockAsync(db, id, ct);
             var operation = await db.Cases.SingleOrDefaultAsync(c => c.Id == id, ct);
             if (operation is null || operation.Status is "COMPLETED" or "CANCELLED") return Results.Forbid();
             if (operation.Version != input.ExpectedVersion)
@@ -171,9 +173,17 @@ public static class OperationsDocumentEndpoints
                 JsonSerializer.Serialize(new { caseId = id, documentId = doc.Id, versionId = version.Id })));
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
                 JsonSerializer.Serialize(new { caseId = id, version = operation.Version })));
-            try { await db.SaveChangesAsync(ct); }
+            try
+            {
+                await db.SaveChangesAsync(ct);
+                if (operation.ModalityCode == "FCL")
+                {
+                    await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);
+                    await db.SaveChangesAsync(ct);
+                }
+                await tx.CommitAsync(ct);
+            }
             catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" }); }
-            await tx.CommitAsync(ct);
             return Results.Created($"/api/operations/cases/{id}/documents/v2", new { documentId = doc.Id, versionId = version.Id, duplicate = false });
         });
 
@@ -196,6 +206,8 @@ public static class OperationsDocumentEndpoints
                 visible.StageStatus is not ("READY" or "IN_PROGRESS") ||
                 !await access.CanEditAssignedStageAsync(visible.OwnerStageId.Value, http.User, ct))
                 return Results.Forbid();
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
+            await OperationsStageChecklistGate.LockAsync(db, id, ct);
             var doc = await db.Documents.Include(d => d.Versions).SingleOrDefaultAsync(d =>
                 d.Id == documentId && d.CaseId == id && d.OwnerStageId == visible.OwnerStageId, ct);
             if (doc is null) return Results.NotFound();
@@ -213,7 +225,16 @@ public static class OperationsDocumentEndpoints
             // Only IDs/versions in realtime; no names, bytes or review reasons.
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.document.reviewed.v1",
                 JsonSerializer.Serialize(new { caseId = id, documentId, versionId = current.Id, version = doc.Version })));
-            try { await db.SaveChangesAsync(ct); }
+            try
+            {
+                await db.SaveChangesAsync(ct);
+                if (await db.Cases.AsNoTracking().AnyAsync(c => c.Id == id && c.ModalityCode == "FCL", ct))
+                {
+                    await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);
+                    await db.SaveChangesAsync(ct);
+                }
+                await tx.CommitAsync(ct);
+            }
             catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code = "OPERATIONS_DOCUMENT_VERSION_CONFLICT" }); }
             return Results.Ok(new { documentId, doc.Status, doc.Version });
         });
