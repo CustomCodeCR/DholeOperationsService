@@ -24,8 +24,9 @@ internal static class OperationsStageChecklistGate
             .Select(s => new OperationsChecklistPolicy.Service(s.ServiceCode, s.ServiceName)).ToArrayAsync(ct);
         var transports = await db.ItineraryLegs.AsNoTracking().Where(l => l.CaseId == operation.Id && l.Status != "CANCELLED")
             .Select(l => l.TransportCode).ToArrayAsync(ct);
+        var assignedTeam = await db.Teams.AsNoTracking().Where(t => t.Id == stage.TeamId && t.CompanyId == operation.CompanyId).Select(t => t.Name).SingleOrDefaultAsync(ct);
         var rules = OperationsChecklistPolicy.Rules(stage.DepartmentCode, operation.ModalityCode,
-            operation.DestinationCountryCode, operation.OpeningDataJson, services, operation.OriginCountryCode, transports);
+            operation.DestinationCountryCode, operation.OpeningDataJson, services, operation.OriginCountryCode, transports, assignedTeam);
         var tasks = await db.CaseTasks.AsNoTracking().Where(t => t.CaseId == operation.Id &&
             (t.CaseStageId == stage.Id && (t.OwnerTeamId == null || t.OwnerTeamId == stage.TeamId) ||
              t.CaseStageId == null && t.OwnerTeamId == stage.TeamId)).ToArrayAsync(ct);
