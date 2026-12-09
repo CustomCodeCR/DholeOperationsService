@@ -1,3 +1,7 @@
+## [0.69.0] - 2026-12-08 (candidate, incomplete)
+
+- Extend the explicit operational documentation catalog without changing Storage ownership, historical drafts or transversal permissions. Full version/review/release workflow, checklist evidence, CI and staging remain pending. No production authorization.
+
 ## [0.68.0] - 2026-12-08
 
 - Coordinación de Origen Aéreo y checklist AER: corrige aserción MSTest y sincroniza versión del perfil operativo.
