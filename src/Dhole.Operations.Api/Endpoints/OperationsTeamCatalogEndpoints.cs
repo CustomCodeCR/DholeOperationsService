@@ -136,7 +136,9 @@ public static class OperationsTeamCatalogEndpoints
                 OperationsOriginRouting.IsRetiredLandTeam(t.DepartmentCode, t.Name)))
             {
                 if (await db.CaseStages.AsNoTracking().AnyAsync(s =>
-                    s.TeamId == legacy.Id && s.Status != "COMPLETED" && s.Status != "SKIPPED" &&
+                    (s.TeamId == legacy.Id || db.StageAssignments.Any(a => a.CaseStageId == s.Id &&
+                        a.TeamId == legacy.Id && a.ReleasedAtUtc == null)) &&
+                    s.Status != "COMPLETED" && s.Status != "SKIPPED" &&
                     s.Case.Status != "COMPLETED" && s.Case.Status != "CANCELLED", ct))
                 {
                     retained++;
