@@ -1,3 +1,7 @@
+## [0.73.1] - 2026-12-09
+
+- PATCH: prealerta departamental sin bloqueo por múltiples equipos de la misma compañía, intento de asignación e inicio de Tránsito inmediatamente después del commit de zarpe y recuperación dirigida de expedientes históricos. Conserva reglas y elegibilidad del pool; prueba PostgreSQL de múltiples equipos de Documentación. CI y staging pendientes.
+
 ## [0.73.0] - 2026-12-09
 
 - LCL marítimo: checklist automático por datos reales, recepción y consolidación, sin dimensiones obligatorias; confirmación de zarpe por fecha, prealerta y transferencia idempotente a Tránsito mediante el flujo existente. Pruebas de política añadidas; CI y staging pendientes.

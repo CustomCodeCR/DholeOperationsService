@@ -1,3 +1,4 @@
+using Dhole.Operations.Application.Cases;
 using Dhole.Operations.Persistence.Audit;
 using Dhole.Operations.Persistence.Cases;
 using Dhole.Operations.Api.Integrations;
@@ -262,6 +263,31 @@ public static class OperationsPreparationEndpoints
 
             }
             await tx.CommitAsync(ct);
+            // The durable transfer receipt is committed before invoking the existing authorized pool.
+            // Do not wait for the periodic worker on the normal departure path.
+            if (fcl)
+            {
+                try
+                {
+                    using var scope = http.RequestServices.CreateScope();
+                    var assignmentDb = scope.ServiceProvider.GetRequiredService<OperationsDbContext>();
+                    var pending = await assignmentDb.CaseStages.AsNoTracking().Where(s =>
+                        s.CaseId == id && s.DepartmentCode == "TRANSITO" && s.Status == "PENDING" &&
+                        s.Case.Status == "ACTIVE").Select(s => (Guid?)s.Id).SingleOrDefaultAsync(ct);
+                    if (pending is Guid transitId && await assignmentDb.CaseAuditEntries.AnyAsync(e =>
+                        e.CaseId == id && e.CaseStageId == transitId &&
+                        (e.ActionCode == "operations.origin.fcl.transit.queued" ||
+                         e.ActionCode == "operations.origin.lcl.transit.queued"), ct))
+                        await scope.ServiceProvider.GetRequiredService<AssignStageHandler>()
+                            .HandleAsync(new AssignStageCommand(id, transitId, actor.Value), ct);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    // The committed receipt is retried by the assignment worker.
+                    http.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("OperationsTransitAssignment")
+                        .LogError(ex, "Immediate Transit assignment failed for case {CaseId}", id);
+                }
+            }
             return Results.Ok(new { progress.StatusCode, progress.Version, duplicate = false });
         });
 

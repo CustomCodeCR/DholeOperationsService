@@ -779,6 +779,8 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         if (automaticFclTransit is not null && pools.Count == 0 && !await db.AssignmentRules.AnyAsync(x => x.Team.CompanyId == operation.CompanyId && x.DepartmentCode == "TRANSITO", ct))
         {
             var teams = await db.Teams.AsNoTracking().Include(t => t.Members).Where(t => t.CompanyId == operation.CompanyId && t.DepartmentCode == "TRANSITO" && t.IsActive).ToListAsync(ct);
+            if (stage.TeamId is Guid designatedTeam)
+                teams = teams.Where(t => t.Id == designatedTeam).ToList();
             if (teams.Count == 1) pools.Add((teams[0], 0));
         }
         if (manualRouting)
@@ -885,7 +887,10 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             AssignedPoints = operation.ComplexityPoints, AssignedBy = input.ActorUserId
         };
         stage.TeamId = selected.TeamId;
-        stage.Status = "READY";
+        // A confirmed maritime departure already starts Transit; assigning the
+        // authorized operator is not a second manual start requirement.
+        stage.Status = automaticFclTransit is not null ? "IN_PROGRESS" : "READY";
+        if (automaticFclTransit is not null) stage.StartedAtUtc ??= DateTimeOffset.UtcNow;
         stage.Version++;
         operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
         operation.Version++;

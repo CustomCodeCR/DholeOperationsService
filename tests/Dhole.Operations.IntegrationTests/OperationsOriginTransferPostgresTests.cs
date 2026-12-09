@@ -113,7 +113,11 @@ public sealed class OperationsOriginTransferPostgresTests
         var originTeam = new OperationsTeam { CompanyId = company, DepartmentCode = "COORDINACION_ORIGEN", Name = "Origin", Members = [new OperationsTeamMember { UserId = actor }] };
         var docTeam = new OperationsTeam { CompanyId = company, DepartmentCode = "DOCUMENTACION", Name = "Docs", Members = [new OperationsTeamMember { UserId = docUser }] };
         var transitTeam = new OperationsTeam { CompanyId = company, DepartmentCode = "TRANSITO", Name = "Transit", Members = [new OperationsTeamMember { UserId = transitUser }] };
-        db.Teams.AddRange(originTeam,docTeam,transitTeam);
+        // Two active Documentation teams without a route-specific rule previously
+        // prevented prealert and therefore stranded the confirmed departure.
+        var otherDocUser = Guid.NewGuid();
+        var otherDocTeam = new OperationsTeam { CompanyId = company, DepartmentCode = "DOCUMENTACION", Name = "Other Docs", Members = [new OperationsTeamMember { UserId = otherDocUser }] };
+        db.Teams.AddRange(originTeam,docTeam,otherDocTeam,transitTeam);
         var origin = new OperationsCaseStage { CaseId = created.Id, DepartmentCode = "COORDINACION_ORIGEN", Status = "IN_PROGRESS", TeamId = originTeam.Id };
         db.CaseStages.Add(origin);
         db.StageAssignments.Add(new OperationsStageAssignment { CaseStageId = origin.Id, TeamId = originTeam.Id, UserId = actor, AssignedBy = actor, AssignedPoints = 1 });
@@ -149,6 +153,9 @@ public sealed class OperationsOriginTransferPostgresTests
         Assert.AreEqual(2, await final.CaseTasks.CountAsync(x => x.CaseStageId == origin.Id && (x.RuleCode == "ORIGIN_2027_PREALERT" || x.RuleCode == "ORIGIN_2027_HANDOVER") && x.Status == "COMPLETED"));
         Assert.AreEqual(0,await final.StageAssignments.CountAsync(x => x.CaseStageId == origin.Id && x.ReleasedAtUtc == null));
         Assert.AreEqual(1,await final.StageAssignments.CountAsync(x => x.CaseStageId == transit.Id && x.ReleasedAtUtc == null));
+        var activeTransit = await final.CaseStages.SingleAsync(x => x.Id == transit.Id);
+        Assert.AreEqual("IN_PROGRESS", activeTransit.Status);
+        Assert.IsNotNull(activeTransit.StartedAtUtc);
         var notifications = await final.OutboxMessages.Where(x => x.EventName == "notifications.notification.requested").Select(x => x.PayloadJson).ToArrayAsync();
         var recipients = new List<string>();
         foreach(var json in notifications)
@@ -158,7 +165,7 @@ public sealed class OperationsOriginTransferPostgresTests
             if (root.GetProperty("entityId").GetString() == created.Id.ToString("D") && root.GetProperty("notificationType").GetString() == "operations.origin.prealert")
                 recipients.Add(root.GetProperty("recipients")[0].GetProperty("userId").GetString()!);
         }
-        CollectionAssert.AreEquivalent(new[] {docUser.ToString("D"),transitUser.ToString("D")},recipients.ToArray());
+        CollectionAssert.AreEquivalent(new[] {docUser.ToString("D"),otherDocUser.ToString("D"),transitUser.ToString("D")},recipients.ToArray());
     }
 
     [TestMethod]

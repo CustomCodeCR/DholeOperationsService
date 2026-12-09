@@ -1,5 +1,6 @@
 using Dhole.Operations.Application.Cases;
 using Dhole.Operations.Persistence;
+using Dhole.Operations.Persistence.Cases;
 using Microsoft.EntityFrameworkCore;
 
 namespace Dhole.Operations.Workers.Services;
@@ -58,6 +59,33 @@ public sealed class OperationsOriginAssignmentWorker(
                     {
                         logger.LogError(error,
                             "Unable to reconcile Origin pool for case {CaseId}", stage.CaseId);
+                    }
+                }
+
+                // Repair historical confirmed departures before processing the Transit pool.
+                // A short, targeted retry uses the same collaboration lock and persisted facts
+                // as the API; the broad checklist backfill is not on the critical path.
+                var confirmedOrigins = await (from progress in db.OriginProgress.AsNoTracking()
+                    join stage in db.CaseStages.AsNoTracking() on progress.CaseStageId equals stage.Id
+                    where stage.DepartmentCode == "COORDINACION_ORIGEN" && stage.TeamId != null &&
+                        (stage.Status == "READY" || stage.Status == "IN_PROGRESS") &&
+                        stage.Case.Status != "CANCELLED" && stage.Case.Status != "COMPLETED" &&
+                        progress.ActualDepartureAtUtc != null && progress.DepartureEventId != null
+                    select stage.CaseId).Distinct().ToArrayAsync(stoppingToken);
+                foreach (var caseId in confirmedOrigins)
+                {
+                    try
+                    {
+                        using var repairScope = scopeFactory.CreateScope();
+                        var repair = repairScope.ServiceProvider.GetRequiredService<OperationsDbContext>();
+                        await using var tx = await repair.Database.BeginTransactionAsync(stoppingToken);
+                        await OperationsChecklistSynchronizer.ReconcileAsync(repair, caseId, stoppingToken);
+                        await repair.SaveChangesAsync(stoppingToken);
+                        await tx.CommitAsync(stoppingToken);
+                    }
+                    catch (Exception error) when (error is not OperationCanceledException)
+                    {
+                        logger.LogWarning(error, "Unable to reconcile confirmed Origin for case {CaseId}", caseId);
                     }
                 }
 

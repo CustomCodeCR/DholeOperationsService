@@ -144,7 +144,10 @@ public static class OperationsChecklistSynchronizer
                         var ruleTeamIds = matchingRules.Where(x => x.DepartmentCode == department).Select(x => x.TeamId).ToHashSet();
                         if (assignedTeamIds.Count > 0) members = members.Where(m => assignedTeamIds.Contains(m.TeamId)).ToArray();
                         else if (ruleTeamIds.Count > 0) members = members.Where(m => ruleTeamIds.Contains(m.TeamId)).ToArray();
-                        else if (members.Select(m => m.TeamId).Distinct().Count() != 1) continue;
+                        // A prealert is a department-level notice, not a pool assignment.
+                        // If no case team or matching route exists, notify active members of the
+                        // same company and department (prefer supervisors below). Ambiguity
+                        // must not silently discard a durable operational notification.
                         var recipients = members.Where(m => assignedUsers.Any(a => a.UserId == m.UserId && a.TeamId == m.TeamId)).ToArray();
                         if (recipients.Length == 0) recipients = members.Where(m => m.IsSupervisor).ToArray();
                         if (recipients.Length == 0) recipients = members.Where(m => m.IsAvailable).ToArray();
