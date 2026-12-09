@@ -64,6 +64,7 @@ public static class OperationsOriginProfile
     private static readonly Field[] Ftl = [
         F("roadCarrier", "COORDINATION", "CATALOG"), F("roadRouteConfirmed", "SHIPMENT", "BOOLEAN"),
         F("roadBorderNotes", "COORDINATION", "TEXT"), F("roadBorderDate", "COORDINATION", "DATE"),
+        F("roadDocumentsSentDate", "DOCUMENTS", "DATE"), F("roadExportConfirmedDate", "DOCUMENTS", "DATE"),
         F("roadReservationReference", "COORDINATION", "REFERENCE"),
         F("roadReservationConfirmedDate", "COORDINATION", "DATE"),
         F("roadCapacityConfirmed", "COORDINATION", "BOOLEAN"),
@@ -80,7 +81,7 @@ public static class OperationsOriginProfile
         F("imo", "CARGO", "BOOLEAN"), F("overweight", "CARGO", "BOOLEAN")
     ];
     private static readonly Field[] Ltl = [
-        .. Ftl.Where(f => f.Code is "roadCarrier" or "roadRouteConfirmed" or "roadBorderNotes" or "roadBorderDate" or
+        .. Ftl.Where(f => f.Code is "roadCarrier" or "roadRouteConfirmed" or "roadBorderNotes" or "roadBorderDate" or "roadDocumentsSentDate" or "roadExportConfirmedDate" or
             "roadReservationReference" or "roadReservationConfirmedDate" or "roadCapacityConfirmed" or
             "plannedPickupDate" or "actualPickupDate" or "tracking" or "roadWaybillNumber" or "cartaPorteReference" or
             "clientPoReference" or "invoiceReference" or "imo"),
