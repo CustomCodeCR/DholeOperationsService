@@ -67,6 +67,32 @@ public static class OperationsOutboxFactory
         }));
     }
 
+    // The System event retains its historic business key. The email intent
+    // uses an independent stable key and is resolved against Auth before publish.
+    public static OutboxMessage CreateFclPrealertEmail(Guid caseId, string idtra, Guid departureEventId, Guid userId, string department, string departureDate)
+    {
+        var system = CreateFclPrealert(caseId, idtra, departureEventId, userId, department, departureDate);
+        var payload = JsonNode.Parse(system.PayloadJson)!.AsObject();
+        payload["channel"] = "Email";
+        payload["idempotencyKey"] = payload["idempotencyKey"]!.GetValue<string>() + ":email";
+        return Create(NotificationRequested, payload.ToJsonString());
+    }
+
+    public static bool IsPrealertEmail(JsonObject payload) =>
+        payload["notificationType"]?.ToString() == "operations.origin.prealert" &&
+        payload["channel"]?.ToString() == "Email";
+
+    public static string ResolvePrealertEmail(JsonObject payload, string? registeredEmail)
+    {
+        if (!IsPrealertEmail(payload) || !System.Net.Mail.MailAddress.TryCreate(registeredEmail, out var address))
+            throw new InvalidOperationException("Prealert requires a verified email from Auth.");
+        if (payload["recipients"] is not JsonArray { Count: 1 } recipients || recipients[0] is not JsonObject recipient ||
+            !Guid.TryParse(recipient["userId"]?.ToString(), out var userId) || userId == Guid.Empty)
+            throw new InvalidOperationException("Prealert recipient is invalid.");
+        recipient["address"] = address.Address;
+        return payload.ToJsonString();
+    }
+
     public static OutboxMessage CreateTransitNotification(Guid caseId, string idtra, Guid referenceId,
         Guid userId, bool pending, string? email = null)
     {

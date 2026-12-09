@@ -158,14 +158,19 @@ public sealed class OperationsOriginTransferPostgresTests
         Assert.IsNotNull(activeTransit.StartedAtUtc);
         var notifications = await final.OutboxMessages.Where(x => x.EventName == "notifications.notification.requested").Select(x => x.PayloadJson).ToArrayAsync();
         var recipients = new List<string>();
+        var emailRecipients = new List<string>();
         foreach(var json in notifications)
         {
             using var doc = System.Text.Json.JsonDocument.Parse(json);
             var root = doc.RootElement;
             if (root.GetProperty("entityId").GetString() == created.Id.ToString("D") && root.GetProperty("notificationType").GetString() == "operations.origin.prealert")
-                recipients.Add(root.GetProperty("recipients")[0].GetProperty("userId").GetString()!);
+            {
+                var user = root.GetProperty("recipients")[0].GetProperty("userId").GetString()!;
+                (root.GetProperty("channel").GetString() == "Email" ? emailRecipients : recipients).Add(user);
+            }
         }
         CollectionAssert.AreEquivalent(new[] {docUser.ToString("D"),otherDocUser.ToString("D"),transitUser.ToString("D")},recipients.ToArray());
+        CollectionAssert.AreEquivalent(recipients.ToArray(), emailRecipients.ToArray());
     }
 
     [TestMethod]

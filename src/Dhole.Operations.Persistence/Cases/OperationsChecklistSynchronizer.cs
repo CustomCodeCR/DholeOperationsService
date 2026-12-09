@@ -152,7 +152,11 @@ public static class OperationsChecklistSynchronizer
                         var users = recipients.Select(m => m.UserId).Distinct().ToArray();
                         if (users.Length == 0) continue;
                         foreach (var user in users)
-                            db.OutboxMessages.Add(OperationsOutboxFactory.CreateFclPrealert(caseId, operation.Idtra, departureId, user, department, progress.ActualDepartureAtUtc!.Value.ToOffset(TimeSpan.FromHours(-6)).ToString("yyyy-MM-dd")));
+                        {
+                            var departureDate = progress.ActualDepartureAtUtc!.Value.ToOffset(TimeSpan.FromHours(-6)).ToString("yyyy-MM-dd");
+                            db.OutboxMessages.Add(OperationsOutboxFactory.CreateFclPrealert(caseId, operation.Idtra, departureId, user, department, departureDate));
+                            db.OutboxMessages.Add(OperationsOutboxFactory.CreateFclPrealertEmail(caseId, operation.Idtra, departureId, user, department, departureDate));
+                        }
                         OperationsAuditWriter.Case(db, caseId, stage.Id, prealertActor, action, null, new { departureId, department, recipientCount = users.Length });
                         queued.Add(action); changed = true;
                     }
