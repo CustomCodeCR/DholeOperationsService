@@ -175,7 +175,7 @@ public static class OperationsPreparationEndpoints
                 x.CaseId == id && x.DepartmentCode == "COORDINACION_ORIGEN", ct);
             if (operation is null || stage is null) return Results.NotFound();
             var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
-            var fcl = OperationsFclChecklistPolicy.Applies(operation.ModalityCode, opening);
+            var fcl = OperationsMaritimeChecklistPolicy.Applies(operation.ModalityCode, opening);
             var dateOnly = fcl && input.ActualDepartureDate is not null;
             var actualAt = input.ActualDepartureAtUtc;
             if (dateOnly)

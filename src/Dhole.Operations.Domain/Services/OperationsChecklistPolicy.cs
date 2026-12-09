@@ -41,7 +41,7 @@ public static class OperationsChecklistPolicy
         {
             rules.Add(new("ORIGIN_WEIGHT", "Confirmar peso real de la carga", Weight));
             rules.Add(new("ORIGIN_PLANNING", "Registrar fechas estimadas de salida y llegada", Planning));
-            rules.Add(new("ORIGIN_DEPARTURE", shipment == "LTL" && transport == "ROAD" ? "TER-09 · Confirmar salida del consolidado y tracking con evidencia" : shipment == "FTL" && transport == "ROAD" ? "TER-09 · Confirmar cargue, salida real y tracking con evidencia" : transport == "AIR" ? "AER-09 · Confirmar salida efectiva del vuelo" : shipment == "FCL" && transport == "MARITIME" ? "Confirmar fecha real de zarpe" : "Confirmar salida real con evidencia", Departure));
+            rules.Add(new("ORIGIN_DEPARTURE", shipment == "LTL" && transport == "ROAD" ? "TER-09 · Confirmar salida del consolidado y tracking con evidencia" : shipment == "FTL" && transport == "ROAD" ? "TER-09 · Confirmar cargue, salida real y tracking con evidencia" : transport == "AIR" ? "AER-09 · Confirmar salida efectiva del vuelo" : (shipment is "FCL" or "LCL") && transport == "MARITIME" ? "Confirmar fecha real de zarpe" : "Confirmar salida real con evidencia", Departure));
             if (transport != "AIR" && (transport == "MARITIME" || shipment is "FCL" or "LCL"))
                 rules.Add(new("ORIGIN_BOOKING", "Registrar estado Booking listo", Booking));
             if (transport != "AIR" && shipment is ("FCL" or "FTL")) rules.Add(new("EQUIPMENT", shipment == "FTL" && transport == "ROAD" ? "TER-06 · Verificar tipo, cantidad y referencias de furgones" : "Verificar equipo, cantidad y disponibilidad"));
@@ -61,10 +61,10 @@ public static class OperationsChecklistPolicy
             // Common activities apply to the stage; unknown routing never invents team-specific obligations.
             Add("NOMINATION", "Recibir y revisar nominación");
             Add("CONTACT", "Contactar shipper o fábrica y agente");
-            Add("CRD", "Confirmar fecha de carga lista (CRD)");
+            Add("CRD", sea && shipment == "LCL" ? "Confirmar carga lista (CRD) o recepción real" : "Confirmar fecha de carga lista (CRD)");
             Add("INSTRUCTIONS", "Validar instrucciones especiales y restricciones");
             Add("COSTS", "Validar costos y condiciones con Pricing");
-            Add("MEASUREMENTS", air ? "AER-03 · Validar información de carga" : "Validar bultos, dimensiones y volumen según la carga");
+            Add("MEASUREMENTS", air ? "AER-03 · Validar información de carga" : sea && shipment == "LCL" ? "Confirmar bultos, peso y volumen reales" : "Validar bultos, dimensiones y volumen según la carga");
             Add("ORIGIN_DOCUMENTS", air ? "AER-07 · Coordinar documentación aérea con Documentación" : "Coordinar documentos de origen y transporte");
             Add("PREALERT", "Enviar prealerta a Documentación y equipo correspondiente");
             Add("HANDOVER", "Comunicar novedades y coordinar transferencia a Tránsito");
@@ -72,7 +72,8 @@ public static class OperationsChecklistPolicy
             if (sea)
             {
                 Add("SPACE", "Solicitar y confirmar reserva y espacio");
-                Add("CUTOFF", "Validar fechas de cierre y cutoffs aplicables");
+                Add("CUTOFF", shipment == "LCL" ? "Registrar cierre programado o efectivo del consolidado" : "Validar fechas de cierre y cutoffs aplicables");
+                if (shipment == "LCL") Add("ROUTE", "Confirmar POL, POE, POD y ruta");
             }
             if (sea && shipment == "FCL")
             {
@@ -89,7 +90,7 @@ public static class OperationsChecklistPolicy
             if (shipment is "LCL" or "LTL")
             {
                 Add("WAREHOUSE", "Confirmar recepción en bodega");
-                Add("CONSOLIDATION_CLOSE", "Validar volúmenes pendientes y cierre de consolidación");
+                Add("CONSOLIDATION_CLOSE", sea && shipment == "LCL" ? "Confirmar cierre real del consolidado" : "Validar volúmenes pendientes y cierre de consolidación");
                 Add("STACKABILITY", "Validar estibabilidad de la carga");
             }
             if (air)
@@ -135,7 +136,7 @@ public static class OperationsChecklistPolicy
             if (coverage == OperationsOriginRouting.LclAirTeam)
             {
                 if (shipment == "LCL") Add("LCL_CAPACITY", "Evaluar capacidad LCL y alternativa FCL cuando corresponda");
-                if (shipment is "LCL" or "LTL") Add("LCL_CHARGEABLE_WEIGHT", "Validar peso cobrable y equivalencias CBM/CFT");
+                if (shipment is "LCL" or "LTL") Add("LCL_CHARGEABLE_WEIGHT", sea && shipment == "LCL" ? "Confirmar peso real y equivalencias CBM/CFT" : "Validar peso cobrable y equivalencias CBM/CFT");
             }
             if (!air && Flag("isImo",true)) Add("DG_ACCEPTANCE", "Validar MSDS y aceptación DG/IMO del proveedor");
             if (!air && Flag("isImo",true)) rules.Add(new("IMO", "Verificar requisitos y documentación de carga IMO"));

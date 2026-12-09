@@ -679,7 +679,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         var transfer = stage.DepartmentCode == "TRANSITO"
             ? await db.OriginTransfers.AsNoTracking().SingleOrDefaultAsync(t => t.TransitStageId == stage.Id && t.CaseId == operation.Id, ct)
             : null;
-        var automaticFclTransit = stage.DepartmentCode == "TRANSITO" ? await db.CaseAuditEntries.AsNoTracking().FirstOrDefaultAsync(a => a.CaseStageId == stage.Id && a.CaseId == operation.Id && a.ActionCode == "operations.origin.fcl.transit.queued", ct) : null;
+        var automaticFclTransit = stage.DepartmentCode == "TRANSITO" ? await db.CaseAuditEntries.AsNoTracking().FirstOrDefaultAsync(a => a.CaseStageId == stage.Id && a.CaseId == operation.Id && (a.ActionCode == "operations.origin.fcl.transit.queued" || a.ActionCode == "operations.origin.lcl.transit.queued"), ct) : null;
         var transitHandoff = transfer is not null || automaticFclTransit is not null;
         if (transitHandoff && (stage.Status != "PENDING" || operation.Status != "ACTIVE"))
             return null;
