@@ -41,7 +41,7 @@ public static class OperationsChecklistPolicy
         {
             rules.Add(new("ORIGIN_WEIGHT", "Confirmar peso real de la carga", Weight));
             rules.Add(new("ORIGIN_PLANNING", "Registrar fechas estimadas de salida y llegada", Planning));
-            rules.Add(new("ORIGIN_DEPARTURE", shipment == "LTL" && transport == "ROAD" ? "TER-09 · Confirmar salida del consolidado y tracking con evidencia" : shipment == "FTL" && transport == "ROAD" ? "TER-09 · Confirmar cargue, salida real y tracking con evidencia" : transport == "AIR" ? "AER-09 · Confirmar salida efectiva del vuelo" : "Confirmar salida real con evidencia", Departure));
+            rules.Add(new("ORIGIN_DEPARTURE", shipment == "LTL" && transport == "ROAD" ? "TER-09 · Confirmar salida del consolidado y tracking con evidencia" : shipment == "FTL" && transport == "ROAD" ? "TER-09 · Confirmar cargue, salida real y tracking con evidencia" : transport == "AIR" ? "AER-09 · Confirmar salida efectiva del vuelo" : shipment == "FCL" && transport == "MARITIME" ? "Confirmar fecha real de zarpe" : "Confirmar salida real con evidencia", Departure));
             if (transport != "AIR" && (transport == "MARITIME" || shipment is "FCL" or "LCL"))
                 rules.Add(new("ORIGIN_BOOKING", "Registrar estado Booking listo", Booking));
             if (transport != "AIR" && shipment is ("FCL" or "FTL")) rules.Add(new("EQUIPMENT", shipment == "FTL" && transport == "ROAD" ? "TER-06 · Verificar tipo, cantidad y referencias de furgones" : "Verificar equipo, cantidad y disponibilidad"));

@@ -60,7 +60,8 @@ public static class OperationsChecklistSynchronizer
                             existing.Status = "PENDING"; existing.Version++; existing.UpdatedAtUtc = DateTimeOffset.UtcNow; changed = true;
                         }
                         if (existing.Title != rule.Title && ((OperationsFtlChecklistPolicy.Applies(operation.ModalityCode, opening) && rule.Title.StartsWith("TER-", StringComparison.Ordinal)) ||
-                            (OperationsAirChecklistPolicy.Applies(operation.ModalityCode, opening) && rule.Title.StartsWith("AER-", StringComparison.Ordinal))))
+                            (OperationsAirChecklistPolicy.Applies(operation.ModalityCode, opening) && rule.Title.StartsWith("AER-", StringComparison.Ordinal)) ||
+                            (stage.DepartmentCode == "COORDINACION_ORIGEN" && OperationsFclChecklistPolicy.Applies(operation.ModalityCode, opening) && rule.Code == "ORIGIN_DEPARTURE")))
                         { existing.Title = rule.Title; existing.Version++; existing.UpdatedAtUtc = DateTimeOffset.UtcNow; changed = true; }
                         continue;
                     }
