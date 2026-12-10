@@ -97,7 +97,10 @@ public static class OperationsConsolidationItineraryEndpoints
             if (row is null || !row.CompanyId.HasValue || !await CanManage(http,db,row.CompanyId.Value,ct)) return Results.NotFound();
             if (!Valid(input) || input.Modality!=row.Modality) return Results.BadRequest(new {code="OPERATIONS_CONSOLIDATION_SCHEDULE_INVALID"});
             if (input.ExpectedVersion!=row.Version) return Results.Conflict(new {code="OPERATIONS_CONSOLIDATION_SCHEDULE_VERSION_CONFLICT"});
+            await using var tx=await db.Database.BeginTransactionAsync(ct);
             var before=new {row.Name,row.Origin,row.Destination,row.Cutoff,row.Etd,row.Version};
+            if (row.Modality=="LTL")
+                await OperationsGcfStore.EnsureMasterAsync(db,row.Id,OperationsCaseAccess.UserId(http.User)!.Value,DateTimeOffset.UtcNow,ct);
             row.Name=input.Name.Trim();row.Origin=input.Origin.Trim();row.Destination=input.Destination.Trim();
             row.Cutoff=input.Cutoff;row.Etd=input.Etd;row.Version++;
             Notify(db,row);
@@ -105,6 +108,7 @@ public static class OperationsConsolidationItineraryEndpoints
                 "operations.consolidation-itinerary.updated",before,row);
             try { await db.SaveChangesAsync(ct); }
             catch (DbUpdateConcurrencyException) { return Results.Conflict(new {code="OPERATIONS_CONSOLIDATION_SCHEDULE_VERSION_CONFLICT"}); }
+            await tx.CommitAsync(ct);
             return Results.Ok(new {row.Id,row.Version});
         });
         api.MapPost("/{id:guid}/cases",async (Guid id,LinkCase input,HttpContext http,OperationsCaseAccess access,OperationsDbContext db,CancellationToken ct)=>

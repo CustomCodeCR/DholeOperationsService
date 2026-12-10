@@ -32,12 +32,15 @@ public sealed class OperationsGcfReferences20261210 : Migration
         -- Reserve historic references without rewriting existing cases or guessing ownership
         -- when a reference appears in multiple migrated cases.
         INSERT INTO operations.operations_gcf_references (id,code,owner_key,kind,issued_at_utc)
-        SELECT gen_random_uuid(), code, 'legacy:' || code, 'LEGACY', now()
+        SELECT gen_random_uuid(), code,
+            CASE WHEN count(*) = 1 THEN 'case:' || min(case_id::text) ELSE 'legacy:' || code END,
+            CASE WHEN count(*) = 1 THEN 'MANUAL' ELSE 'LEGACY' END, now()
         FROM (
-            SELECT DISTINCT upper(btrim(coalesce(opening_data_json #>> '{originDetails,gcf}', opening_data_json ->> 'gcf'))) AS code
+            SELECT id AS case_id, upper(btrim(coalesce(opening_data_json #>> '{originDetails,gcf}', opening_data_json ->> 'gcf'))) AS code
             FROM operations.operations_cases
         ) legacy
         WHERE length(code) BETWEEN 1 AND 120
+        GROUP BY code
         ON CONFLICT (code) DO NOTHING;
         """);
 

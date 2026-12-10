@@ -1,6 +1,8 @@
 using Dhole.Operations.Domain.Models;
 using Dhole.Operations.Domain.Services;
 using Dhole.Operations.Persistence.Audit;
+using Dhole.Operations.Persistence.Messaging;
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 
 namespace Dhole.Operations.Persistence.Cases;
@@ -36,7 +38,13 @@ public static class OperationsGcfStore
                 s.Active && s.Modality == "LTL" && s.Source == "OPERATIONS", ct);
         if (ownRoad)
         {
-            if (string.IsNullOrWhiteSpace(operation.DestinationCountryCode)) return true;
+            if (string.IsNullOrWhiteSpace(operation.DestinationCountryCode) || operation.DestinationCountryCode == "ZZ")
+            {
+                if (current is not null) await RetireAsync(db, current, actor, now, ct);
+                data["gcf"] = null;
+                data["gcfMode"] = "CONSOLIDATION";
+                return true;
+            }
             if (mode == "MANUAL") return false;
             reference = await EnsureChildAsync(db, Guid.Parse(data["sharedItineraryId"]!.ToString()),
                 operation.DestinationCountryCode, operation.Id, actor, now, ct);
@@ -53,6 +61,8 @@ public static class OperationsGcfStore
                 var code = OperationsGcfPolicy.Manual(proposed);
                 if (current is not null && current.Code == code)
                     reference = current;
+                else if (current is null && string.Equals(code, previousGcf?.Trim(), StringComparison.OrdinalIgnoreCase))
+                    return true; // Preserve ambiguous migrated references; never assign them to another case.
                 else
                     reference = await AssignManualAsync(db, operation.Id, code, actor, now, ct);
                 if (reference is null) return false;
@@ -84,12 +94,15 @@ public static class OperationsGcfStore
     private static Task<bool> UsedAsync(OperationsDbContext db, string code, CancellationToken ct) =>
         db.GcfReferences.AnyAsync(x => x.Code == code, ct);
 
+    private static Task<bool> RootReservedAsync(OperationsDbContext db, string code, CancellationToken ct) =>
+        db.GcfReferences.AnyAsync(x => x.Code == code || x.Code.StartsWith(code + "-"), ct);
+
     private static async Task<long> NextFreeAsync(OperationsDbContext db, int year, long last, CancellationToken ct)
     {
         while (last < OperationsGcfPolicy.Maximum)
         {
             last++;
-            if (!await UsedAsync(db, OperationsGcfPolicy.Root(year, last), ct)) return last;
+            if (!await RootReservedAsync(db, OperationsGcfPolicy.Root(year, last), ct)) return last;
         }
         throw new InvalidOperationException("GCF annual sequence exhausted.");
     }
@@ -109,7 +122,7 @@ public static class OperationsGcfStore
             throw new ArgumentException("Invalid GCF sequence or reason.");
         await LockAsync(db, ct);
         var current = await ReadNextAsync(db, year, ct);
-        if (current != expected || next < current || await UsedAsync(db, OperationsGcfPolicy.Root(year, next), ct))
+        if (current != expected || next < current || await RootReservedAsync(db, OperationsGcfPolicy.Root(year, next), ct))
             return null;
         var sequence = await SequenceAsync(db, year, ct);
         sequence.LastNumber = next - 1;
@@ -172,6 +185,9 @@ public static class OperationsGcfStore
         var existing = await ActiveAsync(db, owner, ct);
         if (existing?.Kind == "MANUAL" && existing.Code == code) return existing;
         if (await UsedAsync(db, code, ct)) return null;
+        // A manual reference must not occupy the reserved namespace of a master.
+        if (await db.GcfReferences.AnyAsync(x => x.Kind == "MASTER" && code.StartsWith(x.Code + "-"), ct))
+            return null;
         if (existing is not null) await RetireAsync(db, existing, actor, now, ct);
         return await AddAsync(db, owner, code, "MANUAL", null, null, actor, now, ct);
     }
@@ -181,7 +197,13 @@ public static class OperationsGcfStore
     {
         await LockAsync(db, ct);
         var owner = MasterOwner(scheduleId);
-        return await ActiveAsync(db, owner, ct) ?? await RootAsync(db, owner, "MASTER", actor, now, ct);
+        var existing = await ActiveAsync(db, owner, ct);
+        if (existing is not null) return existing;
+        var master = await RootAsync(db, owner, "MASTER", actor, now, ct);
+        db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.consolidation-itinerary.changed.v1",
+            JsonSerializer.Serialize(new { scheduleId })));
+        await db.SaveChangesAsync(ct);
+        return master;
     }
 
     public static async Task<OperationsGcfReference> EnsureChildAsync(OperationsDbContext db, Guid scheduleId,
