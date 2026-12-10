@@ -1,0 +1,27 @@
+{
+  "releaseId": "DH-20261210-ITINERARY-SELECTION-3302",
+  "ecosystemVersion": "3.30.2",
+  "releaseType": "PATCH",
+  "components": [
+    {
+      "component": "DholeOperationsService",
+      "previousVersion": "0.75.0",
+      "version": "0.75.1"
+    },
+    {
+      "component": "DholeWeb",
+      "previousVersion": "3.30.1",
+      "version": "3.30.2"
+    },
+    {
+      "component": "DholeSystem",
+      "previousVersion": "3.30.1",
+      "version": "3.30.2"
+    }
+  ],
+  "validation": {
+    "ci": "pending",
+    "staging": "pending"
+  },
+  "productionAuthorized": false
+}

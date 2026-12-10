@@ -15,6 +15,7 @@ public static class OperationsMaritimeChecklistPolicy
         Past(data["warehouseEntryDate"], now) && (Present(data["warehouseId"]) || Present(data["whsName"])) &&
         (Present(data["warehouseEntryNumber"]) || Present(data["warehouseReceiptReference"]));
     private static bool Linked(JsonObject data) => (Guid.TryParse(Text(data["consolidationId"]), out var id) && id != Guid.Empty) ||
+        (Guid.TryParse(Text(data["sharedItineraryId"]), out var itineraryId) && itineraryId != Guid.Empty) ||
         (int.TryParse(Text(data["consolidationNumber"]), out var number) && number > 0);
     private static bool Consolidation(JsonObject data) => Text(data["consolidationType"]).ToUpperInvariant() switch
     {
