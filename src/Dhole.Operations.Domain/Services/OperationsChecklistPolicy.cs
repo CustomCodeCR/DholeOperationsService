@@ -111,7 +111,7 @@ public static class OperationsChecklistPolicy
             {
                 Add("TER_01", "TER-01 · Confirmar ruta, direcciones y conexiones");
                 if (pickup) Add("TER_03", "TER-03 · Registrar programación y lugar de recolección");
-                Add("TER_04", shipment == "LTL" ? "TER-04 · Validar carga, dimensiones, bultos y estibabilidad" : "TER-04 · Validar peso, volumen, bultos y restricciones de cada furgón");
+                Add("TER_04", shipment == "LTL" ? "TER-04 · Validar peso, volumen, bultos y estibabilidad" : "TER-04 · Validar peso, volumen, bultos y restricciones de cada furgón");
                 Add("TER_07", "TER-07 · Confirmar envío de documentos e instrucciones");
                 if (!string.IsNullOrWhiteSpace(Text("roadBorderNotes")) || !string.IsNullOrWhiteSpace(Text("warehouseReceptionNotes"))) Add("TER_11", "TER-11 · Resolver incidencias registradas");
                 var destination = OperationsOriginRouting.Country(destinationCountry, null);

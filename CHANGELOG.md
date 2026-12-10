@@ -1,3 +1,7 @@
+## [0.74.3] - 2026-12-09
+
+- PATCH: LTL no depende de dimensiones en la validación de carga; mantiene compatibilidad con datos históricos y actualiza el checklist. CI y staging pendientes.
+
 ## [0.74.2] - 2026-12-09
 
 - PATCH DH-20261209-ORGANIGRAM-TEAM-CATALOG-3295: no aprovisionar equipos terrestres genéricos FTL/LTL/Terrestres; retirar de nuevas asignaciones, archivar sin expedientes abiertos bajo el bloqueo de asignación, conservar historial y emitir auditoría/Outbox. Los equipos con expedientes abiertos permanecen disponibles para concluirlos. CI/staging pendientes.

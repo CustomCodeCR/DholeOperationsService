@@ -48,6 +48,17 @@ public sealed class OperationsFtlChecklistPolicyTests
     }
 
     [TestMethod]
+    public void LtlMeasurementsIgnoreMissingAndHistoricalPartialDimensions()
+    {
+        var data = JsonNode.Parse("""{"shipmentType":"LTL","actualWeightKg":185.5,"volumeValue":2.07,"volumeUnit":"CBM","packageCount":1,"cargoDescription":"Carga","stackable":true,"isImo":false}""")!.AsObject();
+        Assert.IsTrue(OperationsFtlChecklistPolicy.MeasurementsReady(data));
+        data["cargoLengthCm"] = 10;
+        Assert.IsTrue(OperationsFtlChecklistPolicy.MeasurementsReady(data));
+        data.Remove("actualWeightKg");
+        Assert.IsFalse(OperationsFtlChecklistPolicy.MeasurementsReady(data));
+    }
+
+    [TestMethod]
     public void DepartureAndEvidenceCannotBeCompletedByAnEmptyCheckbox()
     {
         var data = new JsonObject();

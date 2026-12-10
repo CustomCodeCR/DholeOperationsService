@@ -71,11 +71,9 @@ public static class OperationsFtlChecklistPolicy
         });
     private static bool LtlMeasurementsReady(JsonObject data)
     {
-        var dimensions = new[] { "cargoLengthCm", "cargoWidthCm", "cargoHeightCm" };
         return Positive(data["actualWeightKg"]) && Positive(data["volumeValue"]) &&
             (Text(data["volumeUnit"]) is "CBM" or "CFT") && Count(data["packageCount"]) &&
-            Present(data["cargoDescription"]) && Boolean(data["stackable"]) && Boolean(data["isImo"]) &&
-            (dimensions.All(k => !Present(data[k])) || dimensions.All(k => Positive(data[k])));
+            Present(data["cargoDescription"]) && Boolean(data["stackable"]) && Boolean(data["isImo"]);
     }
     public static bool MeasurementsReady(JsonObject data) => IsLtl(data) ? LtlMeasurementsReady(data) : EquipmentReady(data) &&
         data["equipmentUnits"] is JsonArray units && units.All(u => u is JsonObject row &&
