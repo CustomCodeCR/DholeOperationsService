@@ -1,3 +1,7 @@
+## [0.75.0] - 2026-12-09 (candidate parcial)
+
+- MINOR DH-20261209-SHARED-CONSOLIDATION-ITINERARIES-3300: lectura paginada de trámites vinculados por identidad de consolidado, agrupados por país de destino y filtrados por alcance de expediente y empresa. No altera los itinerarios por tramo. Persistencia y sincronización de fechas de itinerarios compartidos aún pendientes. CI y staging pendientes.
+
 ## [0.74.3] - 2026-12-09
 
 - PATCH: LTL no depende de dimensiones en la validación de carga; mantiene compatibilidad con datos históricos y actualiza el checklist. CI y staging pendientes.

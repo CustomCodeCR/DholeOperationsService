@@ -1,0 +1,47 @@
+{
+  "releaseId": "DH-20261209-SHARED-CONSOLIDATION-ITINERARIES-3300",
+  "businessReleaseId": "DH-20261209-SHARED-CONSOLIDATION-ITINERARIES-3300",
+  "ecosystem": "Dhole",
+  "ecosystemVersion": "3.30.0",
+  "releaseType": "MINOR",
+  "component": "DholeOperationsService",
+  "releaseBranch": "feature/shared-consolidation-itineraries-20261209",
+  "relatedComponents": [
+    {
+      "component": "DholeAuthService",
+      "previousVersion": "2.4.1",
+      "version": "2.5.0",
+      "status": "partial-candidate"
+    },
+    {
+      "component": "DholeOperationsService",
+      "previousVersion": "0.74.3",
+      "version": "0.75.0",
+      "status": "partial-candidate"
+    },
+    {
+      "component": "DholePricingService",
+      "previousVersion": "1.38.1",
+      "version": null,
+      "status": "pending"
+    },
+    {
+      "component": "DholeWeb",
+      "previousVersion": "3.29.6",
+      "version": null,
+      "status": "pending"
+    }
+  ],
+  "changes": [
+    "Paginated linked cases grouped by destination country using exact consolidation ID and existing authorization",
+    "Does not replace case itinerary legs",
+    "Shared schedule persistence, pricing synchronization and realtime invalidations pending"
+  ],
+  "validation": {
+    "ci": "pending",
+    "unit": "pending",
+    "staging": "pending",
+    "production": "not-approved"
+  },
+  "mergeSequence": "develop -> staging; master not authorized"
+}
