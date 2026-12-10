@@ -84,7 +84,7 @@ public static class OperationsEndpoints
 
         api.MapPost("/cases", async (
             NewCaseRequest request, HttpContext http, CreateManualCaseHandler handler,
-            OperationsCaseAccess access, OperationsCrmAccountResolver crm, OperationsOpeningCatalogValidator catalogValidator, AssignStageHandler originAssigner,
+            OperationsCaseAccess access, OperationsCrmAccountResolver crm, OperationsOpeningCatalogValidator catalogValidator, AssignStageHandler originAssigner, OperationsDbContext db,
             ILoggerFactory loggerFactory, CancellationToken ct) =>
         {
             var actor = OperationsCaseAccess.UserId(http.User);
@@ -103,6 +103,19 @@ public static class OperationsEndpoints
             {
                 var openingData = ValidateOpeningData(request.OpeningData);
                 var opening = OperationsCargoMeasurements.Parse(openingData);
+                if (opening.TryGetPropertyValue("itinerarySelectionId", out var itinerarySelection) && itinerarySelection is not null)
+                {
+                    if (!OperationsCaseAccess.HasScope(http.User, "operations.consolidation-itinerary.read")) return Results.Forbid();
+                    if (!await OperationsItinerarySelection.ApplyAsync(db, opening, itinerarySelection.ToString(), request.ModalityCode.Trim().ToUpperInvariant(), request.CompanyId, ct))
+                        return Results.BadRequest(new { code = "OPERATIONS_CONSOLIDATION_CASE_NOT_ELIGIBLE" });
+                }
+                else if (Guid.TryParse(opening["sharedItineraryId"]?.ToString(), out var manualItinerary))
+                {
+                    if (!OperationsCaseAccess.HasScope(http.User, "operations.consolidation-itinerary.read")) return Results.Forbid();
+                    if (!await OperationsItinerarySelection.ApplyAsync(db, opening, manualItinerary.ToString(), request.ModalityCode.Trim().ToUpperInvariant(), request.CompanyId, ct))
+                        return Results.BadRequest(new { code = "OPERATIONS_CONSOLIDATION_CASE_NOT_ELIGIBLE" });
+                }
+                opening.Remove("itinerarySelectionId");
                 var divisionResult = await crm.ValidateDivisionAsync(request.AccountId, opening,
                     http.Request.Headers.Authorization.ToString(), null, ct);
                 if (divisionResult.ErrorCode is not null)

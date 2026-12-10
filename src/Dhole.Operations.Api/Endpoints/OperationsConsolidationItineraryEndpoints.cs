@@ -40,7 +40,7 @@ public static class OperationsConsolidationItineraryEndpoints
     public static IEndpointRouteBuilder MapOperationsConsolidationItineraryEndpoints(this IEndpointRouteBuilder app)
     {
         var api=app.MapGroup("/api/operations/consolidation-itineraries").RequireAuthorization();
-        api.MapGet("/",async (int? page,int? pageSize,string? search,HttpContext http,
+        api.MapGet("/",async (int? page,int? pageSize,string? search,string? modality,HttpContext http,
             OperationsCaseAccess access,OperationsDbContext db,CancellationToken ct) =>
         {
             if (!CanRead(http)) return Results.Forbid();
@@ -50,6 +50,12 @@ public static class OperationsConsolidationItineraryEndpoints
             if (!admin && !company.HasValue) return Results.Forbid();
             var query=db.ConsolidationSchedules.AsNoTracking().Where(s=>s.Active &&
                 (s.Source=="PRICING" || admin || s.CompanyId==company));
+            if (!string.IsNullOrWhiteSpace(modality))
+            {
+                var mode = modality.Trim().ToUpperInvariant();
+                if (mode is not ("LCL" or "LTL" or "FCL" or "FTL" or "AIR")) return Results.BadRequest();
+                query = query.Where(s => s.Modality == mode);
+            }
             if (!string.IsNullOrWhiteSpace(search))
             {
                 var term=search.Trim().ToLowerInvariant();

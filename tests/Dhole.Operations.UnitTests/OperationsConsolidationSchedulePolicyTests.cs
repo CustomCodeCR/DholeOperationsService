@@ -25,6 +25,33 @@ public sealed class OperationsConsolidationSchedulePolicyTests
     }
 
     [TestMethod]
+    public void ItinerarySelectionUsesCanonicalNameAndDateAndSeparatesManualFromPricing()
+    {
+        var company = Guid.NewGuid();
+        var id = Guid.NewGuid();
+        var data = OperationsCargoMeasurements.Parse("""{"consolidationReference":"legacy 12","consolidationNumber":12,"actualDepartureDate":"2026-12-09"}""");
+        var schedule = new OperationsConsolidationSchedule { Id=id, CompanyId=company, Modality="LTL", Name="LTL-040", Etd=new DateOnly(2026,12,15) };
+        Assert.IsTrue(OperationsConsolidationSchedulePolicy.CanLink(schedule,"LTL",company));
+        Assert.IsFalse(OperationsConsolidationSchedulePolicy.CanLink(schedule,"LCL",company));
+        Assert.IsFalse(OperationsConsolidationSchedulePolicy.CanLink(schedule,"LTL",Guid.NewGuid()));
+        OperationsConsolidationSchedulePolicy.Link(data,schedule);
+        Assert.AreEqual(id.ToString("D"),data["sharedItineraryId"]?.ToString());
+        Assert.IsNull(data["consolidationId"]);
+        Assert.IsNull(data["consolidationNumber"]);
+        Assert.AreEqual("LTL-040",data["consolidationReference"]?.ToString());
+        Assert.AreEqual("2026-12-15",data["etm"]?.ToString());
+        Assert.AreEqual("2026-12-09",data["actualDepartureDate"]?.ToString());
+        schedule.Source="PRICING";schedule.Modality="LCL";schedule.CompanyId=null;
+        Assert.IsTrue(OperationsConsolidationSchedulePolicy.CanLink(schedule,"LCL",company));
+        OperationsConsolidationSchedulePolicy.Link(data,schedule);
+        Assert.IsNull(data["sharedItineraryId"]);
+        Assert.AreEqual(id.ToString("D"),data["consolidationId"]?.ToString());
+        OperationsConsolidationSchedulePolicy.ClearLink(data);
+        Assert.IsNull(data["consolidationId"]);
+        Assert.IsNull(data["consolidationReference"]);
+    }
+
+    [TestMethod]
     public void ManualScheduleCannotCrossCompanyOrModifyClosedCase()
     {
         var id=Guid.NewGuid();

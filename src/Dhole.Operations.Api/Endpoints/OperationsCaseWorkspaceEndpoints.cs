@@ -28,7 +28,7 @@ public static class OperationsCaseWorkspaceEndpoints
 
     public sealed record UpdateOriginStatusRequest(long ExpectedVersion, string StatusCode);
     public sealed record ConfirmOriginWeightRequest(long ExpectedVersion, decimal Value, string Unit);
-    public sealed record UpdateOriginPlanningRequest(long ExpectedVersion, string? Etd, string? Eta, string? ConsolidationReference, string? ClientPoReference = null, string? InvoiceReference = null, string? ConsolidationId = null, int? ConsolidationNumber = null, string? BookingNumber = null, string? BookingConfirmedDate = null, string? ShippingOrderDate = null, Dictionary<string, JsonElement>? OriginDetails = null, Dictionary<string, OperationsOpeningCatalogValidator.OriginRouteSelection>? Route = null, string? Incoterm = null, decimal? ActualWeightValue = null, string? ActualWeightUnit = null, string? ShipmentType = null, string? TransportType = null, Guid? CarrierId = null, Guid? AgentId = null, string? Airline = null);
+    public sealed record UpdateOriginPlanningRequest(long ExpectedVersion, string? Etd, string? Eta, string? ConsolidationReference, string? ClientPoReference = null, string? InvoiceReference = null, string? ConsolidationId = null, int? ConsolidationNumber = null, string? BookingNumber = null, string? BookingConfirmedDate = null, string? ShippingOrderDate = null, Dictionary<string, JsonElement>? OriginDetails = null, Dictionary<string, OperationsOpeningCatalogValidator.OriginRouteSelection>? Route = null, string? Incoterm = null, decimal? ActualWeightValue = null, string? ActualWeightUnit = null, string? ShipmentType = null, string? TransportType = null, Guid? CarrierId = null, Guid? AgentId = null, string? Airline = null, string? ItineraryId = null);
 
     private static readonly string[] DepartmentTabs =
     [
@@ -369,6 +369,15 @@ public static class OperationsCaseWorkspaceEndpoints
                     var submitted = (System.Text.Json.Nodes.JsonObject)incoming.DeepClone();
                     var previous = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
                     OperationsCargoMeasurements.PreserveOriginFields(incoming, previous);
+                    if (submitted.TryGetPropertyValue("itinerarySelectionId", out var itinerarySelection) && itinerarySelection is not null)
+                    {
+                        if (!OperationsCaseAccess.HasScope(http.User, "operations.consolidation-itinerary.read")) return Results.Forbid();
+                        if (!await OperationsItinerarySelection.ApplyAsync(db, incoming, itinerarySelection.ToString(), modality, operation.CompanyId, ct))
+                            return Results.BadRequest(new { code = "OPERATIONS_CONSOLIDATION_CASE_NOT_ELIGIBLE" });
+                    }
+                    else if (await OperationsItinerarySelection.ResolveAsync(db, previous, modality, operation.CompanyId, ct) is { } schedule)
+                        OperationsConsolidationSchedulePolicy.Link(incoming, schedule);
+                    incoming.Remove("itinerarySelectionId");
                     var participantResult = await crm.ValidateOpeningParticipantsAsync(submitted, incoming, previous, http.Request.Headers.Authorization.ToString(), ct);
                     if (participantResult.ErrorCode is not null)
                         return Results.Json(new { code = participantResult.ErrorCode }, statusCode: participantResult.StatusCode);
@@ -539,10 +548,14 @@ public static class OperationsCaseWorkspaceEndpoints
                 data["shipmentType"] = shipment;
                 data["transportType"] = transportType;
             }
+            if (classificationChanged &&
+                (Guid.TryParse(data["sharedItineraryId"]?.ToString(), out _) || Guid.TryParse(data["consolidationId"]?.ToString(), out _)) &&
+                input.ItineraryId is null)
+                return Results.Conflict(new { code = "OPERATIONS_ORIGIN_CLASSIFICATION_ITINERARY_REVIEW_REQUIRED" });
             var consolidationType = input.OriginDetails is not null && input.OriginDetails.TryGetValue("consolidationType", out var selectedType)
                 ? selectedType.ValueKind == JsonValueKind.String ? selectedType.GetString() : null
                 : data["consolidationType"]?.ToString();
-            if (string.IsNullOrWhiteSpace(consolidationType) && !string.IsNullOrWhiteSpace(input.ConsolidationId ?? data["consolidationId"]?.ToString()))
+            if (string.IsNullOrWhiteSpace(consolidationType) && (!string.IsNullOrWhiteSpace(input.ItineraryId) || !string.IsNullOrWhiteSpace(input.ConsolidationId ?? data["consolidationId"]?.ToString()) || !string.IsNullOrWhiteSpace(data["sharedItineraryId"]?.ToString())))
                 consolidationType = "OWN";
             if (input.Airline is not null)
             {
@@ -641,7 +654,19 @@ public static class OperationsCaseWorkspaceEndpoints
             catch (ArgumentException) { return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_PLANNING_INVALID" }); }
             if (input.Etd is not null) data["etm"] = etd;
             if (input.Eta is not null) data["eta"] = eta;
-            if (operation.ModalityCode == "LTL" && input.ConsolidationReference is not null)
+            if (input.ItineraryId is not null)
+            {
+                if (!OperationsCaseAccess.HasScope(http.User, "operations.consolidation-itinerary.read")) return Results.Forbid();
+                if (!string.IsNullOrEmpty(input.ItineraryId) && consolidationType == "EXTERNAL")
+                    return Results.BadRequest(new { code = "OPERATIONS_CONSOLIDATION_CASE_NOT_ELIGIBLE" });
+                if (!await OperationsItinerarySelection.ApplyAsync(db, data, input.ItineraryId, operation.ModalityCode, operation.CompanyId, ct))
+                    return Results.BadRequest(new { code = "OPERATIONS_CONSOLIDATION_CASE_NOT_ELIGIBLE" });
+                consolidation = data["consolidationReference"]?.ToString() ?? "";
+            }
+            else if (Guid.TryParse(data["sharedScheduleAppliedId"]?.ToString(), out _) &&
+                (input.ConsolidationReference is not null || input.ConsolidationId is not null || input.ConsolidationNumber.HasValue))
+                return Results.Conflict(new { code = "OPERATIONS_CONSOLIDATION_ITINERARY_SELECTION_REQUIRED" });
+            else if (operation.ModalityCode == "LTL" && input.ConsolidationReference is not null)
             {
                 // Temporary manual LTL reference; never attach an LCL catalog identity.
                 if (!string.IsNullOrEmpty(input.ConsolidationId) || input.ConsolidationNumber.HasValue)
@@ -739,6 +764,13 @@ public static class OperationsCaseWorkspaceEndpoints
                 else if (input.OriginDetails.ContainsKey("roadCarrier")) data["roadCarrierReference"] = null;
                 OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.origin.details.updated",
                     oldDetails, OperationsOriginDetails.ProjectDetails(data));
+            }
+            // Keep the linked calendar authoritative even if a stale client edits its ETD or cutoff.
+            if (await OperationsItinerarySelection.ResolveAsync(db, data, operation.ModalityCode, operation.CompanyId, ct) is { } shared)
+            {
+                if (data["consolidationType"]?.ToString() == "EXTERNAL")
+                    return Results.BadRequest(new { code = "OPERATIONS_CONSOLIDATION_ITINERARY_SELECTION_REQUIRED" });
+                OperationsConsolidationSchedulePolicy.Link(data, shared);
             }
             operation.OpeningDataJson = data.ToJsonString();
             operation.Version++;
