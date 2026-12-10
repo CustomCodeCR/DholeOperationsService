@@ -12,6 +12,8 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
     public DbSet<OutboxMessage> OutboxMessages => Set<OutboxMessage>();
     public DbSet<InboxMessage> InboxMessages => Set<InboxMessage>();
     public DbSet<OperationsConsolidationSchedule> ConsolidationSchedules => Set<OperationsConsolidationSchedule>();
+    public DbSet<OperationsGcfAnnualSequence> GcfAnnualSequences => Set<OperationsGcfAnnualSequence>();
+    public DbSet<OperationsGcfReference> GcfReferences => Set<OperationsGcfReference>();
     public DbSet<OperationsCase> Cases => Set<OperationsCase>();
     public DbSet<OperationsClosureApproval> ClosureApprovals => Set<OperationsClosureApproval>();
     public DbSet<OperationsManualOpeningDraft> ManualOpeningDrafts => Set<OperationsManualOpeningDraft>();
@@ -75,6 +77,24 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
             e.ToTable("operations_consolidation_schedules");
             e.HasKey(x => x.Id);
             e.Property(x => x.Version).IsConcurrencyToken();
+        });
+        m.Entity<OperationsGcfAnnualSequence>(e =>
+        {
+            e.ToTable("operations_gcf_annual_sequences");
+            e.HasKey(x => x.Year);
+            e.Property(x => x.Year).ValueGeneratedNever();
+        });
+        m.Entity<OperationsGcfReference>(e =>
+        {
+            e.ToTable("operations_gcf_references");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Code).HasMaxLength(120).IsRequired();
+            e.Property(x => x.OwnerKey).HasMaxLength(180).IsRequired();
+            e.Property(x => x.Kind).HasMaxLength(20).IsRequired();
+            e.Property(x => x.ParentCode).HasMaxLength(120);
+            e.HasIndex(x => x.Code).IsUnique();
+            e.HasIndex(x => x.OwnerKey).IsUnique().HasFilter("retired_at_utc IS NULL");
+            e.HasIndex(x => new { x.ParentCode, x.ChildNumber }).IsUnique().HasFilter("child_number IS NOT NULL");
         });
         m.Entity<OperationsCase>(e =>
         {

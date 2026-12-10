@@ -37,6 +37,11 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             Status = input.SendDirectlyToOrigin ? "OPEN" : "DRAFT",
             CreatedBy = input.ActorUserId
         };
+        var gcfData = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
+        if (!await OperationsGcfStore.SyncCaseAsync(db, operation, gcfData, null, null,
+            input.ActorUserId, DateTimeOffset.UtcNow, ct))
+            throw new ArgumentException("GCF reference already used.");
+        operation.OpeningDataJson = gcfData.ToJsonString();
         var openingStage = new OperationsCaseStage { CaseId = operation.Id, DepartmentCode = "APERTURAS" };
         if (input.SendDirectlyToOrigin)
         {
