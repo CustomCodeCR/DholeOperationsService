@@ -1,0 +1,155 @@
+using System.Text.Json;
+using Dhole.Operations.Api.Security;
+using Dhole.Operations.Domain.Models;
+using Dhole.Operations.Domain.Services;
+using Dhole.Operations.Persistence;
+using Dhole.Operations.Persistence.Audit;
+using Dhole.Operations.Persistence.Cases;
+using Dhole.Operations.Persistence.Messaging;
+using Microsoft.EntityFrameworkCore;
+
+namespace Dhole.Operations.Api.Endpoints;
+
+public static class OperationsConsolidationItineraryEndpoints
+{
+    private const string ReadScope="operations.consolidation-itinerary.read";
+    private const string ManageScope="operations.consolidation-itinerary.manage";
+    public sealed record SaveSchedule(string Name,string Modality,string Origin,string Destination,DateOnly? Cutoff,DateOnly? Etd,long? ExpectedVersion);
+    public sealed record LinkCase(string Idtra);
+    private static bool CanRead(HttpContext http) => OperationsCaseAccess.HasScope(http.User,ReadScope) &&
+        OperationsCaseAccess.HasScope(http.User,"operations.case.read") && OperationsCaseAccess.UserId(http.User).HasValue;
+    private static async Task<bool> CanManage(HttpContext http, OperationsDbContext db, Guid company, CancellationToken ct)
+    {
+        if (!CanRead(http) || !OperationsCaseAccess.HasScope(http.User,ManageScope)) return false;
+        if (OperationsCaseAccess.IsSystemAdministrator(http.User)) return true;
+        var actor=OperationsCaseAccess.UserId(http.User);
+        return await db.TeamMembers.AnyAsync(m=>m.UserId==actor && m.Team.IsActive &&
+            m.Team.CompanyId==company && m.RoleCode=="OPERATIONS_HEAD",ct);
+    }
+    private static bool Valid(SaveSchedule input) =>
+        !string.IsNullOrWhiteSpace(input.Name) && input.Name.Length<=200 &&
+        input.Modality is "LCL" or "LTL" or "FCL" or "FTL" or "AIR" &&
+        !string.IsNullOrWhiteSpace(input.Origin) && input.Origin.Length<=250 &&
+        !string.IsNullOrWhiteSpace(input.Destination) && input.Destination.Length<=250 &&
+        OperationsConsolidationSchedulePolicy.ValidDates(input.Cutoff,input.Etd);
+
+    private static void Notify(OperationsDbContext db, OperationsConsolidationSchedule row) =>
+        db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.consolidation-itinerary.changed.v1",
+            JsonSerializer.Serialize(new {scheduleId=row.Id,version=row.Version})));
+
+    public static IEndpointRouteBuilder MapOperationsConsolidationItineraryEndpoints(this IEndpointRouteBuilder app)
+    {
+        var api=app.MapGroup("/api/operations/consolidation-itineraries").RequireAuthorization();
+        api.MapGet("/",async (int? page,int? pageSize,string? search,HttpContext http,
+            OperationsCaseAccess access,OperationsDbContext db,CancellationToken ct) =>
+        {
+            if (!CanRead(http)) return Results.Forbid();
+            if (page is <1 or >100000 || pageSize is <1 or >100 || search?.Length>200) return Results.BadRequest();
+            var admin=OperationsCaseAccess.IsSystemAdministrator(http.User);
+            var company=await access.ResolveCompanyIdAsync(http.User,ct);
+            if (!admin && !company.HasValue) return Results.Forbid();
+            var query=db.ConsolidationSchedules.AsNoTracking().Where(s=>s.Active &&
+                (s.Source=="PRICING" || admin || s.CompanyId==company));
+            if (!string.IsNullOrWhiteSpace(search))
+            {
+                var term=search.Trim().ToLowerInvariant();
+                query=query.Where(s=>s.Name.ToLower().Contains(term) || (s.Origin!=null && s.Origin.ToLower().Contains(term)) ||
+                    (s.Destination!=null && s.Destination.ToLower().Contains(term)));
+            }
+            var current=page??1; var size=pageSize??25;
+            var total=await query.CountAsync(ct);
+            var items=await query.OrderByDescending(s=>s.Etd).ThenBy(s=>s.Id).Skip((current-1)*size).Take(size)
+                .Select(s=>new {s.Id,s.Name,s.Modality,s.Origin,s.Destination,s.Cutoff,s.Etd,s.Version,s.Source}).ToArrayAsync(ct);
+            var canManage=company.HasValue && await CanManage(http,db,company.Value,ct);
+            http.Response.Headers.CacheControl="private, no-store";
+            return Results.Ok(new {items,total,page=current,pageSize=size,canManage});
+        });
+        api.MapPost("/",async (SaveSchedule input,HttpContext http,OperationsCaseAccess access,OperationsDbContext db,CancellationToken ct)=>
+        {
+            var company=await access.ResolveCompanyIdAsync(http.User,ct);
+            if (!company.HasValue || !await CanManage(http,db,company.Value,ct)) return Results.Forbid();
+            if (!Valid(input)) return Results.BadRequest(new {code="OPERATIONS_CONSOLIDATION_SCHEDULE_INVALID"});
+            var row=new OperationsConsolidationSchedule {Id=Guid.NewGuid(),CompanyId=company,Name=input.Name.Trim(),
+                Modality=input.Modality,Origin=input.Origin.Trim(),Destination=input.Destination.Trim(),Cutoff=input.Cutoff,Etd=input.Etd};
+            db.ConsolidationSchedules.Add(row);
+            Notify(db,row);
+            OperationsAuditWriter.Entity(db,"OperationsConsolidationSchedule",row.Id,OperationsCaseAccess.UserId(http.User)!.Value,
+                "operations.consolidation-itinerary.created",null,row);
+            await db.SaveChangesAsync(ct);
+            return Results.Created($"/api/operations/consolidation-itineraries/{row.Id}",new {row.Id,row.Version});
+        });
+        api.MapPut("/{id:guid}",async (Guid id,SaveSchedule input,HttpContext http,OperationsDbContext db,CancellationToken ct)=>
+        {
+            if (!CanRead(http) || !OperationsCaseAccess.HasScope(http.User,ManageScope)) return Results.Forbid();
+            var row=await db.ConsolidationSchedules.SingleOrDefaultAsync(s=>s.Id==id && s.Source=="OPERATIONS" && s.Active,ct);
+            if (row is null || !row.CompanyId.HasValue || !await CanManage(http,db,row.CompanyId.Value,ct)) return Results.NotFound();
+            if (!Valid(input) || input.Modality!=row.Modality) return Results.BadRequest(new {code="OPERATIONS_CONSOLIDATION_SCHEDULE_INVALID"});
+            if (input.ExpectedVersion!=row.Version) return Results.Conflict(new {code="OPERATIONS_CONSOLIDATION_SCHEDULE_VERSION_CONFLICT"});
+            var before=new {row.Name,row.Origin,row.Destination,row.Cutoff,row.Etd,row.Version};
+            row.Name=input.Name.Trim();row.Origin=input.Origin.Trim();row.Destination=input.Destination.Trim();
+            row.Cutoff=input.Cutoff;row.Etd=input.Etd;row.Version++;
+            Notify(db,row);
+            OperationsAuditWriter.Entity(db,"OperationsConsolidationSchedule",row.Id,OperationsCaseAccess.UserId(http.User)!.Value,
+                "operations.consolidation-itinerary.updated",before,row);
+            try { await db.SaveChangesAsync(ct); }
+            catch (DbUpdateConcurrencyException) { return Results.Conflict(new {code="OPERATIONS_CONSOLIDATION_SCHEDULE_VERSION_CONFLICT"}); }
+            return Results.Ok(new {row.Id,row.Version});
+        });
+        api.MapPost("/{id:guid}/cases",async (Guid id,LinkCase input,HttpContext http,OperationsCaseAccess access,OperationsDbContext db,CancellationToken ct)=>
+        {
+            if (!CanRead(http) || !OperationsCaseAccess.HasScope(http.User,ManageScope)) return Results.Forbid();
+            var company=await access.ResolveCompanyIdAsync(http.User,ct);
+            if (!company.HasValue || !await CanManage(http,db,company.Value,ct)) return Results.Forbid();
+            var schedule=await db.ConsolidationSchedules.AsNoTracking().SingleOrDefaultAsync(s=>s.Id==id && s.Active &&
+                (s.Source=="PRICING" || s.CompanyId==company),ct);
+            if (schedule is null) return Results.NotFound();
+            var code=input.Idtra?.Trim().ToUpperInvariant();
+            if (string.IsNullOrWhiteSpace(code) || code.Length>32) return Results.BadRequest();
+            var operation=await access.FilterVisibleCases(db.Cases,http.User,company).SingleOrDefaultAsync(c=>c.CompanyId==company && c.Idtra==code,ct);
+            if (operation is null) return Results.NotFound();
+            if (operation.ModalityCode!=schedule.Modality || operation.Status is "COMPLETED" or "CANCELLED")
+                return Results.Conflict(new {code="OPERATIONS_CONSOLIDATION_CASE_NOT_ELIGIBLE"});
+            var data=OperationsCargoMeasurements.Parse(operation.OpeningDataJson);
+            var own=Guid.TryParse(data["consolidationId"]?.ToString(),out var ownId) && ownId!=Guid.Empty;
+            var manual=Guid.TryParse(data["sharedItineraryId"]?.ToString(),out var manualId) && manualId!=Guid.Empty;
+            if (own && (schedule.Source!="PRICING" || ownId!=id) || manual && (schedule.Source!="OPERATIONS" || manualId!=id) ||
+                schedule.Source=="PRICING" && !own)
+                return Results.Conflict(new {code="OPERATIONS_CONSOLIDATION_CASE_ALREADY_LINKED_OR_PRICING_REQUIRED"});
+            if (schedule.Source=="OPERATIONS") data["sharedItineraryId"]=id.ToString("D");
+            operation.OpeningDataJson=data.ToJsonString();
+            OperationsConsolidationSchedulePolicy.Apply(operation,schedule);
+            operation.Version++;operation.UpdatedAtUtc=DateTimeOffset.UtcNow;
+            OperationsAuditWriter.Case(db,operation.Id,null,OperationsCaseAccess.UserId(http.User)!.Value,
+                "operations.consolidation-itinerary.linked",null,new {scheduleId=id});
+            db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",JsonSerializer.Serialize(new {caseId=operation.Id,version=operation.Version})));
+            try { await db.SaveChangesAsync(ct); }
+            catch (DbUpdateConcurrencyException) { return Results.Conflict(new {code="OPERATIONS_CASE_VERSION_CONFLICT"}); }
+            return Results.Ok(new {caseId=operation.Id});
+        });
+        api.MapGet("/{id:guid}/cases",async (Guid id,int? page,int? pageSize,string? countryCode,HttpContext http,
+            OperationsCaseAccess access,OperationsDbContext db,CancellationToken ct)=>
+        {
+            if (!CanRead(http)) return Results.Forbid();
+            if (id==Guid.Empty || page is <1 or >100000 || pageSize is <1 or >100) return Results.BadRequest();
+            var company=await access.ResolveCompanyIdAsync(http.User,ct);
+            var admin=OperationsCaseAccess.IsSystemAdministrator(http.User);
+            if (!admin && !company.HasValue) return Results.Forbid();
+            if (!await db.ConsolidationSchedules.AnyAsync(s=>s.Id==id && (s.Source=="PRICING" || admin || s.CompanyId==company),ct)) return Results.NotFound();
+            var visible=access.FilterVisibleCases(db.Cases.AsNoTracking(),http.User,company).ForConsolidation(id);
+            var country=countryCode?.Trim().ToUpperInvariant();
+            if (!string.IsNullOrEmpty(country) && country!="UNSPECIFIED" && (country.Length!=2 || country.Any(x=>x<'A'||x>'Z'))) return Results.BadRequest();
+            var countries=await visible.GroupBy(c=>c.DestinationCountryCode).Select(g=>new {countryCode=g.Key,count=g.Count()})
+                .OrderBy(g=>g.countryCode).ToArrayAsync(ct);
+            var selected=country=="UNSPECIFIED"?visible.Where(c=>c.DestinationCountryCode==null || c.DestinationCountryCode==""):
+                string.IsNullOrEmpty(country)?visible:visible.Where(c=>c.DestinationCountryCode==country);
+            var current=page??1;var size=pageSize??25;var total=await selected.CountAsync(ct);
+            var rows=await selected.OrderBy(c=>c.DestinationCountryCode).ThenByDescending(c=>c.SequenceNumber).ThenBy(c=>c.Id)
+                .Skip((current-1)*size).Take(size).Select(c=>new {caseId=c.Id,c.Idtra,c.DestinationCountryCode,c.ModalityCode,c.Status,c.SourceQuoteId}).ToArrayAsync(ct);
+            http.Response.Headers.CacheControl="private, no-store";
+            return Results.Ok(new {consolidationId=id,countries,page=current,pageSize=size,total,
+                groups=rows.GroupBy(c=>string.IsNullOrWhiteSpace(c.DestinationCountryCode)?"UNSPECIFIED":c.DestinationCountryCode)
+                    .Select(g=>new {countryCode=g.Key,cases=g.ToArray()}).ToArray()});
+        });
+        return app;
+    }
+}

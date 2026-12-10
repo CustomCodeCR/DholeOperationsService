@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "0.74.4",
-  "ecosystemVersion": "3.29.7",
-  "releaseId": "DH-20261209-LTL-HANDOFF-STAGING-EMAIL-3297",
+  "version": "0.75.0",
+  "ecosystemVersion": "3.30.0",
+  "releaseId": "DH-20261209-SHARED-CONSOLIDATION-ITINERARIES-3300",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261209-LTL-HANDOFF-STAGING-EMAIL-3297"
+  "businessReleaseId": "DH-20261209-SHARED-CONSOLIDATION-ITINERARIES-3300"
 }

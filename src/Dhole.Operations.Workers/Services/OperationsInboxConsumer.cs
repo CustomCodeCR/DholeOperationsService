@@ -133,7 +133,7 @@ public sealed class OperationsInboxConsumer(
                 if (projection.CaseId is Guid caseId && type != "operations.case.collaboration.changed.v1" && config.GetValue<bool>("OperationsChecklist:Enabled"))
                     await OperationsChecklistSynchronizer.ReconcileAsync(db,caseId,ct);
                 var safePayload = JsonSerializer.Serialize(new { projectionVersion = 1, caseId = projection.CaseId, teamId = projection.TeamId,
-                    version = projection.Version, fingerprint = projection.Fingerprint });
+                    version = projection.Version, scheduleId = projection.ScheduleId, fingerprint = projection.Fingerprint });
                 var message = new InboxMessage {
                     ConsumerService = ConsumerService, SourceService = "DholeOperationsService",
                     EventId = eventId, EventType = type, EventName = type, Status = InboxMessageStatus.Processed,

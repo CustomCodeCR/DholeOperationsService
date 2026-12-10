@@ -1,3 +1,7 @@
+## [0.75.0] - 2026-12-09 (candidate)
+
+- MINOR DH-20261209-SHARED-CONSOLIDATION-ITINERARIES-3300: itinerarios compartidos de consolidados, catálogo marítimo proyectado desde Pricing por Inbox versionado, itinerarios manuales por empresa, vinculación explícita de IDTRA, agrupación por país y reconciliación automática de fechas planificadas. Invalidaciones SignalR y protección contra versiones antiguas. CI y staging pendientes.
+
 ## [0.74.4] - 2026-12-09
 
 - PATCH: La salida real de LTL no requiere tracking; conserva consolidación y demás validaciones, y reconcilia expedientes existentes con prealerta registrada. CI y staging pendientes.

@@ -1,0 +1,35 @@
+{
+  "releaseId": "DH-20261209-SHARED-CONSOLIDATION-ITINERARIES-3300",
+  "businessReleaseId": "DH-20261209-SHARED-CONSOLIDATION-ITINERARIES-3300",
+  "ecosystem": "Dhole",
+  "ecosystemVersion": "3.30.0",
+  "releaseType": "MINOR",
+  "component": "DholeOperationsService",
+  "relatedComponents": [
+    {
+      "component": "DholeAuthService",
+      "previousVersion": "2.4.1",
+      "version": "2.5.0"
+    },
+    {
+      "component": "DholeOperationsService",
+      "previousVersion": "0.74.4",
+      "version": "0.75.0"
+    },
+    {
+      "component": "DholePricingService",
+      "previousVersion": "1.38.1",
+      "version": "1.39.0"
+    },
+    {
+      "component": "DholeWeb",
+      "previousVersion": "3.29.7",
+      "version": "3.30.0"
+    }
+  ],
+  "validation": {
+    "ci": "pending",
+    "staging": "pending",
+    "production": "not-approved"
+  }
+}
