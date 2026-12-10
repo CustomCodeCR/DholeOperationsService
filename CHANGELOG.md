@@ -1,3 +1,7 @@
+## [0.77.0] - 2026-12-10 (candidate)
+
+- MINOR: DH-20261210-GCF-HISTORY-3320: registro GCF paginado autorizado, búsqueda por referencias vigentes e históricas y trazabilidad de emisión/retiro. CI y staging pendientes.
+
 ## [0.76.0] - 2026-12-10 (candidate)
 
 - MINOR DH-20261210-GCF-3310: registro transaccional de GCF anual, jerarquía master/país/hijo, reserva de referencias históricas, configuración administrativa y pruebas de concurrencia PostgreSQL. CI final y staging pendientes.

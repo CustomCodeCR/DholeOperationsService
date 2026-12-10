@@ -72,6 +72,8 @@ public static class OperationsEndpoints
             catch (ArgumentException) { return Results.BadRequest(new { code = "IDTRA_SEQUENCE_INVALID" }); }
         });
 
+        OperationsGcfHistoryEndpoints.Map(api);
+
         api.MapGet("/gcf-sequence", async (int? year, HttpContext http, OperationsDbContext db, CancellationToken ct) =>
         {
             if (!OperationsCaseAccess.IsSystemAdministrator(http.User)) return Results.Forbid();
@@ -278,10 +280,12 @@ public static class OperationsEndpoints
             var query = access.FilterVisibleCases(db.Cases.AsNoTracking(), http.User, company);
             if (!string.IsNullOrWhiteSpace(q))
             {
-                var pattern = "%" + q.Trim().Replace("%", @"\%").Replace("_", @"\_") + "%";
+                var pattern = Dhole.Operations.Persistence.Cases.OperationsGcfReadQuery.Pattern(q.Trim());
                 var lookup = q.Trim();
                 var hasGuid = Guid.TryParse(lookup, out var guid);
+                var gcfMatches = Dhole.Operations.Persistence.Cases.OperationsGcfReadQuery.MatchingCaseIds(db, pattern);
                 query = query.Where(c =>
+                    gcfMatches.Contains(c.Id) ||
                     EF.Functions.ILike(c.Idtra, pattern, @"\") ||
                     EF.Functions.ILike(c.ModalityCode, pattern, @"\") ||
                     (hasGuid && (c.AccountId == guid || c.SourceQuoteId == guid)) ||
@@ -348,7 +352,26 @@ public static class OperationsEndpoints
                 gr => OperationsCommercialSnapshotReader.ClientName(gr.First().SnapshotJson));
             var people = await labels.ReadAsync(items.SelectMany(x => x.PendingValidatorIds)
                 .Concat(items.Where(x => x.AssignedUserId.HasValue).Select(x => x.AssignedUserId!.Value)), ct);
-            return Results.Ok(new { page = currentPage, pageSize = size, total, items, clientNames, people });
+            var gcfOwners = caseIds.Select(id => "case:" + id.ToString()).ToArray();
+            var gcfRows = await db.GcfReferences.AsNoTracking()
+                .Where(g => gcfOwners.Contains(g.OwnerKey))
+                .Select(g => new { g.OwnerKey, g.Code, g.RetiredAtUtc }).ToArrayAsync(ct);
+            var legacyRows = await db.Cases.AsNoTracking().Where(c => caseIds.Contains(c.Id))
+                .Select(c => new { c.Id, c.OpeningDataJson }).ToArrayAsync(ct);
+            var gcfByCase = legacyRows.ToDictionary(c => c.Id, c =>
+            {
+                var refs = gcfRows.Where(g => g.OwnerKey == "case:" + c.Id.ToString()).ToArray();
+                var current = refs.FirstOrDefault(g => g.RetiredAtUtc == null)?.Code ??
+                    OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(c.OpeningDataJson))["gcf"]?.ToString();
+                var matched = string.IsNullOrWhiteSpace(q) ? null :
+                    refs.Where(g => g.Code.Contains(q.Trim(), StringComparison.OrdinalIgnoreCase))
+                        .OrderByDescending(g => g.Code.Equals(q.Trim(), StringComparison.OrdinalIgnoreCase))
+                        .ThenBy(g => g.RetiredAtUtc != null).Select(g => g.Code).FirstOrDefault();
+                if (matched is null && !string.IsNullOrWhiteSpace(q) && current?.Contains(q.Trim(), StringComparison.OrdinalIgnoreCase) == true)
+                    matched = current;
+                return new { current, matched };
+            });
+            return Results.Ok(new { page = currentPage, pageSize = size, total, items, clientNames, people, gcfByCase });
         });
 
         api.MapPost("/cases/{id:guid}/stages/{stageId:guid}/assign", async (

@@ -16,4 +16,6 @@ public sealed class OperationsGcfReference
     public long? ChildNumber { get; set; }
     public DateTimeOffset IssuedAtUtc { get; set; }
     public DateTimeOffset? RetiredAtUtc { get; set; }
+    public Guid? IssuedBy { get; set; }
+    public Guid? RetiredBy { get; set; }
 }
