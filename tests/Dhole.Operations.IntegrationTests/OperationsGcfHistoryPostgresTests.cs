@@ -49,9 +49,11 @@ public sealed class OperationsGcfHistoryPostgresTests
             var matched = OperationsGcfReadQuery.MatchingCaseIds(db, OperationsGcfReadQuery.Pattern(term));
             Assert.AreEqual(visibleId, await authorized.Where(c => matched.Contains(c.Id)).Select(c => c.Id).SingleAsync());
         }
+        var exactMatches = OperationsGcfReadQuery.MatchingCaseIds(db, OperationsGcfReadQuery.Pattern(old.ToLowerInvariant(), exact: true));
+        Assert.AreEqual(visibleId, await authorized.Where(c => exactMatches.Contains(c.Id)).Select(c => c.Id).SingleAsync());
         var hiddenMatches = OperationsGcfReadQuery.MatchingCaseIds(db, OperationsGcfReadQuery.Pattern(hidden));
         Assert.IsFalse(await authorized.AnyAsync(c => hiddenMatches.Contains(c.Id)));
-        var history = OperationsGcfReadQuery.Browse(db, authorized, false, company, true, old, null, null, "RETIRED", null, null);
+        var history = OperationsGcfReadQuery.Browse(db, authorized, false, company, true, old, 2073, null, "RETIRED", null, null);
         var row = await history.SingleAsync();
         Assert.AreEqual(old, row.Code);
         Assert.AreEqual(visibleId, row.CaseId);

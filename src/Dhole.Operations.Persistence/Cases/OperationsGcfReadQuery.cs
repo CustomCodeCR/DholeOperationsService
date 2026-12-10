@@ -5,7 +5,11 @@ namespace Dhole.Operations.Persistence.Cases;
 
 public static class OperationsGcfReadQuery
 {
-    public static string Pattern(string value) => "%" + value.Replace("\\", @"\\").Replace("%", @"\%").Replace("_", @"\_") + "%";
+    public static string Pattern(string value, bool exact = false)
+    {
+        var escaped = value.Replace("\\", @"\\").Replace("%", @"\%").Replace("_", @"\_");
+        return exact ? escaped : "%" + escaped + "%";
+    }
 
     // Match every issued reference, not only active ones. Legacy JSON is read by
     // explicit key, never by searching unrelated confidential opening fields.
@@ -70,9 +74,9 @@ public static class OperationsGcfReadQuery
             {
                 var to = from.AddYears(1);
                 query = query.Where(r => r.Code.StartsWith(prefix) ||
-                    (!r.Code.StartsWith("GCF-") && r.IssuedAtUtc >= from && r.IssuedAtUtc < to));
+                    (!System.Text.RegularExpressions.Regex.IsMatch(r.Code, "^GCF-[0-9]{4}-") && r.IssuedAtUtc >= from && r.IssuedAtUtc < to));
             }
-            else query = query.Where(r => r.Code.StartsWith(prefix) || (!r.Code.StartsWith("GCF-") && r.IssuedAtUtc >= from));
+            else query = query.Where(r => r.Code.StartsWith(prefix) || (!System.Text.RegularExpressions.Regex.IsMatch(r.Code, "^GCF-[0-9]{4}-") && r.IssuedAtUtc >= from));
         }
         if (!string.IsNullOrEmpty(kind)) query = query.Where(r => r.Kind == kind);
         if (state == "ACTIVE") query = query.Where(r => r.RetiredAtUtc == null);

@@ -303,7 +303,16 @@ public static class OperationsEndpoints
             if (accountId.HasValue && accountId.Value != Guid.Empty)
                 query = query.Where(c => c.AccountId == accountId.Value);
             var total = await query.CountAsync(ct);
-            var items = await query.OrderByIdtraDescending()
+            var ordered = query.OrderByIdtraDescending();
+            if (!string.IsNullOrWhiteSpace(q))
+            {
+                // Exact GCF wins even when a child such as -1 also matches -10, -11, etc.
+                var exactGcf = Dhole.Operations.Persistence.Cases.OperationsGcfReadQuery.MatchingCaseIds(db,
+                    Dhole.Operations.Persistence.Cases.OperationsGcfReadQuery.Pattern(q.Trim(), exact: true));
+                ordered = query.OrderByDescending(c => exactGcf.Contains(c.Id))
+                    .ThenByDescending(c => c.SequenceNumber).ThenByDescending(c => c.CreatedAtUtc).ThenBy(c => c.Id);
+            }
+            var items = await ordered
                 .Skip((currentPage - 1) * size).Take(size).Select(c => new
                 {
                     c.Id, c.Idtra, c.AccountId, c.ExecutiveUserId, c.ModalityCode,
