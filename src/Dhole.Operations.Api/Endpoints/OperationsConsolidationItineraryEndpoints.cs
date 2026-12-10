@@ -65,7 +65,9 @@ public static class OperationsConsolidationItineraryEndpoints
             var current=page??1; var size=pageSize??25;
             var total=await query.CountAsync(ct);
             var items=await query.OrderByDescending(s=>s.Etd).ThenBy(s=>s.Id).Skip((current-1)*size).Take(size)
-                .Select(s=>new {s.Id,s.Name,s.Modality,s.Origin,s.Destination,s.Cutoff,s.Etd,s.Version,s.Source}).ToArrayAsync(ct);
+                .Select(s=>new {s.Id,s.Name,s.Modality,s.Origin,s.Destination,s.Cutoff,s.Etd,s.Version,s.Source,
+                    gcfMaster=db.GcfReferences.Where(g=>g.OwnerKey=="schedule:"+s.Id.ToString() && g.RetiredAtUtc==null)
+                        .Select(g=>g.Code).FirstOrDefault()}).ToArrayAsync(ct);
             var canManage=company.HasValue && await CanManage(http,db,company.Value,ct);
             http.Response.Headers.CacheControl="private, no-store";
             return Results.Ok(new {items,total,page=current,pageSize=size,canManage});
@@ -77,11 +79,15 @@ public static class OperationsConsolidationItineraryEndpoints
             if (!Valid(input)) return Results.BadRequest(new {code="OPERATIONS_CONSOLIDATION_SCHEDULE_INVALID"});
             var row=new OperationsConsolidationSchedule {Id=Guid.NewGuid(),CompanyId=company,Name=input.Name.Trim(),
                 Modality=input.Modality,Origin=input.Origin.Trim(),Destination=input.Destination.Trim(),Cutoff=input.Cutoff,Etd=input.Etd};
+            await using var tx=await db.Database.BeginTransactionAsync(ct);
             db.ConsolidationSchedules.Add(row);
+            if (row.Modality=="LTL")
+                await OperationsGcfStore.EnsureMasterAsync(db,row.Id,OperationsCaseAccess.UserId(http.User)!.Value,DateTimeOffset.UtcNow,ct);
             Notify(db,row);
             OperationsAuditWriter.Entity(db,"OperationsConsolidationSchedule",row.Id,OperationsCaseAccess.UserId(http.User)!.Value,
                 "operations.consolidation-itinerary.created",null,row);
             await db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
             return Results.Created($"/api/operations/consolidation-itineraries/{row.Id}",new {row.Id,row.Version});
         });
         api.MapPut("/{id:guid}",async (Guid id,SaveSchedule input,HttpContext http,OperationsDbContext db,CancellationToken ct)=>
@@ -111,6 +117,7 @@ public static class OperationsConsolidationItineraryEndpoints
             if (schedule is null) return Results.NotFound();
             var code=input.Idtra?.Trim().ToUpperInvariant();
             if (string.IsNullOrWhiteSpace(code) || code.Length>32) return Results.BadRequest();
+            await using var tx=await db.Database.BeginTransactionAsync(ct);
             var operation=await access.FilterVisibleCases(db.Cases,http.User,company).SingleOrDefaultAsync(c=>c.CompanyId==company && c.Idtra==code,ct);
             if (operation is null) return Results.NotFound();
             if (operation.ModalityCode!=schedule.Modality || operation.Status is "COMPLETED" or "CANCELLED")
@@ -122,6 +129,10 @@ public static class OperationsConsolidationItineraryEndpoints
                 schedule.Source=="PRICING" && !own)
                 return Results.Conflict(new {code="OPERATIONS_CONSOLIDATION_CASE_ALREADY_LINKED_OR_PRICING_REQUIRED"});
             if (schedule.Source=="OPERATIONS") data["sharedItineraryId"]=id.ToString("D");
+            OperationsConsolidationSchedulePolicy.Link(data,schedule);
+            if (!await OperationsGcfStore.SyncCaseAsync(db,operation,data,null,data["gcf"]?.ToString(),
+                OperationsCaseAccess.UserId(http.User)!.Value,DateTimeOffset.UtcNow,ct))
+                return Results.Conflict(new {code="OPERATIONS_GCF_REFERENCE_CONFLICT"});
             operation.OpeningDataJson=data.ToJsonString();
             OperationsConsolidationSchedulePolicy.Apply(operation,schedule);
             operation.Version++;operation.UpdatedAtUtc=DateTimeOffset.UtcNow;
@@ -130,6 +141,7 @@ public static class OperationsConsolidationItineraryEndpoints
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",JsonSerializer.Serialize(new {caseId=operation.Id,version=operation.Version})));
             try { await db.SaveChangesAsync(ct); }
             catch (DbUpdateConcurrencyException) { return Results.Conflict(new {code="OPERATIONS_CASE_VERSION_CONFLICT"}); }
+            await tx.CommitAsync(ct);
             return Results.Ok(new {caseId=operation.Id});
         });
         api.MapGet("/{id:guid}/cases",async (Guid id,int? page,int? pageSize,string? countryCode,HttpContext http,
@@ -150,7 +162,11 @@ public static class OperationsConsolidationItineraryEndpoints
                 string.IsNullOrEmpty(country)?visible:visible.Where(c=>c.DestinationCountryCode==country);
             var current=page??1;var size=pageSize??25;var total=await selected.CountAsync(ct);
             var rows=await selected.OrderBy(c=>c.DestinationCountryCode).ThenByDescending(c=>c.SequenceNumber).ThenBy(c=>c.Id)
-                .Skip((current-1)*size).Take(size).Select(c=>new {caseId=c.Id,c.Idtra,c.DestinationCountryCode,c.ModalityCode,c.Status,c.SourceQuoteId}).ToArrayAsync(ct);
+                .Skip((current-1)*size).Take(size).Select(c=>new {caseId=c.Id,c.Idtra,c.DestinationCountryCode,c.ModalityCode,c.Status,c.SourceQuoteId,
+                    gcf=db.GcfReferences.Where(g=>g.OwnerKey=="case:"+c.Id.ToString() && g.RetiredAtUtc==null)
+                        .Select(g=>g.Code).FirstOrDefault(),
+                    gcfMasterCountry=db.GcfReferences.Where(g=>g.OwnerKey=="case:"+c.Id.ToString() && g.RetiredAtUtc==null && g.Kind=="CHILD")
+                        .Select(g=>g.ParentCode).FirstOrDefault()}).ToArrayAsync(ct);
             http.Response.Headers.CacheControl="private, no-store";
             return Results.Ok(new {consolidationId=id,countries,page=current,pageSize=size,total,
                 groups=rows.GroupBy(c=>string.IsNullOrWhiteSpace(c.DestinationCountryCode)?"UNSPECIFIED":c.DestinationCountryCode)

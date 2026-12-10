@@ -28,7 +28,7 @@ public static class OperationsCaseWorkspaceEndpoints
 
     public sealed record UpdateOriginStatusRequest(long ExpectedVersion, string StatusCode);
     public sealed record ConfirmOriginWeightRequest(long ExpectedVersion, decimal Value, string Unit);
-    public sealed record UpdateOriginPlanningRequest(long ExpectedVersion, string? Etd, string? Eta, string? ConsolidationReference, string? ClientPoReference = null, string? InvoiceReference = null, string? ConsolidationId = null, int? ConsolidationNumber = null, string? BookingNumber = null, string? BookingConfirmedDate = null, string? ShippingOrderDate = null, Dictionary<string, JsonElement>? OriginDetails = null, Dictionary<string, OperationsOpeningCatalogValidator.OriginRouteSelection>? Route = null, string? Incoterm = null, decimal? ActualWeightValue = null, string? ActualWeightUnit = null, string? ShipmentType = null, string? TransportType = null, Guid? CarrierId = null, Guid? AgentId = null, string? Airline = null, string? ItineraryId = null);
+    public sealed record UpdateOriginPlanningRequest(long ExpectedVersion, string? Etd, string? Eta, string? ConsolidationReference, string? ClientPoReference = null, string? InvoiceReference = null, string? ConsolidationId = null, int? ConsolidationNumber = null, string? BookingNumber = null, string? BookingConfirmedDate = null, string? ShippingOrderDate = null, Dictionary<string, JsonElement>? OriginDetails = null, Dictionary<string, OperationsOpeningCatalogValidator.OriginRouteSelection>? Route = null, string? Incoterm = null, decimal? ActualWeightValue = null, string? ActualWeightUnit = null, string? ShipmentType = null, string? TransportType = null, Guid? CarrierId = null, Guid? AgentId = null, string? Airline = null, string? ItineraryId = null, string? GcfMode = null);
 
     private static readonly string[] DepartmentTabs =
     [
@@ -333,6 +333,8 @@ public static class OperationsCaseWorkspaceEndpoints
             if (actor is null || !await CanEditApertureAsync(
                     id, actor.Value, http, access, db, ct)) return Results.Forbid();
 
+            await using var transaction = await db.Database.BeginTransactionAsync(ct);
+            await OperationsStageChecklistGate.LockAsync(db, id, ct);
             var modality = request.ModalityCode?.Trim().ToUpperInvariant();
             var origin = NormalizeIso(request.OriginCountryCode);
             var destination = NormalizeIso(request.DestinationCountryCode);
@@ -396,6 +398,15 @@ public static class OperationsCaseWorkspaceEndpoints
                 }
                 catch (ArgumentException) { return Results.BadRequest(new { code = "OPERATIONS_OPENING_MEASUREMENT_INVALID" }); }
             }
+            var gcfData = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
+            var oldGcf = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(before.OpeningDataJson))["gcf"]?.ToString();
+            try
+            {
+                if (!await OperationsGcfStore.SyncCaseAsync(db, operation, gcfData, null, oldGcf, actor.Value, DateTimeOffset.UtcNow, ct))
+                    return Results.Conflict(new { code = "OPERATIONS_GCF_REFERENCE_CONFLICT" });
+            }
+            catch (ArgumentException) { return Results.BadRequest(new { code = "OPERATIONS_GCF_REFERENCE_INVALID" }); }
+            operation.OpeningDataJson = gcfData.ToJsonString();
             operation.Version++;
             operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
             OperationsAuditWriter.Case(db, id, null, actor.Value, "operations.case.updated",
@@ -404,7 +415,7 @@ public static class OperationsCaseWorkspaceEndpoints
                     operation.DestinationCountryCode, operation.OpeningDataJson, operation.Version });
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
                 JsonSerializer.Serialize(new { caseId = id, version = operation.Version })));
-            try { await db.SaveChangesAsync(ct); }
+            try { await db.SaveChangesAsync(ct); await transaction.CommitAsync(ct); }
             catch (DbUpdateConcurrencyException)
             {
                 return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" });
@@ -503,6 +514,7 @@ public static class OperationsCaseWorkspaceEndpoints
             if (operation.Version != input.ExpectedVersion)
                 return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT", currentVersion = operation.Version });
             var data = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
+            var previousGcf = data["gcf"]?.ToString();
             var currentShipment = data["shipmentType"]?.ToString()?.Trim().ToUpperInvariant() ?? operation.ModalityCode;
             var currentTransport = OperationsOriginTransport.Normalize(data["transportType"]?.ToString(), operation.ModalityCode);
             var shipment = input.ShipmentType?.Trim().ToUpperInvariant() ?? currentShipment;
@@ -772,6 +784,12 @@ public static class OperationsCaseWorkspaceEndpoints
                     return Results.BadRequest(new { code = "OPERATIONS_CONSOLIDATION_ITINERARY_SELECTION_REQUIRED" });
                 OperationsConsolidationSchedulePolicy.Link(data, shared);
             }
+            try
+            {
+                if (!await OperationsGcfStore.SyncCaseAsync(db, operation, data, input.GcfMode, previousGcf, actor.Value, DateTimeOffset.UtcNow, ct))
+                    return Results.Conflict(new { code = "OPERATIONS_GCF_REFERENCE_CONFLICT" });
+            }
+            catch (ArgumentException) { return Results.BadRequest(new { code = "OPERATIONS_GCF_REFERENCE_INVALID" }); }
             operation.OpeningDataJson = data.ToJsonString();
             operation.Version++;
             operation.UpdatedAtUtc = DateTimeOffset.UtcNow;

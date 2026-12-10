@@ -20,6 +20,53 @@ public static class OperationsGcfStore
     private static Task<OperationsGcfReference?> ActiveAsync(OperationsDbContext db, string owner, CancellationToken ct) =>
         db.GcfReferences.SingleOrDefaultAsync(x => x.OwnerKey == owner && x.RetiredAtUtc == null, ct);
 
+    public static async Task<bool> SyncCaseAsync(OperationsDbContext db, OperationsCase operation,
+        System.Text.Json.Nodes.JsonObject data, string? requestedMode, string? previousGcf,
+        Guid actor, DateTimeOffset now, CancellationToken ct)
+    {
+        var mode = requestedMode?.Trim().ToUpperInvariant();
+        if (mode is not (null or "AUTO" or "MANUAL")) throw new ArgumentException("Invalid GCF mode.");
+        await LockAsync(db, ct);
+        var current = await ActiveAsync(db, CaseOwner(operation.Id), ct);
+        OperationsGcfReference? reference = null;
+        var ownRoad = operation.ModalityCode == "LTL" &&
+            data["consolidationType"]?.ToString() == "OWN" &&
+            Guid.TryParse(data["sharedItineraryId"]?.ToString(), out var scheduleId) &&
+            await db.ConsolidationSchedules.AnyAsync(s => s.Id == scheduleId && s.CompanyId == operation.CompanyId &&
+                s.Active && s.Modality == "LTL" && s.Source == "OPERATIONS", ct);
+        if (ownRoad)
+        {
+            if (string.IsNullOrWhiteSpace(operation.DestinationCountryCode)) return true;
+            if (mode == "MANUAL") return false;
+            reference = await EnsureChildAsync(db, Guid.Parse(data["sharedItineraryId"]!.ToString()),
+                operation.DestinationCountryCode, operation.Id, actor, now, ct);
+        }
+        else
+        {
+            var proposed = data["gcf"]?.ToString();
+            if (mode == "AUTO" || current?.Kind == "CHILD" && mode != "MANUAL")
+                reference = await EnsureIndividualAsync(db, operation.Id, actor, now, ct);
+            else if (mode == "MANUAL" || !string.IsNullOrWhiteSpace(proposed) &&
+                !string.Equals(proposed, previousGcf, StringComparison.Ordinal))
+            {
+                if (string.IsNullOrWhiteSpace(proposed)) return false;
+                var code = OperationsGcfPolicy.Manual(proposed);
+                if (current is not null && current.Code == code)
+                    reference = current;
+                else
+                    reference = await AssignManualAsync(db, operation.Id, code, actor, now, ct);
+                if (reference is null) return false;
+            }
+            else reference = current;
+        }
+        if (reference is not null)
+        {
+            data["gcf"] = reference.Code;
+            data["gcfMode"] = reference.Kind == "MANUAL" ? "MANUAL" : reference.Kind == "CHILD" ? "CONSOLIDATION" : "AUTO";
+        }
+        return true;
+    }
+
     private static string CaseOwner(Guid id) => $"case:{id:D}";
     private static string MasterOwner(Guid id) => $"schedule:{id:D}";
     private static string CountryOwner(Guid id, string country) => $"{MasterOwner(id)}:{country}";
