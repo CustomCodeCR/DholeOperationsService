@@ -5,43 +5,31 @@
   "ecosystemVersion": "3.30.0",
   "releaseType": "MINOR",
   "component": "DholeOperationsService",
-  "releaseBranch": "feature/shared-consolidation-itineraries-20261209",
   "relatedComponents": [
     {
       "component": "DholeAuthService",
       "previousVersion": "2.4.1",
-      "version": "2.5.0",
-      "status": "partial-candidate"
+      "version": "2.5.0"
     },
     {
       "component": "DholeOperationsService",
-      "previousVersion": "0.74.3",
-      "version": "0.75.0",
-      "status": "partial-candidate"
+      "previousVersion": "0.74.4",
+      "version": "0.75.0"
     },
     {
       "component": "DholePricingService",
       "previousVersion": "1.38.1",
-      "version": null,
-      "status": "pending"
+      "version": "1.39.0"
     },
     {
       "component": "DholeWeb",
-      "previousVersion": "3.29.6",
-      "version": null,
-      "status": "pending"
+      "previousVersion": "3.29.7",
+      "version": "3.30.0"
     }
-  ],
-  "changes": [
-    "Paginated linked cases grouped by destination country using exact consolidation ID and existing authorization",
-    "Does not replace case itinerary legs",
-    "Shared schedule persistence, pricing synchronization and realtime invalidations pending"
   ],
   "validation": {
     "ci": "pending",
-    "unit": "pending",
     "staging": "pending",
     "production": "not-approved"
-  },
-  "mergeSequence": "develop -> staging; master not authorized"
+  }
 }

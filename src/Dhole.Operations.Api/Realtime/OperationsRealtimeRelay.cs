@@ -54,6 +54,23 @@ public sealed class OperationsRealtimeRelay(
                     foreach (var subscription in subscriptions.All())
                         await DeliverAsync(subscription, eventId, false, stoppingToken);
                 }
+                else if (projection.ScheduleId is Guid scheduleId)
+                {
+                    var schedule = await db.ConsolidationSchedules.AsNoTracking().Where(s => s.Id == scheduleId)
+                        .Select(s => new { s.CompanyId, s.Source }).SingleOrDefaultAsync(stoppingToken);
+                    if (schedule is null) return;
+                    if (schedule.Source == "PRICING")
+                    {
+                        // Shared maritime catalog contains only non-commercial logistics metadata.
+                        var companies = await db.Teams.AsNoTracking().Select(t => t.CompanyId)
+                            .Union(db.Cases.AsNoTracking().Select(c => c.CompanyId)).Distinct().ToArrayAsync(stoppingToken);
+                        foreach (var tenant in companies)
+                            await hub.Clients.Group($"operations:dashboard:{tenant:N}").SendAsync("operationsDashboardChanged", cancellationToken: stoppingToken);
+                        await hub.Clients.Group("operations:dashboard:admin").SendAsync("operationsDashboardChanged", cancellationToken: stoppingToken);
+                        return;
+                    }
+                    company = schedule.CompanyId;
+                }
                 // Dashboard events intentionally carry no case or team details.
                 // Tenant comes from the persisted resource, not the producer payload.
                 if (!company.HasValue) return;

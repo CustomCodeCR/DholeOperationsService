@@ -11,6 +11,7 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
 {
     public DbSet<OutboxMessage> OutboxMessages => Set<OutboxMessage>();
     public DbSet<InboxMessage> InboxMessages => Set<InboxMessage>();
+    public DbSet<OperationsConsolidationSchedule> ConsolidationSchedules => Set<OperationsConsolidationSchedule>();
     public DbSet<OperationsCase> Cases => Set<OperationsCase>();
     public DbSet<OperationsClosureApproval> ClosureApprovals => Set<OperationsClosureApproval>();
     public DbSet<OperationsManualOpeningDraft> ManualOpeningDrafts => Set<OperationsManualOpeningDraft>();
@@ -68,6 +69,12 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
                 .HasColumnType("jsonb").IsRequired();
             e.Property(x => x.Version).IsConcurrencyToken();
             e.HasIndex(x => new { x.CompanyId, x.CreatedBy }).IsUnique();
+        });
+        m.Entity<OperationsConsolidationSchedule>(e =>
+        {
+            e.ToTable("operations_consolidation_schedules");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Version).IsConcurrencyToken();
         });
         m.Entity<OperationsCase>(e =>
         {

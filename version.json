@@ -5,6 +5,6 @@
   "version": "0.75.0",
   "ecosystemVersion": "3.30.0",
   "releaseId": "DH-20261209-SHARED-CONSOLIDATION-ITINERARIES-3300",
-  "releaseStatus": "candidate-incomplete-ci-staging-pending",
+  "releaseStatus": "candidate-ci-staging-pending",
   "businessReleaseId": "DH-20261209-SHARED-CONSOLIDATION-ITINERARIES-3300"
 }
