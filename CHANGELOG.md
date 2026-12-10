@@ -1,6 +1,6 @@
 ## [0.75.1] - 2026-12-10
 
-- PATCH DH-20261210-ITINERARY-SELECTION-3302: selección de itinerario compartido LCL/LTL por identidad validada dentro del guardado de Aperturas/Origen; fecha y referencia autoritativas, compatibilidad con clientes anteriores y agrupación existente. CI y staging pendientes.
+- PATCH DH-20261210-ITINERARY-SELECTION-3302: selección de itinerario compartido LCL/LTL por identidad validada dentro del guardado de Aperturas/Origen; fecha y referencia autoritativas, compatibilidad con clientes anteriores y agrupación existente. Corrección de dependencia Microsoft.Bcl.Cryptography 10.0.2 → 10.0.16 (GHSA-jhxf-6qff-p2jg); sin deshabilitar NuGet Audit. CI y staging pendientes.
 
 ## [0.75.0] - 2026-12-09 (candidate)
 
