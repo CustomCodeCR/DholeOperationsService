@@ -19,6 +19,7 @@ public static class OperationsEndpoints
         string? OriginCountryCode = null, string? DestinationCountryCode = null,
         System.Text.Json.JsonElement? OpeningData = null, Guid? QuoteRateId = null);
 
+    public sealed record GcfSequenceRequest(int Year, long NextNumber, long ExpectedNextNumber, string Reason);
     public sealed record IdtraSequenceRequest(long NextNumber, long ExpectedNextNumber, string Reason);
     public sealed record NewTeamRequest(Guid CompanyId, string DepartmentCode, string Name);
     public sealed record NewMemberRequest(Guid UserId, decimal CapacityPoints, bool IsSupervisor, bool IsAvailable = true, string? RoleCode = null);
@@ -69,6 +70,31 @@ public static class OperationsEndpoints
                     : Results.Conflict(new { code = "IDTRA_SEQUENCE_CHANGED_OR_CANNOT_DECREASE" });
             }
             catch (ArgumentException) { return Results.BadRequest(new { code = "IDTRA_SEQUENCE_INVALID" }); }
+        });
+
+        api.MapGet("/gcf-sequence", async (int? year, HttpContext http, OperationsDbContext db, CancellationToken ct) =>
+        {
+            if (!OperationsCaseAccess.IsSystemAdministrator(http.User)) return Results.Forbid();
+            var selectedYear = year ?? OperationsGcfPolicy.IssueYear(DateTimeOffset.UtcNow);
+            if (selectedYear is < 1 or > 9999) return Results.BadRequest(new { code = "GCF_SEQUENCE_INVALID" });
+            return Results.Ok(new { year = selectedYear, nextNumber =
+                await Dhole.Operations.Persistence.Cases.OperationsGcfStore.ReadNextAsync(db, selectedYear, ct) });
+        });
+        api.MapPut("/gcf-sequence", async (GcfSequenceRequest request, HttpContext http, OperationsDbContext db, CancellationToken ct) =>
+        {
+            var actor = OperationsCaseAccess.UserId(http.User);
+            if (actor is null || !OperationsCaseAccess.IsSystemAdministrator(http.User)) return Results.Forbid();
+            if (string.IsNullOrWhiteSpace(request.Reason)) return Results.BadRequest(new { code = "GCF_REASON_REQUIRED" });
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
+            try
+            {
+                var next = await Dhole.Operations.Persistence.Cases.OperationsGcfStore.ConfigureNextAsync(
+                    db, request.Year, request.NextNumber, request.ExpectedNextNumber, actor.Value, request.Reason, ct);
+                if (!next.HasValue) return Results.Conflict(new { code = "GCF_SEQUENCE_CHANGED_OR_CANNOT_DECREASE" });
+                await tx.CommitAsync(ct);
+                return Results.Ok(new { year = request.Year, nextNumber = next.Value });
+            }
+            catch (ArgumentException) { return Results.BadRequest(new { code = "GCF_SEQUENCE_INVALID" }); }
         });
 
         // Resolves the current tenant on the server. The client never infers a
