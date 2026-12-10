@@ -281,6 +281,7 @@ public sealed class OperationsOriginTransferPostgresTests
         data["shipmentType"] = mode;
         if (mode == "LTL")
         {
+            data.Remove("tracking"); // LTL may receive tracking after confirmed departure.
             data["warehouseId"] = "d0fd84f7-35db-4d02-bffb-499bedc960a4";
             data["warehouseEntryNumber"] = "WHS"; data["warehouseEntryDate"] = "2020-01-01";
             data["actualConsolidationDate"] = "2020-01-01"; data["warehouseReceivedPackageCount"] = 1;
@@ -340,6 +341,7 @@ public sealed class OperationsOriginTransferPostgresTests
         await using var final = Db();
         Assert.AreEqual("COMPLETED", await final.CaseStages.Where(x => x.Id == origin.Id).Select(x => x.Status).SingleAsync());
         var transit = await final.CaseStages.SingleAsync(x => x.CaseId == created.Id && x.DepartmentCode == "TRANSITO");
+        Assert.AreEqual("COMPLETED", await final.CaseTasks.Where(x => x.CaseStageId == origin.Id && x.RuleCode == "ORIGIN_2027_HANDOVER").Select(x => x.Status).SingleAsync());
         Assert.AreEqual(1, await final.CaseAuditEntries.CountAsync(x => x.CaseStageId == transit.Id && (x.ActionCode == "operations.origin.road.transit.queued" || x.ActionCode == "operations.origin.air.transit.queued")));
         var assigned = await new AssignStageHandler(new OperationsCaseStore(final, new EligibleUsers())).HandleAsync(new AssignStageCommand(created.Id, transit.Id, actor), CancellationToken.None);
         Assert.IsNotNull(assigned);

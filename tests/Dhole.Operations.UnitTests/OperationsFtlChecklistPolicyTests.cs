@@ -41,10 +41,14 @@ public sealed class OperationsFtlChecklistPolicyTests
         Assert.IsFalse(OperationsFtlChecklistPolicy.ConsolidationReady(data));
         data["consolidationReference"] = "LTL-001";
         Assert.IsTrue(OperationsFtlChecklistPolicy.ConsolidationReady(data));
+        Assert.IsTrue(OperationsFtlChecklistPolicy.DepartureReady(data));
+        Assert.IsTrue(OperationsFtlChecklistPolicy.CurrentFacts("ORIGIN_DEPARTURE", data, []));
         data["consolidationType"] = "EXTERNAL";
         Assert.IsFalse(OperationsFtlChecklistPolicy.ConsolidationReady(data));
+        Assert.IsFalse(OperationsFtlChecklistPolicy.DepartureReady(data));
         data["externalConsolidationReference"] = "EXT-001";
         Assert.IsTrue(OperationsFtlChecklistPolicy.ConsolidationReady(data));
+        Assert.IsTrue(OperationsFtlChecklistPolicy.DepartureReady(data));
     }
 
     [TestMethod]

@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "0.74.3",
-  "ecosystemVersion": "3.29.6",
-  "releaseId": "DH-20261209-LTL-DIMENSIONS-DOCUMENT-UPLOAD-3296",
+  "version": "0.74.4",
+  "ecosystemVersion": "3.29.7",
+  "releaseId": "DH-20261209-LTL-HANDOFF-STAGING-EMAIL-3297",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261209-LTL-DIMENSIONS-DOCUMENT-UPLOAD-3296"
+  "businessReleaseId": "DH-20261209-LTL-HANDOFF-STAGING-EMAIL-3297"
 }
