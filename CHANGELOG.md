@@ -1,6 +1,6 @@
-## [0.76.0] - 2026-12-10 (draft)
+## [0.76.0] - 2026-12-10 (candidate)
 
-- MINOR DH-20261210-GCF-3310: base de numeración GCF anual, registro de referencias y jerarquía master/país/hijo. Borrador: falta conectar flujos operativos, Web, permisos y validaciones de integración; no desplegar.
+- MINOR DH-20261210-GCF-3310: registro transaccional de GCF anual, jerarquía master/país/hijo, reserva de referencias históricas, configuración administrativa y pruebas de concurrencia PostgreSQL. CI final y staging pendientes.
 
 ## [0.75.1] - 2026-12-10
 

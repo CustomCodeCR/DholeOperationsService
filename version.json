@@ -5,6 +5,6 @@
   "version": "0.76.0",
   "ecosystemVersion": "3.31.0",
   "releaseId": "DH-20261210-GCF-3310",
-  "releaseStatus": "draft-incomplete",
+  "releaseStatus": "candidate-ci-staging-pending",
   "businessReleaseId": "DH-20261210-GCF-3310"
 }
