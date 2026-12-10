@@ -1,0 +1,25 @@
+{
+  "releaseId": "DH-20261210-GCF-3310",
+  "ecosystemVersion": "3.31.0",
+  "releaseType": "MINOR",
+  "status": "draft-incomplete",
+  "components": [
+    {
+      "component": "DholeOperationsService",
+      "previousVersion": "0.75.1",
+      "version": "0.76.0"
+    }
+  ],
+  "pendingComponents": [
+    "DholeWeb",
+    "DholeAuthService",
+    "DholeSystem",
+    "DholeApiGateway (verify routing)"
+  ],
+  "validation": {
+    "ci": "pending",
+    "staging": "pending",
+    "integration": "incomplete"
+  },
+  "productionAuthorized": false
+}
