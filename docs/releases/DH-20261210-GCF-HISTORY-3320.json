@@ -1,0 +1,23 @@
+{
+  "releaseId": "DH-20261210-GCF-HISTORY-3320",
+  "ecosystemVersion": "3.32.0",
+  "components": [
+    {
+      "component": "DholeOperationsService",
+      "previous": "0.76.0",
+      "version": "0.77.0"
+    },
+    {
+      "component": "DholeWeb",
+      "previous": "3.31.0",
+      "version": "3.32.0"
+    },
+    {
+      "component": "DholeSystem",
+      "previous": "3.31.0",
+      "version": "3.32.0"
+    }
+  ],
+  "status": "candidate",
+  "productionAuthorized": false
+}

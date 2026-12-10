@@ -139,7 +139,7 @@ public static class OperationsGcfStore
         var reference = new OperationsGcfReference
         {
             OwnerKey = owner, Code = code, Kind = kind, ParentCode = parent,
-            ChildNumber = childNumber, IssuedAtUtc = now.ToUniversalTime()
+            ChildNumber = childNumber, IssuedAtUtc = now.ToUniversalTime(), IssuedBy = actor
         };
         db.GcfReferences.Add(reference);
         OperationsAuditWriter.Entity(db, "OperationsGcfReference", reference.Id, actor,
@@ -152,6 +152,7 @@ public static class OperationsGcfStore
         Guid actor, DateTimeOffset now, CancellationToken ct)
     {
         reference.RetiredAtUtc = now.ToUniversalTime();
+        reference.RetiredBy = actor;
         OperationsAuditWriter.Entity(db, "OperationsGcfReference", reference.Id, actor,
             "operations.gcf.retired", new { reference.Code }, new { reference.RetiredAtUtc });
         await db.SaveChangesAsync(ct);
