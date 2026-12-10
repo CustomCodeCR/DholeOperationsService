@@ -59,7 +59,7 @@ public sealed class OperationsGcfHistoryPostgresTests
         Assert.AreEqual(actor, row.RetiredBy);
         var hierarchy = await OperationsGcfReadQuery.Browse(db, authorized, false, company, true,
             child.Split("-HN-")[0], 2073, null, null, null, "LTL").ToArrayAsync();
-        Assert.AreEqual(3, hierarchy.Length);
+        Assert.HasCount(3, hierarchy);
         Assert.IsTrue(hierarchy.Any(r => r.Code == child && r.Country == "HN" && r.ScheduleId == scheduleId));
         Assert.IsFalse(await OperationsGcfReadQuery.Visible(db, authorized, false, company, true).AnyAsync(r => r.Code == hidden));
     }
