@@ -117,7 +117,10 @@ public sealed class OperationsConsolidationScheduleWorker(IServiceScopeFactory s
                (s.source='OPERATIONS' AND c.opening_data_json->>'sharedItineraryId'=s.id::text AND c.company_id=s.company_id))
             WHERE s.active AND c.modality_code=s.modality AND c.status NOT IN ('COMPLETED','CANCELLED')
               AND (c.opening_data_json->>'sharedScheduleAppliedId' IS DISTINCT FROM s.id::text OR
-                   c.opening_data_json->>'sharedScheduleAppliedVersion' IS DISTINCT FROM s.version::text)
+                   c.opening_data_json->>'sharedScheduleAppliedVersion' IS DISTINCT FROM s.version::text OR
+                   c.opening_data_json->>'consolidationReference' IS DISTINCT FROM s.name OR
+                   c.opening_data_json->>'consolidationCutoffDate' IS DISTINCT FROM s.cutoff::text OR
+                   (s.etd IS NOT NULL AND c.opening_data_json->>'etm' IS DISTINCT FROM s.etd::text))
             ORDER BY c.id LIMIT 100
             """).ToArrayAsync(ct);
         foreach(var operation in cases)

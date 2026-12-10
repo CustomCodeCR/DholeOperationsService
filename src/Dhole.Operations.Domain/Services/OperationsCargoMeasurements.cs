@@ -103,7 +103,7 @@ public static class OperationsCargoMeasurements
         }
         OperationsOriginDetails.PreserveSharedFields(incoming, previous);
         // Stage permissions protect previously confirmed planning, not a separate data store.
-        foreach (var key in new[] { "etm", "eta", "clientPoReference", "invoiceReference" })
+        foreach (var key in new[] { "etm", "eta", "clientPoReference", "invoiceReference", "sharedItineraryId", "sharedScheduleAppliedId", "sharedScheduleAppliedVersion" })
         {
             if (previous.ContainsKey(key)) incoming[key] = previous[key]?.DeepClone();
             else incoming.Remove(key);

@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Text.Json.Nodes;
 using Dhole.Operations.Domain.Models;
 
 namespace Dhole.Operations.Domain.Services;
@@ -19,8 +18,16 @@ public static class OperationsConsolidationSchedulePolicy
         var data = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
         var identity = data[schedule.Source == "PRICING" ? "consolidationId" : "sharedItineraryId"]?.ToString();
         if (!Guid.TryParse(identity, out var id) || id != schedule.Id) return false;
+        var cutoff = schedule.Cutoff?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        var etd = schedule.Etd?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         if (Guid.TryParse(data["sharedScheduleAppliedId"]?.ToString(), out var appliedId) && appliedId == id &&
-            long.TryParse(data["sharedScheduleAppliedVersion"]?.ToString(), out var applied) && applied >= schedule.Version) return false;
+            long.TryParse(data["sharedScheduleAppliedVersion"]?.ToString(), out var applied))
+        {
+            if (applied > schedule.Version) return false;
+            if (applied == schedule.Version && data["consolidationReference"]?.ToString() == schedule.Name &&
+                data["consolidationCutoffDate"]?.ToString() == cutoff &&
+                (etd is null || data["etm"]?.ToString() == etd)) return false;
+        }
         data["sharedScheduleAppliedId"] = id.ToString("D");
         data["sharedScheduleAppliedVersion"] = schedule.Version;
         data["consolidationReference"] = schedule.Name;
