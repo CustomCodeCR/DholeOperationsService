@@ -28,7 +28,7 @@ public static class OperationsCaseWorkspaceEndpoints
 
     public sealed record UpdateOriginStatusRequest(long ExpectedVersion, string StatusCode);
     public sealed record ConfirmOriginWeightRequest(long ExpectedVersion, decimal Value, string Unit);
-    public sealed record UpdateOriginPlanningRequest(long ExpectedVersion, string? Etd, string? Eta, string? ConsolidationReference, string? ClientPoReference = null, string? InvoiceReference = null, string? ConsolidationId = null, int? ConsolidationNumber = null, string? BookingNumber = null, string? BookingConfirmedDate = null, string? ShippingOrderDate = null, Dictionary<string, JsonElement>? OriginDetails = null, Dictionary<string, OperationsOpeningCatalogValidator.OriginRouteSelection>? Route = null, string? Incoterm = null, decimal? ActualWeightValue = null, string? ActualWeightUnit = null, string? ShipmentType = null, string? TransportType = null, Guid? CarrierId = null, Guid? AgentId = null, string? Airline = null, string? ItineraryId = null, string? GcfMode = null);
+    public sealed record UpdateOriginPlanningRequest(long ExpectedVersion, string? Etd, string? Eta, string? ConsolidationReference, string? ClientPoReference = null, string? InvoiceReference = null, string? ConsolidationId = null, int? ConsolidationNumber = null, string? BookingNumber = null, string? BookingConfirmedDate = null, string? ShippingOrderDate = null, Dictionary<string, JsonElement>? OriginDetails = null, Dictionary<string, OperationsOpeningCatalogValidator.OriginRouteSelection>? Route = null, string? Incoterm = null, decimal? ActualWeightValue = null, string? ActualWeightUnit = null, string? ShipmentType = null, string? TransportType = null, Guid? CarrierId = null, Guid? AgentId = null, string? Airline = null, string? ItineraryId = null, string? GcfMode = null, string? GcfValue = null);
 
     private static readonly string[] DepartmentTabs =
     [
@@ -786,6 +786,12 @@ public static class OperationsCaseWorkspaceEndpoints
             }
             try
             {
+                if (input.GcfMode?.Trim().ToUpperInvariant() == "MANUAL")
+                {
+                    if (string.IsNullOrWhiteSpace(input.GcfValue))
+                        return Results.BadRequest(new { code = "OPERATIONS_GCF_REFERENCE_INVALID" });
+                    data["gcf"] = input.GcfValue;
+                }
                 if (!await OperationsGcfStore.SyncCaseAsync(db, operation, data, input.GcfMode, previousGcf, actor.Value, DateTimeOffset.UtcNow, ct))
                     return Results.Conflict(new { code = "OPERATIONS_GCF_REFERENCE_CONFLICT" });
             }
