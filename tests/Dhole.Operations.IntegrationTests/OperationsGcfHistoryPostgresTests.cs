@@ -25,7 +25,7 @@ public sealed class OperationsGcfHistoryPostgresTests
         var hiddenId = await Create(Guid.NewGuid());
         var scheduleId = Guid.NewGuid();
         var now = new DateTimeOffset(2073, 1, 2, 12, 0, 0, TimeSpan.Zero);
-        var token = Guid.NewGuid().ToString("N");
+        var token = Guid.NewGuid().ToString("N").ToUpperInvariant();
         var old = "GCF-OLD-" + token;
         var hidden = "GCF-HIDDEN-" + token;
         var legacy = "GCF-LEGACY-" + token;
