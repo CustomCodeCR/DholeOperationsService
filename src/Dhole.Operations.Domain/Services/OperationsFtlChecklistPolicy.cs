@@ -84,7 +84,7 @@ public static class OperationsFtlChecklistPolicy
             (Text(row["dangerousGoods"]) is "true" or "false") && (Text(row["overweight"]) is "true" or "false"));
 
     public static bool DepartureReady(JsonObject data) =>
-        (IsLtl(data) ? ConsolidationReady(data) : Date(data["actualLoadingDate"])) && Present(data["tracking"]);
+        IsLtl(data) ? ConsolidationReady(data) : Date(data["actualLoadingDate"]) && Present(data["tracking"]);
 
     public static bool DocumentReady(IReadOnlyCollection<OperationsDocument> docs, string type) =>
         docs.Any(d => d.AccessClass == OperationsDocumentPolicy.Operational && d.DocumentTypeCode == type &&

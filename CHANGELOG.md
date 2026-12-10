@@ -1,3 +1,7 @@
+## [0.74.4] - 2026-12-09
+
+- PATCH: La salida real de LTL no requiere tracking; conserva consolidación y demás validaciones, y reconcilia expedientes existentes con prealerta registrada. CI y staging pendientes.
+
 ## [0.74.3] - 2026-12-09
 
 - PATCH: LTL no depende de dimensiones en la validación de carga; mantiene compatibilidad con datos históricos y actualiza el checklist. CI y staging pendientes.
