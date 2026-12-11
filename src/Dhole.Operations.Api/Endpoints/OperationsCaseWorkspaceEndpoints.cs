@@ -39,6 +39,7 @@ public static class OperationsCaseWorkspaceEndpoints
     {
         var api = app.MapGroup("/api/operations").RequireAuthorization();
         OperationsCostCheckEndpoints.Map(api);
+        OperationsTransitTrackingEndpoints.Map(api);
 
         // The backend is authoritative for the visible access levels. An absent
         // department has not been activated; a SKIPPED department is not applicable.
@@ -76,9 +77,12 @@ public static class OperationsCaseWorkspaceEndpoints
                     level = stage.Status == "SKIPPED" &&
                         !OperationsCaseAccess.IsSystemAdministrator(http.User)
                         ? "NOT_APPLICABLE" : "READ_ONLY";
-                    if (code == "COORDINACION_ORIGEN" &&
-                        stage.Status is "READY" or "IN_PROGRESS" &&
-                        OperationsCaseAccess.HasScope(http.User, "operations.origin.update") &&
+                    var canUpdateDepartment = (code == "COORDINACION_ORIGEN" &&
+                        OperationsCaseAccess.HasScope(http.User, "operations.origin.update")) ||
+                        (code == "TRANSITO" &&
+                        OperationsCaseAccess.HasScope(http.User, "operations.transit.read") &&
+                        OperationsCaseAccess.HasScope(http.User, "operations.transit.update"));
+                    if (canUpdateDepartment && stage.Status is ("READY" or "IN_PROGRESS") &&
                         await access.CanEditAssignedStageAsync(stage.Id, http.User, ct))
                         level = "EDITABLE";
                 }
@@ -134,6 +138,19 @@ public static class OperationsCaseWorkspaceEndpoints
             }
             var transitRead = await CanReadDepartment("TRANSITO",
                 Has("operations.transit.read") || Has("operations.transit.manage"));
+            var transitEdit = false;
+            if (transitRead && Has("operations.transit.read") && Has("operations.transit.update"))
+            {
+                foreach (var stage in stages.Where(s => s.DepartmentCode == "TRANSITO" &&
+                    s.Status is ("READY" or "IN_PROGRESS")))
+                {
+                    if (await access.CanEditAssignedStageAsync(stage.Id, http.User, ct))
+                    {
+                        transitEdit = true;
+                        break;
+                    }
+                }
+            }
             // Legacy country-specific permissions retain their existing reach.
             // New grants require both the action scope and explicit country scope;
             // neither of them bypasses FilterVisibleCases / team membership.
@@ -170,7 +187,7 @@ public static class OperationsCaseWorkspaceEndpoints
                 new { code = "QUO", accessLevel = "LOCKED" },
                 new { code = "DOCUMENTACION", accessLevel = "READ_ONLY" },
                 new { code = "COORDINACION_ORIGEN", accessLevel = originEdit ? "EDITABLE" : originRead ? "READ_ONLY" : "LOCKED" },
-                new { code = "TRANSITO", accessLevel = transitRead ? "READ_ONLY" : "LOCKED" },
+                new { code = "TRANSITO", accessLevel = transitEdit ? "EDITABLE" : transitRead ? "READ_ONLY" : "LOCKED" },
                 new { code = "DESTINO", accessLevel = destinationStages.Count > 0 ? "READ_ONLY" : "LOCKED" }
             };
             return Results.Ok(new { caseId = id, contractVersion = 2, tabs, destinationStages });

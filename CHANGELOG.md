@@ -1,3 +1,10 @@
+## [0.81.0] - 2026-12-11
+- MINOR: versioned Transit execution, persisted tracking observations, direct and final-leg physical arrival, checklist-gated destination handoff and audit/outbox.
+
+## [0.80.1] - 2026-12-10
+- Add persisted Transit tracking, evidence, conditional events and direct legacy arrival/handoff with versioning, audit and outbox. Enable itinerary workflow explicitly in staging only.
+- Fix Transit tab editability for active, authorized assigned stages in both navigation contracts; preserve explicit read/update scopes and stage ACL.
+
 ## [0.80.0] - 2026-12-10 (staging candidate)
 
 - MINOR: expose actual transit duration and signed arrival deviation against the persisted plan in the existing authorized itinerary projection. Missing dates stay unknown; no new state transitions, persistence or checklist rules. New connection/incidence workflows, tracking integrations and SLA are outside this delivery.

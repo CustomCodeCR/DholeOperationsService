@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "0.80.0",
-  "ecosystemVersion": "3.39.0",
-  "releaseId": "DH-20261210-TRANSIT-WORKSPACE-3390",
+  "version": "0.81.0",
+  "ecosystemVersion": "3.40.0",
+  "releaseId": "DH-20261211-TRANSIT-EXECUTION-3400",
   "releaseStatus": "staging-candidate",
-  "businessReleaseId": "DH-20261210-TRANSIT-WORKSPACE-3390"
+  "businessReleaseId": "DH-20261211-TRANSIT-EXECUTION-3400"
 }

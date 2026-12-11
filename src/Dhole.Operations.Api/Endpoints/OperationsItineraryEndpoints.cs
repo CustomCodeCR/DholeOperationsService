@@ -87,7 +87,8 @@ public static class OperationsItineraryEndpoints
                     x.ActualDepartureAtUtc, x.ActualArrivalAtUtc,
                     x.EstimatedDepartureOffsetMinutes, x.EstimatedArrivalOffsetMinutes, x.EstimatedDepartureSource, x.EstimatedArrivalSource,
                     x.TransitStageId,
-                    checklistHandoffRequired = x.DestinationKind != "NONE" || legs.Where(l => l.TransitStageId == x.TransitStageId && l.Id != x.Id).All(l => l.Status == "COMPLETED"),
+                    checklistHandoffRequired = !(x.DestinationKind == "FINAL" && legs.Where(l => l.TransitStageId == x.TransitStageId && l.Id != x.Id).All(l => l.Status == "COMPLETED")) &&
+                        (x.DestinationKind != "NONE" || legs.Where(l => l.TransitStageId == x.TransitStageId && l.Id != x.Id).All(l => l.Status == "COMPLETED")),
                     canConfirmActuals = workflowEnabled && editableTransit.Contains(x.TransitStageId) && x.Status is ("DRAFT" or "IN_PROGRESS"),
                     canEditEstimates = editableTransit.Contains(x.TransitStageId) && x.Status is not ("COMPLETED" or "CANCELLED") &&
                         operation.Status is not ("COMPLETED" or "CANCELLED"),
@@ -163,6 +164,8 @@ public static class OperationsItineraryEndpoints
                     return Results.Conflict(new { code = "OPERATIONS_ITINERARY_ROUTE_CONFLICT" });
 
                 var stages = await db.CaseStages.AsNoTracking().Where(s => s.CaseId == id && s.Status != "COMPLETED" && s.Status != "SKIPPED").ToArrayAsync(ct);
+                if (stages.Any(s => s.DepartmentCode == "TRANSITO" && TransitTracking.Read(s.TransitTrackingJson).LegacyArrivalAt.HasValue))
+                    return Results.Conflict(new { code = "OPERATIONS_LEGACY_ARRIVAL_ALREADY_RECORDED" });
                 foreach (var leg in input.Legs)
                 {
                     if (!Has(http, "operations.transit.read") || !stages.Any(s => s.Id == leg.TransitStageId && s.DepartmentCode == "TRANSITO") ||

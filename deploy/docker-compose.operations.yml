@@ -11,6 +11,8 @@ services:
       ConnectionStrings__Postgres: "Host=${POSTGRES_HOST:-postgres};Port=${POSTGRES_PORT:-5432};Database=${OPERATIONS_DB:-dhole_operations};Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}"
       Redis__ConnectionString: ${REDIS_CONNECTION_STRING:-redis:6379}
       Crm__ApiBaseUrl: ${CRM_HTTP_URL:-http://crm-api:8080}
+      OperationsItinerary__Enabled: ${OPERATIONS_ITINERARY_ENABLED:-false}
+      OperationsWorkflow2027__Enabled: ${OPERATIONS_WORKFLOW_2027_ENABLED:-false}
       OperationsDocuments__Enabled: ${OPERATIONS_DOCUMENTS_ENABLED:-false}
       OperationsDocuments__StorageBaseUrl: ${STORAGE_HTTP_URL:-http://storage-api:5207}
       OperationsDocuments__DataExtractionBaseUrl: ${DATAEXTRACTION_HTTP_URL:-http://dataextraction-api:5205}

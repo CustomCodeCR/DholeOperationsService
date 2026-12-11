@@ -1,0 +1,198 @@
+using System.Data;
+using System.Text.Json;
+using Dhole.Operations.Api.Security;
+using Dhole.Operations.Domain.Models;
+using Dhole.Operations.Domain.Services;
+using Dhole.Operations.Persistence;
+using Dhole.Operations.Persistence.Audit;
+using Dhole.Operations.Persistence.Messaging;
+using Dhole.Operations.Persistence.Cases;
+using Microsoft.EntityFrameworkCore;
+using Npgsql;
+
+namespace Dhole.Operations.Api.Endpoints;
+
+internal static class OperationsTransitTrackingEndpoints
+{
+    private sealed record ObservationRequest(Guid RequestId, long ExpectedCaseVersion, string Status, string Location,
+        DateTimeOffset OccurredAt, DateTimeOffset? NextUpdateAt, string Kind, string Detail, string? Reference, DateTimeOffset? LegacyEta);
+    private sealed record ArrivalRequest(long ExpectedCaseVersion, DateTimeOffset ActualAt, string Evidence);
+    private sealed record HandoffRequest(long ExpectedCaseVersion);
+    private static bool Has(HttpContext h, string s) => OperationsCaseAccess.HasScope(h.User, s);
+    private static bool ReadScope(HttpContext h) => Has(h, "operations.transit.read") || Has(h, "operations.transit.manage");
+    private static bool WriteScope(HttpContext h) => Has(h, "operations.transit.read") && Has(h, "operations.transit.update");
+    private static bool Active(OperationsCaseStage s) => s.Status is "READY" or "IN_PROGRESS";
+    private static IResult Conflict(string code = "OPERATIONS_CASE_VERSION_CONFLICT") => Results.Conflict(new { code });
+    private static string Mode(OperationsCase c)
+    {
+        var data = OperationsCargoMeasurements.Parse(c.OpeningDataJson);
+        return OperationsOriginTransport.Normalize(data["transportType"]?.ToString(), c.ModalityCode);
+    }
+    private static bool Direct(OperationsCase c)
+    {
+        var data = OperationsCargoMeasurements.Parse(c.OpeningDataJson);
+        var entry = data["poeCatalogId"]?.ToString();
+        var destination = data["podCatalogId"]?.ToString();
+        return Mode(c) is ("ROAD" or "AIR" or "MARITIME") &&
+            (string.IsNullOrWhiteSpace(entry) || string.IsNullOrWhiteSpace(destination) || entry == destination);
+    }
+    private static Task<DateTimeOffset?> Departure(OperationsDbContext db, Guid id, CancellationToken ct) =>
+        (from p in db.OriginProgress.AsNoTracking()
+         join s in db.CaseStages.AsNoTracking() on p.CaseStageId equals s.Id
+         where s.CaseId == id && s.DepartmentCode == "COORDINACION_ORIGEN" && s.Status == "COMPLETED"
+         select p.ActualDepartureAtUtc).SingleOrDefaultAsync(ct);
+    private static async Task Changed(OperationsDbContext db, OperationsCase c, OperationsCaseStage s, CancellationToken ct)
+    {
+        c.Version++; c.UpdatedAtUtc = DateTimeOffset.UtcNow; s.Version++;
+        db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
+            JsonSerializer.Serialize(new { caseId = c.Id, stageId = s.Id, version = c.Version, status = c.Status })));
+        await db.SaveChangesAsync(ct);
+    }
+    private static Task<OperationsCaseStage?> Stage(OperationsDbContext db, Guid id, CancellationToken ct) =>
+        db.CaseStages.SingleOrDefaultAsync(x => x.CaseId == id && x.DepartmentCode == "TRANSITO", ct);
+    private static async Task<bool> CanRead(OperationsDbContext db, OperationsCaseAccess access, HttpContext h, Guid id, CancellationToken ct)
+    {
+        if (!ReadScope(h) || !await access.CanReadAsync(id, h.User, ct)) return false;
+        var company = OperationsCaseAccess.IsSystemAdministrator(h.User) ? null : await access.ResolveCompanyIdAsync(h.User, ct);
+        return await access.FilterVisibleCases(db.Cases.AsNoTracking().Where(c => c.Id == id), h.User, company, department: "TRANSITO").AnyAsync(ct);
+    }
+    private static async Task<bool> CanWrite(OperationsCaseAccess access, HttpContext h, OperationsCaseStage? stage, CancellationToken ct) =>
+        stage is not null && Active(stage) && WriteScope(h) && await access.CanEditAssignedStageAsync(stage.Id, h.User, ct);
+    public static void Map(RouteGroupBuilder api)
+    {
+        api.MapGet("/cases/{id:guid}/transit/tracking", async (Guid id, HttpContext h, OperationsDbContext db, OperationsCaseAccess access, CancellationToken ct) =>
+        {
+            if (!await CanRead(db, access, h, id, ct)) return Results.Forbid();
+            var stage = await Stage(db, id, ct);
+            var c = await db.Cases.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct);
+            if (stage is null || c is null || stage.Status == "SKIPPED") return Results.NotFound();
+            var data = TransitTracking.Read(stage.TransitTrackingJson);
+            var legs = await db.ItineraryLegs.AsNoTracking().Where(x => x.CaseId == id && x.Status != "CANCELLED").OrderBy(x => x.Sequence).ToArrayAsync(ct);
+            var departure = await Departure(db, id, ct);
+            var editable = await CanWrite(access, h, stage, ct);
+            var arrived = legs.Length > 0 ? (legs.All(x => x.ActualArrivalAtUtc.HasValue && x.Status == "COMPLETED") ? legs.Last().ActualArrivalAtUtc : null) : data.LegacyArrivalAt;
+            var finalLeg = legs.LastOrDefault();
+            var finalReady = finalLeg is not null && finalLeg.DestinationKind == "FINAL" &&
+                finalLeg.ToCountryCode == c.DestinationCountryCode && finalLeg.DestinationStageId.HasValue &&
+                legs.All(x => x.TransitStageId == stage.Id && x.Status == "COMPLETED" && x.ActualArrivalAtUtc.HasValue);
+            h.Response.Headers.CacheControl = "private, no-store";
+            return Results.Ok(new { caseId = id, caseVersion = c.Version, stageId = stage.Id, transport = Mode(c), canEdit = editable,
+                hasLegs = legs.Length > 0, departureAt = departure, arrivalAt = arrived, legacyEta = data.LegacyEta,
+                canConfirmArrival = editable && Direct(c) && legs.Length == 0 && departure.HasValue && arrived is null,
+                canHandoff = editable && arrived.HasValue && OperationsWorkflow2027Policy.SupportedDestination(c.DestinationCountryCode) &&
+                    (legs.Length == 0 ? Direct(c) : finalReady),
+                observations = data.Observations });
+        });
+        api.MapPost("/cases/{id:guid}/transit/tracking", async (Guid id, ObservationRequest input, HttpContext h, OperationsDbContext db, OperationsCaseAccess access, CancellationToken ct) =>
+        {
+            var actor = OperationsCaseAccess.UserId(h.User);
+            if (actor is null || !await CanRead(db, access, h, id, ct) || !WriteScope(h)) return Results.Forbid();
+            try
+            {
+                await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+                await OperationsStageChecklistGate.LockAsync(db, id, ct);
+                var stage = await Stage(db, id, ct);
+                var c = await db.Cases.SingleOrDefaultAsync(x => x.Id == id, ct);
+                if (stage is null || c is null || !await CanWrite(access, h, stage, ct)) return Results.Forbid();
+                var data = TransitTracking.Read(stage.TransitTrackingJson);
+                var previous = data.Observations.FirstOrDefault(x => x.RequestId == input.RequestId);
+                if (previous is not null)
+                    return previous.ActorId == actor.Value && previous.Status == input.Status && previous.Kind == input.Kind &&
+                        previous.Location == input.Location?.Trim() && previous.Detail == input.Detail?.Trim() && previous.OccurredAt == input.OccurredAt &&
+                        previous.NextUpdateAt == input.NextUpdateAt && previous.Reference == input.Reference?.Trim() && previous.LegacyEta == input.LegacyEta
+                        ? Results.Ok(new { caseId = id, caseVersion = c.Version, duplicate = true }) : Conflict("OPERATIONS_TRANSIT_REQUEST_REUSED");
+                if (c.Version != input.ExpectedCaseVersion) return Conflict();
+                var now = DateTimeOffset.UtcNow;
+                if (input.RequestId == Guid.Empty || data.Observations.Length >= 1000 ||
+                    !OperationsTransitTrackingPolicy.Valid(Mode(c), input.Status, input.Kind, input.Location, input.Detail, input.Reference, input.OccurredAt, input.NextUpdateAt, now))
+                    return Results.BadRequest(new { code = "OPERATIONS_TRANSIT_TRACKING_INVALID" });
+                var hasLegs = await db.ItineraryLegs.AnyAsync(x => x.CaseId == id && x.Status != "CANCELLED", ct);
+                if (input.LegacyEta.HasValue && hasLegs) return Conflict("OPERATIONS_TRANSIT_USE_LEG_ESTIMATES");
+                var departure = await Departure(db, id, ct);
+                if (input.LegacyEta.HasValue && departure.HasValue && input.LegacyEta.Value < departure.Value)
+                    return Results.BadRequest(new { code = "OPERATIONS_TRANSIT_ESTIMATE_INVALID" });
+                var row = new TransitObservation(input.RequestId, input.Status, input.Location.Trim(), input.OccurredAt.ToUniversalTime(),
+                    input.NextUpdateAt?.ToUniversalTime(), input.Kind, input.Detail.Trim(), input.Reference?.Trim(), actor.Value, input.LegacyEta?.ToUniversalTime());
+                var eta = hasLegs ? null : input.LegacyEta?.ToUniversalTime() ?? data.LegacyEta;
+                stage.TransitTrackingJson = JsonSerializer.Serialize(data with { Observations = [..data.Observations, row], LegacyEta = eta });
+                OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.transit.tracking.recorded", null,
+                    new { row.RequestId, row.Status, row.Location, row.OccurredAt, row.NextUpdateAt, row.Kind, row.Detail, row.Reference,
+                        departureAt = departure, legacyEta = eta, direct = Direct(c) });
+                await Changed(db, c, stage, ct); await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);
+                await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
+                return Results.Ok(new { caseId = id, caseVersion = c.Version, duplicate = false });
+            }
+            catch (DbUpdateConcurrencyException) { return Conflict(); }
+            catch (PostgresException e) when (e.SqlState is "40001" or "40P01") { return Conflict(); }
+        });
+        api.MapPost("/cases/{id:guid}/transit/arrival", async (Guid id, ArrivalRequest input, HttpContext h, OperationsDbContext db, OperationsCaseAccess access, CancellationToken ct) =>
+        {
+            var actor = OperationsCaseAccess.UserId(h.User);
+            if (actor is null || !await CanRead(db, access, h, id, ct) || !WriteScope(h)) return Results.Forbid();
+            try
+            {
+                await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+                await OperationsStageChecklistGate.LockAsync(db, id, ct);
+                var stage = await Stage(db, id, ct); var c = await db.Cases.SingleOrDefaultAsync(x => x.Id == id, ct);
+                if (stage is null || c is null || !await CanWrite(access, h, stage, ct)) return Results.Forbid();
+                var data = TransitTracking.Read(stage.TransitTrackingJson);
+                if (data.LegacyArrivalAt.HasValue) return data.LegacyArrivalAt == input.ActualAt && data.ArrivalEvidence == input.Evidence?.Trim()
+                    ? Results.Ok(new { caseId = id, caseVersion = c.Version, duplicate = true }) : Conflict("OPERATIONS_ACTUAL_ALREADY_RECORDED");
+                if (c.Version != input.ExpectedCaseVersion) return Conflict();
+                var hasLegs = await db.ItineraryLegs.AnyAsync(x => x.CaseId == id && x.Status != "CANCELLED", ct);
+                var departure = await Departure(db, id, ct);
+                if (!Direct(c) || input.Evidence?.Trim().Length is not (>= 10 and <= 2000) ||
+                    !OperationsTransitTrackingPolicy.CanConfirmLegacyArrival(Mode(c), hasLegs, departure, data.LegacyArrivalAt, input.ActualAt, DateTimeOffset.UtcNow))
+                    return Conflict("OPERATIONS_ARRIVAL_BLOCKED");
+                stage.TransitTrackingJson = JsonSerializer.Serialize(data with { LegacyArrivalAt = input.ActualAt.ToUniversalTime(), ArrivalEvidence = input.Evidence.Trim() });
+                OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.transit.arrival.confirmed", null, new { actual = input.ActualAt, evidence = input.Evidence.Trim() });
+                await Changed(db, c, stage, ct); await tx.CommitAsync(ct);
+                return Results.Ok(new { caseId = id, caseVersion = c.Version, duplicate = false });
+            }
+            catch (DbUpdateConcurrencyException) { return Conflict(); }
+            catch (PostgresException e) when (e.SqlState is "40001" or "40P01") { return Conflict(); }
+        });
+        api.MapPost("/cases/{id:guid}/transit/handoff", async (Guid id, HandoffRequest input, HttpContext h, OperationsDbContext db, OperationsCaseAccess access, CancellationToken ct) =>
+        {
+            var actor = OperationsCaseAccess.UserId(h.User);
+            if (actor is null || !await CanRead(db, access, h, id, ct) || !WriteScope(h)) return Results.Forbid();
+            try
+            {
+                await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+                await OperationsStageChecklistGate.LockAsync(db, id, ct);
+                var stage = await Stage(db, id, ct); var c = await db.Cases.SingleOrDefaultAsync(x => x.Id == id, ct);
+                if (stage is null || c is null || !await CanWrite(access, h, stage, ct)) return Results.Forbid();
+                if (c.Version != input.ExpectedCaseVersion) return Conflict();
+                if (!OperationsWorkflow2027Policy.SupportedDestination(c.DestinationCountryCode))
+                    return Conflict("OPERATIONS_DESTINATION_UNVERIFIED");
+                var legs = await db.ItineraryLegs.AsNoTracking().Where(x => x.CaseId == id && x.Status != "CANCELLED").OrderBy(x => x.Sequence).ToArrayAsync(ct);
+                var final = legs.LastOrDefault();
+                if (final is null)
+                {
+                    if (!Direct(c) || !TransitTracking.Read(stage.TransitTrackingJson).LegacyArrivalAt.HasValue)
+                        return Conflict("OPERATIONS_DESTINATION_UNVERIFIED");
+                }
+                else if (final.DestinationKind != "FINAL" || final.ToCountryCode != c.DestinationCountryCode ||
+                    !final.DestinationStageId.HasValue || legs.Any(x => x.TransitStageId != stage.Id || x.Status != "COMPLETED" || !x.ActualArrivalAtUtc.HasValue))
+                    return Conflict("OPERATIONS_DESTINATION_UNVERIFIED");
+                var department = OperationsItineraryPolicy.DestinationDepartment(c.DestinationCountryCode!);
+                var destination = await db.CaseStages.SingleOrDefaultAsync(x => x.CaseId == id && x.DepartmentCode == department, ct);
+                if ((final is not null && destination?.Id != final.DestinationStageId) ||
+                    destination is not null && destination.Status is not ("WAITING_ARRIVAL" or "PENDING")) return Conflict("OPERATIONS_DESTINATION_UNVERIFIED");
+                var blocked = await OperationsStageChecklistGate.CheckAsync(db, c, stage, actor.Value, "TRANSIT_2027_DESTINATION_HANDOVER", ct);
+                if (blocked is not null) return blocked;
+                if (destination is null) { destination = new OperationsCaseStage { CaseId = id, DepartmentCode = department, Status = "PENDING" }; db.CaseStages.Add(destination); }
+                else { destination.Status = "PENDING"; destination.Version++; }
+                var now = DateTimeOffset.UtcNow; stage.Status = "COMPLETED"; stage.CompletedAtUtc = now;
+                foreach (var assignment in await db.StageAssignments.Where(x => x.CaseStageId == stage.Id && x.ReleasedAtUtc == null).ToListAsync(ct)) assignment.ReleasedAtUtc = now;
+                OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.transit.destination.transferred", null, new { destinationStageId = destination.Id, department });
+                OperationsAuditWriter.Case(db, id, destination.Id, actor.Value, "operations.workflow.stage.queued", null, new { department });
+                await Changed(db, c, stage, ct); await tx.CommitAsync(ct);
+                return Results.Ok(new { caseId = id, caseVersion = c.Version });
+            }
+            catch (DbUpdateConcurrencyException) { return Conflict(); }
+            catch (PostgresException e) when (e.SqlState is "40001" or "40P01" or "23505") { return Conflict(); }
+            catch (DbUpdateException e) when (e.InnerException is PostgresException p && p.SqlState is "23505" or "40001" or "40P01") { return Conflict(); }
+        });
+    }
+}
