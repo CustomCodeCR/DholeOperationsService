@@ -57,8 +57,7 @@ jobs:
             for kind in template filled; do
               pdf="$work/$form-$kind.pdf"
               test -s "$pdf"
-              pdfinfo "$pdf" | grep -E '^Pages:[[:space:]]+1
-
+              test "$(pdfinfo "$pdf" | awk '/^Pages:/ {print $2}')" = 1
               pdftoppm -f 1 -l 1 -r 120 -png "$pdf" "$work/$form-$kind"
               pdffonts "$pdf"
             done
