@@ -156,16 +156,17 @@ public static class RoadDocxDraftBinder
         {
             var body = document.Root!.Element(W + "body")!;
             var paragraphs = Paragraphs(body);
-            SetParagraph(paragraphs[1], "MANIFIESTO DE CARGA No. " + manifest.Number);
-            SetParagraph(paragraphs[2], t.CargoOrigin);
+            SetParagraph(paragraphs[3], "MANIFIESTO DE CARGA No. " + manifest.Number);
+            SetParagraph(paragraphs[4], t.CargoOrigin);
             var tables = Tables(document);
             var header = Rows(tables[0]);
             Set(header, 0, 1, t.ExitCustoms); Set(header, 0, 3, t.Destination);
             Set(header, 1, 1, t.LoadingPlace); Set(header, 1, 3, t.UnloadingPlace);
-            Set(header, 2, 1, t.TractorPlate); Set(header, 2, 3, t.Carrier);
-            Set(header, 3, 1, t.TrailerPlate); Set(header, 3, 3, t.CarrierCode);
-            Set(header, 4, 1, t.Driver); Set(header, 4, 3, t.EntryCustoms);
-            Set(header, 5, 1, t.Passport); Set(header, 5, 3, t.LoadingDate);
+            Set(header, 2, 1, t.TrailerPlate); Set(header, 2, 3, t.Carrier);
+            Set(header, 3, 1, t.TractorPlate); Set(header, 3, 3, t.CarrierCode);
+            Set(header, 4, 1, t.Seal);
+            Set(header, 5, 1, t.Driver); Set(header, 5, 3, t.EntryCustoms);
+            Set(header, 6, 1, t.Passport); Set(header, 6, 3, t.LoadingDate);
             var templateRow = Rows(tables[1])[1];
             // Copy the original row style verbatim for each cargo. Multiple-page
             // layout and totals positioning need visual verification before issue.
@@ -176,9 +177,9 @@ public static class RoadDocxDraftBinder
                 var row = new XElement(templateRow);
                 var cells = Cells(row);
                 SetParty(cells[0], p.Exporter); SetParty(cells[1], p.Consignee); SetParty(cells[2], p.Notify);
-                SetParagraph(Paragraphs(cells[3])[1], cargo.CpNumber);
-                SetParagraph(Paragraphs(cells[4])[1], string.Join("\n", cargo.Lines.Select(l => l.Description)));
-                SetParagraph(Paragraphs(cells[5])[1], Kg(cargo.TotalGrossWeightKg)); SetParagraph(Paragraphs(cells[6])[1], Count(cargo.TotalPackages));
+                SetCell(cells[3], cargo.CpNumber);
+                SetCell(cells[4], string.Join("\n", cargo.Lines.Select(l => l.Description)));
+                SetCell(cells[5], Kg(cargo.TotalGrossWeightKg)); SetCell(cells[6], Count(cargo.TotalPackages));
                 templateRow.AddBeforeSelf(row);
             }
             templateRow.Remove();
@@ -190,11 +191,7 @@ public static class RoadDocxDraftBinder
 
     private static void SetParty(XElement cell, RoadPartyPrintData party)
     {
-        var paragraphs = Paragraphs(cell);
-        SetParagraph(paragraphs[1], party.Name);
-        SetParagraph(paragraphs[3], string.Join(" || ", new[] { party.TaxId, party.Address, party.Contact }.Where(x => !string.IsNullOrWhiteSpace(x))));
-        for (var i = 0; i < paragraphs.Length; i++)
-            if (i != 1 && i != 3)
-                foreach (var node in paragraphs[i].Descendants(W + "t")) node.Value = "";
+        SetCell(cell, string.Join("\n", new[] { party.Name, party.TaxId, party.Address, party.Contact }
+            .Where(x => !string.IsNullOrWhiteSpace(x))));
     }
 }
