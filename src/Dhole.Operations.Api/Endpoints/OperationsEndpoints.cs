@@ -74,6 +74,7 @@ public static class OperationsEndpoints
 
         OperationsGcfHistoryEndpoints.Map(api);
         OperationsRoadDocumentDraftEndpoints.Map(api);
+        OperationsRoadOcrEndpoints.Map(api);
         OperationsRoadManifestPreparationEndpoints.Map(api);
 
         api.MapGet("/gcf-sequence", async (int? year, HttpContext http, OperationsDbContext db, CancellationToken ct) =>
