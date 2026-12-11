@@ -96,9 +96,10 @@ public static class RoadDocxDraftBinder
         return properties;
     }
 
-    private static void SetFont(XElement run)
+    private static void SetFont(XElement run) => SetFontProperties(RunProperties(run));
+
+    private static void SetFontProperties(XElement properties)
     {
-        var properties = RunProperties(run);
         // Override all script-specific families and remove theme font fallbacks.
         SetProperty(properties, new XElement(W + "rFonts",
             new[] { "ascii", "hAnsi", "eastAsia", "cs" }
@@ -136,12 +137,43 @@ public static class RoadDocxDraftBinder
         foreach (var paragraph in Paragraphs(cell)) FormatParagraph(paragraph, alignment, halfPoints, bold);
     }
 
+    private static readonly XNamespace A = "http://schemas.openxmlformats.org/drawingml/2006/main";
+
     private static void EnforceDocumentFont(XDocument document)
     {
-        foreach (var run in document.Descendants(W + "r")
-            .Where(r => r.Elements(W + "t").Any(t => !string.IsNullOrWhiteSpace(t.Value))))
+        // Writer can export an inherited font for whitespace, paragraph marks,
+        // fields or a style even when every nonempty w:t has a direct font.
+        // Normalize the entire generated package's active formatting, not
+        // just visible text. The pinned source bytes remain untouched.
+        foreach (var run in document.Descendants(W + "r").ToArray())
             SetFont(run);
+        foreach (var paragraph in document.Descendants(W + "p").ToArray())
+        {
+            var properties = paragraph.Element(W + "pPr");
+            if (properties is null) { properties = new XElement(W + "pPr"); paragraph.AddFirst(properties); }
+            var mark = properties.Element(W + "rPr");
+            if (mark is null)
+            {
+                mark = new XElement(W + "rPr");
+                SetProperty(properties, mark, ParagraphOrder);
+            }
+            SetFontProperties(mark);
+        }
+        foreach (var properties in document.Descendants(W + "rPr").ToArray())
+            SetFontProperties(properties);
+        // Major/minor theme and DrawingML font definitions must not retain
+        // Cambria, Liberation Sans, or other implicit substitute families.
+        foreach (var face in document.Descendants().Where(e =>
+            e.Name.Namespace == A && e.Attribute("typeface") is not null))
+            face.SetAttributeValue("typeface", DocumentFont);
     }
+
+    private static bool IsFontFormattingPart(string name) =>
+        name == "word/styles.xml" || name == "word/numbering.xml" ||
+        name == "word/stylesWithEffects.xml" ||
+        (name.StartsWith("word/theme/", StringComparison.Ordinal) && name.EndsWith(".xml", StringComparison.Ordinal)) ||
+        (name.StartsWith("word/header", StringComparison.Ordinal) && name.EndsWith(".xml", StringComparison.Ordinal)) ||
+        (name.StartsWith("word/footer", StringComparison.Ordinal) && name.EndsWith(".xml", StringComparison.Ordinal));
 
     private static void SetParagraph(XElement paragraph, string value)
     {
@@ -238,6 +270,12 @@ public static class RoadDocxDraftBinder
                     }
                     EnforceDocumentFont(document);
                     document.Save(to, SaveOptions.DisableFormatting);
+                }
+                else if (IsFontFormattingPart(entry.FullName))
+                {
+                    var formatting = XDocument.Load(from, LoadOptions.PreserveWhitespace);
+                    EnforceDocumentFont(formatting);
+                    formatting.Save(to, SaveOptions.DisableFormatting);
                 }
                 else from.CopyTo(to);
             }
