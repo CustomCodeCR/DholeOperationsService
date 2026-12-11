@@ -8,6 +8,21 @@ namespace Dhole.Operations.UnitTests;
 public sealed class RoadDocumentDraftValidationTests
 {
     [TestMethod]
+    [DataRow("FCL", "ROAD", "FCL", true)]
+    [DataRow("FCL", "MARITIME", "FCL", false)]
+    [DataRow("FCL", "", "FCL", false)]
+    [DataRow("FTL", "ROAD", "FTL", true)]
+    [DataRow("FTL", "AIR", "FTL", false)]
+    [DataRow("FTL", "ROAD", "AIR", false)]
+    [DataRow("LTL", "", "LTL", true)]
+    [DataRow("FCL", "MULTIMODAL", "FCL", false)]
+    public void ApplicabilityUsesTransportAndShipment(string modality, string transport, string shipment, bool expected)
+    {
+        var json = System.Text.Json.JsonSerializer.Serialize(new { transportType = transport, shipmentType = shipment });
+        Assert.AreEqual(expected, Supported(modality, json));
+    }
+
+    [TestMethod]
     public void AllowsIncompleteButValidDraft()
     {
         Assert.IsTrue(IsValidDraft(new("Own", null, null, "USD", null, null, [])));

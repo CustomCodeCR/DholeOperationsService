@@ -62,7 +62,7 @@ public static class OperationsRoadManifestPreparationEndpoints
                 cargos.Add(cargo);
                 var errors = RoadDocumentRules.Validate(cargo).ToList();
                 if (!drafts.ContainsKey(operation.Id)) errors.Add("CARGO_DRAFT_REQUIRED");
-                if (operation.ModalityCode != "LTL") errors.Add("INCOMPATIBLE_CARGO");
+                if (operation.ModalityCode != "LTL" || !OperationsRoadDocumentDraftEndpoints.Supported(operation.ModalityCode, operation.OpeningDataJson)) errors.Add("INCOMPATIBLE_CARGO");
                 if (!countryReferences.TryGetValue(cargo.DestinationCountry, out var countryGcf))
                     errors.Add("COUNTRY_GCF_REQUIRED");
                 else

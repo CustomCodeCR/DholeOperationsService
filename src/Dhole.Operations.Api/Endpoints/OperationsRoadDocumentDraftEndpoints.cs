@@ -16,13 +16,32 @@ public static class OperationsRoadDocumentDraftEndpoints
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     public sealed record DraftPayload(string? Issuer, string? ExternalOrManualCp, string? Payment,
-        string? Currency, decimal? InternationalFreight, decimal? Insurance, RoadCargoLine[]? Lines);
+        string? Currency, decimal? InternationalFreight, decimal? Insurance, RoadCargoLine[]? Lines,
+        Dictionary<string, string>? ReviewedFields = null, Guid[]? OcrSourceVersionIds = null);
     public sealed record SaveRequest(long ExpectedCaseVersion, long ExpectedDraftVersion, DraftPayload? Draft);
 
     private static DraftPayload Empty => new("Own", null, null, "USD", null, null, []);
     private static bool Enabled(IConfiguration config) =>
         bool.TryParse(config["OperationsDocuments:Enabled"], out var enabled) && enabled;
-    private static bool Supported(string modality) => modality is "FCL" or "FTL" or "LTL";
+    public static bool Supported(string modality, string openingDataJson)
+    {
+        try
+        {
+            using var json = JsonDocument.Parse(openingDataJson);
+            if (json.RootElement.ValueKind != JsonValueKind.Object) return false;
+            string? Read(string name) => json.RootElement.TryGetProperty(name, out var value) &&
+                value.ValueKind == JsonValueKind.String ? value.GetString()?.Trim().ToUpperInvariant() : null;
+            var shipment = Read("shipmentType");
+            if (string.IsNullOrEmpty(shipment)) shipment = modality.Trim().ToUpperInvariant();
+            if (shipment is not ("FCL" or "FTL" or "LTL")) return false;
+            var transport = Read("transportType");
+            // FTL/LTL historical records imply road only if no explicit transport is saved.
+            // FCL must explicitly be road. Multimodal requires a separately validated road leg.
+            return transport is "ROAD" or "LAND" or "TERRESTRE" ||
+                (string.IsNullOrEmpty(transport) && (modality is "FTL" or "LTL") && (shipment is "FTL" or "LTL"));
+        }
+        catch (JsonException) { return false; }
+    }
 
     // Strict bounds; incomplete drafts are allowed but malformed values are not.
     public static bool IsValidDraft(DraftPayload? value) =>
@@ -31,6 +50,9 @@ public static class OperationsRoadDocumentDraftEndpoints
         (value.ExternalOrManualCp is null || value.ExternalOrManualCp.Length <= 120) &&
         value.Currency is { Length: 3 } currency && currency.All(c => c is >= 'A' and <= 'Z') &&
         ValidAmount(value.InternationalFreight) && ValidAmount(value.Insurance) &&
+        RoadOcrReview.ValidFields(value.ReviewedFields) &&
+        (value.OcrSourceVersionIds is null || (value.OcrSourceVersionIds.Length <= 30 &&
+            value.OcrSourceVersionIds.All(id => id != Guid.Empty) && value.OcrSourceVersionIds.Distinct().Count() == value.OcrSourceVersionIds.Length)) &&
         value.Lines is { Length: <= 200 } && value.Lines.All(l => l is not null &&
             l.Packages is >= 1 and <= 10000000 &&
             !string.IsNullOrWhiteSpace(l.Description) && l.Description.Length <= 1000 &&
@@ -94,7 +116,7 @@ public static class OperationsRoadDocumentDraftEndpoints
             if (!Enabled(config) || !OperationsCaseAccess.HasScope(http.User, "operations.case.read") ||
                 !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
             var operation = await db.Cases.AsNoTracking().SingleOrDefaultAsync(c => c.Id == id, ct);
-            if (operation is null || !Supported(operation.ModalityCode)) return Results.NotFound();
+            if (operation is null || !Supported(operation.ModalityCode, operation.OpeningDataJson)) return Results.NotFound();
             var stage = await db.CaseStages.AsNoTracking().SingleOrDefaultAsync(s => s.CaseId == id && s.DepartmentCode == "DOCUMENTACION", ct);
             // Freight/insurance and detailed cargo data are restricted to the documentation stage.
             var admin = OperationsCaseAccess.IsSystemAdministrator(http.User);
@@ -117,14 +139,28 @@ public static class OperationsRoadDocumentDraftEndpoints
             await using var tx = await db.Database.BeginTransactionAsync(ct);
             await OperationsStageChecklistGate.LockAsync(db, id, ct);
             var operation = await db.Cases.SingleOrDefaultAsync(c => c.Id == id, ct);
-            if (operation is null || !Supported(operation.ModalityCode)) return Results.NotFound();
+            if (operation is null || !Supported(operation.ModalityCode, operation.OpeningDataJson)) return Results.NotFound();
             var stage = await db.CaseStages.AsNoTracking().SingleOrDefaultAsync(s => s.CaseId == id && s.DepartmentCode == "DOCUMENTACION", ct);
             if (!await CanEdit(stage, http, access, ct)) return Results.Forbid();
             var saved = await db.RoadDocumentDrafts.SingleOrDefaultAsync(d => d.CaseId == id, ct);
             if (operation.Version != input.ExpectedCaseVersion || (saved?.Version ?? 0) != input.ExpectedDraftVersion)
                 return Results.Conflict(new { code = "OPERATIONS_ROAD_DRAFT_VERSION_CONFLICT", caseVersion = operation.Version, draftVersion = saved?.Version ?? 0 });
             var before = saved is null ? null : JsonSerializer.Deserialize<DraftPayload>(saved.PayloadJson, Json);
-            var next = input.Draft! with { ExternalOrManualCp = string.IsNullOrWhiteSpace(input.Draft!.ExternalOrManualCp) ? null : input.Draft.ExternalOrManualCp.Trim() };
+            var next = input.Draft! with {
+                ExternalOrManualCp = string.IsNullOrWhiteSpace(input.Draft!.ExternalOrManualCp) ? null : input.Draft.ExternalOrManualCp.Trim(),
+                ReviewedFields = input.Draft.ReviewedFields ?? before?.ReviewedFields,
+                OcrSourceVersionIds = input.Draft.OcrSourceVersionIds ?? before?.OcrSourceVersionIds
+            };
+            if (next.OcrSourceVersionIds is { Length: > 0 } sourceIds)
+            {
+                var count = await db.Documents.AsNoTracking().Where(d => d.CaseId == id &&
+                    d.OwnerStageId != null && d.OwnerStage != null && d.OwnerStage.CaseId == id &&
+                    d.AccessClass == OperationsDocumentPolicy.Operational && d.Status != "REJECTED" &&
+                    (d.DocumentTypeCode == "COMMERCIAL_INVOICE" || d.DocumentTypeCode == "PACKING_LIST" || d.DocumentTypeCode == "LOADING_ORDER"))
+                    .Select(d => d.Versions.OrderByDescending(v => v.VersionNumber).FirstOrDefault())
+                    .CountAsync(v => v != null && v.ReviewStatus != "REJECTED" && sourceIds.Contains(v.Id), ct);
+                if (count != sourceIds.Length) return Results.Conflict(new { code = "OPERATIONS_OCR_SOURCE_CHANGED" });
+            }
             if (saved is null)
             {
                 saved = new OperationsRoadDocumentDraft { CaseId = id };

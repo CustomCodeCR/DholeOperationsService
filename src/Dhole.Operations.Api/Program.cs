@@ -22,6 +22,8 @@ builder.Services.AddHttpClient("crm-operations-contacts", client =>
 builder.Services.AddHttpClient("auth-operations-users", client => client.Timeout = TimeSpan.FromSeconds(8));
 builder.Services.AddHttpClient("operations-document-storage", client => client.Timeout = TimeSpan.FromSeconds(10))
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+builder.Services.AddHttpClient("operations-document-ocr", client => client.Timeout = TimeSpan.FromSeconds(175))
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddScoped<Dhole.Operations.Api.Integrations.OperationsAuthUserVerifier>();
 builder.Services.AddScoped<OperationsAssignedUserLabels>();
 builder.Services.AddSignalR();

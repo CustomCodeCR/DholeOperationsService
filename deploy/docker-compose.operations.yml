@@ -13,6 +13,7 @@ services:
       Crm__ApiBaseUrl: ${CRM_HTTP_URL:-http://crm-api:8080}
       OperationsDocuments__Enabled: ${OPERATIONS_DOCUMENTS_ENABLED:-false}
       OperationsDocuments__StorageBaseUrl: ${STORAGE_HTTP_URL:-http://storage-api:5207}
+      OperationsDocuments__DataExtractionBaseUrl: ${DATAEXTRACTION_HTTP_URL:-http://dataextraction-api:5205}
       Config__ApiBaseUrl: ${CONFIG_HTTP_URL:-http://config-api:8080}
       Crm__OperationsAcceptance__InternalServiceKey: ${INTERNAL_SERVICE_KEY}
       Auth__ApiBaseUrl: ${AUTH_HTTP_URL:-http://auth-api:8080}
