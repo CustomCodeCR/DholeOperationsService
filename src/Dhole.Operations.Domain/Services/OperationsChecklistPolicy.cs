@@ -68,7 +68,9 @@ public static class OperationsChecklistPolicy
             if (sea) Add("ORIGIN_DOCUMENTS", shipment == "LCL" ? "Registrar referencias HBL y MBL aplicables" : "Registrar referencia de conocimiento marítimo (BL)");
             else if (air) Add("ORIGIN_DOCUMENTS", "AER-07 · Verificar guías aéreas y documentos de embarque");
             Add("PREALERT", "Enviar prealerta a Documentación y equipo correspondiente");
-            Add("HANDOVER", "Comunicar novedades y coordinar transferencia a Tránsito");
+            Add("HANDOVER", OperationsTransportOwnership.DirectNonMaritime(transport, legModes)
+                ? "Confirmar llegada real y coordinar transferencia a Destino"
+                : "Comunicar novedades y coordinar transferencia a Tránsito");
             // The base pickup task covers the contracted pickup; road and air have their own dated workflows.
 
             if (sea)
@@ -145,7 +147,7 @@ public static class OperationsChecklistPolicy
             if (shipment is "LCL" or "LTL" or "AIR" or "AIRCONSOL" && Flag("stackable",false))
                 rules.Add(new("NON_STACKABLE", "Coordinar manejo de carga no estibable"));
         }
-        if (department == "TRANSITO")
+        if (department == "TRANSITO" && !OperationsTransportOwnership.DirectNonMaritime(transport, legModes))
         {
             void Add(string code, string title) => rules.Add(new("TRANSIT_2027_" + code, title));
             Add("HANDOVER", "Recibir confirmación de embarque de Origen");
