@@ -1,3 +1,7 @@
+## [0.81.7] - 2026-12-11 (candidate)
+
+- PATCH: one Calibri-compatible font family throughout generated road documents; explicit matching sizes, emphasis and alignment for cargo rows, freight/insurance/total, and manifest totals. Preserve pinned template geometry and legal content. Add DOCX field regression and rendered-PDF font checks. CI and authenticated staging pending.
+
 ## [0.81.6] - 2026-12-11
 
 - PATCH: print full Spanish country names without changing operational ISO codes. Keep physical loading, unloading and final delivery locations as independent manual draft fields; map final delivery to manifest only. Preserve template styles, draft ACL, optimistic concurrency, outbox and grouped manifest common-value semantics.
