@@ -65,6 +65,33 @@ public sealed class RoadDocumentRulesTests
     }
 
     [TestMethod]
+    public void IncompleteDraftCanBePreviewedWithoutIssuanceApproval()
+    {
+        var draft = Cargo("", "", 3, 10m) with
+        {
+            Documents = new(false, false, false),
+            Payment = null,
+            InternationalFreight = null,
+            Lines = Array.Empty<RoadCargoLine>()
+        };
+        Assert.IsEmpty(RoadDocumentRules.ValidatePreview(draft));
+        Assert.IsTrue(RoadDocumentRules.Validate(draft).Contains("GCF_REQUIRED"));
+        Assert.IsTrue(RoadDocumentRules.Validate(draft).Contains("SUPPORTING_DOCUMENTS_REQUIRED"));
+        Assert.AreEqual("BORRADOR", RoadDocumentRules.PreviewReference(draft.CpNumber));
+        Assert.AreEqual("BORRADOR - GCF-123", RoadDocumentRules.PreviewReference("GCF-123"));
+    }
+
+    [TestMethod]
+    public void PreviewDoesNotAcceptMalformedInputs()
+    {
+        var draft = Cargo("", "CR", 3, 10m);
+        Assert.IsTrue(RoadDocumentRules.ValidatePreview(draft with { InternationalFreight = -1m }).Contains("INVALID_FREIGHT_OR_INSURANCE"));
+        Assert.IsTrue(RoadDocumentRules.ValidatePreview(draft with { Insurance = 0.001m }).Contains("INVALID_FREIGHT_OR_INSURANCE"));
+        Assert.IsTrue(RoadDocumentRules.ValidatePreview(draft with { Lines = new[] { new RoadCargoLine(0, "Carga", 10m) } }).Contains("INVALID_CARGO_LINES"));
+        Assert.IsTrue(RoadDocumentRules.ValidatePreview(draft with { CaseId = Guid.Empty }).Contains("CASE_REQUIRED"));
+    }
+
+    [TestMethod]
     public void RejectsDuplicateCargoAndUnknownTemplate()
     {
         var cargo = Cargo("GCF-2026-0145-HN-001", "HN", 3, 10m);
