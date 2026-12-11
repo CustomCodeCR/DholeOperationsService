@@ -5,6 +5,14 @@
 - Persist a fingerprint, reviewer, timestamp and reason for Origin review within existing Transit tracking data; changes to the canonical route, equipment or shipment references invalidate the review.
 - New maritime-only routing, exceptional correction workflow, checklist integration, external Track & Trace and 15-day arrival notices require further implementation and end-to-end validation.
 
+## [0.81.6] - 2026-12-11
+
+- PATCH: print full Spanish country names without changing operational ISO codes. Keep physical loading, unloading and final delivery locations as independent manual draft fields; map final delivery to manifest only. Preserve template styles, draft ACL, optimistic concurrency, outbox and grouped manifest common-value semantics.
+
+## [0.81.5] - 2026-12-11
+
+- PATCH: preserve original DOCX run/paragraph styles, labels, spacing, tabs and table/page geometry; remove hard-coded Arial/size/alignment overrides, retain legal wording and use metric-compatible Office font families for PDF conversion. Add structural regression checks for both pinned templates; authenticated visual acceptance pending.
+
 ## [0.81.4] - 2026-12-11
 
 - PATCH: resolve authorized CRM participants, fiscal identifiers and unambiguous addresses in the same server projection used for Word/PDF and the draft UI; prefer canonical Origin fields, use saved draft date, normalize generated value typography and numeric alignment while retaining pinned templates. Regression tests added; visual and staging acceptance pending.

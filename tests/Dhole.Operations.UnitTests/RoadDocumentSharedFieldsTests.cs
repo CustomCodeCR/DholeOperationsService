@@ -15,10 +15,11 @@ public sealed class RoadDocumentSharedFieldsTests
             """;
         var fields = RoadDocumentSharedFields.Read(json, "CR", "HN");
         Assert.AreEqual("INV-45", fields["invoiceNumber"].Value);
-        Assert.AreEqual("Bodega A", fields["loadingPlace"].Value);
-        Assert.AreEqual("Bodega B", fields["unloadingPlace"].Value);
-        Assert.AreEqual("CR", fields["cargoOrigin"].Value);
-        Assert.AreEqual("HN", fields["destination"].Value);
+        Assert.IsFalse(fields.ContainsKey("loadingPlace"));
+        Assert.IsFalse(fields.ContainsKey("unloadingPlace"));
+        Assert.IsFalse(fields.ContainsKey("finalDeliveryPlace"));
+        Assert.AreEqual("Costa Rica", fields["cargoOrigin"].Value);
+        Assert.AreEqual("Honduras", fields["destination"].Value);
         Assert.AreEqual("Equipo 1: S1 · Equipo 2: S2", fields["sealNumber"].Value);
         Assert.IsTrue(fields.ContainsKey("shipperTaxId"));
         Assert.AreEqual("", fields["tractorPlate"].Value);
@@ -35,5 +36,19 @@ public sealed class RoadDocumentSharedFieldsTests
         Assert.AreEqual("", fields["loadingDate"].Value);
         Assert.IsTrue(fields.ContainsKey("shipper"));
         Assert.IsFalse(fields.ContainsKey("loadingPlace"));
+    }
+    [TestMethod]
+    public void CountryNamesAndManualPlacesAreDistinct()
+    {
+        Assert.AreEqual("Guatemala", RoadCountryNames.Display("gt"));
+        Assert.AreEqual("Panamá", RoadCountryNames.Display("PA"));
+        Assert.AreEqual("Costa Rica", RoadCountryNames.Display("Costa Rica"));
+        Assert.AreEqual("", RoadCountryNames.Display("ZZ"));
+        Assert.IsTrue(RoadOcrReview.ValidFields(new()
+        {
+            ["loadingPlace"] = "Bodega de carga",
+            ["unloadingPlace"] = "Terminal de descarga",
+            ["finalDeliveryPlace"] = "Bodega final"
+        }));
     }
 }
