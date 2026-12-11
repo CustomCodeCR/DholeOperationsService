@@ -1,6 +1,6 @@
 ## [0.80.1] - 2026-12-10 (draft candidate; not for merge)
 
-- PATCH: distinguish incomplete road-document previews from official issuance, visibly label preview references and leave absent freight values blank. Adds regression tests; protected original templates, download endpoints, PDF rendering, visual verification, Web/System coordination and CI/staging remain pending. Official issuance remains blocked.
+- PATCH: authorized, version-bound Word and PDF previews for own carta porte and individual, master and country manifests. Separates preview and issuance readiness; uses real GCF hierarchy, complete access-checked snapshots, pinned reviewed original templates mounted read-only, bounded PDF conversion, and controlled errors. Adds regression tests and protected provisioning instructions. Original files, visual and authenticated staging acceptance, official immutable issuance and latest CI remain pending.
 
 ## [0.80.0] - 2026-12-10 (staging candidate)
 
