@@ -128,6 +128,60 @@ public static class OperationsRoadDocumentDraftEndpoints
             issuanceEnabled = false };
     }
 
+    internal static (RoadTransportPrintData Transport, RoadCargoPrintData Print) PreviewPrintData(OperationsCase operation, DraftPayload draft, RoadCargo cargo)
+    {
+    var fields = RoadDocumentSharedFields.Read(operation.OpeningDataJson, operation.OriginCountryCode,
+        operation.DestinationCountryCode, operation.ModalityCode);
+    string Field(string key)
+    {
+        if (fields.TryGetValue(key, out var inherited)) return inherited.Value;
+        return draft.ReviewedFields?.GetValueOrDefault(key) ?? "";
+    }
+    var transport = new RoadTransportPrintData("", Field("loadingDate"), Field("loadingPlace"),
+        Field("unloadingPlace"), Field("exitCustoms"), Field("entryCustoms"), Field("cargoOrigin"),
+        Field("destination"), Field("driver"), Field("passport"), Field("sealNumber"),
+        Field("trailerPlate"), Field("tractorPlate"), Field("driverLicense"), Field("driverNationality"),
+        Field("carrier"), Field("carrierCode"));
+    var print = new RoadCargoPrintData(cargo, Field("invoiceNumber"),
+        new(Field("shipper"), Field("shipperAddress"), Field("shipperTaxId")),
+        new(Field("consignee"), Field("consigneeAddress"), Field("consigneeTaxId")),
+        new(Field("notifyParty"), Field("notifyAddress"), Field("notifyTaxId")));
+        return (transport, print);
+    }
+
+    internal static async Task<IResult> RenderPreviewAsync(IConfiguration config, bool cartaPorte,
+        Func<byte[], byte[]> bind, string fileName, CancellationToken ct)
+    {
+        // Deployment administrators must inspect the exact pinned originals for residual
+        // customer content, hidden metadata, and layout before explicitly enabling previews.
+        // A missing or changed original must never result in a substitute document.
+        var section = config.GetSection("OperationsDocuments:RoadPreview");
+        var path = section[cartaPorte ? "CartaPortePath" : "ManifestPath"];
+        if (!bool.TryParse(section["ReviewedOriginals"], out var reviewed) || !reviewed ||
+            string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path))
+            return Results.Json(new { code = "OPERATIONS_ROAD_TEMPLATE_UNAVAILABLE" }, statusCode: 503);
+        try
+        {
+            await using var stream = File.OpenRead(path);
+            if (stream.Length is <= 0 or > 20 * 1024 * 1024)
+                return Results.Json(new { code = "OPERATIONS_ROAD_TEMPLATE_INVALID" }, statusCode: 503);
+            using var bytes = new MemoryStream();
+            await stream.CopyToAsync(bytes, ct);
+            var original = bytes.ToArray();
+
+            var file = bind(original);
+            return Results.File(file, "application/vnd.openxmlformats-officedocument.wordprocessingml.document", fileName);
+        }
+        catch (InvalidOperationException)
+        {
+            return Results.Conflict(new { code = "OPERATIONS_ROAD_PREVIEW_LAYOUT_OR_DATA" });
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or System.Xml.XmlException or IndexOutOfRangeException or ArgumentException)
+        {
+            return Results.Json(new { code = "OPERATIONS_ROAD_TEMPLATE_INVALID" }, statusCode: 503);
+        }
+    }
+
     public static void Map(RouteGroupBuilder api)
     {
         // The CP reference is operational, unlike the full financial/document draft.
@@ -184,54 +238,14 @@ public static class OperationsRoadDocumentDraftEndpoints
             var cartaPorte = kind == "carta-porte";
             if (cartaPorte && cargo.Issuer != RoadDocumentIssuer.Own)
                 return Results.Conflict(new { code = "OPERATIONS_ROAD_EXTERNAL_CP" });
-            var fields = RoadDocumentSharedFields.Read(operation.OpeningDataJson, operation.OriginCountryCode,
-                operation.DestinationCountryCode, operation.ModalityCode);
-            string Field(string key)
-            {
-                if (fields.TryGetValue(key, out var inherited)) return inherited.Value;
-                return draft.ReviewedFields?.GetValueOrDefault(key) ?? "";
-            }
-            var transport = new RoadTransportPrintData("", Field("loadingDate"), Field("loadingPlace"),
-                Field("unloadingPlace"), Field("exitCustoms"), Field("entryCustoms"), Field("cargoOrigin"),
-                Field("destination"), Field("driver"), Field("passport"), Field("sealNumber"),
-                Field("trailerPlate"), Field("tractorPlate"), Field("driverLicense"), Field("driverNationality"),
-                Field("carrier"), Field("carrierCode"));
-            var print = new RoadCargoPrintData(cargo, Field("invoiceNumber"),
-                new(Field("shipper"), Field("shipperAddress"), Field("shipperTaxId")),
-                new(Field("consignee"), Field("consigneeAddress"), Field("consigneeTaxId")),
-                new(Field("notifyParty"), Field("notifyAddress"), Field("notifyTaxId")));
+            var (transport, print) = PreviewPrintData(operation, draft, cargo);
             await tx.CommitAsync(ct);
-            // Deployment administrators must inspect the exact pinned originals for residual
-            // customer content, hidden metadata, and layout before explicitly enabling previews.
-            // A missing or changed original must never result in a substitute document.
-            var section = config.GetSection("OperationsDocuments:RoadPreview");
-            var path = section[cartaPorte ? "CartaPortePath" : "ManifestPath"];
-            if (!bool.TryParse(section["ReviewedOriginals"], out var reviewed) || !reviewed ||
-                string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path))
-                return Results.Json(new { code = "OPERATIONS_ROAD_TEMPLATE_UNAVAILABLE" }, statusCode: 503);
-            try
-            {
-                await using var stream = File.OpenRead(path);
-                if (stream.Length is <= 0 or > 20 * 1024 * 1024)
-                    return Results.Json(new { code = "OPERATIONS_ROAD_TEMPLATE_INVALID" }, statusCode: 503);
-                using var bytes = new MemoryStream();
-                await stream.CopyToAsync(bytes, ct);
-                var original = bytes.ToArray();
-                var file = cartaPorte ? RoadDocxDraftBinder.CartaPorteDraft(original, transport, print) :
-                    RoadDocxDraftBinder.ManifestDraft(original, transport,
-                        new RoadManifest(cargo.Gcf, RoadManifestLevel.Cargo, cargo.DestinationCountry, new[] { cargo }),
-                        new Dictionary<Guid, RoadCargoPrintData> { [id] = print });
-                return Results.File(file, "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                    $"BORRADOR-{kind}-{id:N}-v{saved.Version}.docx");
-            }
-            catch (InvalidOperationException)
-            {
-                return Results.Conflict(new { code = "OPERATIONS_ROAD_PREVIEW_LAYOUT_OR_DATA" });
-            }
-            catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or System.Xml.XmlException or IndexOutOfRangeException or ArgumentException)
-            {
-                return Results.Json(new { code = "OPERATIONS_ROAD_TEMPLATE_INVALID" }, statusCode: 503);
-            }
+            return await RenderPreviewAsync(config, cartaPorte, original => cartaPorte ?
+                RoadDocxDraftBinder.CartaPorteDraft(original, transport, print) :
+                RoadDocxDraftBinder.ManifestDraft(original, transport,
+                    new RoadManifest(cargo.Gcf, RoadManifestLevel.Cargo, cargo.DestinationCountry, new[] { cargo }),
+                    new Dictionary<Guid, RoadCargoPrintData> { [id] = print }),
+                $"BORRADOR-{kind}-{id:N}-v{saved.Version}.docx", ct);
         });
 
         api.MapPut("/cases/{id:guid}/road-document-draft", async (Guid id, SaveRequest input, HttpContext http,
