@@ -130,6 +130,24 @@ public static class OperationsRoadDocumentDraftEndpoints
 
     public static void Map(RouteGroupBuilder api)
     {
+        // The CP reference is operational, unlike the full financial/document draft.
+        // Origin and Transit consume this minimal projection, never sale data.
+        api.MapGet("/cases/{id:guid}/road-document-reference", async (Guid id, HttpContext http,
+            OperationsCaseAccess access, OperationsDbContext db, IConfiguration config, CancellationToken ct) =>
+        {
+            if (!Enabled(config) || !OperationsCaseAccess.HasScope(http.User, "operations.case.read") ||
+                !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
+            var operation = await db.Cases.AsNoTracking().SingleOrDefaultAsync(c => c.Id == id, ct);
+            if (operation is null || !Supported(operation.ModalityCode, operation.OpeningDataJson)) return Results.NotFound();
+            var saved = await db.RoadDocumentDrafts.AsNoTracking().SingleOrDefaultAsync(d => d.CaseId == id, ct);
+            var cargo = await ReadCargo(id, operation, ReadDraft(saved), db, ct);
+            http.Response.Headers.CacheControl = "private, no-store";
+            return Results.Ok(new { caseId = id, caseVersion = operation.Version,
+                draftVersion = saved?.Version ?? 0, gcf = cargo.Gcf,
+                cpNumber = saved is null ? null : cargo.CpNumber,
+                state = saved is null ? "NOT_PREPARED" : "DRAFT_ONLY" });
+        });
+
         api.MapGet("/cases/{id:guid}/road-document-draft", async (Guid id, HttpContext http,
             OperationsCaseAccess access, OperationsDbContext db, IConfiguration config, CancellationToken ct) =>
         {
