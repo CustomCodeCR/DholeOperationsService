@@ -1,3 +1,11 @@
+## [0.84.0] - 2026-12-11 (staging candidate)
+
+- Direct ROAD/AIR movements without explicit legs stay with the responsible Origin team through real arrival; no Transit pool assignment or Transit checklist. Preserve maritime behavior and manual scopes.
+- Transactionally repair active historical misrouted direct cases, retain their observations and audit, release Transit assignments and recover the standard company-scoped Origin pool; never invent arrival or resolve conflicting histories by overwriting.
+- Scope-authorized direct tracking through the existing API, queue destination after verified actual arrival and applicable Origin checklist; publish realtime changes. Notify ETA/ETD changes by leg.
+- Internal maritime arrival-notice reminder from persisted ETA at 15 calendar days, idempotent by case/leg/date/recipient. This is not an external notice or proof of delivery.
+- Full per-leg ownership/consolidation association, carrier adapter ingestion, exceptional Origin correction and external prealert/arrival notice issuance remain outside this candidate. CI and authenticated staging pending.
+
 ## [0.83.0] - 2026-12-11 (scoped staging candidate; staging validation pending)
 
 - Include canonical linked consolidation identity in maritime Origin review fingerprint, preserving previous fingerprints when no linked identity exists; add regression test.

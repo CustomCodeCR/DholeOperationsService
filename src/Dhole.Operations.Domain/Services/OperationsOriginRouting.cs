@@ -108,6 +108,7 @@ public static class OperationsOriginRouting
         if (origin is null || destination is null || direction is not ("IMPORT" or "EXPORT" or "OTHER") ||
             mode is not ("FCL" or "LCL" or "AIR" or "FTL" or "LTL")) return null;
         if (mode is "FTL" or "LTL") return TeamName2027(mode, origin, destination);
+        if (mode == "AIR" && direction == "OTHER" && origin != destination) return TeamName2027(mode, origin, destination);
         if (direction == "OTHER" && origin != destination) return TransitTeam;
         if (origin == "US" || destination == "US") return UnitedStatesTeam;
         if (CentralAmerica.Contains(origin) && CentralAmerica.Contains(destination)) return CentralAmericaTeam;

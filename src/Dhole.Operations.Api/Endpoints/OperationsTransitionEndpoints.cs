@@ -3,6 +3,7 @@ using System.Text.Json;
 using Dhole.Operations.Api.Integrations;
 using Dhole.Operations.Api.Security;
 using Dhole.Operations.Domain.Models;
+using Dhole.Operations.Domain.Services;
 using Dhole.Operations.Persistence;
 using Dhole.Operations.Persistence.Audit;
 using Dhole.Operations.Persistence.Messaging;
@@ -34,7 +35,9 @@ public static class OperationsTransitionEndpoints
                 s.CaseId == id && s.DepartmentCode == "COORDINACION_ORIGEN", ct);
             if (origin is null) return Results.NotFound();
             var result = await checklist.EvaluateAsync(db, operation, origin, http.Request.Headers.Authorization.ToString(), ct);
-            var canExecute = checklist.EnforcementEnabled && result.CanTransfer && result.Mode == "MANUAL" &&
+            var directNonMaritime = OperationsTransportOwnership.Transport(operation) is ("ROAD" or "AIR") &&
+                !await db.ItineraryLegs.AnyAsync(l => l.CaseId == id && l.Status != "CANCELLED", ct);
+            var canExecute = !directNonMaritime && checklist.EnforcementEnabled && result.CanTransfer && result.Mode == "MANUAL" &&
                 origin.Status is "READY" or "IN_PROGRESS" &&
                 OperationsCaseAccess.HasScope(http.User, "operations.workflow.transfer") &&
                 await access.CanEditAssignedStageAsync(origin.Id, http.User, ct);
@@ -77,6 +80,9 @@ public static class OperationsTransitionEndpoints
                 var origin = await db.CaseStages.SingleOrDefaultAsync(s =>
                     s.CaseId == id && s.DepartmentCode == "COORDINACION_ORIGEN", ct);
                 if (operation is null || origin is null) return Results.NotFound();
+                if (OperationsTransportOwnership.Transport(operation) is ("ROAD" or "AIR") &&
+                    !await db.ItineraryLegs.AnyAsync(l => l.CaseId == id && l.Status != "CANCELLED", ct))
+                    return Results.Conflict(new { code = "OPERATIONS_DIRECT_TRACKING_OWNED_BY_ORIGIN" });
                 if (origin.Status is not ("READY" or "IN_PROGRESS") ||
                     operation.Status is "CANCELLED" or "COMPLETED" ||
                     !await access.CanEditAssignedStageAsync(origin.Id, http.User, ct)) return Results.Forbid();

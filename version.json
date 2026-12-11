@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "0.83.0",
-  "ecosystemVersion": "3.42.0",
-  "releaseId": "DH-20261211-TRANSIT-MARITIME-ROUTING-3420",
+  "version": "0.84.0",
+  "ecosystemVersion": "3.43.0",
+  "releaseId": "DH-20261211-DIRECT-TRANSPORT-OWNERSHIP-3430",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261211-TRANSIT-MARITIME-ROUTING-3420"
+  "businessReleaseId": "DH-20261211-DIRECT-TRANSPORT-OWNERSHIP-3430"
 }

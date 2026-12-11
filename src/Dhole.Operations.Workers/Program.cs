@@ -19,6 +19,7 @@ builder.Services.AddHostedService<OperationsChecklistBackfillWorker>();
 builder.Services.AddHttpClient("auth-operations-pool", client => client.Timeout = TimeSpan.FromSeconds(8));
 builder.Services.AddHostedService<OperationsAutomaticAperturePoolWorker>();
 builder.Services.AddHostedService<OperationsOriginAssignmentWorker>();
+builder.Services.AddHostedService<OperationsArrivalNoticeWorker>();
 builder.Services.AddHostedService<OperationsPricingAcceptanceInboxWorker>();
 builder.Services.AddHostedService<OperationsConsolidationScheduleWorker>();
 builder.Services.AddHostedService<OperationsPricingReviewResolutionInboxWorker>();
