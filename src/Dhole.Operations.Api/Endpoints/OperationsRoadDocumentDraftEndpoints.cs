@@ -45,10 +45,9 @@ public static class OperationsRoadDocumentDraftEndpoints
         OperationsCaseAccess.HasScope(http.User, "operations.document.upload") &&
         await access.CanEditAssignedStageAsync(stage.Id, http.User, ct);
 
-    private static async Task<object> Projection(Guid id, OperationsCase operation, OperationsRoadDocumentDraft? saved,
-        bool canEdit, OperationsDbContext db, CancellationToken ct)
+    internal static async Task<RoadCargo> ReadCargo(Guid id, OperationsCase operation, DraftPayload draft,
+        OperationsDbContext db, CancellationToken ct)
     {
-        var draft = saved is null ? Empty : JsonSerializer.Deserialize<DraftPayload>(saved.PayloadJson, Json) ?? Empty;
         var key = $"case:{id:D}";
         var gcf = await db.GcfReferences.AsNoTracking().Where(r => r.OwnerKey == key && r.RetiredAtUtc == null)
             .Select(r => r.Code).SingleOrDefaultAsync(ct) ?? "";
@@ -65,11 +64,21 @@ public static class OperationsRoadDocumentDraftEndpoints
             approved.Contains("PACKING_LIST"), approved.Contains("LOADING_ORDER"));
         var issuer = draft.Issuer == "Panama" ? RoadDocumentIssuer.Panama : RoadDocumentIssuer.Own;
         RoadFreightPayment? payment = draft.Payment switch { "Collect" => RoadFreightPayment.Collect, "Prepaid" => RoadFreightPayment.Prepaid, _ => null };
-        var cargo = new RoadCargo(id, gcf, operation.DestinationCountryCode ?? "", issuer,
+        return new RoadCargo(id, gcf, operation.DestinationCountryCode ?? "", issuer,
             draft.ExternalOrManualCp, payment, draft.Currency ?? "USD",
             draft.InternationalFreight, draft.Insurance, documents, draft.Lines ?? []);
+    }
+
+    internal static DraftPayload ReadDraft(OperationsRoadDocumentDraft? saved) =>
+        saved is null ? Empty : JsonSerializer.Deserialize<DraftPayload>(saved.PayloadJson, Json) ?? Empty;
+
+    private static async Task<object> Projection(Guid id, OperationsCase operation, OperationsRoadDocumentDraft? saved,
+        bool canEdit, OperationsDbContext db, CancellationToken ct)
+    {
+        var draft = ReadDraft(saved);
+        var cargo = await ReadCargo(id, operation, draft, db, ct);
         return new { caseId = id, caseVersion = operation.Version, draftVersion = saved?.Version ?? 0,
-            canEdit, gcf, cpNumber = cargo.CpNumber, draft, documents,
+            canEdit, gcf = cargo.Gcf, cpNumber = cargo.CpNumber, draft, documents = cargo.Documents,
             totalPackages = cargo.TotalPackages, totalGrossWeightKg = cargo.TotalGrossWeightKg,
             totalFreightAndInsurance = cargo.TotalFreightAndInsurance,
             inputBlockers = RoadDocumentRules.Validate(cargo),
