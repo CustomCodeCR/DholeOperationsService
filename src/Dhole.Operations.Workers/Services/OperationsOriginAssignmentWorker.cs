@@ -1,4 +1,5 @@
 using Dhole.Operations.Application.Cases;
+using Dhole.Operations.Domain.Services;
 using Dhole.Operations.Persistence;
 using Dhole.Operations.Persistence.Cases;
 using Microsoft.EntityFrameworkCore;
@@ -90,6 +91,42 @@ public sealed class OperationsOriginAssignmentWorker(
                     {
                         logger.LogWarning(error, "Unable to reconcile confirmed Origin for case {CaseId}", caseId);
                     }
+                }
+
+                // Repair already assigned direct land/air cases before the maritime pool runs.
+                var historical = await db.CaseStages.AsNoTracking()
+                    .Where(s => s.DepartmentCode == "TRANSITO" && (s.Status == "PENDING" || s.Status == "READY" || s.Status == "IN_PROGRESS") &&
+                        s.Case.Status != "CANCELLED" && s.Case.Status != "COMPLETED")
+                    .Select(s => s.Case).ToArrayAsync(stoppingToken);
+                foreach (var operation in historical)
+                {
+                    try
+                    {
+                        if (OperationsTransportOwnership.Transport(operation) is not ("ROAD" or "AIR")) continue;
+                        using var repairScope = scopeFactory.CreateScope();
+                        var repair = repairScope.ServiceProvider.GetRequiredService<OperationsDbContext>();
+                        await OperationsDirectOwnershipRepair.RepairAsync(repair, operation.Id, stoppingToken);
+                    }
+                    catch (Exception error) when (error is not OperationCanceledException)
+                    { logger.LogWarning(error, "Unable to repair direct tracking ownership for {CaseId}", operation.Id); }
+                }
+                var recovered = await (from audit in db.CaseAuditEntries.AsNoTracking()
+                    join stage in db.CaseStages.AsNoTracking() on audit.CaseStageId equals (Guid?)stage.Id
+                    where audit.ActionCode == OperationsTransportOwnership.Reassigned && audit.ActorUserId != null &&
+                        stage.DepartmentCode == "COORDINACION_ORIGEN" && stage.Status == "PENDING" &&
+                        stage.Case.Status != "CANCELLED" && stage.Case.Status != "COMPLETED"
+                    orderby audit.OccurredAtUtc descending
+                    select new { stage.CaseId, StageId = stage.Id, Actor = audit.ActorUserId!.Value }).ToArrayAsync(stoppingToken);
+                foreach (var item in recovered.DistinctBy(x => x.StageId))
+                {
+                    try
+                    {
+                        using var assignmentScope = scopeFactory.CreateScope();
+                        await assignmentScope.ServiceProvider.GetRequiredService<AssignStageHandler>().HandleAsync(
+                            new AssignStageCommand(item.CaseId, item.StageId, item.Actor), stoppingToken);
+                    }
+                    catch (Exception error) when (error is not OperationCanceledException)
+                    { logger.LogWarning(error, "Unable to assign responsible direct tracking team for {CaseId}", item.CaseId); }
                 }
 
                 // Only durable receipts from the opt-in transfer command qualify.
