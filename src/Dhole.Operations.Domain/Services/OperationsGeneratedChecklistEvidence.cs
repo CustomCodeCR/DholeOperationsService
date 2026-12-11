@@ -13,13 +13,14 @@ public static class OperationsGeneratedChecklistEvidence
         "operations.aperture.validation.reviewed", "operations.origin.details.updated",
         "operations.origin.route.updated", "operations.origin.status.changed",
         "operations.itinerary.estimates.updated", "operations.origin.planning.updated", "operations.document.registered",
-        "operations.document.reviewed", "operations.checklist.completion.changed"
+        "operations.document.reviewed", "operations.checklist.completion.changed", "operations.transit.tracking.recorded"
     ];
 
     public static bool Supports(string? code) => code is
         "ORIGIN_2027_USA_PRO" or "OPENING_REVIEW" or "ORIGIN_2027_CRD" or "ORIGIN_2027_ROUTE" or
         "ORIGIN_2027_TER_01" or "ORIGIN_2027_TER_03" or "ORIGIN_2027_ROAD_CARRIER" or "ORIGIN_2027_WAREHOUSE" or "ORIGIN_2027_STACKABILITY" or "ORIGIN_2027_SPACE" or "EQUIPMENT" or "CONSOLIDATION" or
-        "TRANSIT_2027_ESTIMATES" or "TRANSIT_2027_ARRIVAL_NOTICE" or "DOC_2027_SEA_DRAFT";
+        "TRANSIT_2027_ESTIMATES" or "TRANSIT_2027_ARRIVAL_NOTICE" or "TRANSIT_2027_HANDOVER" or
+        "TRANSIT_TRACKING" or "TRANSIT_2027_ITINERARY" or "DOC_2027_SEA_DRAFT";
 
     private static JsonObject? Parse(string? json)
     {
@@ -107,10 +108,16 @@ public static class OperationsGeneratedChecklistEvidence
                 Flag(opening["stackable"]) && JsonNode.DeepEquals(after["stackable"], opening["stackable"]),
             "ORIGIN_2027_SPACE" => OperationsChecklistPolicy.MatchesEvidence(OperationsChecklistPolicy.Booking, action, afterJson) &&
                 OperationsOriginBookingPolicy.HasBookingData(Text(opening["bookingNumber"]), Text(opening["bookingConfirmedDate"])),
-            "TRANSIT_2027_ESTIMATES" => action == "operations.itinerary.estimates.updated" &&
+            "TRANSIT_2027_HANDOVER" => action == "operations.transit.tracking.recorded" && Present(after["departureAt"]) && Present(after["Detail"]),
+            "TRANSIT_TRACKING" => action == "operations.transit.tracking.recorded" && Present(after["Location"]) && Present(after["Detail"]),
+            "TRANSIT_2027_ITINERARY" => action == "operations.transit.tracking.recorded" && Present(after["Status"]) &&
+                (legs.Count > 0 || True(after["direct"])),
+            "TRANSIT_2027_ESTIMATES" => (action == "operations.itinerary.estimates.updated" &&
                 Id(after["legId"], out var legId) && legs.Any(l => l.Id == legId) &&
                 legs.Count > 0 && legs.All(l => l.EstimatedDepartureAtUtc.HasValue &&
-                    l.EstimatedArrivalAtUtc.HasValue && l.EstimatedArrivalAtUtc.Value >= l.EstimatedDepartureAtUtc.Value),
+                    l.EstimatedArrivalAtUtc.HasValue && l.EstimatedArrivalAtUtc.Value >= l.EstimatedDepartureAtUtc.Value)) ||
+                (action == "operations.transit.tracking.recorded" && legs.Count == 0 && True(after["direct"]) &&
+                    Present(after["departureAt"]) && Present(after["legacyEta"])),
             "TRANSIT_2027_ARRIVAL_NOTICE" => Document("TRANSITO", ["ARRIVAL_NOTICE", "GENERATED_ARRIVAL_NOTICE"], false),
             "DOC_2027_SEA_DRAFT" => Document("DOCUMENTACION", ["DRAFT_HBL"], true),
             _ => false

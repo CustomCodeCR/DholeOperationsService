@@ -2,7 +2,7 @@ using System.Text.Json;
 namespace Dhole.Operations.Domain.Services;
 
 public sealed record TransitObservation(Guid RequestId, string Status, string Location, DateTimeOffset OccurredAt,
-    DateTimeOffset? NextUpdateAt, string Kind, string Detail, string? Reference, Guid ActorId);
+    DateTimeOffset? NextUpdateAt, string Kind, string Detail, string? Reference, Guid ActorId, DateTimeOffset? LegacyEta = null);
 public sealed record TransitTracking(TransitObservation[] Observations, DateTimeOffset? LegacyArrivalAt = null,
     string? ArrivalEvidence = null, DateTimeOffset? LegacyEta = null)
 {

@@ -49,3 +49,6 @@ test "$road_table" = "1" || { echo "Road document draft table missing" >&2; exit
 road_migration="$(docker exec "$container" psql -X -A -t -v ON_ERROR_STOP=1 -U "$user" -d "$db" -c 'SELECT count(*) FROM "__EFMigrationsHistory" WHERE "MigrationId" = '\''202612101900_OperationsRoadDocumentDraft'\'';' | tr -d '\r')"
 test "$road_migration" = "1" || { echo "Road document migration not recorded" >&2; exit 1; }
 echo "Operations schema verified: base tables, road document draft and migration, Config-compatible inbox/outbox ($COMPOSE_PROJECT)"
+
+transit_column="$(docker exec "$container" psql -X -A -t -v ON_ERROR_STOP=1 -U "$user" -d "$db" -c "SELECT count(*) FROM information_schema.columns WHERE table_schema='operations' AND table_name='operations_case_stages' AND column_name='transit_tracking_json' AND data_type='jsonb';" | tr -d '\r')"
+test "$transit_column" = "1" || { echo "Transit tracking migration missing" >&2; exit 1; }

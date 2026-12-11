@@ -140,7 +140,10 @@ public static class OperationsWorkflow2027Endpoints
                 {
                     if (!OperationsWorkflow2027Policy.CanArrive(leg.Status, leg.ActualDepartureAtUtc, leg.ActualArrivalAtUtc, actual, now))
                         return Results.Conflict(new { code = "OPERATIONS_ARRIVAL_BLOCKED" });
-                    if (leg.DestinationKind != "NONE" || legs.Where(x => x.TransitStageId == transit.Id && x.Id != leg.Id).All(x => x.Status == "COMPLETED"))
+                    // Final arrival is a physical fact, not the administrative handoff.
+                    // The independent handoff command verifies the checklist and queues Destination.
+                    var finalArrival = leg.DestinationKind == "FINAL" && legs.Where(x => x.TransitStageId == transit.Id && x.Id != leg.Id).All(x => x.Status == "COMPLETED");
+                    if (!finalArrival && (leg.DestinationKind != "NONE" || legs.Where(x => x.TransitStageId == transit.Id && x.Id != leg.Id).All(x => x.Status == "COMPLETED")))
                     {
                         var checklistBlocked = await OperationsStageChecklistGate.CheckAsync(db, operation, transit, actor.Value, null, ct);
                         if (checklistBlocked is not null) return checklistBlocked;
@@ -154,11 +157,11 @@ public static class OperationsWorkflow2027Endpoints
                             (leg.DestinationKind == "ENTRY_TRANSFER" && (!leg.DestinationServiceLineId.HasValue ||
                                 !await db.CaseServiceLines.AnyAsync(x => x.Id == leg.DestinationServiceLineId && x.CaseId == id && !x.RequiresPricingReview, ct))))
                             return Results.Conflict(new { code = "OPERATIONS_DESTINATION_UNVERIFIED" });
-                        if (destination.Status == "WAITING_ARRIVAL")
+                        if (!finalArrival && destination.Status == "WAITING_ARRIVAL")
                             Queue(db, operation, destination, actor.Value, leg.Id);
                     }
                     leg.ActualArrivalAtUtc = actual; leg.Status = "COMPLETED";
-                    if (legs.Where(x => x.TransitStageId == transit.Id).All(x => x.Status == "COMPLETED"))
+                    if (!finalArrival && legs.Where(x => x.TransitStageId == transit.Id).All(x => x.Status == "COMPLETED"))
                         await Complete(db, transit, now, ct);
                 }
                 leg.Version++;

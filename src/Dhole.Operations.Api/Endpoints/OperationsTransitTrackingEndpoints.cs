@@ -70,12 +70,17 @@ internal static class OperationsTransitTrackingEndpoints
             var legs = await db.ItineraryLegs.AsNoTracking().Where(x => x.CaseId == id && x.Status != "CANCELLED").OrderBy(x => x.Sequence).ToArrayAsync(ct);
             var departure = await Departure(db, id, ct);
             var editable = await CanWrite(access, h, stage, ct);
-            var arrived = legs.Length > 0 ? (legs.All(x => x.ActualArrivalAtUtc.HasValue) ? legs.Last().ActualArrivalAtUtc : null) : data.LegacyArrivalAt;
+            var arrived = legs.Length > 0 ? (legs.All(x => x.ActualArrivalAtUtc.HasValue && x.Status == "COMPLETED") ? legs.Last().ActualArrivalAtUtc : null) : data.LegacyArrivalAt;
+            var finalLeg = legs.LastOrDefault();
+            var finalReady = finalLeg is not null && finalLeg.DestinationKind == "FINAL" &&
+                finalLeg.ToCountryCode == c.DestinationCountryCode && finalLeg.DestinationStageId.HasValue &&
+                legs.All(x => x.TransitStageId == stage.Id && x.Status == "COMPLETED" && x.ActualArrivalAtUtc.HasValue);
             h.Response.Headers.CacheControl = "private, no-store";
             return Results.Ok(new { caseId = id, caseVersion = c.Version, stageId = stage.Id, transport = Mode(c), canEdit = editable,
                 hasLegs = legs.Length > 0, departureAt = departure, arrivalAt = arrived, legacyEta = data.LegacyEta,
                 canConfirmArrival = editable && Direct(c) && legs.Length == 0 && departure.HasValue && arrived is null,
-                canHandoff = editable && Direct(c) && legs.Length == 0 && arrived.HasValue && OperationsWorkflow2027Policy.SupportedDestination(c.DestinationCountryCode),
+                canHandoff = editable && arrived.HasValue && OperationsWorkflow2027Policy.SupportedDestination(c.DestinationCountryCode) &&
+                    (legs.Length == 0 ? Direct(c) : finalReady),
                 observations = data.Observations });
         });
         api.MapPost("/cases/{id:guid}/transit/tracking", async (Guid id, ObservationRequest input, HttpContext h, OperationsDbContext db, OperationsCaseAccess access, CancellationToken ct) =>
@@ -94,7 +99,7 @@ internal static class OperationsTransitTrackingEndpoints
                 if (previous is not null)
                     return previous.ActorId == actor.Value && previous.Status == input.Status && previous.Kind == input.Kind &&
                         previous.Location == input.Location?.Trim() && previous.Detail == input.Detail?.Trim() && previous.OccurredAt == input.OccurredAt &&
-                        previous.NextUpdateAt == input.NextUpdateAt && previous.Reference == input.Reference?.Trim() && data.LegacyEta == input.LegacyEta
+                        previous.NextUpdateAt == input.NextUpdateAt && previous.Reference == input.Reference?.Trim() && previous.LegacyEta == input.LegacyEta
                         ? Results.Ok(new { caseId = id, caseVersion = c.Version, duplicate = true }) : Conflict("OPERATIONS_TRANSIT_REQUEST_REUSED");
                 if (c.Version != input.ExpectedCaseVersion) return Conflict();
                 var now = DateTimeOffset.UtcNow;
@@ -107,9 +112,12 @@ internal static class OperationsTransitTrackingEndpoints
                 if (input.LegacyEta.HasValue && departure.HasValue && input.LegacyEta.Value < departure.Value)
                     return Results.BadRequest(new { code = "OPERATIONS_TRANSIT_ESTIMATE_INVALID" });
                 var row = new TransitObservation(input.RequestId, input.Status, input.Location.Trim(), input.OccurredAt.ToUniversalTime(),
-                    input.NextUpdateAt?.ToUniversalTime(), input.Kind, input.Detail.Trim(), input.Reference?.Trim(), actor.Value);
-                stage.TransitTrackingJson = JsonSerializer.Serialize(data with { Observations = [..data.Observations, row], LegacyEta = input.LegacyEta?.ToUniversalTime() });
-                OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.transit.tracking.recorded", null, row);
+                    input.NextUpdateAt?.ToUniversalTime(), input.Kind, input.Detail.Trim(), input.Reference?.Trim(), actor.Value, input.LegacyEta?.ToUniversalTime());
+                var eta = hasLegs ? null : input.LegacyEta?.ToUniversalTime() ?? data.LegacyEta;
+                stage.TransitTrackingJson = JsonSerializer.Serialize(data with { Observations = [..data.Observations, row], LegacyEta = eta });
+                OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.transit.tracking.recorded", null,
+                    new { row.RequestId, row.Status, row.Location, row.OccurredAt, row.NextUpdateAt, row.Kind, row.Detail, row.Reference,
+                        departureAt = departure, legacyEta = eta, direct = Direct(c) });
                 await Changed(db, c, stage, ct); await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);
                 await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
                 return Results.Ok(new { caseId = id, caseVersion = c.Version, duplicate = false });
@@ -155,13 +163,22 @@ internal static class OperationsTransitTrackingEndpoints
                 var stage = await Stage(db, id, ct); var c = await db.Cases.SingleOrDefaultAsync(x => x.Id == id, ct);
                 if (stage is null || c is null || !await CanWrite(access, h, stage, ct)) return Results.Forbid();
                 if (c.Version != input.ExpectedCaseVersion) return Conflict();
-                if (!Direct(c) || !TransitTracking.Read(stage.TransitTrackingJson).LegacyArrivalAt.HasValue ||
-                    !OperationsWorkflow2027Policy.SupportedDestination(c.DestinationCountryCode) ||
-                    await db.ItineraryLegs.AnyAsync(x => x.CaseId == id && x.Status != "CANCELLED", ct))
+                if (!OperationsWorkflow2027Policy.SupportedDestination(c.DestinationCountryCode))
+                    return Conflict("OPERATIONS_DESTINATION_UNVERIFIED");
+                var legs = await db.ItineraryLegs.AsNoTracking().Where(x => x.CaseId == id && x.Status != "CANCELLED").OrderBy(x => x.Sequence).ToArrayAsync(ct);
+                var final = legs.LastOrDefault();
+                if (final is null)
+                {
+                    if (!Direct(c) || !TransitTracking.Read(stage.TransitTrackingJson).LegacyArrivalAt.HasValue)
+                        return Conflict("OPERATIONS_DESTINATION_UNVERIFIED");
+                }
+                else if (final.DestinationKind != "FINAL" || final.ToCountryCode != c.DestinationCountryCode ||
+                    !final.DestinationStageId.HasValue || legs.Any(x => x.TransitStageId != stage.Id || x.Status != "COMPLETED" || !x.ActualArrivalAtUtc.HasValue))
                     return Conflict("OPERATIONS_DESTINATION_UNVERIFIED");
                 var department = OperationsItineraryPolicy.DestinationDepartment(c.DestinationCountryCode!);
                 var destination = await db.CaseStages.SingleOrDefaultAsync(x => x.CaseId == id && x.DepartmentCode == department, ct);
-                if (destination is not null && destination.Status is not ("WAITING_ARRIVAL" or "PENDING")) return Conflict("OPERATIONS_DESTINATION_UNVERIFIED");
+                if ((final is not null && destination?.Id != final.DestinationStageId) ||
+                    destination is not null && destination.Status is not ("WAITING_ARRIVAL" or "PENDING")) return Conflict("OPERATIONS_DESTINATION_UNVERIFIED");
                 var blocked = await OperationsStageChecklistGate.CheckAsync(db, c, stage, actor.Value, "TRANSIT_2027_DESTINATION_HANDOVER", ct);
                 if (blocked is not null) return blocked;
                 if (destination is null) { destination = new OperationsCaseStage { CaseId = id, DepartmentCode = department, Status = "PENDING" }; db.CaseStages.Add(destination); }

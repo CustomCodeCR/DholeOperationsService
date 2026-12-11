@@ -196,7 +196,8 @@ public static class OperationsCollaborationEndpoints
             var stageChecklistGates = new List<object>();
             foreach (var stage in activeChecklistStages.Where(s => OperationsStageChecklistPolicy.IsActive(s.Status)))
             {
-                var transitionRule = stage.DepartmentCode == "APERTURAS" ? "OPENING_REVIEW" : null;
+                var transitionRule = stage.DepartmentCode == "APERTURAS" ? "OPENING_REVIEW" :
+                    stage.DepartmentCode == "TRANSITO" ? "TRANSIT_2027_DESTINATION_HANDOVER" : null;
                 var pending = await OperationsStageChecklistGate.PendingAsync(db, operation, stage, transitionRule, ct);
                 stageChecklistGates.Add(new { stageId = stage.Id, pendingCount = pending.Length, canAdvance = pending.Length == 0 });
             }
