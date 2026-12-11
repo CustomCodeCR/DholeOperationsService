@@ -76,7 +76,7 @@ public sealed class RoadBundledTemplateTests
         {
             var expected = source.Descendants(w + tag).ToArray();
             var actual = filled.Descendants(w + tag).ToArray();
-            Assert.AreEqual(expected.Length, actual.Length, tag);
+            Assert.HasCount(expected.Length, actual, tag);
             for (var i = 0; i < expected.Length; i++)
                 Assert.IsTrue(XNode.DeepEquals(expected[i], actual[i]), $"{tag}[{i}] changed");
         }
@@ -89,7 +89,7 @@ public sealed class RoadBundledTemplateTests
         {
             while (position < newRuns.Length && !XNode.DeepEquals(original.Element(w + "rPr"), newRuns[position].Element(w + "rPr")))
                 position++;
-            Assert.IsTrue(position < newRuns.Length, "An original font/emphasis/spacing run was changed or removed");
+            Assert.IsLessThan(newRuns.Length, position, "An original font/emphasis/spacing run was changed or removed");
             position++;
         }
         Assert.AreEqual(source.Descendants(w + "tab").Count(), filled.Descendants(w + "tab").Count());
