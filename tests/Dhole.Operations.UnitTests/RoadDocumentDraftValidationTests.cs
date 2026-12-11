@@ -7,7 +7,7 @@ namespace Dhole.Operations.UnitTests;
 [TestClass]
 public sealed class RoadDocumentDraftValidationTests
 {
-    [DataTestMethod]
+    [TestMethod]
     [DataRow("FCL", "ROAD", "FCL", true)]
     [DataRow("FCL", "MARITIME", "FCL", false)]
     [DataRow("FCL", "", "FCL", false)]
