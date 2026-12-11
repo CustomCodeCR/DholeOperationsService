@@ -92,6 +92,24 @@ public sealed class RoadDocumentRulesTests
     }
 
     [TestMethod]
+    public void GroupedPreviewAllowsPendingApprovalsButRequiresRealHierarchy()
+    {
+        var a = Cargo("GCF-2026-0145-HN-001", "HN", 2, 100m) with
+        {
+            Documents = new(false, false, false), Payment = null, InternationalFreight = null
+        };
+        var b = Cargo("GCF-2026-0145-GT-001", "GT", 3, 50m);
+        var countries = new Dictionary<string, string> { ["HN"] = "GCF-2026-0145-HN", ["GT"] = "GCF-2026-0145-GT" };
+        var previews = RoadDocumentRules.BuildPreviewManifests("GCF-2026-0145", countries, new[] { a, b });
+        Assert.HasCount(5, previews);
+        Assert.AreEqual(5, previews[0].TotalPackages);
+        Assert.AreEqual(150m, previews[0].TotalGrossWeightKg);
+        Assert.ThrowsExactly<ArgumentException>(() => RoadDocumentRules.BuildManifests("GCF-2026-0145", countries, new[] { a, b }));
+        Assert.ThrowsExactly<ArgumentException>(() => RoadDocumentRules.BuildPreviewManifests("GCF-2026-0145", countries, new[] { a with { Gcf = "" }, b }));
+        Assert.ThrowsExactly<ArgumentException>(() => RoadDocumentRules.BuildPreviewManifests("GCF-2026-0145", countries, new[] { a, a }));
+    }
+
+    [TestMethod]
     public void RejectsDuplicateCargoAndUnknownTemplate()
     {
         var cargo = Cargo("GCF-2026-0145-HN-001", "HN", 3, 10m);
