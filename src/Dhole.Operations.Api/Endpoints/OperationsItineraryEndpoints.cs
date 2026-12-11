@@ -91,7 +91,9 @@ public static class OperationsItineraryEndpoints
                     canConfirmActuals = workflowEnabled && editableTransit.Contains(x.TransitStageId) && x.Status is ("DRAFT" or "IN_PROGRESS"),
                     canEditEstimates = editableTransit.Contains(x.TransitStageId) && x.Status is not ("COMPLETED" or "CANCELLED") &&
                         operation.Status is not ("COMPLETED" or "CANCELLED"),
-                    estimatedTransit = OperationsOriginTransitDuration.Calculate(x.EstimatedDepartureAtUtc?.ToString("O"), x.EstimatedArrivalAtUtc?.ToString("O"))
+                    estimatedTransit = OperationsOriginTransitDuration.Calculate(x.EstimatedDepartureAtUtc?.ToString("O"), x.EstimatedArrivalAtUtc?.ToString("O")),
+                    actualTransit = OperationsOriginTransitDuration.Calculate(x.ActualDepartureAtUtc?.ToString("O"), x.ActualArrivalAtUtc?.ToString("O")),
+                    arrivalDeviationDays = OperationsTransitMetrics.ArrivalDeviationDays(x.PlannedArrivalAtUtc, x.ActualArrivalAtUtc, x.EstimatedArrivalAtUtc)
                 }).Cast<object>().ToArray() : Array.Empty<object>();
             // No full itinerary, other-country location, provider, price or task
             // data is included in the country-specific projection.
