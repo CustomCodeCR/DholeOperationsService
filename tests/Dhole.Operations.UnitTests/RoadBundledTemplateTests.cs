@@ -60,6 +60,7 @@ public sealed class RoadBundledTemplateTests
             StringAssert.Contains(text, "Carga sintética");
             StringAssert.Contains(text, "Segunda línea");
             AssertUniformFont(filled, w);
+            AssertPackageFontFormatting(file, w);
             if (ReferenceEquals(template, cp))
             {
                 foreach (var value in new[] { "2", "3", "18.500", "5.000", "23.500" })
@@ -90,6 +91,32 @@ public sealed class RoadBundledTemplateTests
                 StringAssert.Contains(text, "ORIGINAL"); // legal text is not a copy label
         }
     }
+    private static void AssertPackageFontFormatting(byte[] data, XNamespace w)
+    {
+        using var archive = new ZipArchive(new MemoryStream(data), ZipArchiveMode.Read);
+        XNamespace a = "http://schemas.openxmlformats.org/drawingml/2006/main";
+        foreach (var entry in archive.Entries.Where(e =>
+            e.FullName == "word/document.xml" || e.FullName == "word/styles.xml" ||
+            e.FullName == "word/numbering.xml" ||
+            e.FullName.StartsWith("word/theme/", StringComparison.Ordinal) && e.FullName.EndsWith(".xml", StringComparison.Ordinal)))
+        {
+            using var stream = entry.Open();
+            var xml = XDocument.Load(stream);
+            foreach (var properties in xml.Descendants(w + "rPr"))
+            {
+                var fonts = properties.Element(w + "rFonts");
+                Assert.IsNotNull(fonts, entry.FullName);
+                foreach (var script in new[] { "ascii", "hAnsi", "eastAsia", "cs" })
+                    Assert.AreEqual("Calibri", (string?)fonts.Attribute(w + script), entry.FullName);
+                Assert.IsFalse(fonts.Attributes().Any(x => x.Name.LocalName.EndsWith("Theme", StringComparison.OrdinalIgnoreCase)));
+            }
+            foreach (var paragraph in xml.Descendants(w + "p"))
+                Assert.IsNotNull(paragraph.Element(w + "pPr")?.Element(w + "rPr")?.Element(w + "rFonts"), entry.FullName);
+            foreach (var face in xml.Descendants().Where(e => e.Name.Namespace == a && e.Attribute("typeface") is not null))
+                Assert.AreEqual("Calibri", (string?)face.Attribute("typeface"), entry.FullName);
+        }
+    }
+
     private static void AssertUniformFont(XDocument document, XNamespace w)
     {
         foreach (var run in document.Descendants(w + "r")
