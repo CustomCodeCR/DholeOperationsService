@@ -113,6 +113,33 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
             user, company).AnyAsync(ct);
     }
 
+    /// <summary>Tracking history is readable after the responsible stage completes.
+    /// This never grants case-wide access, changes assignment, or authorizes a write.</summary>
+    public async Task<bool> CanReadTrackingStageAsync(Guid caseId, string department, ClaimsPrincipal user, CancellationToken ct)
+    {
+        if (department is not ("COORDINACION_ORIGEN" or "TRANSITO") ||
+            !await CanReadAsync(caseId, user, ct)) return false;
+        var actor = UserId(user);
+        if (actor is null) return false;
+        var admin = IsSystemAdministrator(user);
+        var company = admin ? null : await ResolveCompanyIdAsync(user, ct);
+        var cases = db.Cases.AsNoTracking().Where(c => c.Id == caseId);
+        var stages = db.CaseStages.AsNoTracking().Where(s => s.CaseId == caseId &&
+            s.DepartmentCode == department && s.Status != "SKIPPED");
+        if (!await stages.AnyAsync(ct)) return false;
+        if (admin || await FilterVisibleCases(cases, user, company, department: department).AnyAsync(ct))
+            return true;
+
+        // The user still has case access; a released assignment is evidence of past
+        // responsibility only while the corresponding company/team membership is active.
+        return await stages.AnyAsync(s => s.Status == "COMPLETED" && s.TeamId.HasValue &&
+            db.TeamMembers.Any(m => m.TeamId == s.TeamId.Value && m.UserId == actor.Value &&
+                m.Team.IsActive && m.Team.CompanyId == s.Case.CompanyId &&
+                m.Team.DepartmentCode == s.DepartmentCode &&
+                (m.IsSupervisor || db.StageAssignments.Any(a => a.CaseStageId == s.Id &&
+                    a.TeamId == m.TeamId && a.UserId == actor.Value))), ct);
+    }
+
     /// <summary>Case-wide cost reconciliation is a leadership responsibility, not a stage assignment.
     /// Keep tenant, active membership, explicit action scope and open-case checks.</summary>
     public async Task<bool> CanValidateAllCostsAsync(Guid caseId, ClaimsPrincipal user, CancellationToken ct)

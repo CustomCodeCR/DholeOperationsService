@@ -82,9 +82,21 @@ public sealed class OperationsStageAccessPostgresTests
 
         // A completed stage cannot become editable solely because an old assignment survives.
         origin.Status = "COMPLETED";
+        originAssignment.ReleasedAtUtc = DateTimeOffset.UtcNow;
         await db.SaveChangesAsync();
         Assert.IsFalse(await access.CanEditAssignedStageAsync(origin.Id, user, CancellationToken.None));
+        Assert.IsTrue(await access.CanReadTrackingStageAsync(operation.Id, "COORDINACION_ORIGEN", user, CancellationToken.None));
+        var admin = User(actor, company);
+        ((ClaimsIdentity)admin.Identity!).AddClaim(new Claim(ClaimTypes.Role, "SuperAdmin"));
+        Assert.IsTrue(await access.CanReadTrackingStageAsync(operation.Id, "COORDINACION_ORIGEN", admin, CancellationToken.None));
+        Assert.IsFalse(await access.CanEditAssignedStageAsync(origin.Id, admin, CancellationToken.None));
+        Assert.IsFalse(await access.CanReadTrackingStageAsync(operation.Id, "COORDINACION_ORIGEN", User(actor, Guid.NewGuid()), CancellationToken.None));
+        originTeam.IsActive = false;
+        await db.SaveChangesAsync();
+        Assert.IsFalse(await access.CanReadTrackingStageAsync(operation.Id, "COORDINACION_ORIGEN", user, CancellationToken.None));
+        originTeam.IsActive = true;
         origin.Status = "READY";
+        originAssignment.ReleasedAtUtc = null;
         await db.SaveChangesAsync();
 
         db.TeamMembers.Remove(originMember);

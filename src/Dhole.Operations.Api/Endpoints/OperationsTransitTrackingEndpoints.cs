@@ -66,8 +66,7 @@ internal static class OperationsTransitTrackingEndpoints
         if (!await access.CanReadAsync(id, h.User, ct)) return false;
         var stage = await Stage(db, id, ct, readOnly: true);
         if (stage is null || !ReadScope(h, stage.DepartmentCode)) return false;
-        var company = OperationsCaseAccess.IsSystemAdministrator(h.User) ? null : await access.ResolveCompanyIdAsync(h.User, ct);
-        return await access.FilterVisibleCases(db.Cases.AsNoTracking().Where(c => c.Id == id), h.User, company, department: stage.DepartmentCode).AnyAsync(ct);
+        return await access.CanReadTrackingStageAsync(id, stage.DepartmentCode, h.User, ct);
     }
     private static async Task<bool> CanWrite(OperationsCaseAccess access, HttpContext h, OperationsCaseStage? stage, CancellationToken ct) =>
         stage is not null && Active(stage) && WriteScope(h, stage.DepartmentCode) && await access.CanEditAssignedStageAsync(stage.Id, h.User, ct);

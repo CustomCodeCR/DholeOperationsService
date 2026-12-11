@@ -92,9 +92,8 @@ public static class OperationsCaseWorkspaceEndpoints
                     // The section is independent; its authority is the existing Origin assignment.
                     // Never grant maritime Transit scopes or create a second assignment.
                     var owner = stages.FirstOrDefault(s => s.DepartmentCode == "COORDINACION_ORIGEN" && s.Status != "SKIPPED");
-                    var company = OperationsCaseAccess.IsSystemAdministrator(http.User) ? null : await access.ResolveCompanyIdAsync(http.User, ct);
                     var canReadOwner = owner is not null && OperationsCaseAccess.HasScope(http.User, "operations.origin.read") &&
-                        await access.FilterVisibleCases(db.Cases.AsNoTracking().Where(c => c.Id == id), http.User, company, department: "COORDINACION_ORIGEN").AnyAsync(ct);
+                        await access.CanReadTrackingStageAsync(id, "COORDINACION_ORIGEN", http.User, ct);
                     var canEditOwner = canReadOwner && owner!.Status is ("READY" or "IN_PROGRESS") &&
                         OperationsCaseAccess.HasScope(http.User, "operations.origin.update") &&
                         await db.OriginProgress.AnyAsync(p => p.CaseStageId == owner.Id && p.ActualDepartureAtUtc != null, ct) &&
@@ -152,8 +151,10 @@ public static class OperationsCaseWorkspaceEndpoints
             var operation = await cases.SingleAsync(ct);
             var directNonMaritime = OperationsTransportOwnership.Transport(operation) is ("ROAD" or "AIR") &&
                 !await db.ItineraryLegs.AnyAsync(l => l.CaseId == id && l.Status != "CANCELLED", ct);
-            var transitRead = directNonMaritime ? originRead : await CanReadDepartment("TRANSITO",
-                Has("operations.transit.read") || Has("operations.transit.manage"));
+            var transitRead = directNonMaritime
+                ? Has("operations.origin.read") && await access.CanReadTrackingStageAsync(id, "COORDINACION_ORIGEN", http.User, ct)
+                : (Has("operations.transit.read") || Has("operations.transit.manage")) &&
+                    await access.CanReadTrackingStageAsync(id, "TRANSITO", http.User, ct);
             var transitEdit = false;
             if (directNonMaritime)
                 transitEdit = originEdit && await db.OriginProgress.AnyAsync(p => p.ActualDepartureAtUtc != null &&
