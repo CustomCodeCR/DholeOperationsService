@@ -42,4 +42,36 @@ jobs:
       - name: Build
         run: dotnet build DholeOperationsService.slnx -c Release --no-restore --warnaserror
       - name: Test
+        env:
+          DHOLE_ROAD_RENDER_QA_DIR: ${{ runner.temp }}/road-render-qa
         run: dotnet test DholeOperationsService.slnx -c Release --no-build --logger trx
+      - name: Render both original layouts and populated synthetic forms
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libreoffice-writer fonts-liberation fonts-crosextra-carlito fonts-crosextra-caladea fontconfig poppler-utils
+          fc-match -f '%{family}\n' Calibri | grep -Eiq '^(Calibri|Carlito)(,|$)'
+          fc-match -f '%{family}\n' Cambria | grep -Eiq '^(Cambria|Caladea)(,|$)'
+          work="$RUNNER_TEMP/road-render-qa"
+          libreoffice "-env:UserInstallation=file://$work/profile" --headless --convert-to pdf:writer_pdf_Export --outdir "$work" "$work/"*.docx
+          for form in carta-porte manifiesto; do
+            for kind in template filled; do
+              pdf="$work/$form-$kind.pdf"
+              test -s "$pdf"
+              test "$(pdfinfo "$pdf" | awk '/^Pages:/ {print $2}')" = 1
+              pdftoppm -f 1 -l 1 -r 120 -png "$pdf" "$work/$form-$kind"
+              pdffonts "$pdf"
+            done
+            test "$(pdfinfo "$work/$form-template.pdf" | grep '^Page size:')" = "$(pdfinfo "$work/$form-filled.pdf" | grep '^Page size:')"
+            pdftotext "$work/$form-filled.pdf" - | grep -q 'BORRADOR'
+          done
+          rm -rf "$work/profile"
+      - name: Upload road layout comparison (synthetic data only)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: road-layout-comparison
+          path: |
+            ${{ runner.temp }}/road-render-qa/*.pdf
+            ${{ runner.temp }}/road-render-qa/*.png
+            ${{ runner.temp }}/road-render-qa/*.docx
+          if-no-files-found: warn
