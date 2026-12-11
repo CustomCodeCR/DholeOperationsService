@@ -115,10 +115,10 @@ public static class RoadDocumentRules
 
 public static class RoadDocumentTemplateIdentity
 {
-    // Fingerprints of the two user-supplied original DOCX files.
-    // Templates must be supplied by protected storage; never embed sample customer or driver data in code.
-    public const string CartaPorteSha256 = "efaa58d4489df2c82af8d45be5be9febc74757ea2d90ea83e15a0030cd23cf51";
-    public const string ManifestSha256 = "be0af6d14bbb9053817f7a8db79ad7985b829bf5799b2f36c7e934bd5fab39d9";
+    // Fingerprints of the sanitized, layout-preserving templates bundled with Operations.
+    // No live shipment or personal data is included in the repository.
+    public const string CartaPorteSha256 = "5af929c976ad3c236d819dcfbbb07cc1e4aa6c28d52950a5509e3d670c4a5a90";
+    public const string ManifestSha256 = "6ce6d5cc7aae002fdbdcef3164f4b062241eeb12265fd8e55b47502cc9b1104f";
     public static void Verify(ReadOnlySpan<byte> original, bool cartaPorte)
     {
         var expected = cartaPorte ? CartaPorteSha256 : ManifestSha256;

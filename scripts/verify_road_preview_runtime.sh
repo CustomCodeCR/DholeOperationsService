@@ -8,8 +8,6 @@ failed=0
 fail() { printf '%s\n' "::error::Road preview: $1" >&2; failed=1; }
 enabled() { [ "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" = true ]; }
 enabled "${OperationsDocuments__Enabled:-}" || fail "documents feature disabled"
-enabled "${OperationsDocuments__RoadPreview__ReviewedOriginals:-}" || fail "original templates have not been reviewed/enabled"
-enabled "${OperationsDocuments__RoadPreview__ReviewedPdfLayout:-}" || fail "PDF layout has not been reviewed/enabled"
 check_template() {
   label=$1; path=$2; expected=$3
   if [ -z "$path" ] || [ ! -f "$path" ] || [ ! -r "$path" ]; then
@@ -18,9 +16,16 @@ check_template() {
   actual=$(sha256sum "$path" | cut -d' ' -f1)
   [ "$actual" = "$expected" ] || fail "$label template fingerprint mismatch"
 }
-check_template "Carta porte" "${OperationsDocuments__RoadPreview__CartaPortePath:-}" "efaa58d4489df2c82af8d45be5be9febc74757ea2d90ea83e15a0030cd23cf51"
-check_template "Manifest" "${OperationsDocuments__RoadPreview__ManifestPath:-}" "be0af6d14bbb9053817f7a8db79ad7985b829bf5799b2f36c7e934bd5fab39d9"
+check_template "Carta porte" "/app/Templates/Road/carta-porte.docx" "5af929c976ad3c236d819dcfbbb07cc1e4aa6c28d52950a5509e3d670c4a5a90"
+check_template "Manifest" "/app/Templates/Road/manifiesto.docx" "6ce6d5cc7aae002fdbdcef3164f4b062241eeb12265fd8e55b47502cc9b1104f"
 if ! /usr/bin/libreoffice --version >/dev/null 2>&1; then fail "PDF converter unavailable"; fi
+[ "$failed" -eq 0 ] || exit 1
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+for name in carta-porte manifiesto; do
+  timeout 30s /usr/bin/libreoffice "-env:UserInstallation=file://$work/profile" --headless --convert-to pdf:writer_pdf_Export --outdir "$work" "/app/Templates/Road/$name.docx" >/dev/null 2>&1 || fail "$name PDF conversion failed"
+  if [ ! -s "$work/$name.pdf" ] || [ "$(head -c 5 "$work/$name.pdf")" != '%PDF-' ]; then fail "$name invalid PDF"; fi
+done
 [ "$failed" -eq 0 ] || exit 1
 echo "PASS road preview runtime prerequisites (not an authenticated download test)"
 CHECK

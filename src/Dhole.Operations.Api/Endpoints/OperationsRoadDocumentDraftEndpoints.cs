@@ -152,17 +152,13 @@ public static class OperationsRoadDocumentDraftEndpoints
     internal static async Task<IResult> RenderPreviewAsync(IConfiguration config, bool cartaPorte,
         Func<byte[], byte[]> bind, string fileName, CancellationToken ct, string? format = null)
     {
-        // Deployment administrators must inspect the exact pinned originals for residual
-        // customer content, hidden metadata, and layout before explicitly enabling previews.
-        // A missing or changed original must never result in a substitute document.
-        var section = config.GetSection("OperationsDocuments:RoadPreview");
+        // Only version-controlled, sanitized templates shipped with this API are accepted.
+        // Their SHA-256 identity is verified by the binder on every render. Legacy external
+        // paths and manual review environment flags are intentionally not consulted.
+        if (!Enabled(config)) return Results.Forbid();
         if (format is not (null or "docx" or "pdf")) return Results.BadRequest(new { code = "OPERATIONS_ROAD_FORMAT_INVALID" });
-        if (format == "pdf" && !string.Equals(section["ReviewedPdfLayout"], "true", StringComparison.OrdinalIgnoreCase))
-            return Results.Json(new { code = "OPERATIONS_ROAD_PDF_LAYOUT_UNAVAILABLE" }, statusCode: 503);
-        var path = section[cartaPorte ? "CartaPortePath" : "ManifestPath"];
-        if (!bool.TryParse(section["ReviewedOriginals"], out var reviewed) || !reviewed)
-            return Results.Json(new { code = "OPERATIONS_ROAD_TEMPLATE_REVIEW_REQUIRED" }, statusCode: 503);
-        if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path) || !File.Exists(path))
+        var path = Path.Combine(AppContext.BaseDirectory, "Templates", "Road", cartaPorte ? "carta-porte.docx" : "manifiesto.docx");
+        if (!File.Exists(path))
             return Results.Json(new { code = "OPERATIONS_ROAD_TEMPLATE_UNAVAILABLE" }, statusCode: 503);
         try
         {
