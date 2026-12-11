@@ -62,11 +62,6 @@ public static class OperationsRoadDocumentDraftEndpoints
     private static bool ValidAmount(decimal? amount) =>
         amount is null || (amount.Value is >= 0 and <= 1000000000m && decimal.Round(amount.Value, 2) == amount.Value);
 
-    private static async Task<bool> CanEdit(OperationsCaseStage? stage, HttpContext http, OperationsCaseAccess access, CancellationToken ct) =>
-        stage is not null && stage.Status is ("READY" or "IN_PROGRESS") &&
-        OperationsCaseAccess.HasScope(http.User, "operations.document.upload") &&
-        await access.CanEditAssignedStageAsync(stage.Id, http.User, ct);
-
     internal static async Task<RoadCargo> ReadCargo(Guid id, OperationsCase operation, DraftPayload draft,
         OperationsDbContext db, CancellationToken ct)
     {
@@ -117,15 +112,11 @@ public static class OperationsRoadDocumentDraftEndpoints
                 !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
             var operation = await db.Cases.AsNoTracking().SingleOrDefaultAsync(c => c.Id == id, ct);
             if (operation is null || !Supported(operation.ModalityCode, operation.OpeningDataJson)) return Results.NotFound();
-            var stage = await db.CaseStages.AsNoTracking().SingleOrDefaultAsync(s => s.CaseId == id && s.DepartmentCode == "DOCUMENTACION", ct);
-            // Freight/insurance and detailed cargo data are restricted to the documentation stage.
-            var admin = OperationsCaseAccess.IsSystemAdministrator(http.User);
-            var company = admin ? null : await access.ResolveCompanyIdAsync(http.User, ct);
-            if (!await access.FilterVisibleCases(db.Cases.AsNoTracking().Where(c => c.Id == id), http.User, company,
-                department: "DOCUMENTACION").AnyAsync(ct)) return Results.Forbid();
+            if (!await OperationsRoadDocumentAccess.CanReadAsync(id, http.User, access, db, ct)) return Results.Forbid();
+            var stage = await OperationsRoadDocumentAccess.EditOwnerAsync(id, http.User, access, db, ct);
             var saved = await db.RoadDocumentDrafts.AsNoTracking().SingleOrDefaultAsync(d => d.CaseId == id, ct);
             http.Response.Headers.CacheControl = "private, no-store";
-            return Results.Ok(await Projection(id, operation, saved, await CanEdit(stage, http, access, ct), db, ct));
+            return Results.Ok(await Projection(id, operation, saved, stage is not null, db, ct));
         });
 
         api.MapPut("/cases/{id:guid}/road-document-draft", async (Guid id, SaveRequest input, HttpContext http,
@@ -140,8 +131,8 @@ public static class OperationsRoadDocumentDraftEndpoints
             await OperationsStageChecklistGate.LockAsync(db, id, ct);
             var operation = await db.Cases.SingleOrDefaultAsync(c => c.Id == id, ct);
             if (operation is null || !Supported(operation.ModalityCode, operation.OpeningDataJson)) return Results.NotFound();
-            var stage = await db.CaseStages.AsNoTracking().SingleOrDefaultAsync(s => s.CaseId == id && s.DepartmentCode == "DOCUMENTACION", ct);
-            if (!await CanEdit(stage, http, access, ct)) return Results.Forbid();
+            var stage = await OperationsRoadDocumentAccess.EditOwnerAsync(id, http.User, access, db, ct);
+            if (stage is null) return Results.Forbid();
             var saved = await db.RoadDocumentDrafts.SingleOrDefaultAsync(d => d.CaseId == id, ct);
             if (operation.Version != input.ExpectedCaseVersion || (saved?.Version ?? 0) != input.ExpectedDraftVersion)
                 return Results.Conflict(new { code = "OPERATIONS_ROAD_DRAFT_VERSION_CONFLICT", caseVersion = operation.Version, draftVersion = saved?.Version ?? 0 });
