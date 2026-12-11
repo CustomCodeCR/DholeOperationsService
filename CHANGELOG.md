@@ -1,3 +1,7 @@
+## [0.78.0] - 2026-12-10 (draft, not for deployment)
+
+- MINOR: partial terrestrial document rules, original DOCX draft binding, cargo totals, CP numbering and GCF manifest grouping. Persistence, API, UI, protected templates, PDF/layout verification, coordinated ecosystem manifest and CI/staging are pending. Do not merge or deploy.
+
 ## [0.77.0] - 2026-12-10 (candidate)
 
 - MINOR: DH-20261210-GCF-HISTORY-3320: registro GCF paginado autorizado, búsqueda por referencias vigentes e históricas y trazabilidad de emisión/retiro. CI y staging pendientes.
