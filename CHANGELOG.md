@@ -1,3 +1,7 @@
+## [0.79.2] - 2026-12-10
+
+- PATCH: project canonical road-document fields from persisted case and prevent duplicate draft overrides; preserve source ownership and multi-equipment seal information. Official issuance remains disabled.
+
 ## [0.79.1] - 2026-12-10
 
 - PATCH: road-document draft and OCR preparation use an authorized real document-owning stage when Documentation is only planned; preserve actual active documentation stage ownership and tenant boundaries. Verify road-document schema on deploy. Official issuance remains disabled.
