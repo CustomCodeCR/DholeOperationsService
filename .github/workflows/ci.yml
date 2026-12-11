@@ -63,6 +63,8 @@ jobs:
             done
             test "$(pdfinfo "$work/$form-template.pdf" | grep '^Page size:')" = "$(pdfinfo "$work/$form-filled.pdf" | grep '^Page size:')"
             pdftotext "$work/$form-filled.pdf" - | grep -q 'BORRADOR'
+            # A different font in the generated PDF is a release regression.
+            pdffonts "$work/$form-filled.pdf" | awk 'NR > 2 { name=$1; sub(/^.*[+]/, "", name); seen=1; if (name !~ /^(Calibri|Carlito)([-,].*)?$/) { print "Unexpected PDF font: " name > "/dev/stderr"; bad=1 } } END { exit (!seen || bad) }'
           done
           rm -rf "$work/profile"
       - name: Upload road layout comparison (synthetic data only)
