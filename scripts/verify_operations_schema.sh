@@ -44,4 +44,8 @@ test "$legacy" = "0" || { echo "Legacy public operations tables still present: $
 contract="$(docker exec "$container" psql -X -A -t -v ON_ERROR_STOP=1 -U "$user" -d "$db" -c \
   "SELECT count(*) FROM information_schema.columns WHERE table_schema='operations' AND ((table_name='outbox_messages' AND column_name IN ('event_id','event_type','source_service','payload_json','status','created_at')) OR (table_name='inbox_messages' AND column_name IN ('id','event_id','event_type','source_service','consumer_service','status','created_at','payload_json')));" | tr -d '\r')"
 test "$contract" = "14" || { echo "Operations framework messaging contract mismatch" >&2; exit 1; }
-echo "Operations schema verified: 18 tables under operations, Config-compatible inbox/outbox and DH-186 migration ($COMPOSE_PROJECT)"
+road_table="$(docker exec "$container" psql -X -A -t -v ON_ERROR_STOP=1 -U "$user" -d "$db" -c "SELECT count(*) FROM information_schema.tables WHERE table_schema='operations' AND table_name='operations_road_document_drafts';" | tr -d '\r')"
+test "$road_table" = "1" || { echo "Road document draft table missing" >&2; exit 1; }
+road_migration="$(docker exec "$container" psql -X -A -t -v ON_ERROR_STOP=1 -U "$user" -d "$db" -c 'SELECT count(*) FROM "__EFMigrationsHistory" WHERE "MigrationId" = '\''202612101900_OperationsRoadDocumentDraft'\'';' | tr -d '\r')"
+test "$road_migration" = "1" || { echo "Road document migration not recorded" >&2; exit 1; }
+echo "Operations schema verified: base tables, road document draft and migration, Config-compatible inbox/outbox ($COMPOSE_PROJECT)"
