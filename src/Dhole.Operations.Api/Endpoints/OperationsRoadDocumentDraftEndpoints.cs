@@ -146,8 +146,16 @@ public static class OperationsRoadDocumentDraftEndpoints
             // Keep historic values for audit, but never accept new overrides for a source-owned field.
             var inherited = RoadDocumentSharedFields.Read(operation.OpeningDataJson, operation.OriginCountryCode, operation.DestinationCountryCode);
             if (next.ReviewedFields is not null)
-                next = next with { ReviewedFields = next.ReviewedFields.Where(x => !inherited.ContainsKey(x.Key))
-                    .ToDictionary(x => x.Key, x => x.Value, StringComparer.Ordinal) };
+            {
+                var additional = next.ReviewedFields.Where(x => !inherited.ContainsKey(x.Key))
+                    .ToDictionary(x => x.Key, x => x.Value, StringComparer.Ordinal);
+                // Historical print-only values are evidence until manually reconciled at their owner.
+                // Never promote them to confirmed origin data or discard them on an unrelated save.
+                if (before?.ReviewedFields is not null)
+                    foreach (var field in before.ReviewedFields.Where(x => inherited.ContainsKey(x.Key)))
+                        additional[field.Key] = field.Value;
+                next = next with { ReviewedFields = additional };
+            }
             if (next.OcrSourceVersionIds is { Length: > 0 } sourceIds)
             {
                 var count = await db.Documents.AsNoTracking().Where(d => d.CaseId == id &&
