@@ -15,6 +15,17 @@ public sealed class OperationsTransitTrackingPolicyTests
         Assert.IsFalse(OperationsTransitTrackingPolicy.CanConfirmLegacyArrival("ROAD", false, now.AddDays(-1), null, now.AddMinutes(1), now));
     }
     [TestMethod]
+    public void OriginReviewTracksOperationalFactsNotRoutineEta()
+    {
+        var opening = System.Text.Json.Nodes.JsonNode.Parse("""{"pol":"Shanghai","poe":"Limon","pod":"Limon","departureVessel":"A","departureVoyage":"1","equipmentUnits":[{"containerNumber":"ABC"}],"eta":"2026-12-30"}""")!.AsObject();
+        var hash = OperationsTransitTrackingPolicy.OriginFingerprint(opening);
+        var review = new TransitOriginReview(hash, DateTimeOffset.UtcNow, Guid.NewGuid(), null);
+        opening["eta"] = "2026-12-31";
+        Assert.IsTrue(OperationsTransitTrackingPolicy.ReviewIsCurrent(review, opening));
+        opening["departureVoyage"] = "2";
+        Assert.IsFalse(OperationsTransitTrackingPolicy.ReviewIsCurrent(review, opening));
+    }
+    [TestMethod]
     public void MaritimeRoutineTrackingDoesNotRequireLocationOrObservations()
     {
         var now = DateTimeOffset.UtcNow;
