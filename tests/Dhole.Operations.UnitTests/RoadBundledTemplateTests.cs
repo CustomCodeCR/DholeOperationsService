@@ -34,7 +34,7 @@ public sealed class RoadBundledTemplateTests
         var transport = new RoadTransportPrintData("01/01/2026", "01/01/2026", "Origen de prueba",
             "Destino de prueba", "", "", "CR", "CR", "Conductor de prueba", "", "", "", "",
             "", "", "Transportista de prueba", "");
-        var party = new RoadPartyPrintData("Parte de prueba", "", "");
+        var party = new RoadPartyPrintData("Parte de prueba", "Dirección sintética", "FISCAL-TEST-001");
         var print = new RoadCargoPrintData(cargo, "FACT-TEST", party, party, party);
         var cpDoc = RoadDocxDraftBinder.CartaPorteDraft(cp, transport, print);
         var mfDoc = RoadDocxDraftBinder.ManifestDraft(mf, transport,
@@ -48,6 +48,8 @@ public sealed class RoadBundledTemplateTests
             StringAssert.Contains(text, "Carga sintética");
             StringAssert.Contains(text, "18.500");
             StringAssert.Contains(text, "Conductor de prueba");
+            StringAssert.Contains(text, "Parte de prueba");
+            StringAssert.Contains(text, "FISCAL-TEST-001");
             Assert.IsFalse(text.Split(' ').Contains("ORIGINAL"));
         }
     }

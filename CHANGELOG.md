@@ -5,6 +5,10 @@
 - Persist a fingerprint, reviewer, timestamp and reason for Origin review within existing Transit tracking data; changes to the canonical route, equipment or shipment references invalidate the review.
 - New maritime-only routing, exceptional correction workflow, checklist integration, external Track & Trace and 15-day arrival notices require further implementation and end-to-end validation.
 
+## [0.81.4] - 2026-12-11
+
+- PATCH: resolve authorized CRM participants, fiscal identifiers and unambiguous addresses in the same server projection used for Word/PDF and the draft UI; prefer canonical Origin fields, use saved draft date, normalize generated value typography and numeric alignment while retaining pinned templates. Regression tests added; visual and staging acceptance pending.
+
 ## [0.81.3] - 2026-12-11
 
 - PATCH: bundle sanitized, fingerprint-pinned Carta Porte and manifest DOCX forms; remove missing host-template and manual review flag dependency for previews. Preserve original first-page layout and ACL, render drafts clearly marked, validate Word binding and container PDF conversion. Official issuance and authenticated staging validation remain pending.

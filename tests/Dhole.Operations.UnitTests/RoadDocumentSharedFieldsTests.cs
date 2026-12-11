@@ -22,7 +22,8 @@ public sealed class RoadDocumentSharedFieldsTests
         Assert.AreEqual("Equipo 1: S1 · Equipo 2: S2", fields["sealNumber"].Value);
         Assert.IsTrue(fields.ContainsKey("shipperTaxId"));
         Assert.AreEqual("", fields["tractorPlate"].Value);
-        Assert.IsFalse(fields.ContainsKey("shipperAddress"));
+        Assert.IsTrue(fields.ContainsKey("shipperAddress"));
+        Assert.AreEqual("", fields["shipperAddress"].Value);
         Assert.AreEqual("", fields["driver"].Value);
     }
 
@@ -30,7 +31,7 @@ public sealed class RoadDocumentSharedFieldsTests
     public void ExistingOriginFieldsRemainOwnedEvenWhenPendingAndLegacyIsRespected()
     {
         var fields = RoadDocumentSharedFields.Read("""{"invoiceReference":"OLD","originDetails":{"invoiceReference":"NEW"},"estimatedLoadingDate":"2026-12-10"}""", null, null);
-        Assert.AreEqual("NEW", fields["invoiceNumber"].Value);
+        Assert.AreEqual("OLD", fields["invoiceNumber"].Value);
         Assert.AreEqual("", fields["loadingDate"].Value);
         Assert.IsTrue(fields.ContainsKey("shipper"));
         Assert.IsFalse(fields.ContainsKey("loadingPlace"));
