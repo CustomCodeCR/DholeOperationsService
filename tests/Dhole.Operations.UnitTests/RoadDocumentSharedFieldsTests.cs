@@ -21,9 +21,9 @@ public sealed class RoadDocumentSharedFieldsTests
         Assert.AreEqual("HN", fields["destination"].Value);
         Assert.AreEqual("Equipo 1: S1 · Equipo 2: S2", fields["sealNumber"].Value);
         Assert.IsTrue(fields.ContainsKey("shipperTaxId"));
-        Assert.IsFalse(fields.ContainsKey("tractorPlate"));
+        Assert.AreEqual("", fields["tractorPlate"].Value);
         Assert.IsFalse(fields.ContainsKey("shipperAddress"));
-        Assert.IsFalse(fields.ContainsKey("driver"));
+        Assert.AreEqual("", fields["driver"].Value);
     }
 
     [TestMethod]
