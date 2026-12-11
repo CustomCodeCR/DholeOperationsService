@@ -172,7 +172,7 @@ public sealed class RoadBundledTemplateTests
             Assert.IsLessThan(newRuns.Length, position, "An original font/emphasis/spacing run was changed or removed");
             position++;
         }
-        Assert.IsTrue(filled.Descendants(w + "tab").Count() <= source.Descendants(w + "tab").Count(), "No extra tab offsets may be added");
+        Assert.IsLessThanOrEqualTo(source.Descendants(w + "tab").Count(), filled.Descendants(w + "tab").Count(), "No extra tab offsets may be added");
         var originalStatic = source.Descendants(w + "p")
             .Select(p => string.Concat(p.Descendants(w + "t").Select(t => t.Value)))
             .Where(v => !string.IsNullOrWhiteSpace(v) && v.Trim() != "ORIGINAL").ToArray();
