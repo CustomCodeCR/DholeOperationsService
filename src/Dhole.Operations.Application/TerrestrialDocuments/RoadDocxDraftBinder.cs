@@ -105,6 +105,9 @@ public static class RoadDocxDraftBinder
             if (style is not null) run.Add(new XElement(style));
             last.AddAfterSelf(run);
         }
+        // Word trims trailing whitespace unless explicitly preserved.
+        var label = last.Elements(W + "t").Last();
+        label.SetAttributeValue(XNamespace.Xml + "space", "preserve");
         PutText(run, reference.Trim());
     }
 
@@ -148,7 +151,20 @@ public static class RoadDocxDraftBinder
                         var nodes = paragraph.Elements(W + "r").SelectMany(r => r.Elements(W + "t")).ToArray();
                         if (string.Concat(nodes.Select(n => n.Value)).Trim() != "ORIGINAL") continue;
                         var node = nodes.SingleOrDefault(n => n.Value.Trim() == "ORIGINAL");
-                        if (node is not null) node.Value = "BORRADOR";
+                        if (node is null) continue;
+                        node.Value = "BORRADOR";
+                        // The manifest's longer draft label would wrap at the
+                        // original 24pt in its fixed-width box. Only this
+                        // generated label uses 20pt; keep its color and weight.
+                        if (!cartaPorte)
+                        {
+                            var run = node.Parent!;
+                            var properties = run.Element(W + "rPr");
+                            if (properties is null) { properties = new XElement(W + "rPr"); run.AddFirst(properties); }
+                            foreach (var name in new[] { "sz", "szCs" }) properties.Elements(W + name).Remove();
+                            properties.Add(new XElement(W + "sz", new XAttribute(W + "val", "40")),
+                                new XElement(W + "szCs", new XAttribute(W + "val", "40")));
+                        }
                     }
                     document.Save(to, SaveOptions.DisableFormatting);
                 }

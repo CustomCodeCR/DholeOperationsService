@@ -82,8 +82,29 @@ public sealed class RoadBundledTemplateTests
         }
         // Additional runs may be necessary in empty cells, but no original
         // run style, tab, or break may be altered or removed.
-        var originalRuns = source.Descendants(w + "r").Where(r => r.Element(w + "rPr") is not null).ToArray();
-        var newRuns = filled.Descendants(w + "r").Where(r => r.Element(w + "rPr") is not null).ToArray();
+        // Only the generated manifest draft label may use a smaller font.
+        // Compare all other run properties, and verify that the label's
+        // remaining properties are unchanged.
+        var isManifest = source.Descendants(w + "t").Any(n => n.Value.Contains("MANIFIESTO DE CARGA", StringComparison.Ordinal));
+        bool IsCopyLabel(XElement r, string value) => isManifest &&
+            r.Elements(w + "t").Any(n => n.Value == value) &&
+            string.Concat(r.Parent!.Elements(w + "r").SelectMany(x => x.Elements(w + "t")).Select(x => x.Value)).Trim() == value;
+        var originalRuns = source.Descendants(w + "r").Where(r => r.Element(w + "rPr") is not null && !IsCopyLabel(r, "ORIGINAL")).ToArray();
+        var newRuns = filled.Descendants(w + "r").Where(r => r.Element(w + "rPr") is not null && !IsCopyLabel(r, "BORRADOR")).ToArray();
+        if (isManifest)
+        {
+            var oldLabel = source.Descendants(w + "r").Single(r => IsCopyLabel(r, "ORIGINAL"));
+            var newLabel = filled.Descendants(w + "r").Single(r => IsCopyLabel(r, "BORRADOR"));
+            var oldStyle = new XElement(oldLabel.Element(w + "rPr")!);
+            var newStyle = new XElement(newLabel.Element(w + "rPr")!);
+            Assert.AreEqual("40", (string?)newStyle.Element(w + "sz")?.Attribute(w + "val"));
+            foreach (var name in new[] { "sz", "szCs" })
+            {
+                oldStyle.Elements(w + name).Remove();
+                newStyle.Elements(w + name).Remove();
+            }
+            Assert.IsTrue(XNode.DeepEquals(oldStyle, newStyle), "Manifest draft label color or weight changed");
+        }
         var position = 0;
         foreach (var original in originalRuns)
         {
