@@ -48,6 +48,32 @@ public static class RoadDocumentRules
         return errors;
     }
 
+    // Preview validation is deliberately separate from issuance readiness.
+    // A missing reference, payment, amount or approval is not a fabricated value.
+    // The renderer must visibly identify the result as a non-official draft.
+    public static IReadOnlyList<string> ValidatePreview(RoadCargo cargo)
+    {
+        var errors = new List<string>();
+        if (cargo.CaseId == Guid.Empty) errors.Add("CASE_REQUIRED");
+        if (!Enum.IsDefined(cargo.Issuer)) errors.Add("INVALID_ISSUER");
+        if (cargo.Payment.HasValue && !Enum.IsDefined(cargo.Payment.Value)) errors.Add("INVALID_FREIGHT_PAYMENT");
+        if (cargo.Currency is null || cargo.Currency.Length != 3 || !cargo.Currency.All(c => c is >= 'A' and <= 'Z'))
+            errors.Add("CURRENCY_REQUIRED");
+        if (cargo.InternationalFreight is < 0 or > 1000000000m || cargo.Insurance is < 0 or > 1000000000m ||
+            (cargo.InternationalFreight.HasValue && decimal.Round(cargo.InternationalFreight.Value, 2) != cargo.InternationalFreight.Value) ||
+            (cargo.Insurance.HasValue && decimal.Round(cargo.Insurance.Value, 2) != cargo.Insurance.Value))
+            errors.Add("INVALID_FREIGHT_OR_INSURANCE");
+        if (cargo.Lines is null || cargo.Lines.Count > 200 || cargo.Lines.Any(l => l is null ||
+            l.Packages is <= 0 or > 10000000 || string.IsNullOrWhiteSpace(l.Description) || l.Description.Length > 1000 ||
+            l.GrossWeightKg is <= 0 or > 1000000000m || decimal.Round(l.GrossWeightKg, 3) != l.GrossWeightKg) ||
+            cargo.Lines.Sum(l => (long)l.Packages) > int.MaxValue)
+            errors.Add("INVALID_CARGO_LINES");
+        return errors;
+    }
+
+    public static string PreviewReference(string? reference) =>
+        string.IsNullOrWhiteSpace(reference) ? "BORRADOR" : $"BORRADOR - {reference.Trim()}";
+
     private static bool IsCountry(string? country) =>
         country is { Length: 2 } && country.All(c => c is >= 'A' and <= 'Z');
 
