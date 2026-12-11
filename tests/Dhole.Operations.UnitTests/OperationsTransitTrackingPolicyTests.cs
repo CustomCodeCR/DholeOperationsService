@@ -26,6 +26,23 @@ public sealed class OperationsTransitTrackingPolicyTests
         Assert.IsFalse(OperationsTransitTrackingPolicy.ReviewIsCurrent(review, opening));
     }
     [TestMethod]
+    public void OriginReviewChecklistAppliesToMaritimeOnly()
+    {
+        var maritime = OperationsChecklistPolicy.Rules("TRANSITO", "FCL", "CR", """{"transportType":"MARITIME"}""", []);
+        var road = OperationsChecklistPolicy.Rules("TRANSITO", "FTL", "CR", """{"transportType":"ROAD"}""", []);
+        Assert.IsTrue(maritime.Any(r => r.Code == "TRANSIT_2027_ORIGIN_REVIEW"));
+        Assert.IsFalse(road.Any(r => r.Code == "TRANSIT_2027_ORIGIN_REVIEW"));
+    }
+    [TestMethod]
+    public void RoutineMaritimeTrackingIsValidChecklistEvidence()
+    {
+        var maritime = System.Text.Json.Nodes.JsonNode.Parse("""{"transportType":"MARITIME"}""")!.AsObject();
+        var road = System.Text.Json.Nodes.JsonNode.Parse("""{"transportType":"ROAD"}""")!.AsObject();
+        const string evidence = """{"Kind":"TRACKING","Status":"IN_TRANSIT","Location":"","Detail":""}""";
+        Assert.IsTrue(OperationsGeneratedChecklistEvidence.Matches("TRANSIT_TRACKING", "operations.transit.tracking.recorded", null, evidence, maritime, "IN_PROGRESS", [], []));
+        Assert.IsFalse(OperationsGeneratedChecklistEvidence.Matches("TRANSIT_TRACKING", "operations.transit.tracking.recorded", null, evidence, road, "IN_PROGRESS", [], []));
+    }
+    [TestMethod]
     public void MaritimeRoutineTrackingDoesNotRequireLocationOrObservations()
     {
         var now = DateTimeOffset.UtcNow;
