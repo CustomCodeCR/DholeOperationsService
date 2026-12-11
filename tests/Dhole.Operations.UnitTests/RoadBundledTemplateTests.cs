@@ -39,6 +39,15 @@ public sealed class RoadBundledTemplateTests
         var mfDoc = RoadDocxDraftBinder.ManifestDraft(mf, transport,
             new RoadManifest(cargo.Gcf, RoadManifestLevel.Cargo, "CR", new[] { cargo }),
             new Dictionary<Guid, RoadCargoPrintData> { [cargo.CaseId] = print });
+        var renderDir = Environment.GetEnvironmentVariable("DHOLE_ROAD_RENDER_QA_DIR");
+        if (!string.IsNullOrWhiteSpace(renderDir))
+        {
+            Directory.CreateDirectory(renderDir);
+            File.WriteAllBytes(Path.Combine(renderDir, "carta-porte-template.docx"), cp);
+            File.WriteAllBytes(Path.Combine(renderDir, "manifiesto-template.docx"), mf);
+            File.WriteAllBytes(Path.Combine(renderDir, "carta-porte-filled.docx"), cpDoc);
+            File.WriteAllBytes(Path.Combine(renderDir, "manifiesto-filled.docx"), mfDoc);
+        }
         foreach (var (template, file) in new[] { (cp, cpDoc), (mf, mfDoc) })
         {
             RoadPreviewPdfConverter.ValidatePackage(file);

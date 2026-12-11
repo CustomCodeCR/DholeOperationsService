@@ -113,9 +113,13 @@ public static class RoadDocxDraftBinder
         var paragraph = Paragraphs(cell).Single(p => Text(p).Trim() == "KGS");
         var suffix = paragraph.Elements(W + "r").First(r => r.Elements(W + "t").Any(t => t.Value.Trim() == "KGS"));
         // Preserve the existing KGS label, and inherit its original run style.
-        var run = new XElement(W + "r");
-        if (suffix.Element(W + "rPr") is { } style) run.Add(new XElement(style));
-        suffix.AddBeforeSelf(run);
+        var run = suffix.ElementsBeforeSelf(W + "r").LastOrDefault(r => !r.Descendants(W + "t").Any(t => !string.IsNullOrWhiteSpace(t.Value)));
+        if (run is null)
+        {
+            run = new XElement(W + "r");
+            if (suffix.Element(W + "rPr") is { } style) run.Add(new XElement(style));
+            suffix.AddBeforeSelf(run);
+        }
         PutText(run, weight + " ");
     }
 
@@ -139,10 +143,12 @@ public static class RoadDocxDraftBinder
                     action(document);
                     // Only standalone red copy labels are draft labels. The
                     // legal wording mentioning ORIGINAL is not a copy label.
-                    foreach (var paragraph in document.Descendants(W + "p").Where(p => Text(p).Trim() == "ORIGINAL").ToArray())
+                    foreach (var paragraph in document.Descendants(W + "p"))
                     {
-                        var node = paragraph.Descendants(W + "t").Single(t => t.Value.Trim() == "ORIGINAL");
-                        node.Value = "BORRADOR";
+                        var nodes = paragraph.Elements(W + "r").SelectMany(r => r.Elements(W + "t")).ToArray();
+                        if (string.Concat(nodes.Select(n => n.Value)).Trim() != "ORIGINAL") continue;
+                        var node = nodes.SingleOrDefault(n => n.Value.Trim() == "ORIGINAL");
+                        if (node is not null) node.Value = "BORRADOR";
                     }
                     document.Save(to, SaveOptions.DisableFormatting);
                 }
