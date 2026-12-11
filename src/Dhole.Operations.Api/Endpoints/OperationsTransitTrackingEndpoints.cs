@@ -210,6 +210,9 @@ internal static class OperationsTransitTrackingEndpoints
                 if (!OperationsWorkflow2027Policy.SupportedDestination(c.DestinationCountryCode))
                     return Conflict("OPERATIONS_DESTINATION_UNVERIFIED");
                 var legs = await db.ItineraryLegs.AsNoTracking().Where(x => x.CaseId == id && x.Status != "CANCELLED").OrderBy(x => x.Sequence).ToArrayAsync(ct);
+                if ((Mode(c) == "MARITIME" || legs.Any(x => x.TransportCode == "MARITIME")) &&
+                    !OperationsTransitTrackingPolicy.ReviewIsCurrent(TransitTracking.Read(stage.TransitTrackingJson).OriginReview, OperationsCargoMeasurements.Parse(c.OpeningDataJson)))
+                    return Conflict("OPERATIONS_TRANSIT_ORIGIN_REVIEW_REQUIRED");
                 var final = legs.LastOrDefault();
                 if (final is null)
                 {
