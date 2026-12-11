@@ -26,6 +26,23 @@ public sealed class OperationsTransitTrackingPolicyTests
         Assert.IsFalse(OperationsTransitTrackingPolicy.ReviewIsCurrent(review, opening));
     }
     [TestMethod]
+    public void OriginReviewInvalidatesWhenLinkedConsolidationIdentityChanges()
+    {
+        foreach (var field in new[] { "consolidationId", "sharedItineraryId" })
+        {
+            var opening = new System.Text.Json.Nodes.JsonObject
+            {
+                ["consolidationType"] = "OWN", ["consolidationReference"] = "MISMO NOMBRE",
+                [field] = Guid.NewGuid().ToString("D"), ["eta"] = "2026-12-30"
+            };
+            var review = new TransitOriginReview(OperationsTransitTrackingPolicy.OriginFingerprint(opening), DateTimeOffset.UtcNow, Guid.NewGuid(), null);
+            opening["eta"] = "2026-12-31";
+            Assert.IsTrue(OperationsTransitTrackingPolicy.ReviewIsCurrent(review, opening));
+            opening[field] = Guid.NewGuid().ToString("D");
+            Assert.IsFalse(OperationsTransitTrackingPolicy.ReviewIsCurrent(review, opening));
+        }
+    }
+    [TestMethod]
     public void OriginReviewChecklistAppliesToMaritimeOnly()
     {
         var maritime = OperationsChecklistPolicy.Rules("TRANSITO", "FCL", "CR", """{"transportType":"MARITIME"}""", []);

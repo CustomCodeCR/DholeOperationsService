@@ -26,6 +26,11 @@ public static class OperationsTransitTrackingPolicy
             "equipmentUnits", "hblNumber", "mblNumber", "consolidationType", "consolidationReference",
             "externalConsolidationReference", "consolidationNumber", "shipmentType", "transportType" })
             snapshot[field] = shared[field]?.DeepClone();
+        // A change of the linked consolidation must invalidate the review even if its display name is unchanged.
+        // Do not introduce empty keys into legacy fingerprints when there is no linked identity.
+        foreach (var field in new[] { "consolidationId", "sharedItineraryId" })
+            if (shared[field] is JsonValue value && Guid.TryParse(value.ToString(), out var identity) && identity != Guid.Empty)
+                snapshot[field] = identity.ToString("D");
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(snapshot.ToJsonString())));
     }
     public static bool ReviewIsCurrent(TransitOriginReview? review, JsonObject opening) =>

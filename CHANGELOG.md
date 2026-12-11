@@ -1,3 +1,8 @@
+## [0.83.0] - 2026-12-11 (scoped staging candidate; staging validation pending)
+
+- Include canonical linked consolidation identity in maritime Origin review fingerprint, preserving previous fingerprints when no linked identity exists; add regression test.
+- Maritime-only workflow routing, migration, exceptional correction, arrival notices and carrier tracking remain outstanding; excluded from this release; no production deployment.
+
 ## [0.82.0] - 2026-12-11 (staging candidate; ETA/status and Origin review scope)
 
 - Allow routine maritime tracking with optional location and observations; keep incident evidence requirements and existing version, audit and Outbox protections.
