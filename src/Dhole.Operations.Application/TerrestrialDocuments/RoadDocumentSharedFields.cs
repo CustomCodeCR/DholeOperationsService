@@ -43,9 +43,9 @@ public static class RoadDocumentSharedFields
         Add("loadingPlace", Pick("pickupAddress"), "Recolecta del trámite", false);
         Add("unloadingPlace", Pick("destinationAddress"), "Entrega del trámite", false);
         // A generic vehicle plate or a furgón identifier is not necessarily a tractor/trailer plate.
-        foreach (var key in new[] { "driver", "passport", "driverLicense", "driverNationality",
-            "tractorPlate", "trailerPlate", "exitCustoms", "entryCustoms", "carrierCode",
-            "shipperAddress", "consigneeAddress" })
+        foreach (var key in new[] { "driver", "passport", "driverLicense", "driverNationality", "tractorPlate", "trailerPlate", "exitCustoms", "entryCustoms", "carrierCode" })
+            Add(key, Pick(key), "Coordinación de Origen");
+        foreach (var key in new[] { "shipperAddress", "consigneeAddress" })
             Add(key, Pick(key), "Datos registrados del trámite", false);
         var equipment = Read("equipmentUnits", "equipment");
         if (equipment.ValueKind == JsonValueKind.Array && equipment.GetArrayLength() > 0)
