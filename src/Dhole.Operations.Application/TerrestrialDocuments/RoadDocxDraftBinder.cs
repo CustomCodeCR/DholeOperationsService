@@ -21,8 +21,13 @@ public static class RoadDocxDraftBinder
 {
     private static readonly XNamespace W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
     private static readonly CultureInfo Numeric = CultureInfo.InvariantCulture;
-    private static string Kg(decimal value) => value.ToString("0.000", Numeric);
-    private static string Amount(decimal value) => value.ToString("0.00", Numeric);
+    // Printed values use the Costa Rican decimal separator and no padding.
+    // Never round the stored cargo, amount or total; only round its rendering.
+    private static readonly CultureInfo PrintNumeric = CultureInfo.GetCultureInfo("es-CR");
+    private static string PrintDecimal(decimal value) =>
+        decimal.Round(value, 2, MidpointRounding.AwayFromZero).ToString("0.##", PrintNumeric);
+    private static string Kg(decimal value) => PrintDecimal(value);
+    private static string Amount(decimal value) => PrintDecimal(value);
     private static string Count(int value) => value.ToString(Numeric);
 
     private static XElement[] Tables(XDocument document) => document.Root!.Element(W + "body")!.Elements(W + "tbl").ToArray();

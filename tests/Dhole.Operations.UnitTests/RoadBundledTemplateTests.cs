@@ -28,8 +28,8 @@ public sealed class RoadBundledTemplateTests
         RoadPreviewPdfConverter.ValidatePackage(cp);
         RoadPreviewPdfConverter.ValidatePackage(mf);
         var cargo = new RoadCargo(Guid.NewGuid(), "GCF-TEST-001", "CR", RoadDocumentIssuer.Own,
-            null, RoadFreightPayment.Prepaid, "USD", 50m, 12m,
-            new(false, false, false), new[] { new RoadCargoLine(2, "Carga sintética", 18.5m), new RoadCargoLine(3, "Segunda línea", 5m) });
+            null, RoadFreightPayment.Prepaid, "USD", 50.25m, 12m,
+            new(false, false, false), new[] { new RoadCargoLine(2, "Carga sintética", 18.567m), new RoadCargoLine(3, "Segunda línea", 5m) });
         var transport = new RoadTransportPrintData("01/01/2026", "01/01/2026", "Origen de prueba",
             "Destino de prueba", "", "", "Costa Rica", "Guatemala", "Conductor de prueba", "", "", "", "",
             "", "", "Transportista de prueba", "", "Bodega final");
@@ -61,20 +61,22 @@ public sealed class RoadBundledTemplateTests
             StringAssert.Contains(text, "Segunda línea");
             AssertUniformFont(filled, w);
             AssertPackageFontFormatting(file, w);
+            foreach (var oldNumber in new[] { "18.567", "18.500", "5.000", "23.500", "50.00", "12.00", "62.00" })
+                Assert.IsFalse(filled.Descendants(w + "t").Any(n => n.Value.Trim() == oldNumber), oldNumber);
             if (ReferenceEquals(template, cp))
             {
-                foreach (var value in new[] { "2", "3", "18.500", "5.000", "23.500" })
+                foreach (var value in new[] { "2", "3", "18,57", "5", "23,57" })
                     AssertField(filled, w, value, "center", "24", false);
                 foreach (var value in new[] { "Carga sintética", "Segunda línea" })
                     AssertField(filled, w, value, "left", "24", false);
-                foreach (var value in new[] { "SEGURO", "50.00", "12.00", "62.00" })
+                foreach (var value in new[] { "SEGURO", "50,25", "12", "62,25" })
                     AssertField(filled, w, value, "center", "24", true);
             }
             else
             {
-                foreach (var value in new[] { "23.500", "5", "GCF-TEST-001" })
+                foreach (var value in new[] { "23,57", "5", "GCF-TEST-001" })
                     AssertField(filled, w, value, "center", "20", false);
-                AssertField(filled, w, "23.500 KGS", "center", "20", true);
+                AssertField(filled, w, "23,57 KGS", "center", "20", true);
                 AssertField(filled, w, "5 PIEZAS", "center", "20", true);
             }
             StringAssert.Contains(text, "Conductor de prueba");
