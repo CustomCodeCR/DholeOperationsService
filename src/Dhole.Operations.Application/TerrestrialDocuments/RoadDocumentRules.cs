@@ -80,14 +80,23 @@ public static class RoadDocumentRules
     // Caller must supply only authorized, currently linked cargos of the chosen itinerary.
     // Country references are read from the registry, not reconstructed or incremented.
     public static IReadOnlyList<RoadManifest> BuildManifests(string masterGcf,
-        IReadOnlyDictionary<string, string> countryGcfs, IReadOnlyList<RoadCargo> cargos)
+        IReadOnlyDictionary<string, string> countryGcfs, IReadOnlyList<RoadCargo> cargos) =>
+        BuildManifestHierarchy(masterGcf, countryGcfs, cargos, false);
+
+    public static IReadOnlyList<RoadManifest> BuildPreviewManifests(string masterGcf,
+        IReadOnlyDictionary<string, string> countryGcfs, IReadOnlyList<RoadCargo> cargos) =>
+        BuildManifestHierarchy(masterGcf, countryGcfs, cargos, true);
+
+    private static IReadOnlyList<RoadManifest> BuildManifestHierarchy(string masterGcf,
+        IReadOnlyDictionary<string, string> countryGcfs, IReadOnlyList<RoadCargo> cargos, bool preview)
     {
         if (string.IsNullOrWhiteSpace(masterGcf) || cargos.Count == 0) throw new ArgumentException("MANIFEST_SCOPE_REQUIRED");
         if (cargos.Select(c => c.CaseId).Distinct().Count() != cargos.Count ||
             cargos.Select(c => c.Gcf).Distinct(StringComparer.OrdinalIgnoreCase).Count() != cargos.Count)
             throw new ArgumentException("DUPLICATE_CARGO");
-        if (cargos.Any(c => Validate(c).Count != 0)) throw new ArgumentException("CARGO_NOT_READY");
-        if (cargos.GroupBy(c => (c.Issuer, Number: c.CpNumber.ToUpperInvariant())).Any(g => g.Count() > 1))
+        if (cargos.Any(c => string.IsNullOrWhiteSpace(c.Gcf) || !IsCountry(c.DestinationCountry) || (preview ? ValidatePreview(c) : Validate(c)).Count != 0)) throw new ArgumentException("CARGO_NOT_READY");
+        if (cargos.Sum(c => (long)c.TotalPackages) > int.MaxValue) throw new ArgumentException("MANIFEST_TOTAL_TOO_LARGE");
+        if (cargos.Where(c => !string.IsNullOrWhiteSpace(c.CpNumber)).GroupBy(c => (c.Issuer, Number: c.CpNumber.ToUpperInvariant())).Any(g => g.Count() > 1))
             throw new ArgumentException("DUPLICATE_CP_NUMBER");
         var result = new List<RoadManifest> { new(masterGcf, RoadManifestLevel.Master, null, cargos.ToArray()) };
         foreach (var group in cargos.GroupBy(c => c.DestinationCountry).OrderBy(g => g.Key, StringComparer.Ordinal))
