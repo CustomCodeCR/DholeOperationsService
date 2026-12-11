@@ -1,3 +1,7 @@
+## [0.78.0] - 2026-12-10 (draft, not for deployment)
+
+- MINOR: terrestrial document validation, protected draft PostgreSQL aggregate, approved evidence, authenticated REST, audit/outbox, and complete-consolidation manifest preparation. Original DOCX binder remains draft-only; PDF/layout, Storage/Pricing/SRM, official issuance and CI/staging are pending. Do not merge or deploy.
+
 ## [0.77.0] - 2026-12-10 (candidate)
 
 - MINOR: DH-20261210-GCF-HISTORY-3320: registro GCF paginado autorizado, búsqueda por referencias vigentes e históricas y trazabilidad de emisión/retiro. CI y staging pendientes.

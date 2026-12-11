@@ -1,0 +1,149 @@
+using System.Text.Json;
+using Dhole.Operations.Api.Security;
+using Dhole.Operations.Application.TerrestrialDocuments;
+using Dhole.Operations.Domain.Models;
+using Dhole.Operations.Domain.Services;
+using Dhole.Operations.Persistence;
+using Dhole.Operations.Persistence.Audit;
+using Dhole.Operations.Persistence.Cases;
+using Dhole.Operations.Persistence.Messaging;
+using Microsoft.EntityFrameworkCore;
+
+namespace Dhole.Operations.Api.Endpoints;
+
+/// <summary>Editable preparation only. This endpoint cannot issue, number or register an official document.</summary>
+public static class OperationsRoadDocumentDraftEndpoints
+{
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    public sealed record DraftPayload(string? Issuer, string? ExternalOrManualCp, string? Payment,
+        string? Currency, decimal? InternationalFreight, decimal? Insurance, RoadCargoLine[]? Lines);
+    public sealed record SaveRequest(long ExpectedCaseVersion, long ExpectedDraftVersion, DraftPayload? Draft);
+
+    private static DraftPayload Empty => new("Own", null, null, "USD", null, null, []);
+    private static bool Enabled(IConfiguration config) =>
+        bool.TryParse(config["OperationsDocuments:Enabled"], out var enabled) && enabled;
+    private static bool Supported(string modality) => modality is "FCL" or "FTL" or "LTL";
+
+    // Strict bounds; incomplete drafts are allowed but malformed values are not.
+    public static bool IsValidDraft(DraftPayload? value) =>
+        value is not null && (value.Issuer is "Own" or "Panama") &&
+        (value.Payment is null or "Collect" or "Prepaid") &&
+        (value.ExternalOrManualCp is null || value.ExternalOrManualCp.Length <= 120) &&
+        value.Currency is { Length: 3 } currency && currency.All(c => c is >= 'A' and <= 'Z') &&
+        ValidAmount(value.InternationalFreight) && ValidAmount(value.Insurance) &&
+        value.Lines is { Length: <= 200 } && value.Lines.All(l => l is not null &&
+            l.Packages is >= 1 and <= 10000000 &&
+            !string.IsNullOrWhiteSpace(l.Description) && l.Description.Length <= 1000 &&
+            l.GrossWeightKg is > 0 and <= 1000000000m &&
+            decimal.Round(l.GrossWeightKg, 3) == l.GrossWeightKg) &&
+        value.Lines.Sum(l => (long)l.Packages) <= int.MaxValue;
+    private static bool ValidAmount(decimal? amount) =>
+        amount is null || (amount.Value is >= 0 and <= 1000000000m && decimal.Round(amount.Value, 2) == amount.Value);
+
+    private static async Task<bool> CanEdit(OperationsCaseStage? stage, HttpContext http, OperationsCaseAccess access, CancellationToken ct) =>
+        stage is not null && stage.Status is ("READY" or "IN_PROGRESS") &&
+        OperationsCaseAccess.HasScope(http.User, "operations.document.upload") &&
+        await access.CanEditAssignedStageAsync(stage.Id, http.User, ct);
+
+    internal static async Task<RoadCargo> ReadCargo(Guid id, OperationsCase operation, DraftPayload draft,
+        OperationsDbContext db, CancellationToken ct)
+    {
+        var key = $"case:{id:D}";
+        var gcf = await db.GcfReferences.AsNoTracking().Where(r => r.OwnerKey == key && r.RetiredAtUtc == null)
+            .Select(r => r.Code).SingleOrDefaultAsync(ct) ?? "";
+        // Only current APPROVED versions of protected, classified documents count.
+        // A generic upload, a historic unowned attachment or a generated shipping order is not evidence.
+        var evidence = await db.Documents.AsNoTracking().Where(d => d.CaseId == id &&
+            d.OwnerStageId != null && d.OwnerStage != null && d.OwnerStage.CaseId == id &&
+            d.AccessClass == OperationsDocumentPolicy.Operational && d.Status == "APPROVED" &&
+            (d.DocumentTypeCode == "COMMERCIAL_INVOICE" || d.DocumentTypeCode == "PACKING_LIST" || d.DocumentTypeCode == "LOADING_ORDER"))
+            .Select(d => new { d.DocumentTypeCode, Latest = d.Versions.OrderByDescending(v => v.VersionNumber)
+                .Select(v => v.ReviewStatus).FirstOrDefault() }).ToListAsync(ct);
+        var approved = evidence.Where(d => d.Latest == "APPROVED").Select(d => d.DocumentTypeCode).ToHashSet();
+        var documents = new RoadSupportingDocuments(approved.Contains("COMMERCIAL_INVOICE"),
+            approved.Contains("PACKING_LIST"), approved.Contains("LOADING_ORDER"));
+        var issuer = draft.Issuer == "Panama" ? RoadDocumentIssuer.Panama : RoadDocumentIssuer.Own;
+        RoadFreightPayment? payment = draft.Payment switch { "Collect" => RoadFreightPayment.Collect, "Prepaid" => RoadFreightPayment.Prepaid, _ => null };
+        return new RoadCargo(id, gcf, operation.DestinationCountryCode ?? "", issuer,
+            draft.ExternalOrManualCp, payment, draft.Currency ?? "USD",
+            draft.InternationalFreight, draft.Insurance, documents, draft.Lines ?? []);
+    }
+
+    internal static DraftPayload ReadDraft(OperationsRoadDocumentDraft? saved) =>
+        saved is null ? Empty : JsonSerializer.Deserialize<DraftPayload>(saved.PayloadJson, Json) ?? Empty;
+
+    private static async Task<object> Projection(Guid id, OperationsCase operation, OperationsRoadDocumentDraft? saved,
+        bool canEdit, OperationsDbContext db, CancellationToken ct)
+    {
+        var draft = ReadDraft(saved);
+        var cargo = await ReadCargo(id, operation, draft, db, ct);
+        return new { caseId = id, caseVersion = operation.Version, draftVersion = saved?.Version ?? 0,
+            canEdit, gcf = cargo.Gcf, cpNumber = cargo.CpNumber, draft, documents = cargo.Documents,
+            totalPackages = cargo.TotalPackages, totalGrossWeightKg = cargo.TotalGrossWeightKg,
+            totalFreightAndInsurance = cargo.TotalFreightAndInsurance,
+            inputBlockers = RoadDocumentRules.Validate(cargo),
+            // Draft-only; no promise of format, external evidence or PDF issuance.
+            issuanceEnabled = false };
+    }
+
+    public static void Map(RouteGroupBuilder api)
+    {
+        api.MapGet("/cases/{id:guid}/road-document-draft", async (Guid id, HttpContext http,
+            OperationsCaseAccess access, OperationsDbContext db, IConfiguration config, CancellationToken ct) =>
+        {
+            if (!Enabled(config) || !OperationsCaseAccess.HasScope(http.User, "operations.case.read") ||
+                !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
+            var operation = await db.Cases.AsNoTracking().SingleOrDefaultAsync(c => c.Id == id, ct);
+            if (operation is null || !Supported(operation.ModalityCode)) return Results.NotFound();
+            var stage = await db.CaseStages.AsNoTracking().SingleOrDefaultAsync(s => s.CaseId == id && s.DepartmentCode == "DOCUMENTACION", ct);
+            // Freight/insurance and detailed cargo data are restricted to the documentation stage.
+            var admin = OperationsCaseAccess.IsSystemAdministrator(http.User);
+            var company = admin ? null : await access.ResolveCompanyIdAsync(http.User, ct);
+            if (!await access.FilterVisibleCases(db.Cases.AsNoTracking().Where(c => c.Id == id), http.User, company,
+                department: "DOCUMENTACION").AnyAsync(ct)) return Results.Forbid();
+            var saved = await db.RoadDocumentDrafts.AsNoTracking().SingleOrDefaultAsync(d => d.CaseId == id, ct);
+            http.Response.Headers.CacheControl = "private, no-store";
+            return Results.Ok(await Projection(id, operation, saved, await CanEdit(stage, http, access, ct), db, ct));
+        });
+
+        api.MapPut("/cases/{id:guid}/road-document-draft", async (Guid id, SaveRequest input, HttpContext http,
+            OperationsCaseAccess access, OperationsDbContext db, IConfiguration config, CancellationToken ct) =>
+        {
+            var actor = OperationsCaseAccess.UserId(http.User);
+            if (!Enabled(config) || actor is null || !OperationsCaseAccess.HasScope(http.User, "operations.document.upload") ||
+                !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
+            if (input.ExpectedCaseVersion < 1 || input.ExpectedDraftVersion < 0 || !IsValidDraft(input.Draft))
+                return Results.BadRequest(new { code = "OPERATIONS_ROAD_DRAFT_INVALID" });
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
+            await OperationsStageChecklistGate.LockAsync(db, id, ct);
+            var operation = await db.Cases.SingleOrDefaultAsync(c => c.Id == id, ct);
+            if (operation is null || !Supported(operation.ModalityCode)) return Results.NotFound();
+            var stage = await db.CaseStages.AsNoTracking().SingleOrDefaultAsync(s => s.CaseId == id && s.DepartmentCode == "DOCUMENTACION", ct);
+            if (!await CanEdit(stage, http, access, ct)) return Results.Forbid();
+            var saved = await db.RoadDocumentDrafts.SingleOrDefaultAsync(d => d.CaseId == id, ct);
+            if (operation.Version != input.ExpectedCaseVersion || (saved?.Version ?? 0) != input.ExpectedDraftVersion)
+                return Results.Conflict(new { code = "OPERATIONS_ROAD_DRAFT_VERSION_CONFLICT", caseVersion = operation.Version, draftVersion = saved?.Version ?? 0 });
+            var before = saved is null ? null : JsonSerializer.Deserialize<DraftPayload>(saved.PayloadJson, Json);
+            var next = input.Draft! with { ExternalOrManualCp = string.IsNullOrWhiteSpace(input.Draft!.ExternalOrManualCp) ? null : input.Draft.ExternalOrManualCp.Trim() };
+            if (saved is null)
+            {
+                saved = new OperationsRoadDocumentDraft { CaseId = id };
+                db.RoadDocumentDrafts.Add(saved);
+            }
+            else saved.Version++;
+            saved.PayloadJson = JsonSerializer.Serialize(next, Json);
+            saved.UpdatedBy = actor.Value;
+            saved.UpdatedAtUtc = DateTimeOffset.UtcNow;
+            operation.Version++;
+            operation.UpdatedAtUtc = saved.UpdatedAtUtc;
+            OperationsAuditWriter.Case(db, id, stage!.Id, actor.Value, "operations.road-document.draft.updated",
+                before, new { draftVersion = saved.Version, draft = next });
+            db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
+                JsonSerializer.Serialize(new { caseId = id, stageId = stage.Id, version = operation.Version })));
+            try { await db.SaveChangesAsync(ct); await tx.CommitAsync(ct); }
+            catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code = "OPERATIONS_ROAD_DRAFT_VERSION_CONFLICT" }); }
+            http.Response.Headers.CacheControl = "private, no-store";
+            return Results.Ok(await Projection(id, operation, saved, true, db, ct));
+        });
+    }
+}
