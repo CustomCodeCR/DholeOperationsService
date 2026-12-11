@@ -14,6 +14,7 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
     public DbSet<OperationsConsolidationSchedule> ConsolidationSchedules => Set<OperationsConsolidationSchedule>();
     public DbSet<OperationsGcfAnnualSequence> GcfAnnualSequences => Set<OperationsGcfAnnualSequence>();
     public DbSet<OperationsGcfReference> GcfReferences => Set<OperationsGcfReference>();
+    public DbSet<OperationsRoadDocumentDraft> RoadDocumentDrafts => Set<OperationsRoadDocumentDraft>();
     public DbSet<OperationsCase> Cases => Set<OperationsCase>();
     public DbSet<OperationsClosureApproval> ClosureApprovals => Set<OperationsClosureApproval>();
     public DbSet<OperationsManualOpeningDraft> ManualOpeningDrafts => Set<OperationsManualOpeningDraft>();
@@ -95,6 +96,15 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
             e.HasIndex(x => x.Code).IsUnique();
             e.HasIndex(x => x.OwnerKey).IsUnique().HasFilter("retired_at_utc IS NULL");
             e.HasIndex(x => new { x.ParentCode, x.ChildNumber }).IsUnique().HasFilter("child_number IS NOT NULL");
+        });
+        m.Entity<OperationsRoadDocumentDraft>(e =>
+        {
+            e.ToTable("operations_road_document_drafts");
+            e.HasKey(x => x.CaseId);
+            e.Property(x => x.CaseId).ValueGeneratedNever();
+            e.Property(x => x.PayloadJson).HasColumnType("jsonb").IsRequired();
+            e.Property(x => x.Version).IsConcurrencyToken();
+            e.HasOne(x => x.Case).WithOne().HasForeignKey<OperationsRoadDocumentDraft>(x => x.CaseId).OnDelete(DeleteBehavior.Restrict);
         });
         m.Entity<OperationsCase>(e =>
         {
