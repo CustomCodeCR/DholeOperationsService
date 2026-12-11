@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "0.81.8",
-  "ecosystemVersion": "3.40.11",
-  "releaseId": "DH-20261211-ROAD-DOCUMENT-DECIMALS-3411",
+  "version": "0.82.0",
+  "ecosystemVersion": "3.41.0",
+  "releaseId": "DH-20261211-MARITIME-TRANSIT-3410",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261211-ROAD-DOCUMENT-DECIMALS-3411"
+  "businessReleaseId": "DH-20261211-MARITIME-TRANSIT-3410"
 }

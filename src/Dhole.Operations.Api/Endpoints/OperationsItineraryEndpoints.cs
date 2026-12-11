@@ -282,6 +282,9 @@ public static class OperationsItineraryEndpoints
                         leg.EstimatedDepartureSource, leg.EstimatedArrivalSource, leg.Version });
                 db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.itinerary.changed.v1",
                     JsonSerializer.Serialize(new { caseId = id, version = operation.Version })));
+                if (leg.TransportCode == "MARITIME" && before.EstimatedArrivalAtUtc != leg.EstimatedArrivalAtUtc)
+                    await OperationsOutboxFactory.QueueScheduleChangeAsync(db, operation, "ETA",
+                        before.EstimatedArrivalAtUtc?.ToString("O"), leg.EstimatedArrivalAtUtc?.ToString("O"), "Tránsito · tramo", ct, leg.Id);
                 await db.SaveChangesAsync(ct);
                 await tx.CommitAsync(ct);
                 return Results.Ok(new { caseId = id, legId, caseVersion = operation.Version, legVersion = leg.Version, changed = true });

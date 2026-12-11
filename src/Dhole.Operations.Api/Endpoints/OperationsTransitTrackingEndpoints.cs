@@ -18,6 +18,7 @@ internal static class OperationsTransitTrackingEndpoints
         DateTimeOffset OccurredAt, DateTimeOffset? NextUpdateAt, string Kind, string Detail, string? Reference, DateTimeOffset? LegacyEta);
     private sealed record ArrivalRequest(long ExpectedCaseVersion, DateTimeOffset ActualAt, string Evidence);
     private sealed record HandoffRequest(long ExpectedCaseVersion);
+    private sealed record OriginReviewRequest(long ExpectedCaseVersion, string? Reason);
     private static bool Has(HttpContext h, string s) => OperationsCaseAccess.HasScope(h.User, s);
     private static bool ReadScope(HttpContext h) => Has(h, "operations.transit.read") || Has(h, "operations.transit.manage");
     private static bool WriteScope(HttpContext h) => Has(h, "operations.transit.read") && Has(h, "operations.transit.update");
@@ -81,6 +82,9 @@ internal static class OperationsTransitTrackingEndpoints
                 canConfirmArrival = editable && Direct(c) && legs.Length == 0 && departure.HasValue && arrived is null,
                 canHandoff = editable && arrived.HasValue && OperationsWorkflow2027Policy.SupportedDestination(c.DestinationCountryCode) &&
                     (legs.Length == 0 ? Direct(c) : finalReady),
+                canReviewOrigin = editable && (Mode(c) == "MARITIME" || legs.Any(x => x.TransportCode == "MARITIME")),
+                originReview = new { isCurrent = OperationsTransitTrackingPolicy.ReviewIsCurrent(data.OriginReview, OperationsCargoMeasurements.Parse(c.OpeningDataJson)),
+                    reviewedAt = data.OriginReview?.ReviewedAt, reviewerId = data.OriginReview?.ReviewerId, reason = data.OriginReview?.Reason },
                 observations = data.Observations });
         });
         api.MapPost("/cases/{id:guid}/transit/tracking", async (Guid id, ObservationRequest input, HttpContext h, OperationsDbContext db, OperationsCaseAccess access, CancellationToken ct) =>
@@ -118,7 +122,47 @@ internal static class OperationsTransitTrackingEndpoints
                 OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.transit.tracking.recorded", null,
                     new { row.RequestId, row.Status, row.Location, row.OccurredAt, row.NextUpdateAt, row.Kind, row.Detail, row.Reference,
                         departureAt = departure, legacyEta = eta, direct = Direct(c) });
-                await Changed(db, c, stage, ct); await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);
+                await Changed(db, c, stage, ct);
+                if (Mode(c) == "MARITIME" && input.LegacyEta.HasValue && data.LegacyEta != eta)
+                {
+                    var inheritedEta = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(c.OpeningDataJson))["eta"]?.ToString();
+                    await OperationsOutboxFactory.QueueScheduleChangeAsync(db, c, "ETA",
+                        data.LegacyEta?.ToString("O") ?? inheritedEta, eta?.ToString("O"), "Tránsito", ct);
+                }
+                await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);
+                await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
+                return Results.Ok(new { caseId = id, caseVersion = c.Version, duplicate = false });
+            }
+            catch (DbUpdateConcurrencyException) { return Conflict(); }
+            catch (PostgresException e) when (e.SqlState is "40001" or "40P01") { return Conflict(); }
+        });
+        api.MapPost("/cases/{id:guid}/transit/origin-review", async (Guid id, OriginReviewRequest input, HttpContext h, OperationsDbContext db, OperationsCaseAccess access, CancellationToken ct) =>
+        {
+            var actor = OperationsCaseAccess.UserId(h.User);
+            if (actor is null || !await CanRead(db, access, h, id, ct) || !WriteScope(h)) return Results.Forbid();
+            try
+            {
+                await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+                await OperationsStageChecklistGate.LockAsync(db, id, ct);
+                var stage = await Stage(db, id, ct);
+                var c = await db.Cases.SingleOrDefaultAsync(x => x.Id == id, ct);
+                if (stage is null || c is null || !await CanWrite(access, h, stage, ct)) return Results.Forbid();
+                if (Mode(c) != "MARITIME" && !await db.ItineraryLegs.AnyAsync(x => x.CaseId == id && x.Status != "CANCELLED" && x.TransportCode == "MARITIME", ct))
+                    return Results.Forbid();
+                var data = TransitTracking.Read(stage.TransitTrackingJson);
+                var fingerprint = OperationsTransitTrackingPolicy.OriginFingerprint(OperationsCargoMeasurements.Parse(c.OpeningDataJson));
+                if (data.OriginReview?.Fingerprint == fingerprint)
+                    return Results.Ok(new { caseId = id, caseVersion = c.Version, duplicate = true });
+                if (c.Version != input.ExpectedCaseVersion) return Conflict();
+                var reason = input.Reason?.Trim();
+                if (reason?.Length > 2000 || (data.OriginReview is not null && string.IsNullOrWhiteSpace(reason)))
+                    return Results.BadRequest(new { code = "OPERATIONS_TRANSIT_ORIGIN_REVIEW_REASON_REQUIRED" });
+                var review = new TransitOriginReview(fingerprint, DateTimeOffset.UtcNow, actor.Value, reason);
+                stage.TransitTrackingJson = JsonSerializer.Serialize(data with { OriginReview = review });
+                OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.transit.origin.reviewed", data.OriginReview,
+                    new { fingerprint, review.ReviewedAt, review.ReviewerId, review.Reason });
+                await Changed(db, c, stage, ct);
+                await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);
                 await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
                 return Results.Ok(new { caseId = id, caseVersion = c.Version, duplicate = false });
             }
@@ -166,6 +210,9 @@ internal static class OperationsTransitTrackingEndpoints
                 if (!OperationsWorkflow2027Policy.SupportedDestination(c.DestinationCountryCode))
                     return Conflict("OPERATIONS_DESTINATION_UNVERIFIED");
                 var legs = await db.ItineraryLegs.AsNoTracking().Where(x => x.CaseId == id && x.Status != "CANCELLED").OrderBy(x => x.Sequence).ToArrayAsync(ct);
+                if ((Mode(c) == "MARITIME" || legs.Any(x => x.TransportCode == "MARITIME")) &&
+                    !OperationsTransitTrackingPolicy.ReviewIsCurrent(TransitTracking.Read(stage.TransitTrackingJson).OriginReview, OperationsCargoMeasurements.Parse(c.OpeningDataJson)))
+                    return Conflict("OPERATIONS_TRANSIT_ORIGIN_REVIEW_REQUIRED");
                 var final = legs.LastOrDefault();
                 if (final is null)
                 {

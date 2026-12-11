@@ -824,6 +824,8 @@ public static class OperationsCaseWorkspaceEndpoints
             await TryAdvanceBookingAsync(operation, actor.Value, db, false, ct);
             OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.origin.planning.updated",
                 before, new { etd, eta, consolidation, po = data["clientPoReference"], invoice = data["invoiceReference"] });
+            await OperationsOutboxFactory.QueueScheduleChangeAsync(db, operation, "ETD",
+                before.etd?.ToString(), data["etm"]?.ToString(), "Origen", ct);
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
                 JsonSerializer.Serialize(new { caseId = id, stageId = stage.Id, version = operation.Version })));
             try

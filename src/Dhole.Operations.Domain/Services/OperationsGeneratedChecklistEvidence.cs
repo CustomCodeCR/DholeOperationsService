@@ -71,6 +71,7 @@ public static class OperationsGeneratedChecklistEvidence
         }
 
         bool Road() => OperationsFtlChecklistPolicy.Applies(null, opening);
+        bool Maritime() => OperationsOriginTransport.Normalize(Text(opening["transportType"]), Text(opening["shipmentType"]) ?? "") == "MARITIME" || legs.Any(l => l.TransportCode == "MARITIME");
         bool Same(params string[] keys) => keys.All(k => JsonNode.DeepEquals(after[k], opening[k]));
         bool RoadProvider() => Id(opening["roadCarrierId"], out _) && Present(opening["roadCarrierReference"]);
         return code switch
@@ -108,8 +109,8 @@ public static class OperationsGeneratedChecklistEvidence
                 Flag(opening["stackable"]) && JsonNode.DeepEquals(after["stackable"], opening["stackable"]),
             "ORIGIN_2027_SPACE" => OperationsChecklistPolicy.MatchesEvidence(OperationsChecklistPolicy.Booking, action, afterJson) &&
                 OperationsOriginBookingPolicy.HasBookingData(Text(opening["bookingNumber"]), Text(opening["bookingConfirmedDate"])),
-            "TRANSIT_2027_HANDOVER" => action == "operations.transit.tracking.recorded" && Present(after["departureAt"]) && Present(after["Detail"]),
-            "TRANSIT_TRACKING" => action == "operations.transit.tracking.recorded" && Present(after["Location"]) && Present(after["Detail"]),
+            "TRANSIT_2027_HANDOVER" => action == "operations.transit.tracking.recorded" && Present(after["departureAt"]) && (Present(after["Detail"]) || Maritime() && Text(after["Kind"]) == "TRACKING" && Present(after["Status"])),
+            "TRANSIT_TRACKING" => action == "operations.transit.tracking.recorded" && ((Present(after["Location"]) && Present(after["Detail"])) || Maritime() && Text(after["Kind"]) == "TRACKING" && Present(after["Status"])),
             "TRANSIT_2027_ITINERARY" => action == "operations.transit.tracking.recorded" && Present(after["Status"]) &&
                 (legs.Count > 0 || True(after["direct"])),
             "TRANSIT_2027_ESTIMATES" => (action == "operations.itinerary.estimates.updated" &&

@@ -81,6 +81,31 @@ public static class OperationsChecklistSynchronizer
             // Existing tasks are upgraded without recreating them or modifying manual completion.
             var stageLegs = itinerary.Where(l => l.TransitStageId == stage.Id && l.Status != "CANCELLED").ToArray();
             var stageDocuments = documents.Where(d => d.OwnerStageId == stage.Id).ToArray();
+            if (stage.DepartmentCode == "TRANSITO" && stage.Status is ("READY" or "IN_PROGRESS") &&
+                rules.Any(r => r.Code == "TRANSIT_2027_ORIGIN_REVIEW"))
+            {
+                var review = TransitTracking.Read(stage.TransitTrackingJson).OriginReview;
+                var current = OperationsTransitTrackingPolicy.ReviewIsCurrent(review, opening);
+                foreach (var task in tasks.Where(t => t.CaseStageId == stage.Id && t.RuleCode == "TRANSIT_2027_ORIGIN_REVIEW" &&
+                    (t.OwnerTeamId == null || t.OwnerTeamId == stage.TeamId)))
+                {
+                    if (current && task.Status is ("PENDING" or "IN_PROGRESS"))
+                    {
+                        task.Status = "COMPLETED"; task.CompletedBy = review!.ReviewerId;
+                        task.CompletedAtUtc = review.ReviewedAt; task.CompletionSource = "AUTOMATIC";
+                    }
+                    else if (!current && task.Status == "COMPLETED")
+                    {
+                        task.Status = "PENDING"; task.CompletedBy = null; task.CompletedAtUtc = null;
+                        task.CompletionSource = null;
+                    }
+                    else continue;
+                    task.Version++; task.UpdatedAtUtc = DateTimeOffset.UtcNow; changed = true;
+                    OperationsAuditWriter.Case(db, caseId, stage.Id, current ? review!.ReviewerId : Guid.Empty,
+                        current ? "operations.checklist.automatically-completed" : "operations.checklist.evidence.invalidated",
+                        null, new { task.Id, task.RuleCode, source = "TRANSIT_ORIGIN_REVIEW" });
+                }
+            }
             if (stage.DepartmentCode == "COORDINACION_ORIGEN" && stage.Status is ("READY" or "IN_PROGRESS" or "PENDING_VALIDATION" or "CHANGES_REQUIRED") && OperationsAirChecklistPolicy.Applies(operation.ModalityCode, opening))
             {
                 foreach (var task in tasks.Where(t => t.CaseStageId == stage.Id && (t.OwnerTeamId == null || t.OwnerTeamId == stage.TeamId) && rules.Any(r => r.Code == t.RuleCode)))

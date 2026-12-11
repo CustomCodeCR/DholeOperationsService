@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Dhole.Operations.Domain.Models;
 using CustomCodeFramework.Messaging.Outbox;
+using Microsoft.EntityFrameworkCore;
 
 namespace Dhole.Operations.Persistence.Messaging;
 
@@ -179,6 +180,33 @@ public static class OperationsOutboxFactory
             return Create("operations.pricing-review.requested.v1", originalPayload, review.Id.ToString("D"));
         payload["evidenceJson"] = QuoteReviewEvidence(review, snapshot);
         return Create("operations.pricing-review.requested.v1", payload.ToJsonString(), review.Id.ToString("D"));
+    }
+
+    // Queue real internal schedule-change notifications in the same transaction
+    // as the business mutation; do not infer an external client's address.
+    public static async Task QueueScheduleChangeAsync(OperationsDbContext db, OperationsCase operation,
+        string field, string? previous, string? current, string source, CancellationToken ct, Guid? legId = null)
+    {
+        if (string.IsNullOrWhiteSpace(previous) || string.Equals(previous, current, StringComparison.Ordinal)) return;
+        if (field is not ("ETA" or "ETD")) throw new ArgumentException("Unsupported schedule field.", nameof(field));
+        var assigned = await db.StageAssignments.AsNoTracking()
+            .Where(a => a.CaseStage.CaseId == operation.Id && a.CaseStage.Case.CompanyId == operation.CompanyId &&
+                a.ReleasedAtUtc == null && a.CaseStage.Status != "COMPLETED" && a.CaseStage.Status != "SKIPPED")
+            .Select(a => a.UserId).Distinct().ToArrayAsync(ct);
+        foreach (var recipient in assigned.Append(operation.ExecutiveUserId).Where(x => x != Guid.Empty).Distinct())
+        {
+            db.OutboxMessages.Add(Create(NotificationRequested, JsonSerializer.Serialize(new
+            {
+                notificationType = "operations.schedule.changed", channel = "System",
+                entityType = "OperationsCase", entityId = operation.Id.ToString("D"),
+                subject = $"Cambio de {field}: {operation.Idtra}",
+                body = $"El expediente {operation.Idtra} cambió su {field}: {previous} → {current ?? "Por confirmar"}. Fuente: {source}.",
+                idempotencyKey = $"operations:schedule:{operation.Id:D}:{operation.Version}:{field}:{legId?.ToString("D") ?? "case"}:{recipient:D}",
+                recipients = new[] { new { userId = recipient.ToString("D"), address = (string?)null } },
+                payload = new { caseId = operation.Id, operation.Idtra, field, previous, current, source, legId,
+                    route = $"/operations/cases/{operation.Id:D}" }
+            })));
+        }
     }
 
     public static OutboxMessage Create(string eventName, string payloadJson, string? correlationId = null)

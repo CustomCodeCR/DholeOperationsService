@@ -149,6 +149,7 @@ public static class OperationsChecklistPolicy
         {
             void Add(string code, string title) => rules.Add(new("TRANSIT_2027_" + code, title));
             Add("HANDOVER", "Recibir confirmación de embarque de Origen");
+            if (HasMode("MARITIME")) Add("ORIGIN_REVIEW", "Revisar y confirmar los datos logísticos de Origen");
             if ((shipment is "FTL" or "LTL") && HasMode("ROAD") && originCountry is not null && destinationCountry is not null &&
                 !string.Equals(originCountry, destinationCountry, StringComparison.OrdinalIgnoreCase))
                 Add("TER_10", "TER-10 · Registrar fechas, resultados e incidencias de cruces fronterizos");
