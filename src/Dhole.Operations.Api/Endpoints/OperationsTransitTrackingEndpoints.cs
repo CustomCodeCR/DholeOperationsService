@@ -49,19 +49,20 @@ internal static class OperationsTransitTrackingEndpoints
             JsonSerializer.Serialize(new { caseId = c.Id, stageId = s.Id, version = c.Version, status = c.Status })));
         await db.SaveChangesAsync(ct);
     }
-    private static async Task<OperationsCaseStage?> Stage(OperationsDbContext db, Guid id, CancellationToken ct)
+    private static async Task<OperationsCaseStage?> Stage(OperationsDbContext db, Guid id, CancellationToken ct, bool readOnly = false)
     {
         var operation = await db.Cases.AsNoTracking().SingleOrDefaultAsync(c => c.Id == id, ct);
         if (operation is null) return null;
         var modes = await db.ItineraryLegs.AsNoTracking().Where(l => l.CaseId == id && l.Status != "CANCELLED")
             .Select(l => l.TransportCode).ToArrayAsync(ct);
         var department = OperationsTransportOwnership.DirectNonMaritime(operation, modes) ? "COORDINACION_ORIGEN" : "TRANSITO";
-        return await db.CaseStages.SingleOrDefaultAsync(x => x.CaseId == id && x.DepartmentCode == department && x.Status != "SKIPPED", ct);
+        var stages = readOnly ? db.CaseStages.AsNoTracking() : db.CaseStages.AsQueryable();
+        return await stages.SingleOrDefaultAsync(x => x.CaseId == id && x.DepartmentCode == department && x.Status != "SKIPPED", ct);
     }
     private static async Task<bool> CanRead(OperationsDbContext db, OperationsCaseAccess access, HttpContext h, Guid id, CancellationToken ct)
     {
         if (!await access.CanReadAsync(id, h.User, ct)) return false;
-        var stage = await Stage(db, id, ct);
+        var stage = await Stage(db, id, ct, readOnly: true);
         if (stage is null || !ReadScope(h, stage.DepartmentCode)) return false;
         var company = OperationsCaseAccess.IsSystemAdministrator(h.User) ? null : await access.ResolveCompanyIdAsync(h.User, ct);
         return await access.FilterVisibleCases(db.Cases.AsNoTracking().Where(c => c.Id == id), h.User, company, department: stage.DepartmentCode).AnyAsync(ct);
