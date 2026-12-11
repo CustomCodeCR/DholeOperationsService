@@ -5,6 +5,17 @@ namespace Dhole.Operations.UnitTests;
 public sealed class OperationsTransitTrackingPolicyTests
 {
     [TestMethod]
+    public void DirectTransportOwnershipDoesNotInventLegsOrAssignSeaToOrigin()
+    {
+        Assert.IsTrue(OperationsTransportOwnership.DirectNonMaritime("ROAD", []));
+        Assert.IsTrue(OperationsTransportOwnership.DirectNonMaritime("AIR", []));
+        Assert.IsFalse(OperationsTransportOwnership.DirectNonMaritime("MARITIME", []));
+        Assert.IsFalse(OperationsTransportOwnership.DirectNonMaritime("MULTIMODAL", ["MARITIME", "ROAD"]));
+        Assert.IsFalse(OperationsTransportOwnership.DirectNonMaritime("ROAD", ["ROAD"]));
+        var operation = new Dhole.Operations.Domain.Models.OperationsCase { ModalityCode = "FTL", OriginCountryCode = "CR", DestinationCountryCode = "GT", OpeningDataJson = """{"transportType":"ROAD"}""" };
+        Assert.AreEqual(OperationsOriginRouting.CentralAmericaTeam, OperationsTransportOwnership.ResponsibleOriginTeam(operation));
+    }
+    [TestMethod]
     public void DirectArrivalRequiresRealDepartureAndNoLegs()
     {
         var now = DateTimeOffset.UtcNow;
@@ -48,7 +59,8 @@ public sealed class OperationsTransitTrackingPolicyTests
         var maritime = OperationsChecklistPolicy.Rules("TRANSITO", "FCL", "CR", """{"transportType":"MARITIME"}""", []);
         var road = OperationsChecklistPolicy.Rules("TRANSITO", "FTL", "CR", """{"transportType":"ROAD"}""", []);
         Assert.IsTrue(maritime.Any(r => r.Code == "TRANSIT_2027_ORIGIN_REVIEW"));
-        Assert.IsFalse(road.Any(r => r.Code == "TRANSIT_2027_ORIGIN_REVIEW"));
+        Assert.IsEmpty(road);
+        Assert.IsEmpty(OperationsChecklistPolicy.Rules("TRANSITO", "AIR", "CR", """{"transportType":"AIR"}""", []));
     }
     [TestMethod]
     public void RoutineMaritimeTrackingIsValidChecklistEvidence()
