@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "0.78.1",
-  "ecosystemVersion": "3.37.1",
-  "releaseId": "DH-20261210-ROAD-DOCUMENT-CONTEXT-3371",
+  "version": "0.79.0",
+  "ecosystemVersion": "3.38.0",
+  "releaseId": "DH-20261210-ROAD-DOCUMENT-OCR-3380",
   "releaseStatus": "draft-incomplete-not-for-deployment",
-  "businessReleaseId": "DH-20261210-ROAD-DOCUMENT-CONTEXT-3371"
+  "businessReleaseId": "DH-20261210-ROAD-DOCUMENT-OCR-3380"
 }
