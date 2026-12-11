@@ -88,8 +88,20 @@ public static class OperationsCaseWorkspaceEndpoints
                 if (code == "DOCUMENTACION")
                     level = "READ_ONLY";
                 if (code == "TRANSITO" && directNonMaritime)
-                    level = "NOT_APPLICABLE";
-                tabs.Add(new { code, accessLevel = level });
+                {
+                    // The section is independent; its authority is the existing Origin assignment.
+                    // Never grant maritime Transit scopes or create a second assignment.
+                    var owner = stages.FirstOrDefault(s => s.DepartmentCode == "COORDINACION_ORIGEN" && s.Status != "SKIPPED");
+                    var company = OperationsCaseAccess.IsSystemAdministrator(http.User) ? null : await access.ResolveCompanyIdAsync(http.User, ct);
+                    var canReadOwner = owner is not null && OperationsCaseAccess.HasScope(http.User, "operations.origin.read") &&
+                        await access.FilterVisibleCases(db.Cases.AsNoTracking().Where(c => c.Id == id), http.User, company, department: "COORDINACION_ORIGEN").AnyAsync(ct);
+                    var canEditOwner = canReadOwner && owner!.Status is ("READY" or "IN_PROGRESS") &&
+                        OperationsCaseAccess.HasScope(http.User, "operations.origin.update") &&
+                        await db.OriginProgress.AnyAsync(p => p.CaseStageId == owner.Id && p.ActualDepartureAtUtc != null, ct) &&
+                        await access.CanEditAssignedStageAsync(owner.Id, http.User, ct);
+                    level = canEditOwner ? "EDITABLE" : canReadOwner ? "READ_ONLY" : "LOCKED";
+                }
+                tabs.Add(new { code, accessLevel = level, ownerDepartment = code == "TRANSITO" && directNonMaritime ? "COORDINACION_ORIGEN" : code });
             }
             return Results.Ok(new { caseId = id, tabs });
         });
@@ -140,10 +152,14 @@ public static class OperationsCaseWorkspaceEndpoints
             var operation = await cases.SingleAsync(ct);
             var directNonMaritime = OperationsTransportOwnership.Transport(operation) is ("ROAD" or "AIR") &&
                 !await db.ItineraryLegs.AnyAsync(l => l.CaseId == id && l.Status != "CANCELLED", ct);
-            var transitRead = !directNonMaritime && await CanReadDepartment("TRANSITO",
+            var transitRead = directNonMaritime ? originRead : await CanReadDepartment("TRANSITO",
                 Has("operations.transit.read") || Has("operations.transit.manage"));
             var transitEdit = false;
-            if (transitRead && Has("operations.transit.read") && Has("operations.transit.update"))
+            if (directNonMaritime)
+                transitEdit = originEdit && await db.OriginProgress.AnyAsync(p => p.ActualDepartureAtUtc != null &&
+                    db.CaseStages.Any(s => s.Id == p.CaseStageId && s.CaseId == id && s.DepartmentCode == "COORDINACION_ORIGEN" &&
+                        (s.Status == "READY" || s.Status == "IN_PROGRESS")), ct);
+            else if (transitRead && Has("operations.transit.read") && Has("operations.transit.update"))
             {
                 foreach (var stage in stages.Where(s => s.DepartmentCode == "TRANSITO" &&
                     s.Status is ("READY" or "IN_PROGRESS")))
@@ -191,10 +207,10 @@ public static class OperationsCaseWorkspaceEndpoints
                 new { code = "QUO", accessLevel = "LOCKED" },
                 new { code = "DOCUMENTACION", accessLevel = "READ_ONLY" },
                 new { code = "COORDINACION_ORIGEN", accessLevel = originEdit ? "EDITABLE" : originRead ? "READ_ONLY" : "LOCKED" },
-                new { code = "TRANSITO", accessLevel = directNonMaritime ? "NOT_APPLICABLE" : transitEdit ? "EDITABLE" : transitRead ? "READ_ONLY" : "LOCKED" },
+                new { code = "TRANSITO", accessLevel = transitEdit ? "EDITABLE" : transitRead ? "READ_ONLY" : "LOCKED" },
                 new { code = "DESTINO", accessLevel = destinationStages.Count > 0 ? "READ_ONLY" : "LOCKED" }
             };
-            return Results.Ok(new { caseId = id, contractVersion = 2, tabs, destinationStages });
+            return Results.Ok(new { caseId = id, contractVersion = 2, tabs, destinationStages, transitOwnerDepartment = directNonMaritime ? "COORDINACION_ORIGEN" : "TRANSITO" });
         });
 
         // Existing persisted operations data only: no placeholder costs or dummy notes.
