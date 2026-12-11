@@ -268,7 +268,7 @@ public sealed class OperationsOriginTransferPostgresTests
     [DataRow("FTL")]
     [DataRow("LTL")]
     [DataRow("AIR")]
-    public async Task DateOnlyDepartureWaitsForApplicableFactsAndTransfersOnce(string mode)
+    public async Task DirectDepartureRetainsOriginUntilActualArrivalAndTransfersOnce(string mode)
     {
         await using var db = Db();
         await db.Database.MigrateAsync();
@@ -338,18 +338,68 @@ public sealed class OperationsOriginTransferPostgresTests
             await verify.SaveChangesAsync();
         }
         await Reconcile(); await Reconcile();
+        await using (var verify = Db())
+        {
+            Assert.AreEqual("IN_PROGRESS", await verify.CaseStages.Where(x => x.Id == origin.Id).Select(x => x.Status).SingleAsync());
+            Assert.IsFalse(await verify.CaseStages.AnyAsync(x => x.CaseId == created.Id && x.DepartmentCode == "TRANSITO"));
+            Assert.AreEqual(1, await verify.StageAssignments.CountAsync(x => x.CaseStageId == origin.Id && x.ReleasedAtUtc == null));
+            var originStage = await verify.CaseStages.SingleAsync(x => x.Id == origin.Id);
+            originStage.TransitTrackingJson = System.Text.Json.JsonSerializer.Serialize(new Dhole.Operations.Domain.Services.TransitTracking([], DateTimeOffset.UtcNow.AddMinutes(-1), "Llegada real verificada"));
+            await verify.SaveChangesAsync();
+        }
+        await Reconcile(); await Reconcile();
         await using var final = Db();
         Assert.AreEqual("COMPLETED", await final.CaseStages.Where(x => x.Id == origin.Id).Select(x => x.Status).SingleAsync());
-        var transit = await final.CaseStages.SingleAsync(x => x.CaseId == created.Id && x.DepartmentCode == "TRANSITO");
+        Assert.IsFalse(await final.CaseStages.AnyAsync(x => x.CaseId == created.Id && x.DepartmentCode == "TRANSITO"));
+        Assert.AreEqual("PENDING", await final.CaseStages.Where(x => x.CaseId == created.Id && x.DepartmentCode == "DESTINO_GT").Select(x => x.Status).SingleAsync());
         Assert.AreEqual("COMPLETED", await final.CaseTasks.Where(x => x.CaseStageId == origin.Id && x.RuleCode == "ORIGIN_2027_HANDOVER").Select(x => x.Status).SingleAsync());
-        Assert.AreEqual(1, await final.CaseAuditEntries.CountAsync(x => x.CaseStageId == transit.Id && (x.ActionCode == "operations.origin.road.transit.queued" || x.ActionCode == "operations.origin.air.transit.queued")));
-        var assigned = await new AssignStageHandler(new OperationsCaseStore(final, new EligibleUsers())).HandleAsync(new AssignStageCommand(created.Id, transit.Id, actor), CancellationToken.None);
-        Assert.IsNotNull(assigned);
-        Assert.AreEqual(transitTeam.Id, assigned.TeamId);
-        Assert.AreEqual(transitUser, assigned.UserId);
-        Assert.AreEqual(1, await final.StageAssignments.CountAsync(x => x.CaseStageId == transit.Id && x.ReleasedAtUtc == null));
         Assert.AreEqual(0, await final.StageAssignments.CountAsync(x => x.CaseStageId == origin.Id && x.ReleasedAtUtc == null));
         var notifications = await final.OutboxMessages.Where(x => x.EventName == "notifications.notification.requested").Select(x => x.PayloadJson).ToArrayAsync();
-        Assert.AreEqual(4, notifications.Count(json => { using var doc = System.Text.Json.JsonDocument.Parse(json); var root = doc.RootElement; return root.GetProperty("entityId").GetString() == created.Id.ToString("D") && root.GetProperty("notificationType").GetString() == "operations.origin.prealert"; }));
+        Assert.AreEqual(2, notifications.Count(json => { using var doc = System.Text.Json.JsonDocument.Parse(json); var root = doc.RootElement; return root.GetProperty("entityId").GetString() == created.Id.ToString("D") && root.GetProperty("notificationType").GetString() == "operations.origin.prealert"; }));
+    }
+
+    [TestMethod]
+    [DataRow("FTL", "ROAD")]
+    [DataRow("LTL", "ROAD")]
+    [DataRow("AIR", "AIR")]
+    public async Task ExistingNonMaritimeTransitIsRepairedWithoutLosingHistory(string shipment, string transport)
+    {
+        await using var db = Db();
+        await db.Database.MigrateAsync();
+        var company = Guid.NewGuid(); var actor = Guid.NewGuid(); var transitUser = Guid.NewGuid();
+        var created = await new CreateManualCaseHandler(new OperationsCaseStore(db)).HandleAsync(
+            new CreateManualCaseCommand(company, Guid.NewGuid(), Guid.NewGuid(), shipment, 1, 1m, actor, "CR", "GT"), CancellationToken.None);
+        var operation = await db.Cases.SingleAsync(x => x.Id == created.Id);
+        operation.Status = "ACTIVE";
+        operation.OpeningDataJson = System.Text.Json.JsonSerializer.Serialize(new { transportType = transport, shipmentType = shipment });
+        var expectedTeam = Dhole.Operations.Domain.Services.OperationsTransportOwnership.ResponsibleOriginTeam(operation);
+        Assert.IsNotNull(expectedTeam);
+        var originTeam = new OperationsTeam { CompanyId = company, DepartmentCode = "COORDINACION_ORIGEN", Name = expectedTeam, Members = [new OperationsTeamMember { UserId = actor }] };
+        var transitTeam = new OperationsTeam { CompanyId = company, DepartmentCode = "TRANSITO", Name = "Transit", Members = [new OperationsTeamMember { UserId = transitUser }] };
+        db.Teams.AddRange(originTeam, transitTeam);
+        var now = DateTimeOffset.UtcNow;
+        var origin = new OperationsCaseStage { CaseId = created.Id, DepartmentCode = "COORDINACION_ORIGEN", Status = "COMPLETED", TeamId = originTeam.Id, CompletedAtUtc = now };
+        var track = System.Text.Json.JsonSerializer.Serialize(new Dhole.Operations.Domain.Services.TransitTracking([
+            new(Guid.NewGuid(), "IN_TRANSIT", "Frontera", now.AddHours(-1), null, "TRACKING", "Seguimiento", null, transitUser)
+        ]));
+        var transit = new OperationsCaseStage { CaseId = created.Id, DepartmentCode = "TRANSITO", Status = "IN_PROGRESS", TeamId = transitTeam.Id, TransitTrackingJson = track };
+        db.CaseStages.AddRange(origin, transit);
+        db.OriginProgress.Add(new OperationsOriginProgress { CaseStageId = origin.Id, StatusCode = "IN_TRANSIT", ActualDepartureAtUtc = now.AddDays(-1), DepartureSource = "MANUAL_DATE", DepartureEventId = Guid.NewGuid() });
+        db.StageAssignments.Add(new OperationsStageAssignment { CaseStageId = transit.Id, TeamId = transitTeam.Id, UserId = transitUser, AssignedBy = actor, AssignedPoints = 1 });
+        await db.SaveChangesAsync();
+        await using (var repair = Db()) Assert.IsTrue(await OperationsDirectOwnershipRepair.RepairAsync(repair, created.Id, CancellationToken.None));
+        await using (var retry = Db()) Assert.IsFalse(await OperationsDirectOwnershipRepair.RepairAsync(retry, created.Id, CancellationToken.None));
+        await using var verify = Db();
+        var old = await verify.CaseStages.SingleAsync(s => s.Id == transit.Id);
+        var current = await verify.CaseStages.SingleAsync(s => s.Id == origin.Id);
+        Assert.AreEqual("SKIPPED", old.Status);
+        Assert.AreEqual("PENDING", current.Status);
+        Assert.AreEqual(originTeam.Id, current.TeamId);
+        Assert.AreEqual(old.TransitTrackingJson, current.TransitTrackingJson);
+        Assert.AreEqual(0, await verify.StageAssignments.CountAsync(a => a.CaseStageId == transit.Id && a.ReleasedAtUtc == null));
+        var assigned = await new AssignStageHandler(new OperationsCaseStore(verify, new EligibleUsers())).HandleAsync(new AssignStageCommand(created.Id, origin.Id, actor), CancellationToken.None);
+        Assert.IsNotNull(assigned);
+        Assert.AreEqual(originTeam.Id, assigned.TeamId);
+        Assert.AreEqual("IN_PROGRESS", (await verify.CaseStages.SingleAsync(s => s.Id == origin.Id)).Status);
     }
 }
