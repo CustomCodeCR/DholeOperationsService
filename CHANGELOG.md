@@ -1,3 +1,7 @@
+## [0.79.1] - 2026-12-10
+
+- PATCH: road-document draft and OCR preparation use an authorized real document-owning stage when Documentation is only planned; preserve actual active documentation stage ownership and tenant boundaries. Verify road-document schema on deploy. Official issuance remains disabled.
+
 ## [0.79.0] - 2026-12-10 (candidate; issuance blocked)
 
 - MINOR: protected case-scoped OCR for current invoice, packing list and loading order, reusing DataExtraction. Source hash verification, source-backed field and row proposals, manual review and version checks; audited draft persistence. Official DOCX/PDF issuance and staging validation remain pending.

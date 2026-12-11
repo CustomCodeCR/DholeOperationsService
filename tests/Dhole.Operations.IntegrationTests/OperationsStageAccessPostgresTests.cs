@@ -175,4 +175,37 @@ public sealed class OperationsStageAccessPostgresTests
         await tx.RollbackAsync();
     }
 
+    [TestMethod]
+    public async Task RoadDocumentPreparationUsesRealAuthorizedOwnerBeforeDocumentationStageExists()
+    {
+        var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
+        if (string.IsNullOrWhiteSpace(connection)) Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
+        await using var db = new OperationsDbContext(new DbContextOptionsBuilder<OperationsDbContext>().UseNpgsql(connection!).Options);
+        await db.Database.MigrateAsync();
+        await using var tx = await db.Database.BeginTransactionAsync();
+        var company = Guid.NewGuid(); var actor = Guid.NewGuid();
+        var team = new OperationsTeam { CompanyId = company, DepartmentCode = "COORDINACION_ORIGEN", Name = "Road-origin-" + Guid.NewGuid() };
+        var member = new OperationsTeamMember { UserId = actor, Team = team, TeamId = team.Id, IsSupervisor = true };
+        var operation = new OperationsCase { CompanyId = company, AccountId = Guid.NewGuid(), ExecutiveUserId = actor,
+            Idtra = "IDTRA" + Guid.NewGuid().ToString("N")[..24], SeriesCode = "IDTRA", ModalityCode = "FTL", Status = "APERTURA_VALIDADA", CreatedBy = actor };
+        var origin = new OperationsCaseStage { Case = operation, CaseId = operation.Id, TeamId = team.Id,
+            DepartmentCode = "COORDINACION_ORIGEN", Status = "READY" };
+        db.AddRange(team, member, operation, origin); await db.SaveChangesAsync();
+        var access = new OperationsCaseAccess(db); var ct = CancellationToken.None;
+        const string scopes = "operations.case.read operations.document.upload";
+        var user = User(actor, company, scopes);
+        Assert.AreEqual(origin.Id, (await OperationsRoadDocumentAccess.EditOwnerAsync(operation.Id, user, access, db, ct))?.Id);
+        Assert.IsTrue(await OperationsRoadDocumentAccess.CanReadAsync(operation.Id, user, access, db, ct));
+        Assert.IsNull(await OperationsRoadDocumentAccess.EditOwnerAsync(operation.Id, User(actor, company), access, db, ct));
+        Assert.IsNull(await OperationsRoadDocumentAccess.EditOwnerAsync(operation.Id, User(actor, Guid.NewGuid(), scopes), access, db, ct));
+        var documentation = new OperationsCaseStage { Case = operation, CaseId = operation.Id, DepartmentCode = "DOCUMENTACION", Status = "READY" };
+        db.CaseStages.Add(documentation); await db.SaveChangesAsync();
+        Assert.IsNull(await OperationsRoadDocumentAccess.EditOwnerAsync(operation.Id, user, access, db, ct),
+            "An actual active documentation stage must not be bypassed.");
+        var admin = User(actor, company);
+        ((ClaimsIdentity)admin.Identity!).AddClaim(new Claim(ClaimTypes.Role, "SuperAdmin"));
+        Assert.IsTrue(await OperationsRoadDocumentAccess.CanReadAsync(operation.Id, admin, access, db, ct));
+        Assert.AreEqual(documentation.Id, (await OperationsRoadDocumentAccess.EditOwnerAsync(operation.Id, admin, access, db, ct))?.Id);
+        await tx.RollbackAsync();
+    }
 }
