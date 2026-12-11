@@ -33,7 +33,9 @@ internal static class OperationsTransitTrackingEndpoints
         var data = OperationsCargoMeasurements.Parse(c.OpeningDataJson);
         var entry = data["poeCatalogId"]?.ToString();
         var destination = data["podCatalogId"]?.ToString();
-        return Mode(c) is ("ROAD" or "AIR" or "MARITIME") &&
+        if (Mode(c) is ("ROAD" or "AIR"))
+            return OperationsItineraryPolicy.Country(c.OriginCountryCode) && OperationsItineraryPolicy.Country(c.DestinationCountryCode);
+        return Mode(c) == "MARITIME" &&
             (string.IsNullOrWhiteSpace(entry) || string.IsNullOrWhiteSpace(destination) || entry == destination);
     }
     private static Task<DateTimeOffset?> Departure(OperationsDbContext db, Guid id, CancellationToken ct) =>
