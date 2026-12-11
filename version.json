@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "0.81.6",
-  "ecosystemVersion": "3.40.9",
-  "releaseId": "DH-20261211-ROAD-DOCUMENT-PLACES-3409",
+  "version": "0.81.7",
+  "ecosystemVersion": "3.40.10",
+  "releaseId": "DH-20261211-ROAD-UNIFORM-TYPOGRAPHY-3410",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261211-ROAD-DOCUMENT-PLACES-3409"
+  "businessReleaseId": "DH-20261211-ROAD-UNIFORM-TYPOGRAPHY-3410"
 }
