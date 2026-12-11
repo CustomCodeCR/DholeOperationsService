@@ -25,7 +25,7 @@ public static class OperationsRoadDocumentDraftEndpoints
     private static bool Supported(string modality) => modality is "FCL" or "FTL" or "LTL";
 
     // Strict bounds; incomplete drafts are allowed but malformed values are not.
-    internal static bool IsValidDraft(DraftPayload? value) =>
+    public static bool IsValidDraft(DraftPayload? value) =>
         value is not null && (value.Issuer is "Own" or "Panama") &&
         (value.Payment is null or "Collect" or "Prepaid") &&
         (value.ExternalOrManualCp is null || value.ExternalOrManualCp.Length <= 120) &&
@@ -114,7 +114,7 @@ public static class OperationsRoadDocumentDraftEndpoints
             var saved = await db.RoadDocumentDrafts.SingleOrDefaultAsync(d => d.CaseId == id, ct);
             if (operation.Version != input.ExpectedCaseVersion || (saved?.Version ?? 0) != input.ExpectedDraftVersion)
                 return Results.Conflict(new { code = "OPERATIONS_ROAD_DRAFT_VERSION_CONFLICT", caseVersion = operation.Version, draftVersion = saved?.Version ?? 0 });
-            var before = saved?.PayloadJson;
+            var before = saved is null ? null : JsonSerializer.Deserialize<DraftPayload>(saved.PayloadJson, Json);
             var next = input.Draft! with { ExternalOrManualCp = string.IsNullOrWhiteSpace(input.Draft!.ExternalOrManualCp) ? null : input.Draft.ExternalOrManualCp.Trim() };
             if (saved is null)
             {
