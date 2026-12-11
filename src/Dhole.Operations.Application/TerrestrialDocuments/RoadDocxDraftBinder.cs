@@ -127,12 +127,16 @@ public static class RoadDocxDraftBinder
             Set(rows, 12, 1, t.Carrier); Set(rows, 12, 3, t.CarrierCode);
             var detail = Cells(rows[15]);
             var counts = Paragraphs(detail[0]); var descriptions = Paragraphs(detail[1]); var weights = Paragraphs(detail[2]);
-            SetParagraph(counts[0], string.Join("\n", c.Lines.Select(l => Count(l.Packages))));
-            SetParagraph(descriptions[0], string.Join("\n", c.Lines.Select(l => l.Description)));
-            // Clear the sample's second description without moving its paragraph.
-            for (var i = 1; i < descriptions.Length; i++)
-                foreach (var node in descriptions[i].Descendants(W + "t")) node.Value = "";
-            SetParagraph(weights[0], string.Join("\n", c.Lines.Select(l => Kg(l.GrossWeightKg))));
+            // Use the existing six merchandise paragraph slots; do not insert line
+            // breaks or change table/paragraph geometry to fit additional records.
+            for (var i = 0; i < 6; i++)
+            {
+                var line = i < c.Lines.Count ? c.Lines[i] : null;
+                SetParagraph(counts[i], line is null ? "" : Count(line.Packages));
+                SetParagraph(descriptions[i], line?.Description ?? "");
+                SetParagraph(weights[i], line is null ? "" : Kg(line.GrossWeightKg));
+            }
+            SetParagraph(descriptions[6], "");
             SetParagraph(counts[8], Count(c.TotalPackages)); SetParagraph(weights[9], Kg(c.TotalGrossWeightKg));
             Set(rows, 16, 1, c.Payment!.Value.ToString().ToUpperInvariant());
             Set(rows, 16, 2, c.Currency == "USD" ? "USD$" : c.Currency);
@@ -172,9 +176,9 @@ public static class RoadDocxDraftBinder
                 var row = new XElement(templateRow);
                 var cells = Cells(row);
                 SetParty(cells[0], p.Exporter); SetParty(cells[1], p.Consignee); SetParty(cells[2], p.Notify);
-                SetCell(cells[3], cargo.CpNumber);
-                SetCell(cells[4], string.Join("\n", cargo.Lines.Select(l => l.Description)));
-                SetCell(cells[5], Kg(cargo.TotalGrossWeightKg)); SetCell(cells[6], Count(cargo.TotalPackages));
+                SetParagraph(Paragraphs(cells[3])[1], cargo.CpNumber);
+                SetParagraph(Paragraphs(cells[4])[1], string.Join("\n", cargo.Lines.Select(l => l.Description)));
+                SetParagraph(Paragraphs(cells[5])[1], Kg(cargo.TotalGrossWeightKg)); SetParagraph(Paragraphs(cells[6])[1], Count(cargo.TotalPackages));
                 templateRow.AddBeforeSelf(row);
             }
             templateRow.Remove();
