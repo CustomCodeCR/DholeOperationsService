@@ -112,7 +112,7 @@ public static class OperationsRoadOcrEndpoints
                 var warnings = (parsed.Warnings ?? []).Take(30).ToList();
                 warnings.Add("Revise contra el original. No se suman totales ni se aplican importes de factura como flete.");
                 if (doc.DocumentTypeCode != "PACKING_LIST") warnings.Add("Para evitar duplicar mercancía, las líneas solo se proponen desde Packing List.");
-                var rows = doc.DocumentTypeCode == "PACKING_LIST" ? RoadOcrReview.Rows(extracted) : [];
+                IReadOnlyList<RoadOcrRow> rows = doc.DocumentTypeCode == "PACKING_LIST" ? RoadOcrReview.Rows(extracted) : [];
                 if (rows.Count == 0 && doc.DocumentTypeCode == "PACKING_LIST") warnings.Add("No se identificó una tabla inequívoca de bultos, descripción y peso bruto en KG.");
                 return Results.Ok(new { caseId = id, caseVersion = operation.Version, documentId = input.DocumentId,
                     versionId = input.VersionId, documentType = doc.DocumentTypeCode, fileName = file.FileName,
