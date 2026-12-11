@@ -681,6 +681,11 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         var origin = operation.OriginCountryCode;
         var destination = OperationsItineraryPolicy.DestinationCountry(stage.DepartmentCode) ?? operation.DestinationCountryCode;
         var isOrigin = stage.DepartmentCode == "COORDINACION_ORIGEN";
+        var directMode = OperationsTransportOwnership.Transport(operation) is ("ROAD" or "AIR") &&
+            !await db.ItineraryLegs.AnyAsync(l => l.CaseId == operation.Id && l.Status != "CANCELLED", ct);
+        if (directMode && stage.DepartmentCode == "TRANSITO") return null;
+        var recoveredOrigin = directMode && isOrigin && await db.CaseAuditEntries.AnyAsync(a =>
+            a.CaseStageId == stage.Id && a.ActionCode == OperationsTransportOwnership.Reassigned, ct);
         var transfer = stage.DepartmentCode == "TRANSITO"
             ? await db.OriginTransfers.AsNoTracking().SingleOrDefaultAsync(t => t.TransitStageId == stage.Id && t.CaseId == operation.Id, ct)
             : null;
@@ -733,6 +738,11 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                 manualRouting = true;
                 expectedTeamName = OperationsOriginRouting.TeamName2027(operation.ModalityCode, origin, destination);
             }
+        }
+        if (recoveredOrigin)
+        {
+            manualRouting = true;
+            expectedTeamName = OperationsTransportOwnership.ResponsibleOriginTeam(operation);
         }
         if (isOrigin)
         {
@@ -857,7 +867,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         }
         if (selected is null)
         {
-            if (terrestrialOrigin && stage.TeamId == null)
+            if ((terrestrialOrigin || recoveredOrigin) && stage.TeamId == null)
             {
                 var teamIds = pools.Select(p => p.Team.Id).Distinct().ToArray();
                 if (teamIds.Length == 1)
@@ -933,8 +943,9 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         stage.TeamId = selected.TeamId;
         // A confirmed maritime departure already starts Transit; assigning the
         // authorized operator is not a second manual start requirement.
-        stage.Status = automaticFclTransit is not null ? "IN_PROGRESS" : "READY";
-        if (automaticFclTransit is not null) stage.StartedAtUtc ??= DateTimeOffset.UtcNow;
+        var resumedTracking = recoveredOrigin && await db.OriginProgress.AnyAsync(p => p.CaseStageId == stage.Id && p.ActualDepartureAtUtc != null, ct);
+        stage.Status = automaticFclTransit is not null || resumedTracking ? "IN_PROGRESS" : "READY";
+        if (automaticFclTransit is not null || resumedTracking) stage.StartedAtUtc ??= DateTimeOffset.UtcNow;
         stage.Version++;
         operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
         operation.Version++;
