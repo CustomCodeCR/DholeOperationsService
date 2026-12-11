@@ -1,16 +1,36 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Security.Cryptography;
+using System.Text;
 namespace Dhole.Operations.Domain.Services;
 
 public sealed record TransitObservation(Guid RequestId, string Status, string Location, DateTimeOffset OccurredAt,
     DateTimeOffset? NextUpdateAt, string Kind, string Detail, string? Reference, Guid ActorId, DateTimeOffset? LegacyEta = null);
+public sealed record TransitOriginReview(string Fingerprint, DateTimeOffset ReviewedAt, Guid ReviewerId, string? Reason);
 public sealed record TransitTracking(TransitObservation[] Observations, DateTimeOffset? LegacyArrivalAt = null,
-    string? ArrivalEvidence = null, DateTimeOffset? LegacyEta = null)
+    string? ArrivalEvidence = null, DateTimeOffset? LegacyEta = null, TransitOriginReview? OriginReview = null)
 {
     public static TransitTracking Read(string? json) => string.IsNullOrEmpty(json)
         ? new([]) : JsonSerializer.Deserialize<TransitTracking>(json) ?? new([]);
 }
 public static class OperationsTransitTrackingPolicy
 {
+    // Review the canonical operational facts, not a second editable copy.
+    // Schedule estimates and routine status changes intentionally do not invalidate this review.
+    public static string OriginFingerprint(JsonObject opening)
+    {
+        var shared = OperationsOriginDetails.ReadShared(opening);
+        var snapshot = new JsonObject();
+        foreach (var field in new[] { "pol", "polCatalogId", "poe", "poeCatalogId", "pod", "podCatalogId",
+            "carrierId", "carrierReference", "bookingNumber", "departureVessel", "departureVoyage",
+            "equipmentUnits", "hblNumber", "mblNumber", "consolidationType", "consolidationReference",
+            "externalConsolidationReference", "consolidationNumber", "shipmentType", "transportType" })
+            snapshot[field] = shared[field]?.DeepClone();
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(snapshot.ToJsonString())));
+    }
+    public static bool ReviewIsCurrent(TransitOriginReview? review, JsonObject opening) =>
+        review is not null && review.Fingerprint == OriginFingerprint(opening);
+
     public static bool Valid(string mode, string status, string kind, string? location, string? detail, string? reference,
         DateTimeOffset occurred, DateTimeOffset? next, DateTimeOffset now) =>
         (status is "IN_TRANSIT" or "DELAYED" or "CUSTOMS_HOLD" || status == "AT_BORDER" && mode == "ROAD" ||
