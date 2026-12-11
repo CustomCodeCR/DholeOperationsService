@@ -31,8 +31,8 @@ public sealed class RoadBundledTemplateTests
             null, RoadFreightPayment.Prepaid, "USD", 50m, 12m,
             new(false, false, false), new[] { new RoadCargoLine(2, "Carga sintética", 18.5m) });
         var transport = new RoadTransportPrintData("01/01/2026", "01/01/2026", "Origen de prueba",
-            "Destino de prueba", "", "", "CR", "CR", "Conductor de prueba", "", "", "", "",
-            "", "", "Transportista de prueba", "");
+            "Destino de prueba", "", "", "Costa Rica", "Guatemala", "Conductor de prueba", "", "", "", "",
+            "", "", "Transportista de prueba", "", "Bodega final");
         var party = new RoadPartyPrintData("Parte de prueba", "Dirección sintética", "FISCAL-TEST-001");
         var print = new RoadCargoPrintData(cargo, "FACT-TEST", party, party, party);
         var cpDoc = RoadDocxDraftBinder.CartaPorteDraft(cp, transport, print);
@@ -62,6 +62,11 @@ public sealed class RoadBundledTemplateTests
             StringAssert.Contains(text, "Conductor de prueba");
             StringAssert.Contains(text, "Parte de prueba");
             StringAssert.Contains(text, "FISCAL-TEST-001");
+            StringAssert.Contains(text, "Costa Rica");
+            StringAssert.Contains(text, "Origen de prueba");
+            StringAssert.Contains(text, "Destino de prueba");
+            if (ReferenceEquals(template, cp)) StringAssert.Contains(text, "Guatemala");
+            else StringAssert.Contains(text, "Bodega final");
             Assert.IsFalse(filled.Descendants(w + "p").Any(p =>
                 string.Concat(p.Descendants(w + "t").Select(t => t.Value)).Trim() == "ORIGINAL"));
             if (ReferenceEquals(template, cp))

@@ -141,7 +141,7 @@ public static class OperationsRoadDocumentDraftEndpoints
         Field("unloadingPlace"), Field("exitCustoms"), Field("entryCustoms"), Field("cargoOrigin"),
         Field("destination"), Field("driver"), Field("passport"), Field("sealNumber"),
         Field("trailerPlate"), Field("tractorPlate"), Field("driverLicense"), Field("driverNationality"),
-        Field("carrier"), Field("carrierCode"));
+        Field("carrier"), Field("carrierCode"), Field("finalDeliveryPlace"));
     var print = new RoadCargoPrintData(cargo, Field("invoiceNumber"),
         new(Field("shipper"), Field("shipperAddress"), Field("shipperTaxId")),
         new(Field("consignee"), Field("consigneeAddress"), Field("consigneeTaxId")),

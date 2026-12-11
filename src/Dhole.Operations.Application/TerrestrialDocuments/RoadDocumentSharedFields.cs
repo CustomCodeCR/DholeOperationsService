@@ -38,10 +38,10 @@ public static class RoadDocumentSharedFields
         if (Linked(Read("notify"))) { Add("notifyTaxId", "", "CRM"); Add("notifyAddress", "", "CRM"); }
         Add("carrier", Pick("roadCarrierReference", "roadCarrierName"), "SRM / Coordinación de Origen");
         Add("loadingDate", Pick("actualLoadingDate"), "Coordinación de Origen");
-        Add("cargoOrigin", originCountry?.Trim() ?? "", "Ruta del trámite");
-        Add("destination", destinationCountry?.Trim() ?? "", "Ruta del trámite");
-        Add("loadingPlace", Pick("pickupAddress"), "Recolecta del trámite", false);
-        Add("unloadingPlace", Pick("destinationAddress"), "Entrega del trámite", false);
+        Add("cargoOrigin", RoadCountryNames.Display(originCountry), "Ruta del trámite");
+        Add("destination", RoadCountryNames.Display(destinationCountry), "Ruta del trámite");
+        // Physical loading, unloading and final delivery locations are editable
+        // document values, not inferred from pickup/delivery or country codes.
         // A generic vehicle plate or a furgón identifier is not necessarily a tractor/trailer plate.
         foreach (var key in new[] { "driver", "passport", "driverLicense", "driverNationality", "tractorPlate", "trailerPlate", "exitCustoms", "entryCustoms", "carrierCode" })
             Add(key, Pick(key), "Coordinación de Origen", modality is null or "FTL" or "LTL");
