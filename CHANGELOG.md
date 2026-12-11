@@ -1,3 +1,8 @@
+## [0.82.0] - 2026-12-11 (incomplete candidate; not released)
+
+- Allow routine maritime tracking with optional location and observations; keep incident evidence requirements and existing version, audit and Outbox protections.
+- New maritime-only workflow, arrival notices, external Track & Trace and ETD/ETA communications require further implementation and end-to-end validation.
+
 ## [0.81.3] - 2026-12-11
 
 - PATCH: bundle sanitized, fingerprint-pinned Carta Porte and manifest DOCX forms; remove missing host-template and manual review flag dependency for previews. Preserve original first-page layout and ACL, render drafts clearly marked, validate Word binding and container PDF conversion. Official issuance and authenticated staging validation remain pending.
