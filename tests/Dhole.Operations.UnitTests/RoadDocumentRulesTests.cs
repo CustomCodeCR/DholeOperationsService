@@ -16,10 +16,10 @@ public sealed class RoadDocumentRulesTests
         var cargo = Cargo("GCF-2026-0145-HN-001", "HN", 3, 10.123m);
         Assert.AreEqual(cargo.Gcf, cargo.CpNumber);
         Assert.AreEqual(795m, cargo.TotalFreightAndInsurance);
-        Assert.AreEqual(0, RoadDocumentRules.Validate(cargo).Count);
+        Assert.IsEmpty(RoadDocumentRules.Validate(cargo));
         var insured = cargo with { Insurance = 45m, Payment = RoadFreightPayment.Collect };
         Assert.AreEqual(840m, insured.TotalFreightAndInsurance);
-        Assert.AreEqual(0, RoadDocumentRules.Validate(insured).Count);
+        Assert.IsEmpty(RoadDocumentRules.Validate(insured));
     }
 
     [TestMethod]
@@ -45,7 +45,7 @@ public sealed class RoadDocumentRulesTests
         { Issuer = RoadDocumentIssuer.Panama, ExternalOrManualCp = "PA-001" };
         var result = RoadDocumentRules.BuildManifests("GCF-2026-0145",
             new Dictionary<string, string> { ["HN"] = "GCF-2026-0145-HN", ["GT"] = "GCF-2026-0145-GT" }, new[] { a, b, c });
-        Assert.AreEqual(6, result.Count);
+        Assert.HasCount(6, result);
         Assert.AreEqual(10, result[0].TotalPackages);
         Assert.AreEqual(170.500m, result[0].TotalGrossWeightKg);
         var honduras = result.Single(m => m.Level == RoadManifestLevel.Country && m.Country == "HN");
