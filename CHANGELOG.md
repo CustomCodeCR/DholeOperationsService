@@ -2,7 +2,8 @@
 
 - Allow routine maritime tracking with optional location and observations; keep incident evidence requirements and existing version, audit and Outbox protections.
 - Queue internal schedule-change notifications for persisted Origin ETD and maritime Transit ETA revisions (direct and itinerary legs), addressed to the assigned operational users and executive via transactional Outbox; delivery is not yet validated.
-- New maritime-only routing, persisted Origin review, external Track & Trace and 15-day arrival notices require further implementation and end-to-end validation.
+- Persist a fingerprint, reviewer, timestamp and reason for Origin review within existing Transit tracking data; changes to the canonical route, equipment or shipment references invalidate the review.
+- New maritime-only routing, exceptional correction workflow, checklist integration, external Track & Trace and 15-day arrival notices require further implementation and end-to-end validation.
 
 ## [0.81.3] - 2026-12-11
 
