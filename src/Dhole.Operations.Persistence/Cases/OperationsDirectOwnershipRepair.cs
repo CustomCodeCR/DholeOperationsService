@@ -56,7 +56,7 @@ public static class OperationsDirectOwnershipRepair
             origin.TeamId = targetTeam;
         }
         origin.CompletedAtUtc = null; origin.Version++;
-        origin.TransitTrackingJson ??= transit.TransitTrackingJson;
+        if (string.IsNullOrWhiteSpace(origin.TransitTrackingJson)) origin.TransitTrackingJson = transit.TransitTrackingJson;
         transit.Status = "SKIPPED"; transit.CompletedAtUtc ??= now; transit.Version++;
         foreach (var assignment in await db.StageAssignments.Where(a => a.CaseStageId == transit.Id && a.ReleasedAtUtc == null).ToArrayAsync(ct))
             assignment.ReleasedAtUtc = now;
