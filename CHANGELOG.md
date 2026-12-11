@@ -1,3 +1,7 @@
+## [0.80.0] - 2026-12-10 (draft; not for deployment)
+
+- MINOR: expose actual transit duration and signed arrival deviation against the persisted plan in the existing authorized itinerary projection. Missing dates stay unknown. Full Transit workspace, evidence checklist and staging validation remain pending.
+
 ## [0.79.3] - 2026-12-10
 
 - PATCH: road FTL/LTL initial driver, vehicle and customs plan fields are canonical Origin data, not editable document copies. Preserve historical print-only evidence on unrelated saves. Shares a minimal operational CP draft reference and proposes authorized, unambiguous QUO sale subtotals. Official issuance remains disabled.
