@@ -8,7 +8,7 @@ namespace Dhole.Operations.Application.TerrestrialDocuments;
 public sealed record RoadInheritedField(string Value, string Source);
 public static class RoadDocumentSharedFields
 {
-    public static Dictionary<string, RoadInheritedField> Read(string? openingJson, string? originCountry, string? destinationCountry)
+    public static Dictionary<string, RoadInheritedField> Read(string? openingJson, string? originCountry, string? destinationCountry, string? modality = null)
     {
         var result = new Dictionary<string, RoadInheritedField>(StringComparer.Ordinal);
         using var document = JsonDocument.Parse(string.IsNullOrWhiteSpace(openingJson) ? "{}" : openingJson);
@@ -44,7 +44,7 @@ public static class RoadDocumentSharedFields
         Add("unloadingPlace", Pick("destinationAddress"), "Entrega del trámite", false);
         // A generic vehicle plate or a furgón identifier is not necessarily a tractor/trailer plate.
         foreach (var key in new[] { "driver", "passport", "driverLicense", "driverNationality", "tractorPlate", "trailerPlate", "exitCustoms", "entryCustoms", "carrierCode" })
-            Add(key, Pick(key), "Coordinación de Origen");
+            Add(key, Pick(key), "Coordinación de Origen", modality is null or "FTL" or "LTL");
         foreach (var key in new[] { "shipperAddress", "consigneeAddress" })
             Add(key, Pick(key), "Datos registrados del trámite", false);
         var equipment = Read("equipmentUnits", "equipment");
