@@ -1,3 +1,8 @@
+## [0.84.1] - 2026-12-11 (staging candidate)
+
+- Restore independent Transit tab for direct road and air, using the existing Origin assignment and scopes without creating a second team or stage. Before actual departure it is read-only for authorized Origin users; after departure use the existing tracking commands. Maritime ownership remains unchanged.
+- Preserve shared DH components, existing checklist and history; distinguish operational tracking from Origin preparation. No production authorization. CI and authenticated staging pending.
+
 ## [0.84.0] - 2026-12-11 (staging candidate)
 
 - Direct ROAD/AIR movements without explicit legs stay with the responsible Origin team through real arrival; no Transit pool assignment or Transit checklist. Preserve maritime behavior and manual scopes.
