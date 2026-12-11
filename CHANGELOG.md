@@ -1,3 +1,8 @@
+## [0.84.2] - 2026-12-11 (staging candidate)
+
+- PATCH: keep authorized Transit history readable after the owning Origin or maritime Transit stage completes; preserve current case access, active team membership and existing write guards. Direct road/air ownership, real-arrival handoff, REST and realtime contracts unchanged.
+- Add PostgreSQL regression checks for released assignments, administrators, tenant isolation, revoked team access and completed-stage write denial. CI and authenticated staging pending.
+
 ## [0.84.1] - 2026-12-11 (staging candidate)
 
 - Restore independent Transit tab for direct road and air, using existing Origin assignment and scopes, not a second team or stage. Read-only before actual departure; existing tracking commands afterward. Maritime ownership unchanged.
