@@ -22,7 +22,25 @@ public static class OperationsRoadDocumentDraftEndpoints
     private static DraftPayload Empty => new("Own", null, null, "USD", null, null, []);
     private static bool Enabled(IConfiguration config) =>
         bool.TryParse(config["OperationsDocuments:Enabled"], out var enabled) && enabled;
-    private static bool Supported(string modality) => modality is "FCL" or "FTL" or "LTL";
+    public static bool Supported(string modality, string openingDataJson)
+    {
+        try
+        {
+            using var json = JsonDocument.Parse(openingDataJson);
+            if (json.RootElement.ValueKind != JsonValueKind.Object) return false;
+            string? Read(string name) => json.RootElement.TryGetProperty(name, out var value) &&
+                value.ValueKind == JsonValueKind.String ? value.GetString()?.Trim().ToUpperInvariant() : null;
+            var shipment = Read("shipmentType");
+            if (string.IsNullOrEmpty(shipment)) shipment = modality.Trim().ToUpperInvariant();
+            if (shipment is not ("FCL" or "FTL" or "LTL")) return false;
+            var transport = Read("transportType");
+            // FTL/LTL historical records imply road only if no explicit transport is saved.
+            // FCL must explicitly be road. Multimodal requires a separately validated road leg.
+            return transport is "ROAD" or "LAND" or "TERRESTRE" ||
+                (string.IsNullOrEmpty(transport) && (modality is "FTL" or "LTL") && (shipment is "FTL" or "LTL"));
+        }
+        catch (JsonException) { return false; }
+    }
 
     // Strict bounds; incomplete drafts are allowed but malformed values are not.
     public static bool IsValidDraft(DraftPayload? value) =>
@@ -94,7 +112,7 @@ public static class OperationsRoadDocumentDraftEndpoints
             if (!Enabled(config) || !OperationsCaseAccess.HasScope(http.User, "operations.case.read") ||
                 !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
             var operation = await db.Cases.AsNoTracking().SingleOrDefaultAsync(c => c.Id == id, ct);
-            if (operation is null || !Supported(operation.ModalityCode)) return Results.NotFound();
+            if (operation is null || !Supported(operation.ModalityCode, operation.OpeningDataJson)) return Results.NotFound();
             var stage = await db.CaseStages.AsNoTracking().SingleOrDefaultAsync(s => s.CaseId == id && s.DepartmentCode == "DOCUMENTACION", ct);
             // Freight/insurance and detailed cargo data are restricted to the documentation stage.
             var admin = OperationsCaseAccess.IsSystemAdministrator(http.User);
@@ -117,7 +135,7 @@ public static class OperationsRoadDocumentDraftEndpoints
             await using var tx = await db.Database.BeginTransactionAsync(ct);
             await OperationsStageChecklistGate.LockAsync(db, id, ct);
             var operation = await db.Cases.SingleOrDefaultAsync(c => c.Id == id, ct);
-            if (operation is null || !Supported(operation.ModalityCode)) return Results.NotFound();
+            if (operation is null || !Supported(operation.ModalityCode, operation.OpeningDataJson)) return Results.NotFound();
             var stage = await db.CaseStages.AsNoTracking().SingleOrDefaultAsync(s => s.CaseId == id && s.DepartmentCode == "DOCUMENTACION", ct);
             if (!await CanEdit(stage, http, access, ct)) return Results.Forbid();
             var saved = await db.RoadDocumentDrafts.SingleOrDefaultAsync(d => d.CaseId == id, ct);
