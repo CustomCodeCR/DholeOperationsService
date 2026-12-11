@@ -14,6 +14,10 @@ services:
       OperationsItinerary__Enabled: ${OPERATIONS_ITINERARY_ENABLED:-false}
       OperationsWorkflow2027__Enabled: ${OPERATIONS_WORKFLOW_2027_ENABLED:-false}
       OperationsDocuments__Enabled: ${OPERATIONS_DOCUMENTS_ENABLED:-false}
+      OperationsDocuments__RoadPreview__CartaPortePath: /run/dhole-road-templates/carta-porte.docx
+      OperationsDocuments__RoadPreview__ManifestPath: /run/dhole-road-templates/manifiesto.docx
+      OperationsDocuments__RoadPreview__ReviewedOriginals: ${OPERATIONS_ROAD_REVIEWED_ORIGINALS:-false}
+      OperationsDocuments__RoadPreview__ReviewedPdfLayout: ${OPERATIONS_ROAD_REVIEWED_PDF_LAYOUT:-false}
       OperationsDocuments__StorageBaseUrl: ${STORAGE_HTTP_URL:-http://storage-api:5207}
       OperationsDocuments__DataExtractionBaseUrl: ${DATAEXTRACTION_HTTP_URL:-http://dataextraction-api:5205}
       Config__ApiBaseUrl: ${CONFIG_HTTP_URL:-http://config-api:8080}
@@ -24,6 +28,12 @@ services:
       Auth__Jwt__Issuer: ${JWT_ISSUER:-DholeAuthService}
       Auth__Jwt__Audience: ${JWT_AUDIENCE:-DholeEcosystem}
       Auth__Jwt__SecretKey: ${JWT_SECRET}
+    volumes:
+      # Supply a dedicated environment-specific directory, never the main secrets directory.
+      - type: bind
+        source: ${OPERATIONS_ROAD_TEMPLATE_DIR:-/opt/dhole/road-templates-unconfigured}
+        target: /run/dhole-road-templates
+        read_only: true
     expose: ["8080", "8081"]
     networks: [dhole-runtime]
   operations-workers:
