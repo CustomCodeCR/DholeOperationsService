@@ -1,3 +1,7 @@
+## [0.81.8] - 2026-12-11 (candidate)
+
+- PATCH: print weights, freight, insurance and totals with a comma, at most two decimals, no trailing zeros and no grouping; round only at render time. Retain the 0.81.7 font and alignment fixes, original templates and operational precision. CI and staging validation pending.
+
 ## [0.81.7] - 2026-12-11 (candidate)
 
 - PATCH: one Calibri-compatible font family throughout generated road documents; explicit matching sizes, emphasis and alignment for cargo rows, freight/insurance/total, and manifest totals. Preserve pinned template geometry and legal content. Add DOCX field regression and rendered-PDF font checks. CI and authenticated staging pending.
