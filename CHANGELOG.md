@@ -1,7 +1,8 @@
 ## [0.82.0] - 2026-12-11 (incomplete candidate; not released)
 
 - Allow routine maritime tracking with optional location and observations; keep incident evidence requirements and existing version, audit and Outbox protections.
-- New maritime-only workflow, arrival notices, external Track & Trace and ETD/ETA communications require further implementation and end-to-end validation.
+- Queue internal schedule-change notifications for persisted Origin ETD and maritime Transit ETA revisions (direct and itinerary legs), addressed to the assigned operational users and executive via transactional Outbox; delivery is not yet validated.
+- New maritime-only routing, persisted Origin review, external Track & Trace and 15-day arrival notices require further implementation and end-to-end validation.
 
 ## [0.81.3] - 2026-12-11
 
