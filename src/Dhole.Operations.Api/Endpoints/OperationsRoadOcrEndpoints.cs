@@ -39,9 +39,8 @@ public static class OperationsRoadOcrEndpoints
                 return Results.NotFound();
             if (operation.Status is "CANCELLED" or "COMPLETED") return Results.Forbid();
             if (operation.Version != input.ExpectedCaseVersion) return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" });
-            var stage = await db.CaseStages.AsNoTracking().SingleOrDefaultAsync(s => s.CaseId == id && s.DepartmentCode == "DOCUMENTACION", ct);
-            if (stage is null || stage.Status is not ("READY" or "IN_PROGRESS") || !await access.CanEditAssignedStageAsync(stage.Id, http.User, ct))
-                return Results.Forbid();
+            var stage = await OperationsRoadDocumentAccess.EditOwnerAsync(id, http.User, access, db, ct);
+            if (stage is null) return Results.Forbid();
 
             var doc = await db.Documents.AsNoTracking().Where(d => d.Id == input.DocumentId && d.CaseId == id &&
                 d.OwnerStageId != null && d.OwnerStage != null && d.OwnerStage.CaseId == id &&
@@ -96,8 +95,8 @@ public static class OperationsRoadOcrEndpoints
                     return Results.Conflict(new { code = "OPERATIONS_OCR_SOURCE_CHANGED" });
 
                 // Recheck persisted source and access after OCR, without mutating the case.
-                if (!await access.CanReadAsync(id, http.User, ct) || !await access.CanEditAssignedStageAsync(stage.Id, http.User, ct))
-                    return Results.Forbid();
+                var currentOwner = await OperationsRoadDocumentAccess.EditOwnerAsync(id, http.User, access, db, ct);
+                if (currentOwner?.Id != stage.Id) return Results.Forbid();
                 if (!await db.Cases.AsNoTracking().AnyAsync(c => c.Id == id && c.Version == input.ExpectedCaseVersion, ct) ||
                     !await db.Documents.AsNoTracking().AnyAsync(d => d.Id == input.DocumentId && d.CaseId == id && d.Status != "REJECTED" &&
                         d.Versions.OrderByDescending(v => v.VersionNumber).Select(v => v.Id).FirstOrDefault() == input.VersionId, ct))
