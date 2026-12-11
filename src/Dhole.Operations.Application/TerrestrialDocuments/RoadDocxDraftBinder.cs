@@ -21,8 +21,13 @@ public static class RoadDocxDraftBinder
 {
     private static readonly XNamespace W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
     private static readonly CultureInfo Numeric = CultureInfo.InvariantCulture;
-    private static string Kg(decimal value) => value.ToString("0.000", Numeric);
-    private static string Amount(decimal value) => value.ToString("0.00", Numeric);
+    // Printed values use the Costa Rican decimal separator and no padding.
+    // Never round the stored cargo, amount or total; only round its rendering.
+    private static readonly CultureInfo PrintNumeric = CultureInfo.GetCultureInfo("es-CR");
+    private static string PrintDecimal(decimal value) =>
+        decimal.Round(value, 2, MidpointRounding.AwayFromZero).ToString("0.##", PrintNumeric);
+    private static string Kg(decimal value) => PrintDecimal(value);
+    private static string Amount(decimal value) => PrintDecimal(value);
     private static string Count(int value) => value.ToString(Numeric);
 
     private static XElement[] Tables(XDocument document) => document.Root!.Element(W + "body")!.Elements(W + "tbl").ToArray();
@@ -31,10 +36,9 @@ public static class RoadDocxDraftBinder
     private static XElement[] Paragraphs(XElement element) => element.Elements(W + "p").ToArray();
     private static string Text(XElement p) => string.Concat(p.Descendants(W + "t").Select(t => t.Value));
 
-    // The sanitized source retains each original paragraph and run's formatting.
-    // Never normalize fonts, point sizes, emphasis, tabs, spacing, or alignment.
-    // Fill an empty text slot, or use the exact paragraph-mark formatting if the
-    // sanitizer removed the empty run. Do not touch neighboring static text.
+    // Keep the pinned original table/page geometry. Sanitized empty slots have
+    // heterogeneous formatting, so bind text first and enforce one font family
+    // and matching field roles explicitly (including newly created runs).
     private static XElement ValueRun(XElement paragraph)
     {
         var runs = paragraph.Elements(W + "r").ToArray();
@@ -73,6 +77,108 @@ public static class RoadDocxDraftBinder
             previous = next;
         }
     }
+
+    private const string DocumentFont = "Calibri";
+
+    // Preserve the schema order of existing WordprocessingML properties.
+    private static void SetProperty(XElement parent, XElement value, string[] order)
+    {
+        var existing = parent.Element(value.Name);
+        if (existing is not null) { existing.ReplaceWith(value); return; }
+        var position = Array.IndexOf(order, value.Name.LocalName);
+        var following = parent.Elements().FirstOrDefault(e =>
+            Array.IndexOf(order, e.Name.LocalName) > position);
+        if (following is null) parent.Add(value); else following.AddBeforeSelf(value);
+    }
+
+    private static readonly string[] RunOrder = ("rStyle rFonts b bCs i iCs caps smallCaps strike dstrike outline shadow emboss imprint noProof snapToGrid vanish webHidden color spacing w kern position sz szCs highlight u effect bdr shd fitText vertAlign rtl cs em lang eastAsianLayout specVanish oMath rPrChange").Split(' ');
+    private static readonly string[] ParagraphOrder = ("pStyle keepNext keepLines pageBreakBefore framePr widowControl numPr suppressLineNumbers pBdr shd tabs suppressAutoHyphens kinsoku wordWrap overflowPunct topLinePunct autoSpaceDE autoSpaceDN bidi adjustRightInd snapToGrid spacing ind contextualSpacing mirrorIndents suppressOverlap jc textDirection textAlignment textboxTightWrap outlineLvl divId cnfStyle rPr sectPr pPrChange").Split(' ');
+
+    private static XElement RunProperties(XElement run)
+    {
+        var properties = run.Element(W + "rPr");
+        if (properties is null) { properties = new XElement(W + "rPr"); run.AddFirst(properties); }
+        return properties;
+    }
+
+    private static void SetFont(XElement run) => SetFontProperties(RunProperties(run));
+
+    private static void SetFontProperties(XElement properties)
+    {
+        // Override all script-specific families and remove theme font fallbacks.
+        SetProperty(properties, new XElement(W + "rFonts",
+            new[] { "ascii", "hAnsi", "eastAsia", "cs" }
+                .Select(name => new XAttribute(W + name, DocumentFont))), RunOrder);
+    }
+
+    private static IEnumerable<XElement> VisibleRuns(XElement paragraph) =>
+        paragraph.Elements(W + "r").Where(r => r.Elements(W + "t").Any(t => !string.IsNullOrWhiteSpace(t.Value)));
+
+    private static void FormatParagraph(XElement paragraph, string alignment, int halfPoints, bool bold = false)
+    {
+        if (string.IsNullOrWhiteSpace(Text(paragraph))) return;
+        var properties = paragraph.Element(W + "pPr");
+        if (properties is null) { properties = new XElement(W + "pPr"); paragraph.AddFirst(properties); }
+        SetProperty(properties, new XElement(W + "jc", new XAttribute(W + "val", alignment)), ParagraphOrder);
+        // Field alignment must not depend on indentation or tab characters
+        // retained from the original sample's manually positioned values.
+        SetProperty(properties, new XElement(W + "ind",
+            new XAttribute(W + "left", "0"), new XAttribute(W + "right", "0"),
+            new XAttribute(W + "firstLine", "0")), ParagraphOrder);
+        foreach (var run in paragraph.Elements(W + "r")) run.Elements(W + "tab").Remove();
+        foreach (var run in VisibleRuns(paragraph))
+        {
+            SetFont(run);
+            var style = RunProperties(run);
+            foreach (var name in new[] { "sz", "szCs" })
+                SetProperty(style, new XElement(W + name, new XAttribute(W + "val", Count(halfPoints))), RunOrder);
+            foreach (var name in new[] { "b", "bCs" })
+                SetProperty(style, new XElement(W + name, new XAttribute(W + "val", bold ? "1" : "0")), RunOrder);
+        }
+    }
+
+    private static void FormatCell(XElement cell, string alignment, int halfPoints, bool bold = false)
+    {
+        foreach (var paragraph in Paragraphs(cell)) FormatParagraph(paragraph, alignment, halfPoints, bold);
+    }
+
+    private static readonly XNamespace A = "http://schemas.openxmlformats.org/drawingml/2006/main";
+
+    private static void EnforceDocumentFont(XDocument document)
+    {
+        // Writer can export an inherited font for whitespace, paragraph marks,
+        // fields or a style even when every nonempty w:t has a direct font.
+        // Normalize the entire generated package's active formatting, not
+        // just visible text. The pinned source bytes remain untouched.
+        foreach (var run in document.Descendants(W + "r").ToArray())
+            SetFont(run);
+        foreach (var paragraph in document.Descendants(W + "p").ToArray())
+        {
+            var properties = paragraph.Element(W + "pPr");
+            if (properties is null) { properties = new XElement(W + "pPr"); paragraph.AddFirst(properties); }
+            var mark = properties.Element(W + "rPr");
+            if (mark is null)
+            {
+                mark = new XElement(W + "rPr");
+                SetProperty(properties, mark, ParagraphOrder);
+            }
+            SetFontProperties(mark);
+        }
+        foreach (var properties in document.Descendants(W + "rPr").ToArray())
+            SetFontProperties(properties);
+        // Major/minor theme and DrawingML font definitions must not retain
+        // Cambria, Liberation Sans, or other implicit substitute families.
+        foreach (var face in document.Descendants().Where(e =>
+            e.Name.Namespace == A && e.Attribute("typeface") is not null))
+            face.SetAttributeValue("typeface", DocumentFont);
+    }
+
+    private static bool IsFontFormattingPart(string name) =>
+        name == "word/styles.xml" || name == "word/numbering.xml" ||
+        name == "word/stylesWithEffects.xml" ||
+        (name.StartsWith("word/theme/", StringComparison.Ordinal) && name.EndsWith(".xml", StringComparison.Ordinal)) ||
+        (name.StartsWith("word/header", StringComparison.Ordinal) && name.EndsWith(".xml", StringComparison.Ordinal)) ||
+        (name.StartsWith("word/footer", StringComparison.Ordinal) && name.EndsWith(".xml", StringComparison.Ordinal));
 
     private static void SetParagraph(XElement paragraph, string value)
     {
@@ -167,7 +273,14 @@ public static class RoadDocxDraftBinder
                                 new XElement(W + "szCs", new XAttribute(W + "val", "40")));
                         }
                     }
+                    EnforceDocumentFont(document);
                     document.Save(to, SaveOptions.DisableFormatting);
+                }
+                else if (IsFontFormattingPart(entry.FullName))
+                {
+                    var formatting = XDocument.Load(from, LoadOptions.PreserveWhitespace);
+                    EnforceDocumentFont(formatting);
+                    formatting.Save(to, SaveOptions.DisableFormatting);
                 }
                 else from.CopyTo(to);
             }
@@ -202,6 +315,12 @@ public static class RoadDocxDraftBinder
             Set(rows, 10, 1, p.Exporter.TaxId); Set(rows, 10, 3, p.Consignee.TaxId);
             Set(rows, 11, 1, p.Notify.Name); Set(rows, 11, 3, p.Notify.TaxId);
             Set(rows, 12, 1, t.Carrier); Set(rows, 12, 3, t.CarrierCode);
+            FormatCell(Cells(Rows(tables[0])[0])[2], "center", 24, true);
+            for (var i = 0; i <= 12; i++)
+            {
+                FormatCell(Cells(rows[i])[1], "center", 24);
+                FormatCell(Cells(rows[i])[3], "center", 24);
+            }
             var detail = Cells(rows[15]);
             var counts = Paragraphs(detail[0]); var descriptions = Paragraphs(detail[1]); var weights = Paragraphs(detail[2]);
             // Use the existing six merchandise paragraph slots; do not insert line
@@ -212,15 +331,30 @@ public static class RoadDocxDraftBinder
                 SetParagraph(counts[i], line is null ? "" : Count(line.Packages));
                 SetParagraph(descriptions[i], line?.Description ?? "");
                 SetParagraph(weights[i], line is null ? "" : Kg(line.GrossWeightKg));
+                FormatParagraph(counts[i], "center", 24);
+                FormatParagraph(descriptions[i], "left", 24);
+                FormatParagraph(weights[i], "center", 24);
             }
             SetParagraph(descriptions[6], "");
             SetParagraph(counts[8], Count(c.TotalPackages)); SetParagraph(weights[9], Kg(c.TotalGrossWeightKg));
+            FormatParagraph(counts[8], "center", 24);
+            FormatParagraph(weights[9], "center", 24);
+            foreach (var paragraph in counts.Concat(weights).Where(p =>
+                Text(p).Contains("TOTAL", StringComparison.OrdinalIgnoreCase)))
+                FormatParagraph(paragraph, "center", 24, true);
             Set(rows, 16, 1, c.Payment?.ToString().ToUpperInvariant() ?? "");
             Set(rows, 16, 2, c.Currency == "USD" ? "USD$" : c.Currency);
             Set(rows, 16, 4, c.InternationalFreight.HasValue ? Amount(c.InternationalFreight.Value) : "");
             Set(rows, 17, 3, c.Insurance.HasValue ? "SEGURO" : "");
             Set(rows, 17, 4, c.Insurance.HasValue ? Amount(c.Insurance.Value) : "");
             Set(rows, 18, 4, c.InternationalFreight.HasValue ? Amount(c.TotalFreightAndInsurance) : "");
+            // Flete, seguro y total are one visual block. The optional insurance
+            // must not inherit the serif/default formatting of its empty slot.
+            foreach (var column in new[] { 1, 2, 3, 4 })
+                FormatCell(Cells(rows[16])[column], "center", 24, true);
+            foreach (var row in new[] { 17, 18 })
+                foreach (var column in new[] { 3, 4 })
+                    FormatCell(Cells(rows[row])[column], "center", 24, true);
         });
     }
 
@@ -245,6 +379,9 @@ public static class RoadDocxDraftBinder
             Set(header, 4, 1, t.Seal);
             Set(header, 5, 1, t.Driver); Set(header, 5, 3, t.EntryCustoms);
             Set(header, 6, 1, t.Passport); Set(header, 6, 3, t.LoadingDate);
+            foreach (var row in header)
+                foreach (var column in new[] { 1, 3 })
+                    if (Cells(row).Length > column) FormatCell(Cells(row)[column], "center", 24);
             var templateRow = Rows(tables[1])[1];
             // Copy the original row style verbatim for each cargo. Multiple-page
             // layout and totals positioning need visual verification before issue.
@@ -258,12 +395,14 @@ public static class RoadDocxDraftBinder
                 SetCell(cells[3], cargo.CpNumber);
                 SetCell(cells[4], string.Join("\n", cargo.Lines.Select(l => l.Description)));
                 SetCell(cells[5], Kg(cargo.TotalGrossWeightKg)); SetCell(cells[6], Count(cargo.TotalPackages));
+                foreach (var cell in cells) FormatCell(cell, "center", 20);
                 templateRow.AddBeforeSelf(row);
             }
             templateRow.Remove();
             var totals = Rows(tables[2]);
             SetManifestWeight(Cells(totals[0])[1], Kg(manifest.TotalGrossWeightKg));
             Set(totals, 0, 2, Count(manifest.TotalPackages) + " PIEZAS");
+            foreach (var cell in Cells(totals[0])) FormatCell(cell, "center", 20, true);
         });
     }
 

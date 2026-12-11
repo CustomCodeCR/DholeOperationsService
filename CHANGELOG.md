@@ -6,6 +6,14 @@
 - Synchronize the maritime Origin review checklist from the persisted review fingerprint, invalidate stale evidence and block manual completion or destination handoff without current review. Routine maritime tracking no longer requires fictitious location or details for automatic checklist evidence.
 - New maritime-only routing, exceptional correction workflow, external Track & Trace and 15-day arrival notices are excluded from this release and remain pending.
 
+## [0.81.8] - 2026-12-11 (candidate)
+
+- PATCH: print weights, freight, insurance and totals with a comma, at most two decimals, no trailing zeros and no grouping; round only at render time. Retain the 0.81.7 font and alignment fixes, original templates and operational precision. CI and staging validation pending.
+
+## [0.81.7] - 2026-12-11 (candidate)
+
+- PATCH: one Calibri-compatible font family throughout generated road documents; explicit matching sizes, emphasis and alignment for cargo rows, freight/insurance/total, and manifest totals. Preserve pinned template geometry and legal content. Add DOCX field regression and rendered-PDF font checks. CI and authenticated staging pending.
+
 ## [0.81.6] - 2026-12-11
 
 - PATCH: print full Spanish country names without changing operational ISO codes. Keep physical loading, unloading and final delivery locations as independent manual draft fields; map final delivery to manifest only. Preserve template styles, draft ACL, optimistic concurrency, outbox and grouped manifest common-value semantics.
