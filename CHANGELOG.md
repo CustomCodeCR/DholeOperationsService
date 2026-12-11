@@ -1,3 +1,7 @@
+## [0.80.1] - 2026-12-10 (draft candidate; not for merge)
+
+- PATCH: authorized, version-bound Word and PDF previews for own carta porte and individual, master and country manifests. Separates preview and issuance readiness; uses real GCF hierarchy, complete access-checked snapshots, pinned reviewed original templates mounted read-only, bounded PDF conversion, and controlled errors. Adds regression tests and protected provisioning instructions. Original files, visual and authenticated staging acceptance, official immutable issuance and latest CI remain pending.
+
 ## [0.80.0] - 2026-12-10 (staging candidate)
 
 - MINOR: expose actual transit duration and signed arrival deviation against the persisted plan in the existing authorized itinerary projection. Missing dates stay unknown; no new state transitions, persistence or checklist rules. New connection/incidence workflows, tracking integrations and SLA are outside this delivery.

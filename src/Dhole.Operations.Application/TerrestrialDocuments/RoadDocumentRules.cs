@@ -48,20 +48,55 @@ public static class RoadDocumentRules
         return errors;
     }
 
+    // Preview validation is deliberately separate from issuance readiness.
+    // A missing reference, payment, amount or approval is not a fabricated value.
+    // The renderer must visibly identify the result as a non-official draft.
+    public static IReadOnlyList<string> ValidatePreview(RoadCargo cargo)
+    {
+        var errors = new List<string>();
+        if (cargo.CaseId == Guid.Empty) errors.Add("CASE_REQUIRED");
+        if (!Enum.IsDefined(cargo.Issuer)) errors.Add("INVALID_ISSUER");
+        if (cargo.Payment.HasValue && !Enum.IsDefined(cargo.Payment.Value)) errors.Add("INVALID_FREIGHT_PAYMENT");
+        if (cargo.Currency is null || cargo.Currency.Length != 3 || !cargo.Currency.All(c => c is >= 'A' and <= 'Z'))
+            errors.Add("CURRENCY_REQUIRED");
+        if (cargo.InternationalFreight is < 0 or > 1000000000m || cargo.Insurance is < 0 or > 1000000000m ||
+            (cargo.InternationalFreight.HasValue && decimal.Round(cargo.InternationalFreight.Value, 2) != cargo.InternationalFreight.Value) ||
+            (cargo.Insurance.HasValue && decimal.Round(cargo.Insurance.Value, 2) != cargo.Insurance.Value))
+            errors.Add("INVALID_FREIGHT_OR_INSURANCE");
+        if (cargo.Lines is null || cargo.Lines.Count > 200 || cargo.Lines.Any(l => l is null ||
+            l.Packages is <= 0 or > 10000000 || string.IsNullOrWhiteSpace(l.Description) || l.Description.Length > 1000 ||
+            l.GrossWeightKg is <= 0 or > 1000000000m || decimal.Round(l.GrossWeightKg, 3) != l.GrossWeightKg) ||
+            cargo.Lines.Sum(l => (long)l.Packages) > int.MaxValue)
+            errors.Add("INVALID_CARGO_LINES");
+        return errors;
+    }
+
+    public static string PreviewReference(string? reference) =>
+        string.IsNullOrWhiteSpace(reference) ? "BORRADOR" : $"BORRADOR - {reference.Trim()}";
+
     private static bool IsCountry(string? country) =>
         country is { Length: 2 } && country.All(c => c is >= 'A' and <= 'Z');
 
     // Caller must supply only authorized, currently linked cargos of the chosen itinerary.
     // Country references are read from the registry, not reconstructed or incremented.
     public static IReadOnlyList<RoadManifest> BuildManifests(string masterGcf,
-        IReadOnlyDictionary<string, string> countryGcfs, IReadOnlyList<RoadCargo> cargos)
+        IReadOnlyDictionary<string, string> countryGcfs, IReadOnlyList<RoadCargo> cargos) =>
+        BuildManifestHierarchy(masterGcf, countryGcfs, cargos, false);
+
+    public static IReadOnlyList<RoadManifest> BuildPreviewManifests(string masterGcf,
+        IReadOnlyDictionary<string, string> countryGcfs, IReadOnlyList<RoadCargo> cargos) =>
+        BuildManifestHierarchy(masterGcf, countryGcfs, cargos, true);
+
+    private static IReadOnlyList<RoadManifest> BuildManifestHierarchy(string masterGcf,
+        IReadOnlyDictionary<string, string> countryGcfs, IReadOnlyList<RoadCargo> cargos, bool preview)
     {
         if (string.IsNullOrWhiteSpace(masterGcf) || cargos.Count == 0) throw new ArgumentException("MANIFEST_SCOPE_REQUIRED");
         if (cargos.Select(c => c.CaseId).Distinct().Count() != cargos.Count ||
             cargos.Select(c => c.Gcf).Distinct(StringComparer.OrdinalIgnoreCase).Count() != cargos.Count)
             throw new ArgumentException("DUPLICATE_CARGO");
-        if (cargos.Any(c => Validate(c).Count != 0)) throw new ArgumentException("CARGO_NOT_READY");
-        if (cargos.GroupBy(c => (c.Issuer, Number: c.CpNumber.ToUpperInvariant())).Any(g => g.Count() > 1))
+        if (cargos.Any(c => string.IsNullOrWhiteSpace(c.Gcf) || !IsCountry(c.DestinationCountry) || (preview ? ValidatePreview(c) : Validate(c)).Count != 0)) throw new ArgumentException("CARGO_NOT_READY");
+        if (cargos.Sum(c => (long)c.TotalPackages) > int.MaxValue) throw new ArgumentException("MANIFEST_TOTAL_TOO_LARGE");
+        if (cargos.Where(c => !string.IsNullOrWhiteSpace(c.CpNumber)).GroupBy(c => (c.Issuer, Number: c.CpNumber.ToUpperInvariant())).Any(g => g.Count() > 1))
             throw new ArgumentException("DUPLICATE_CP_NUMBER");
         var result = new List<RoadManifest> { new(masterGcf, RoadManifestLevel.Master, null, cargos.ToArray()) };
         foreach (var group in cargos.GroupBy(c => c.DestinationCountry).OrderBy(g => g.Key, StringComparer.Ordinal))
