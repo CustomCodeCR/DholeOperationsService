@@ -16,4 +16,8 @@
     <ProjectReference Include="../Dhole.Operations.Infrastructure/Dhole.Operations.Infrastructure.csproj" />
     <ProjectReference Include="../Dhole.Operations.Persistence/Dhole.Operations.Persistence.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <None Remove="Templates/Road/*.docx" />
+    <Content Include="Templates/Road/*.docx" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

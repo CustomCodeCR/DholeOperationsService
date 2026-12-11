@@ -14,8 +14,8 @@ public sealed record RoadPartyPrintData(string Name, string Address, string TaxI
 public sealed record RoadCargoPrintData(RoadCargo Cargo, string InvoiceNumbers,
     RoadPartyPrintData Exporter, RoadPartyPrintData Consignee, RoadPartyPrintData Notify);
 
-// Draft-only binder. This deliberately does not claim that Word or PDF pagination
-// has been validated. The original template must be passed byte-for-byte.
+// Draft-only binder. The sanitized, pinned template must be passed byte-for-byte.
+// Do not change the original layout or claim an official issuance.
 public static class RoadDocxDraftBinder
 {
     private static readonly XNamespace W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
@@ -90,6 +90,10 @@ public static class RoadDocxDraftBinder
                 {
                     var document = XDocument.Load(from, LoadOptions.PreserveWhitespace);
                     action(document);
+                    // The blank source form retains its original labels. A generated draft
+                    // must not present itself as the official original, even in a header.
+                    foreach (var node in document.Descendants(W + "t").Where(n => n.Value.Trim() == "ORIGINAL"))
+                        node.Value = "BORRADOR";
                     document.Save(to, SaveOptions.DisableFormatting);
                 }
                 else from.CopyTo(to);

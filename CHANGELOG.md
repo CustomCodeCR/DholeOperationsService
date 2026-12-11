@@ -1,3 +1,7 @@
+## [0.81.3] - 2026-12-11
+
+- PATCH: bundle sanitized, fingerprint-pinned Carta Porte and manifest DOCX forms; remove missing host-template and manual review flag dependency for previews. Preserve original first-page layout and ACL, render drafts clearly marked, validate Word binding and container PDF conversion. Official issuance and authenticated staging validation remain pending.
+
 ## [0.81.2] - 2026-12-11 (draft candidate; not for merge)
 
 - PATCH: distinguish unreviewed and missing road templates, and retryable PDF renderer failures from draft conflicts; check pinned template fingerprints and renderer inside staging API after deployment. Template provisioning and authenticated download validation remain blocked.
