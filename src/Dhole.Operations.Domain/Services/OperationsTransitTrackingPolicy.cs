@@ -18,7 +18,9 @@ public static class OperationsTransitTrackingPolicy
         (kind is "TRACKING" or "INCIDENT" or "DELAY" or "DELAY_NOTICE" || kind == "BORDER" && mode == "ROAD" ||
          kind == "VEHICLE_CHANGE" && mode == "ROAD" || kind == "TRANSSHIPMENT" && mode == "MARITIME" ||
          kind == "CONNECTION" && mode is ("AIR" or "MARITIME" or "MULTIMODAL")) &&
-        location?.Trim().Length is >= 1 and <= 250 && detail?.Trim().Length is >= 1 and <= 4000 &&
+        (mode == "MARITIME" && kind == "TRACKING"
+            ? location?.Trim().Length is >= 0 and <= 250 && detail?.Trim().Length is >= 0 and <= 4000
+            : location?.Trim().Length is >= 1 and <= 250 && detail?.Trim().Length is >= 1 and <= 4000) &&
         (reference is null || reference.Length <= 250) && occurred != default && occurred <= now &&
         (!next.HasValue || next.Value >= occurred);
     public static bool CanConfirmLegacyArrival(string mode, bool hasLegs, DateTimeOffset? departure,
