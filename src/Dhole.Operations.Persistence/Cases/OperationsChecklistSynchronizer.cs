@@ -43,6 +43,7 @@ public static class OperationsChecklistSynchronizer
         var itinerary = await db.ItineraryLegs.AsNoTracking().Where(l => l.CaseId == caseId)
             .OrderBy(l => l.Sequence).ToArrayAsync(ct);
         var itineraryTransports = itinerary.Where(l => l.Status != "CANCELLED").Select(l => l.TransportCode).ToArray();
+        var directNonMaritime = OperationsTransportOwnership.DirectNonMaritime(operation, itineraryTransports);
         var teamNames = await db.Teams.AsNoTracking().Where(t => t.CompanyId == operation.CompanyId).ToDictionaryAsync(t => t.Id, t => t.Name, ct);
         var documents = await db.Documents.AsNoTracking().Where(d => d.CaseId == caseId &&
             d.AccessClass == OperationsDocumentPolicy.Operational).ToArrayAsync(ct);
@@ -133,7 +134,8 @@ public static class OperationsChecklistSynchronizer
                 var now = DateTimeOffset.UtcNow;
                 var lcl = OperationsMaritimeChecklistPolicy.LclApplies(operation.ModalityCode, opening);
                 var mode = roadOrigin ? "road" : airOrigin ? "air" : lcl ? "lcl" : "fcl";
-                var transferAction = $"operations.origin.{mode}.transferred";
+                var transferAction = directNonMaritime ? OperationsTransportOwnership.DirectHandoff : $"operations.origin.{mode}.transferred";
+                var receivingDepartments = directNonMaritime ? new[] { "DOCUMENTACION" } : new[] { "DOCUMENTACION", "TRANSITO" };
                 var transitQueueAction = $"operations.origin.{mode}.transit.queued";
                 var factsSource = mode.ToUpperInvariant() + "_CURRENT_FACTS";
                 var shippingOrder = OperationsFclChecklistPolicy.HasShippingOrder(documents, stage.Id);
@@ -165,7 +167,7 @@ public static class OperationsChecklistSynchronizer
                         (x.ActionCode == "operations.origin.prealert.documentation.queued" || x.ActionCode == "operations.origin.prealert.transit.queued"))
                         .Select(x => x.ActionCode).ToArrayAsync(ct);
                     var queued = queuedDepartments.ToHashSet(StringComparer.Ordinal);
-                    foreach (var department in new[] { "DOCUMENTACION", "TRANSITO" })
+                    foreach (var department in receivingDepartments)
                     {
                         var action = department == "DOCUMENTACION" ? "operations.origin.prealert.documentation.queued" : "operations.origin.prealert.transit.queued";
                         if (queued.Contains(action)) continue;
@@ -200,9 +202,9 @@ public static class OperationsChecklistSynchronizer
                         OperationsAuditWriter.Case(db, caseId, stage.Id, prealertActor, action, null, new { departureId, department, recipientCount = users.Length });
                         queued.Add(action); changed = true;
                     }
-                    if (queued.Contains("operations.origin.prealert.documentation.queued") && queued.Contains("operations.origin.prealert.transit.queued"))
+                    if (receivingDepartments.All(d => queued.Contains(d == "DOCUMENTACION" ? "operations.origin.prealert.documentation.queued" : "operations.origin.prealert.transit.queued")))
                     {
-                        OperationsAuditWriter.Case(db, caseId, stage.Id, prealertActor, "operations.origin.prealert.queued", null, new { departureId, departments = new[] { "DOCUMENTACION", "TRANSITO" } });
+                        OperationsAuditWriter.Case(db, caseId, stage.Id, prealertActor, "operations.origin.prealert.queued", null, new { departureId, departments = receivingDepartments });
                         prealertQueued = true; changed = true;
                     }
                     // Register the operational dispatch once at least one real department
@@ -271,6 +273,46 @@ public static class OperationsChecklistSynchronizer
                     (!roadOrigin || rules.All(r => OperationsFtlChecklistPolicy.CurrentFacts(r.Code, opening, stageDocuments))) &&
                     (!airOrigin || rules.All(r => OperationsAirChecklistPolicy.CurrentFacts(r.Code, opening, documents))))
                 {
+                    if (directNonMaritime)
+                    {
+                        // Direct movements remain with their actual Origin operator until real arrival.
+                        // Do not create a maritime stage or infer arrival from ETA.
+                        var tracking = TransitTracking.Read(stage.TransitTrackingJson);
+                        if (tracking.LegacyArrivalAt is DateTimeOffset arrival && progress!.ActualDepartureAtUtc is DateTimeOffset departure &&
+                            arrival >= departure && arrival <= now && OperationsWorkflow2027Policy.SupportedDestination(operation.DestinationCountryCode))
+                        {
+                            var department = OperationsItineraryPolicy.DestinationDepartment(operation.DestinationCountryCode!);
+                            var target = await db.CaseStages.SingleOrDefaultAsync(x => x.CaseId == caseId && x.DepartmentCode == department, ct);
+                            if (target is null)
+                            {
+                                target = new OperationsCaseStage { CaseId = caseId, DepartmentCode = department, Status = "PENDING" };
+                                db.CaseStages.Add(target);
+                            }
+                            else if (target.Status == "WAITING_ARRIVAL") { target.Status = "PENDING"; target.Version++; }
+                            if (target.Status is ("PENDING" or "READY" or "IN_PROGRESS" or "COMPLETED"))
+                            {
+                                var trackedCase = await db.Cases.SingleAsync(c => c.Id == caseId, ct);
+                                var trackedOrigin = await db.CaseStages.SingleAsync(x => x.Id == stage.Id, ct);
+                                trackedOrigin.Status = "COMPLETED"; trackedOrigin.CompletedAtUtc = now; trackedOrigin.Version++;
+                                foreach (var assignment in await db.StageAssignments.Where(x => x.CaseStageId == stage.Id && x.ReleasedAtUtc == null).ToArrayAsync(ct))
+                                    assignment.ReleasedAtUtc = now;
+                                foreach (var task in originTasks.Where(t => t.RuleCode == "ORIGIN_2027_HANDOVER" && t.Status is ("PENDING" or "IN_PROGRESS")))
+                                {
+                                    task.Status = "COMPLETED"; task.CompletedBy = actor; task.CompletedAtUtc = now; task.CompletionSource = "AUTOMATIC";
+                                    task.Version++; task.UpdatedAtUtc = now;
+                                    OperationsAuditWriter.Case(db, caseId, stage.Id, actor, "operations.checklist.automatically-completed", null, new { task.Id, task.RuleCode, source = "DIRECT_ARRIVAL_HANDOFF" });
+                                }
+                                trackedCase.Status = "ACTIVE"; trackedCase.Version++; trackedCase.UpdatedAtUtc = now;
+                                OperationsAuditWriter.Case(db, caseId, stage.Id, actor, transferAction, null, new { destinationStageId = target.Id, arrival });
+                                if (target.Status == "PENDING")
+                                    OperationsAuditWriter.Case(db, caseId, target.Id, actor, "operations.workflow.stage.queued", null, new { target.DepartmentCode, originStageId = stage.Id });
+                                db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1", JsonSerializer.Serialize(new { caseId, stageId = target.Id, version = trackedCase.Version })));
+                                changed = true;
+                            }
+                        }
+                        // No direct non-maritime branch may fall through to the Transit pool.
+                        continue;
+                    }
                     var transit = await db.CaseStages.SingleOrDefaultAsync(x => x.CaseId == caseId && x.DepartmentCode == "TRANSITO", ct);
                     var transitAssigned = transit is not null && await db.StageAssignments.AnyAsync(x => x.CaseStageId == transit.Id && x.ReleasedAtUtc == null, ct);
                     if (transit is null || transit.Status is ("PENDING" or "READY" or "IN_PROGRESS"))
