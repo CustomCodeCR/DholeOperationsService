@@ -81,7 +81,7 @@ public static class OperationsRoadManifestPreparationEndpoints
                 cargos.Add(cargo);
                 if (!await OperationsRoadDocumentAccess.CanReadAsync(operation.Id, http.User, access, db, ct))
                     return Results.Forbid();
-                var (transport, print) = OperationsRoadDocumentDraftEndpoints.PreviewPrintData(operation, draft, cargo);
+                var (transport, print) = await OperationsRoadDocumentDraftEndpoints.PreviewPrintData(operation, draft, cargo, drafts.GetValueOrDefault(operation.Id)?.UpdatedAtUtc, http, ct);
                 printData.Add(operation.Id, print);
                 transportData.Add(operation.Id, transport);
                 foreach (var error in RoadDocumentRules.ValidatePreview(cargo)) previewBlockers.Add(error);

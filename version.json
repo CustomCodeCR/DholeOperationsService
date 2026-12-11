@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "0.81.3",
-  "ecosystemVersion": "3.40.4",
-  "releaseId": "DH-20261211-ROAD-BUNDLED-CLEAN-TEMPLATES-3404",
+  "version": "0.81.4",
+  "ecosystemVersion": "3.40.6",
+  "releaseId": "DH-20261211-ROAD-DOCUMENT-DATA-LAYOUT-3406",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261211-ROAD-BUNDLED-CLEAN-TEMPLATES-3404"
+  "businessReleaseId": "DH-20261211-ROAD-DOCUMENT-DATA-LAYOUT-3406"
 }
