@@ -1,3 +1,7 @@
+## [0.80.1] - 2026-12-10 (draft candidate; not for merge)
+
+- PATCH: distinguish incomplete road-document previews from official issuance, visibly label preview references and leave absent freight values blank. Adds regression tests; protected original templates, download endpoints, PDF rendering, visual verification, Web/System coordination and CI/staging remain pending. Official issuance remains blocked.
+
 ## [0.80.0] - 2026-12-10 (staging candidate)
 
 - MINOR: expose actual transit duration and signed arrival deviation against the persisted plan in the existing authorized itinerary projection. Missing dates stay unknown; no new state transitions, persistence or checklist rules. New connection/incidence workflows, tracking integrations and SLA are outside this delivery.
