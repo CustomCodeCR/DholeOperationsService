@@ -50,11 +50,10 @@ public static class OperationsCaseWorkspaceEndpoints
             if (!await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null) return Results.Forbid();
-            var operation = await db.Cases.AsNoTracking()
-                .Where(x => x.Id == id)
-                .Select(x => new { x.Id, x.Status, x.ApertureType, x.CreatedBy })
-                .SingleOrDefaultAsync(ct);
+            var operation = await db.Cases.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct);
             if (operation is null) return Results.NotFound();
+            var directNonMaritime = OperationsTransportOwnership.Transport(operation) is ("ROAD" or "AIR") &&
+                !await db.ItineraryLegs.AnyAsync(l => l.CaseId == id && l.Status != "CANCELLED", ct);
             var stages = await db.CaseStages.AsNoTracking()
                 .Where(x => x.CaseId == id)
                 .Select(x => new { x.Id, x.DepartmentCode, x.Status, x.TeamId })
@@ -88,6 +87,8 @@ public static class OperationsCaseWorkspaceEndpoints
                 }
                 if (code == "DOCUMENTACION")
                     level = "READ_ONLY";
+                if (code == "TRANSITO" && directNonMaritime)
+                    level = "NOT_APPLICABLE";
                 tabs.Add(new { code, accessLevel = level });
             }
             return Results.Ok(new { caseId = id, tabs });
@@ -136,7 +137,10 @@ public static class OperationsCaseWorkspaceEndpoints
                     }
                 }
             }
-            var transitRead = await CanReadDepartment("TRANSITO",
+            var operation = await cases.SingleAsync(ct);
+            var directNonMaritime = OperationsTransportOwnership.Transport(operation) is ("ROAD" or "AIR") &&
+                !await db.ItineraryLegs.AnyAsync(l => l.CaseId == id && l.Status != "CANCELLED", ct);
+            var transitRead = !directNonMaritime && await CanReadDepartment("TRANSITO",
                 Has("operations.transit.read") || Has("operations.transit.manage"));
             var transitEdit = false;
             if (transitRead && Has("operations.transit.read") && Has("operations.transit.update"))
@@ -187,7 +191,7 @@ public static class OperationsCaseWorkspaceEndpoints
                 new { code = "QUO", accessLevel = "LOCKED" },
                 new { code = "DOCUMENTACION", accessLevel = "READ_ONLY" },
                 new { code = "COORDINACION_ORIGEN", accessLevel = originEdit ? "EDITABLE" : originRead ? "READ_ONLY" : "LOCKED" },
-                new { code = "TRANSITO", accessLevel = transitEdit ? "EDITABLE" : transitRead ? "READ_ONLY" : "LOCKED" },
+                new { code = "TRANSITO", accessLevel = directNonMaritime ? "NOT_APPLICABLE" : transitEdit ? "EDITABLE" : transitRead ? "READ_ONLY" : "LOCKED" },
                 new { code = "DESTINO", accessLevel = destinationStages.Count > 0 ? "READ_ONLY" : "LOCKED" }
             };
             return Results.Ok(new { caseId = id, contractVersion = 2, tabs, destinationStages });
