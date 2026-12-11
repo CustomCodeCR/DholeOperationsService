@@ -150,12 +150,15 @@ public static class OperationsRoadDocumentDraftEndpoints
     }
 
     internal static async Task<IResult> RenderPreviewAsync(IConfiguration config, bool cartaPorte,
-        Func<byte[], byte[]> bind, string fileName, CancellationToken ct)
+        Func<byte[], byte[]> bind, string fileName, CancellationToken ct, string? format = null)
     {
         // Deployment administrators must inspect the exact pinned originals for residual
         // customer content, hidden metadata, and layout before explicitly enabling previews.
         // A missing or changed original must never result in a substitute document.
         var section = config.GetSection("OperationsDocuments:RoadPreview");
+        if (format is not (null or "docx" or "pdf")) return Results.BadRequest(new { code = "OPERATIONS_ROAD_FORMAT_INVALID" });
+        if (format == "pdf" && !string.Equals(section["ReviewedPdfLayout"], "true", StringComparison.OrdinalIgnoreCase))
+            return Results.Json(new { code = "OPERATIONS_ROAD_PDF_LAYOUT_UNAVAILABLE" }, statusCode: 503);
         var path = section[cartaPorte ? "CartaPortePath" : "ManifestPath"];
         if (!bool.TryParse(section["ReviewedOriginals"], out var reviewed) || !reviewed ||
             string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path))
@@ -170,13 +173,15 @@ public static class OperationsRoadDocumentDraftEndpoints
             var original = bytes.ToArray();
 
             var file = bind(original);
+            if (format == "pdf")
+                return Results.File(await RoadPreviewPdfConverter.ConvertAsync(file, ct), "application/pdf", Path.ChangeExtension(fileName, ".pdf"));
             return Results.File(file, "application/vnd.openxmlformats-officedocument.wordprocessingml.document", fileName);
         }
         catch (InvalidOperationException)
         {
             return Results.Conflict(new { code = "OPERATIONS_ROAD_PREVIEW_LAYOUT_OR_DATA" });
         }
-        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or System.Xml.XmlException or IndexOutOfRangeException or ArgumentException)
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or System.Xml.XmlException or IndexOutOfRangeException or ArgumentException or System.ComponentModel.Win32Exception)
         {
             return Results.Json(new { code = "OPERATIONS_ROAD_TEMPLATE_INVALID" }, statusCode: 503);
         }
@@ -219,7 +224,7 @@ public static class OperationsRoadDocumentDraftEndpoints
         // Read-only rendering of a saved snapshot. No official number is allocated.
         api.MapGet("/cases/{id:guid}/road-document-preview/{kind}", async (Guid id, string kind,
             long caseVersion, long draftVersion, HttpContext http, OperationsCaseAccess access,
-            OperationsDbContext db, IConfiguration config, CancellationToken ct) =>
+            OperationsDbContext db, IConfiguration config, CancellationToken ct, string? format = null) =>
         {
             http.Response.Headers.CacheControl = "private, no-store";
             if (!Enabled(config) || !OperationsCaseAccess.HasScope(http.User, "operations.case.read") ||
@@ -245,7 +250,7 @@ public static class OperationsRoadDocumentDraftEndpoints
                 RoadDocxDraftBinder.ManifestDraft(original, transport,
                     new RoadManifest(cargo.Gcf, RoadManifestLevel.Cargo, cargo.DestinationCountry, new[] { cargo }),
                     new Dictionary<Guid, RoadCargoPrintData> { [id] = print }),
-                $"BORRADOR-{kind}-{id:N}-v{saved.Version}.docx", ct);
+                $"BORRADOR-{kind}-{id:N}-v{saved.Version}.docx", ct, format);
         });
 
         api.MapPut("/cases/{id:guid}/road-document-draft", async (Guid id, SaveRequest input, HttpContext http,
