@@ -32,7 +32,7 @@ public static class OperationsRoadManifestPreparationEndpoints
     {
         api.MapGet("/consolidation-itineraries/{id:guid}/road-manifest-preparation", async (
             Guid id, HttpContext http, OperationsCaseAccess access, OperationsDbContext db,
-            IConfiguration config, CancellationToken ct, string? previewNumber = null, string? snapshotToken = null) =>
+            IConfiguration config, CancellationToken ct, string? previewNumber = null, string? snapshotToken = null, string? format = null) =>
         {
             if (!bool.TryParse(config["OperationsDocuments:Enabled"], out var enabled) || !enabled ||
                 OperationsCaseAccess.UserId(http.User) is null ||
@@ -140,7 +140,7 @@ public static class OperationsRoadManifestPreparationEndpoints
                 await tx.CommitAsync(ct);
                 return await OperationsRoadDocumentDraftEndpoints.RenderPreviewAsync(config, false,
                     original => RoadDocxDraftBinder.ManifestDraft(original, shared, selected, printData),
-                    $"BORRADOR-manifiesto-{selected.Level}-{id:N}.docx", ct);
+                    $"BORRADOR-manifiesto-{selected.Level}-{id:N}.docx", ct, format);
             }
             var manifests = new List<object>();
             if (blockers.Count == 0)
