@@ -1,3 +1,7 @@
+## [0.81.5] - 2026-12-11
+
+- PATCH: preserve original DOCX run/paragraph styles, labels, spacing, tabs and table/page geometry; remove hard-coded Arial/size/alignment overrides, retain legal wording and use metric-compatible Office font families for PDF conversion. Add structural regression checks for both pinned templates; authenticated visual acceptance pending.
+
 ## [0.81.4] - 2026-12-11
 
 - PATCH: resolve authorized CRM participants, fiscal identifiers and unambiguous addresses in the same server projection used for Word/PDF and the draft UI; prefer canonical Origin fields, use saved draft date, normalize generated value typography and numeric alignment while retaining pinned templates. Regression tests added; visual and staging acceptance pending.

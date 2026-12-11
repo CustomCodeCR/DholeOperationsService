@@ -11,12 +11,11 @@ public sealed class RoadBundledTemplateTests
     private static byte[] Template(string name) =>
         File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Templates", "Road", name));
 
-    private static string DocumentText(byte[] data)
+    private static XDocument ReadDocument(byte[] data)
     {
         using var archive = new ZipArchive(new MemoryStream(data), ZipArchiveMode.Read);
         using var stream = archive.GetEntry("word/document.xml")!.Open();
-        XNamespace w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
-        return string.Join(" ", XDocument.Load(stream).Descendants(w + "t").Select(t => t.Value));
+        return XDocument.Load(stream, LoadOptions.PreserveWhitespace);
     }
 
     [TestMethod]
@@ -40,17 +39,56 @@ public sealed class RoadBundledTemplateTests
         var mfDoc = RoadDocxDraftBinder.ManifestDraft(mf, transport,
             new RoadManifest(cargo.Gcf, RoadManifestLevel.Cargo, "CR", new[] { cargo }),
             new Dictionary<Guid, RoadCargoPrintData> { [cargo.CaseId] = print });
-        foreach (var file in new[] { cpDoc, mfDoc })
+        foreach (var (template, file) in new[] { (cp, cpDoc), (mf, mfDoc) })
         {
             RoadPreviewPdfConverter.ValidatePackage(file);
-            var text = DocumentText(file);
+            XNamespace w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+            var source = ReadDocument(template);
+            var filled = ReadDocument(file);
+            var text = string.Join(" ", filled.Descendants(w + "t").Select(t => t.Value));
+            AssertTemplateFormatting(source, filled, w);
             StringAssert.Contains(text, "BORRADOR");
             StringAssert.Contains(text, "Carga sintética");
             StringAssert.Contains(text, "18.500");
             StringAssert.Contains(text, "Conductor de prueba");
             StringAssert.Contains(text, "Parte de prueba");
             StringAssert.Contains(text, "FISCAL-TEST-001");
-            Assert.IsFalse(text.Split(' ').Contains("ORIGINAL"));
+            Assert.IsFalse(filled.Descendants(w + "p").Any(p =>
+                string.Concat(p.Descendants(w + "t").Select(t => t.Value)).Trim() == "ORIGINAL"));
+            if (ReferenceEquals(template, cp))
+                StringAssert.Contains(text, "ORIGINAL"); // legal text is not a copy label
         }
+    }
+    private static void AssertTemplateFormatting(XDocument source, XDocument filled, XNamespace w)
+    {
+        // One cargo preserves the original structure, including every page,
+        // table, row, cell, paragraph and existing run formatting property.
+        foreach (var tag in new[] { "sectPr", "tblPr", "tblGrid", "trPr", "tcPr", "pPr" })
+        {
+            var expected = source.Descendants(w + tag).ToArray();
+            var actual = filled.Descendants(w + tag).ToArray();
+            Assert.AreEqual(expected.Length, actual.Length, tag);
+            for (var i = 0; i < expected.Length; i++)
+                Assert.IsTrue(XNode.DeepEquals(expected[i], actual[i]), $"{tag}[{i}] changed");
+        }
+        // Additional runs may be necessary in empty cells, but no original
+        // run style, tab, or break may be altered or removed.
+        var originalRuns = source.Descendants(w + "r").Where(r => r.Element(w + "rPr") is not null).ToArray();
+        var newRuns = filled.Descendants(w + "r").Where(r => r.Element(w + "rPr") is not null).ToArray();
+        var position = 0;
+        foreach (var original in originalRuns)
+        {
+            while (position < newRuns.Length && !XNode.DeepEquals(original.Element(w + "rPr"), newRuns[position].Element(w + "rPr")))
+                position++;
+            Assert.IsTrue(position < newRuns.Length, "An original font/emphasis/spacing run was changed or removed");
+            position++;
+        }
+        Assert.AreEqual(source.Descendants(w + "tab").Count(), filled.Descendants(w + "tab").Count());
+        var originalStatic = source.Descendants(w + "p")
+            .Select(p => string.Concat(p.Descendants(w + "t").Select(t => t.Value)))
+            .Where(v => !string.IsNullOrWhiteSpace(v) && v.Trim() != "ORIGINAL").ToArray();
+        var filledStatic = filled.Descendants(w + "p").Select(p => string.Concat(p.Descendants(w + "t").Select(t => t.Value))).ToArray();
+        foreach (var label in originalStatic)
+            Assert.IsTrue(filledStatic.Any(x => x.Contains(label, StringComparison.Ordinal)), $"Static label changed: {label}");
     }
 }
