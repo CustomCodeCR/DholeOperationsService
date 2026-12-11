@@ -25,7 +25,7 @@ public static class OperationsRoadManifestPreparationEndpoints
             Common(x => x.ExitCustoms), Common(x => x.EntryCustoms), Common(x => x.CargoOrigin), Common(x => x.Destination),
             Common(x => x.Driver), Common(x => x.Passport), Common(x => x.Seal), Common(x => x.TrailerPlate),
             Common(x => x.TractorPlate), Common(x => x.DriverLicense), Common(x => x.DriverNationality),
-            Common(x => x.Carrier), Common(x => x.CarrierCode));
+            Common(x => x.Carrier), Common(x => x.CarrierCode), Common(x => x.FinalDeliveryPlace));
     }
 
     public static void Map(RouteGroupBuilder api)

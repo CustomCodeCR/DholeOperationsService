@@ -1,3 +1,7 @@
+## [0.81.6] - 2026-12-11
+
+- PATCH: print full Spanish country names without changing operational ISO codes. Keep physical loading, unloading and final delivery locations as independent manual draft fields; map final delivery to manifest only. Preserve template styles, draft ACL, optimistic concurrency, outbox and grouped manifest common-value semantics.
+
 ## [0.81.5] - 2026-12-11
 
 - PATCH: preserve original DOCX run/paragraph styles, labels, spacing, tabs and table/page geometry; remove hard-coded Arial/size/alignment overrides, retain legal wording and use metric-compatible Office font families for PDF conversion. Add structural regression checks for both pinned templates; authenticated visual acceptance pending.

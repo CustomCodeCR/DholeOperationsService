@@ -10,7 +10,7 @@ public static class RoadOcrReview
 {
     public static readonly string[] EditableFields = [
         "invoiceNumber", "shipper", "consignee", "notifyParty", "shipperAddress", "consigneeAddress",
-        "shipperTaxId", "consigneeTaxId", "notifyTaxId", "loadingPlace", "unloadingPlace", "exitCustoms",
+        "shipperTaxId", "consigneeTaxId", "notifyTaxId", "loadingPlace", "unloadingPlace", "finalDeliveryPlace", "exitCustoms",
         "entryCustoms", "driver", "passport", "driverLicense", "driverNationality", "trailerPlate",
         "tractorPlate", "sealNumber", "carrier", "carrierCode", "loadingDate", "cargoOrigin", "destination"
     ];
@@ -23,6 +23,7 @@ public static class RoadOcrReview
         ("notifyTaxId", @"(?:RUC (?:de )?notify|Notify tax ID)"),
         ("loadingPlace", @"(?:Lugar de carga|Loading place|Place of loading)"),
         ("unloadingPlace", @"(?:Lugar de descarga|Unloading place|Place of unloading)"),
+        ("finalDeliveryPlace", @"(?:Destino final de la mercader[ií]a|Destino final de la mercanc[ií]a|Final delivery place)"),
         ("exitCustoms", @"(?:Aduana de salida|Exit customs)"),
         ("entryCustoms", @"(?:Aduana de ingreso|Entry customs)"),
         ("driver", @"(?:Nombre (?:del? )?(?:chofer|conductor)|Chofer|Conductor|Driver)"),

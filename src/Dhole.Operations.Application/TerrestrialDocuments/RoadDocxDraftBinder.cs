@@ -8,7 +8,8 @@ public sealed record RoadTransportPrintData(
     string IssueDate, string LoadingDate, string LoadingPlace, string UnloadingPlace,
     string ExitCustoms, string EntryCustoms, string CargoOrigin, string Destination,
     string Driver, string Passport, string Seal, string TrailerPlate, string TractorPlate,
-    string DriverLicense, string DriverNationality, string Carrier, string CarrierCode);
+    string DriverLicense, string DriverNationality, string Carrier, string CarrierCode,
+    string FinalDeliveryPlace = "");
 
 public sealed record RoadPartyPrintData(string Name, string Address, string TaxId, string Contact = "");
 public sealed record RoadCargoPrintData(RoadCargo Cargo, string InvoiceNumbers,
@@ -237,7 +238,7 @@ public static class RoadDocxDraftBinder
             SetParagraph(paragraphs[4], t.CargoOrigin);
             var tables = Tables(document);
             var header = Rows(tables[0]);
-            Set(header, 0, 1, t.ExitCustoms); Set(header, 0, 3, t.Destination);
+            Set(header, 0, 1, t.ExitCustoms); Set(header, 0, 3, t.FinalDeliveryPlace);
             Set(header, 1, 1, t.LoadingPlace); Set(header, 1, 3, t.UnloadingPlace);
             Set(header, 2, 1, t.TrailerPlate); Set(header, 2, 3, t.Carrier);
             Set(header, 3, 1, t.TractorPlate); Set(header, 3, 3, t.CarrierCode);
