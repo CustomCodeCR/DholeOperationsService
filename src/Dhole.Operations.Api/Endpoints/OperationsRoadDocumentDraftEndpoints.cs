@@ -160,8 +160,9 @@ public static class OperationsRoadDocumentDraftEndpoints
         if (format == "pdf" && !string.Equals(section["ReviewedPdfLayout"], "true", StringComparison.OrdinalIgnoreCase))
             return Results.Json(new { code = "OPERATIONS_ROAD_PDF_LAYOUT_UNAVAILABLE" }, statusCode: 503);
         var path = section[cartaPorte ? "CartaPortePath" : "ManifestPath"];
-        if (!bool.TryParse(section["ReviewedOriginals"], out var reviewed) || !reviewed ||
-            string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path))
+        if (!bool.TryParse(section["ReviewedOriginals"], out var reviewed) || !reviewed)
+            return Results.Json(new { code = "OPERATIONS_ROAD_TEMPLATE_REVIEW_REQUIRED" }, statusCode: 503);
+        if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path) || !File.Exists(path))
             return Results.Json(new { code = "OPERATIONS_ROAD_TEMPLATE_UNAVAILABLE" }, statusCode: 503);
         try
         {
@@ -176,6 +177,14 @@ public static class OperationsRoadDocumentDraftEndpoints
             if (format == "pdf")
                 return Results.File(await RoadPreviewPdfConverter.ConvertAsync(file, ct), "application/pdf", Path.ChangeExtension(fileName, ".pdf"));
             return Results.File(file, "application/vnd.openxmlformats-officedocument.wordprocessingml.document", fileName);
+        }
+        catch (InvalidOperationException ex) when (ex.Message == "ROAD_PDF_BUSY")
+        {
+            return Results.Json(new { code = "OPERATIONS_ROAD_PDF_BUSY" }, statusCode: 503);
+        }
+        catch (InvalidOperationException ex) when (ex.Message is "ROAD_PDF_TIMEOUT" or "ROAD_PDF_CONVERSION_FAILED" or "ROAD_PDF_PROCESS_UNAVAILABLE")
+        {
+            return Results.Json(new { code = "OPERATIONS_ROAD_PDF_CONVERSION_FAILED" }, statusCode: 503);
         }
         catch (InvalidOperationException)
         {

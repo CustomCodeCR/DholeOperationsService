@@ -1,3 +1,7 @@
+## [0.81.2] - 2026-12-11 (draft candidate; not for merge)
+
+- PATCH: distinguish unreviewed and missing road templates, and retryable PDF renderer failures from draft conflicts; check pinned template fingerprints and renderer inside staging API after deployment. Template provisioning and authenticated download validation remain blocked.
+
 ## [0.81.1] - 2026-12-11 (draft candidate; not for merge)
 
 - PATCH: authorized, version-bound Word and PDF previews for own carta porte and individual, master and country manifests. Separates preview and issuance readiness; uses real GCF hierarchy, complete access-checked snapshots, pinned reviewed original templates mounted read-only, bounded PDF conversion, and controlled errors. Adds regression tests and protected provisioning instructions. Original files, visual and authenticated staging acceptance, official immutable issuance and latest CI remain pending.
