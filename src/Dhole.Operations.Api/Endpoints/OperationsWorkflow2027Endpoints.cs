@@ -244,7 +244,7 @@ public static class OperationsWorkflow2027Endpoints
                     !await access.CanEditAssignedStageAsync(stage.Id, http.User, ct)) return Results.Forbid();
                 if (operation.Version != input.ExpectedCaseVersion || stage.Version != input.ExpectedStageVersion) return Conflict();
                 if (stage.Status is not ("READY" or "IN_PROGRESS") ||
-                    !stages.Any(s => s.DepartmentCode == "TRANSITO" && s.Status == "COMPLETED") ||
+                    !OperationsTransportOwnership.TransitSatisfied(operation, stages) ||
                     !stages.Any(s => OperationsItineraryPolicy.DestinationCountry(s.DepartmentCode) == operation.DestinationCountryCode && s.Status == "COMPLETED") ||
                     stages.Any(s => OperationsItineraryPolicy.DestinationCountry(s.DepartmentCode) != null && s.Status != "COMPLETED") ||
                     !await db.Documents.AnyAsync(d => d.CaseId == id && d.OwnerStageId != null, ct) ||
@@ -290,7 +290,7 @@ public static class OperationsWorkflow2027Endpoints
     {
         if (stages.Any(s => s.DepartmentCode != "FINANZAS" && s.Status is not ("COMPLETED" or "SKIPPED")) ||
             !stages.Any(s => s.DepartmentCode == "DOCUMENTACION" && s.Status == "COMPLETED") ||
-            !stages.Any(s => s.DepartmentCode == "TRANSITO" && s.Status == "COMPLETED") ||
+            !OperationsTransportOwnership.TransitSatisfied(operation, stages) ||
             !stages.Any(s => OperationsItineraryPolicy.DestinationCountry(s.DepartmentCode) == operation.DestinationCountryCode && s.Status == "COMPLETED")) return;
         if (stages.Any(s => s.DepartmentCode == "FINANZAS")) return;
         var finance = new OperationsCaseStage { CaseId = operation.Id, DepartmentCode = "FINANZAS", Status = "PENDING" };
