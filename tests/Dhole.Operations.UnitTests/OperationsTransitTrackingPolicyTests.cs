@@ -15,6 +15,17 @@ public sealed class OperationsTransitTrackingPolicyTests
         Assert.IsFalse(OperationsTransitTrackingPolicy.CanConfirmLegacyArrival("ROAD", false, now.AddDays(-1), null, now.AddMinutes(1), now));
     }
     [TestMethod]
+    public void MaritimeRoutineTrackingDoesNotRequireLocationOrObservations()
+    {
+        var now = DateTimeOffset.UtcNow;
+        Assert.IsTrue(OperationsTransitTrackingPolicy.Valid("MARITIME", "IN_TRANSIT", "TRACKING", "", "", null, now, null, now));
+        Assert.IsTrue(OperationsTransitTrackingPolicy.Valid("MARITIME", "DELAYED", "TRACKING", "", "", null, now, null, now));
+        Assert.IsFalse(OperationsTransitTrackingPolicy.Valid("MARITIME", "DELAYED", "INCIDENT", "", "", null, now, null, now));
+        Assert.IsFalse(OperationsTransitTrackingPolicy.Valid("MARITIME", "IN_TRANSIT", "TRACKING", null, "", null, now, null, now));
+        Assert.IsFalse(OperationsTransitTrackingPolicy.Valid("MARITIME", "IN_TRANSIT", "TRACKING", new string('x', 251), "", null, now, null, now));
+        Assert.IsFalse(OperationsTransitTrackingPolicy.Valid("ROAD", "IN_TRANSIT", "TRACKING", "", "", null, now, null, now));
+    }
+    [TestMethod]
     public void BorderAndVehicleChangesAreRoadOnlyAndEvidenceIsRequired()
     {
         var now = DateTimeOffset.UtcNow;
