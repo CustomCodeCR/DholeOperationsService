@@ -101,7 +101,7 @@ public static class RoadDocxDraftBinder
     public static byte[] CartaPorteDraft(byte[] original, RoadTransportPrintData t, RoadCargoPrintData p)
     {
         var c = p.Cargo;
-        if (c.Issuer != RoadDocumentIssuer.Own || RoadDocumentRules.Validate(c).Count != 0)
+        if (c.Issuer != RoadDocumentIssuer.Own || RoadDocumentRules.ValidatePreview(c).Count != 0)
             throw new InvalidOperationException("CARTA_PORTE_NOT_READY_OR_EXTERNAL");
         // Preserve the fixed-height original and fail closed for obvious overflow.
         // Visual validation must still confirm text wrapping and alignment.
@@ -110,7 +110,7 @@ public static class RoadDocxDraftBinder
         return Bind(original, true, document =>
         {
             var tables = Tables(document);
-            Set(Rows(tables[0]), 0, 2, c.CpNumber);
+            Set(Rows(tables[0]), 0, 2, RoadDocumentRules.PreviewReference(c.CpNumber));
             var rows = Rows(tables[1]);
             Set(rows, 0, 1, t.IssueDate); Set(rows, 0, 3, t.Driver);
             Set(rows, 1, 1, t.LoadingPlace); Set(rows, 1, 3, t.Passport);
@@ -138,25 +138,26 @@ public static class RoadDocxDraftBinder
             }
             SetParagraph(descriptions[6], "");
             SetParagraph(counts[8], Count(c.TotalPackages)); SetParagraph(weights[9], Kg(c.TotalGrossWeightKg));
-            Set(rows, 16, 1, c.Payment!.Value.ToString().ToUpperInvariant());
+            Set(rows, 16, 1, c.Payment?.ToString().ToUpperInvariant() ?? "");
             Set(rows, 16, 2, c.Currency == "USD" ? "USD$" : c.Currency);
-            Set(rows, 16, 4, Amount(c.InternationalFreight!.Value));
+            Set(rows, 16, 4, c.InternationalFreight.HasValue ? Amount(c.InternationalFreight.Value) : "");
             Set(rows, 17, 3, c.Insurance.HasValue ? "SEGURO" : "");
             Set(rows, 17, 4, c.Insurance.HasValue ? Amount(c.Insurance.Value) : "");
-            Set(rows, 18, 4, Amount(c.TotalFreightAndInsurance));
+            Set(rows, 18, 4, c.InternationalFreight.HasValue ? Amount(c.TotalFreightAndInsurance) : "");
         });
     }
 
     public static byte[] ManifestDraft(byte[] original, RoadTransportPrintData t, RoadManifest manifest,
         IReadOnlyDictionary<Guid, RoadCargoPrintData> printData)
     {
-        if (manifest.Cargos.Count == 0 || manifest.Cargos.Any(c => RoadDocumentRules.Validate(c).Count != 0))
+        if (manifest.Cargos.Count == 0 || manifest.Cargos.Select(c => c.CaseId).Distinct().Count() != manifest.Cargos.Count ||
+            manifest.Cargos.Any(c => RoadDocumentRules.ValidatePreview(c).Count != 0))
             throw new InvalidOperationException("MANIFEST_NOT_READY");
         return Bind(original, false, document =>
         {
             var body = document.Root!.Element(W + "body")!;
             var paragraphs = Paragraphs(body);
-            SetParagraph(paragraphs[3], "MANIFIESTO DE CARGA No. " + manifest.Number);
+            SetParagraph(paragraphs[3], "MANIFIESTO DE CARGA No. " + RoadDocumentRules.PreviewReference(manifest.Number));
             SetParagraph(paragraphs[4], t.CargoOrigin);
             var tables = Tables(document);
             var header = Rows(tables[0]);
