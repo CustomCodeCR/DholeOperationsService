@@ -30,7 +30,7 @@ public static class RoadDocxDraftBinder
     private static XElement[] Paragraphs(XElement element) => element.Elements(W + "p").ToArray();
     private static string Text(XElement p) => string.Concat(p.Descendants(W + "t").Select(t => t.Value));
 
-    private static void SetParagraph(XElement paragraph, string value)
+    private static void SetParagraph(XElement paragraph, string value, string? alignment = null, int size = 20)
     {
         var nodes = paragraph.Descendants(W + "t").ToArray();
         var target = nodes.FirstOrDefault(t => !string.IsNullOrWhiteSpace(t.Value)) ?? nodes.FirstOrDefault();
@@ -48,6 +48,27 @@ public static class RoadDocxDraftBinder
             run.Add(target);
         }
         foreach (var node in nodes) node.Value = "";
+        // Normalize inserted values without changing logos, borders or labels.
+        var targetRun = target.Parent!;
+        var properties = targetRun.Element(W + "rPr");
+        if (properties is null) { properties = new XElement(W + "rPr"); targetRun.AddFirst(properties); }
+        foreach (var name in new[] { "rFonts", "b", "bCs", "i", "iCs", "sz", "szCs", "color" })
+            properties.Elements(W + name).Remove();
+        properties.AddFirst(new XElement(W + "rFonts", new XAttribute(W + "ascii", "Arial"), new XAttribute(W + "hAnsi", "Arial"), new XAttribute(W + "cs", "Arial")));
+        properties.Add(new XElement(W + "b", new XAttribute(W + "val", "0")),
+            new XElement(W + "i", new XAttribute(W + "val", "0")),
+            new XElement(W + "color", new XAttribute(W + "val", "000000")),
+            new XElement(W + "sz", new XAttribute(W + "val", size)),
+            new XElement(W + "szCs", new XAttribute(W + "val", size)));
+        if (alignment is not null)
+        {
+            var pp = paragraph.Element(W + "pPr");
+            if (pp is null) { pp = new XElement(W + "pPr"); paragraph.AddFirst(pp); }
+            pp.Elements(W + "jc").Remove();
+            pp.Add(new XElement(W + "jc", new XAttribute(W + "val", alignment)));
+        }
+        paragraph.Descendants(W + "tab").Where(x => x.Parent?.Name == W + "r").Remove();
+        paragraph.Descendants(W + "br").Remove();
         target.SetAttributeValue(XNamespace.Xml + "space", "preserve");
         var lines = value.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
         target.Value = lines[0];
@@ -61,13 +82,13 @@ public static class RoadDocxDraftBinder
         }
     }
 
-    private static void SetCell(XElement cell, string value)
+    private static void SetCell(XElement cell, string value, string alignment = "left")
     {
         var paragraphs = Paragraphs(cell);
         var target = paragraphs.FirstOrDefault(p => !string.IsNullOrWhiteSpace(Text(p))) ?? paragraphs[0];
         foreach (var paragraph in paragraphs.Where(p => p != target))
             foreach (var node in paragraph.Descendants(W + "t")) node.Value = "";
-        SetParagraph(target, value);
+        SetParagraph(target, value, alignment);
     }
 
     private static void Set(XElement[] rows, int row, int cell, string value) => SetCell(Cells(rows[row])[cell], value);
@@ -92,8 +113,8 @@ public static class RoadDocxDraftBinder
                     action(document);
                     // The blank source form retains its original labels. A generated draft
                     // must not present itself as the official original, even in a header.
-                    foreach (var node in document.Descendants(W + "t").Where(n => n.Value.Trim() == "ORIGINAL"))
-                        node.Value = "BORRADOR";
+                    foreach (var paragraph in document.Descendants(W + "p").Where(p => Text(p).Trim() == "ORIGINAL").ToArray())
+                        SetParagraph(paragraph, "BORRADOR", "center", 16);
                     document.Save(to, SaveOptions.DisableFormatting);
                 }
                 else from.CopyTo(to);
@@ -136,12 +157,12 @@ public static class RoadDocxDraftBinder
             for (var i = 0; i < 6; i++)
             {
                 var line = i < c.Lines.Count ? c.Lines[i] : null;
-                SetParagraph(counts[i], line is null ? "" : Count(line.Packages));
-                SetParagraph(descriptions[i], line?.Description ?? "");
-                SetParagraph(weights[i], line is null ? "" : Kg(line.GrossWeightKg));
+                SetParagraph(counts[i], line is null ? "" : Count(line.Packages), "center");
+                SetParagraph(descriptions[i], line?.Description ?? "", "left");
+                SetParagraph(weights[i], line is null ? "" : Kg(line.GrossWeightKg), "right");
             }
             SetParagraph(descriptions[6], "");
-            SetParagraph(counts[8], Count(c.TotalPackages)); SetParagraph(weights[9], Kg(c.TotalGrossWeightKg));
+            SetParagraph(counts[8], Count(c.TotalPackages), "center"); SetParagraph(weights[9], Kg(c.TotalGrossWeightKg), "right");
             Set(rows, 16, 1, c.Payment?.ToString().ToUpperInvariant() ?? "");
             Set(rows, 16, 2, c.Currency == "USD" ? "USD$" : c.Currency);
             Set(rows, 16, 4, c.InternationalFreight.HasValue ? Amount(c.InternationalFreight.Value) : "");
@@ -161,7 +182,7 @@ public static class RoadDocxDraftBinder
         {
             var body = document.Root!.Element(W + "body")!;
             var paragraphs = Paragraphs(body);
-            SetParagraph(paragraphs[3], "MANIFIESTO DE CARGA No. " + RoadDocumentRules.PreviewReference(manifest.Number));
+            SetParagraph(paragraphs[3], "MANIFIESTO DE CARGA No. " + RoadDocumentRules.PreviewReference(manifest.Number), "center", 22);
             SetParagraph(paragraphs[4], t.CargoOrigin);
             var tables = Tables(document);
             var header = Rows(tables[0]);
@@ -182,15 +203,15 @@ public static class RoadDocxDraftBinder
                 var row = new XElement(templateRow);
                 var cells = Cells(row);
                 SetParty(cells[0], p.Exporter); SetParty(cells[1], p.Consignee); SetParty(cells[2], p.Notify);
-                SetCell(cells[3], cargo.CpNumber);
+                SetCell(cells[3], cargo.CpNumber, "center");
                 SetCell(cells[4], string.Join("\n", cargo.Lines.Select(l => l.Description)));
-                SetCell(cells[5], Kg(cargo.TotalGrossWeightKg)); SetCell(cells[6], Count(cargo.TotalPackages));
+                SetCell(cells[5], Kg(cargo.TotalGrossWeightKg), "right"); SetCell(cells[6], Count(cargo.TotalPackages), "center");
                 templateRow.AddBeforeSelf(row);
             }
             templateRow.Remove();
             var totals = Rows(tables[2]);
             Set(totals, 0, 1, Kg(manifest.TotalGrossWeightKg) + " KGS");
-            Set(totals, 0, 2, Count(manifest.TotalPackages) + "PIEZAS");
+            Set(totals, 0, 2, Count(manifest.TotalPackages) + " PIEZAS");
         });
     }
 

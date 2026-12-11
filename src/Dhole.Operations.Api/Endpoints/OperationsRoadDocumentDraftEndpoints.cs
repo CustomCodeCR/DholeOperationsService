@@ -119,7 +119,7 @@ public static class OperationsRoadDocumentDraftEndpoints
         var cargo = await ReadCargo(id, operation, draft, db, ct);
         return new { caseId = id, caseVersion = operation.Version, draftVersion = saved?.Version ?? 0,
             canEdit, gcf = cargo.Gcf, cpNumber = cargo.CpNumber, draft, documents = cargo.Documents,
-            inheritedFields = RoadDocumentSharedFields.Read(operation.OpeningDataJson, operation.OriginCountryCode, operation.DestinationCountryCode, operation.ModalityCode),
+            inheritedFields = await RoadDocumentPartyProjection.ReadAsync(operation.OpeningDataJson, operation.OriginCountryCode, operation.DestinationCountryCode, operation.ModalityCode, http, ct),
             commercialSuggestion = await CommercialSuggestion(operation, http, db, ct),
             totalPackages = cargo.TotalPackages, totalGrossWeightKg = cargo.TotalGrossWeightKg,
             totalFreightAndInsurance = cargo.TotalFreightAndInsurance,
@@ -128,16 +128,16 @@ public static class OperationsRoadDocumentDraftEndpoints
             issuanceEnabled = false };
     }
 
-    internal static (RoadTransportPrintData Transport, RoadCargoPrintData Print) PreviewPrintData(OperationsCase operation, DraftPayload draft, RoadCargo cargo)
+    internal static async Task<(RoadTransportPrintData Transport, RoadCargoPrintData Print)> PreviewPrintData(OperationsCase operation, DraftPayload draft, RoadCargo cargo, DateTimeOffset? draftUpdatedAt, HttpContext http, CancellationToken ct)
     {
-    var fields = RoadDocumentSharedFields.Read(operation.OpeningDataJson, operation.OriginCountryCode,
-        operation.DestinationCountryCode, operation.ModalityCode);
+    var fields = await RoadDocumentPartyProjection.ReadAsync(operation.OpeningDataJson, operation.OriginCountryCode,
+        operation.DestinationCountryCode, operation.ModalityCode, http, ct);
     string Field(string key)
     {
         if (fields.TryGetValue(key, out var inherited)) return inherited.Value;
         return draft.ReviewedFields?.GetValueOrDefault(key) ?? "";
     }
-    var transport = new RoadTransportPrintData("", Field("loadingDate"), Field("loadingPlace"),
+    var transport = new RoadTransportPrintData(draftUpdatedAt?.ToOffset(TimeSpan.FromHours(-6)).ToString("dd/MM/yyyy", System.Globalization.CultureInfo.InvariantCulture) ?? "", Field("loadingDate"), Field("loadingPlace"),
         Field("unloadingPlace"), Field("exitCustoms"), Field("entryCustoms"), Field("cargoOrigin"),
         Field("destination"), Field("driver"), Field("passport"), Field("sealNumber"),
         Field("trailerPlate"), Field("tractorPlate"), Field("driverLicense"), Field("driverNationality"),
@@ -248,7 +248,7 @@ public static class OperationsRoadDocumentDraftEndpoints
             var cartaPorte = kind == "carta-porte";
             if (cartaPorte && cargo.Issuer != RoadDocumentIssuer.Own)
                 return Results.Conflict(new { code = "OPERATIONS_ROAD_EXTERNAL_CP" });
-            var (transport, print) = PreviewPrintData(operation, draft, cargo);
+            var (transport, print) = await PreviewPrintData(operation, draft, cargo, saved.UpdatedAtUtc, http, ct);
             await tx.CommitAsync(ct);
             return await RenderPreviewAsync(config, cartaPorte, original => cartaPorte ?
                 RoadDocxDraftBinder.CartaPorteDraft(original, transport, print) :

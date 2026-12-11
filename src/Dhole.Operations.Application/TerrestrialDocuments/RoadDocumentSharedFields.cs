@@ -16,8 +16,8 @@ public static class RoadDocumentSharedFields
         if (root.ValueKind != JsonValueKind.Object) return result;
         var legacy = root.TryGetProperty("originDetails", out var nested) && nested.ValueKind == JsonValueKind.Object ? nested : default;
         JsonElement Read(string key, string? legacyKey = null) =>
-            legacy.ValueKind == JsonValueKind.Object && legacy.TryGetProperty(legacyKey ?? key, out var old) ? old :
-            root.TryGetProperty(key, out var value) ? value : default;
+            root.TryGetProperty(key, out var value) ? value :
+            legacy.ValueKind == JsonValueKind.Object && legacy.TryGetProperty(legacyKey ?? key, out var old) ? old : default;
         string Scalar(JsonElement value) => value.ValueKind == JsonValueKind.String ? value.GetString()?.Trim() ?? "" :
             value.ValueKind == JsonValueKind.Number ? value.GetRawText() : "";
         string Display(JsonElement value) => Scalar(value) is var text && Guid.TryParse(text, out _) ? "" : text;
@@ -33,9 +33,9 @@ public static class RoadDocumentSharedFields
         Add("shipper", Pick("shipperName"), "CRM / Coordinación de Origen");
         Add("consignee", Pick("consigneeName"), "CRM / Coordinación de Origen");
         Add("notifyParty", Pick("notifyName"), "CRM / Coordinación de Origen");
-        if (Linked(Read("shippers"))) Add("shipperTaxId", "", "CRM");
-        if (Linked(Read("consignee"))) Add("consigneeTaxId", "", "CRM");
-        if (Linked(Read("notify"))) Add("notifyTaxId", "", "CRM");
+        if (Linked(Read("shippers"))) { Add("shipperTaxId", "", "CRM"); Add("shipperAddress", "", "CRM"); }
+        if (Linked(Read("consignee"))) { Add("consigneeTaxId", "", "CRM"); Add("consigneeAddress", "", "CRM"); }
+        if (Linked(Read("notify"))) { Add("notifyTaxId", "", "CRM"); Add("notifyAddress", "", "CRM"); }
         Add("carrier", Pick("roadCarrierReference", "roadCarrierName"), "SRM / Coordinación de Origen");
         Add("loadingDate", Pick("actualLoadingDate"), "Coordinación de Origen");
         Add("cargoOrigin", originCountry?.Trim() ?? "", "Ruta del trámite");
@@ -46,7 +46,7 @@ public static class RoadDocumentSharedFields
         foreach (var key in new[] { "driver", "passport", "driverLicense", "driverNationality", "tractorPlate", "trailerPlate", "exitCustoms", "entryCustoms", "carrierCode" })
             Add(key, Pick(key), "Coordinación de Origen", modality is null or "FTL" or "LTL");
         foreach (var key in new[] { "shipperAddress", "consigneeAddress" })
-            Add(key, Pick(key), "Datos registrados del trámite", false);
+            if (!result.ContainsKey(key)) Add(key, Pick(key), "Datos registrados del trámite", false);
         var equipment = Read("equipmentUnits", "equipment");
         if (equipment.ValueKind == JsonValueKind.Array && equipment.GetArrayLength() > 0)
         {
