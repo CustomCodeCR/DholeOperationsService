@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "0.84.0",
-  "ecosystemVersion": "3.43.0",
-  "releaseId": "DH-20261211-DIRECT-TRANSPORT-OWNERSHIP-3430",
+  "version": "0.84.1",
+  "ecosystemVersion": "3.43.2",
+  "releaseId": "DH-20261211-SHARED-TRANSIT-TAB-3432",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261211-DIRECT-TRANSPORT-OWNERSHIP-3430"
+  "businessReleaseId": "DH-20261211-SHARED-TRANSIT-TAB-3432"
 }
