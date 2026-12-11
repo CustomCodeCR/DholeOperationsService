@@ -96,6 +96,7 @@ public static class OperationsRoadDocumentDraftEndpoints
         var cargo = await ReadCargo(id, operation, draft, db, ct);
         return new { caseId = id, caseVersion = operation.Version, draftVersion = saved?.Version ?? 0,
             canEdit, gcf = cargo.Gcf, cpNumber = cargo.CpNumber, draft, documents = cargo.Documents,
+            inheritedFields = RoadDocumentSharedFields.Read(operation.OpeningDataJson, operation.OriginCountryCode, operation.DestinationCountryCode),
             totalPackages = cargo.TotalPackages, totalGrossWeightKg = cargo.TotalGrossWeightKg,
             totalFreightAndInsurance = cargo.TotalFreightAndInsurance,
             inputBlockers = RoadDocumentRules.Validate(cargo),
@@ -142,6 +143,11 @@ public static class OperationsRoadDocumentDraftEndpoints
                 ReviewedFields = input.Draft.ReviewedFields ?? before?.ReviewedFields,
                 OcrSourceVersionIds = input.Draft.OcrSourceVersionIds ?? before?.OcrSourceVersionIds
             };
+            // Keep historic values for audit, but never accept new overrides for a source-owned field.
+            var inherited = RoadDocumentSharedFields.Read(operation.OpeningDataJson, operation.OriginCountryCode, operation.DestinationCountryCode);
+            if (next.ReviewedFields is not null)
+                next = next with { ReviewedFields = next.ReviewedFields.Where(x => !inherited.ContainsKey(x.Key))
+                    .ToDictionary(x => x.Key, x => x.Value, StringComparer.Ordinal) };
             if (next.OcrSourceVersionIds is { Length: > 0 } sourceIds)
             {
                 var count = await db.Documents.AsNoTracking().Where(d => d.CaseId == id &&
