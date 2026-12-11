@@ -1,3 +1,7 @@
+## [0.79.0] - 2026-12-10 (candidate; issuance blocked)
+
+- MINOR: protected case-scoped OCR for current invoice, packing list and loading order, reusing DataExtraction. Source hash verification, source-backed field and row proposals, manual review and version checks; audited draft persistence. Official DOCX/PDF issuance and staging validation remain pending.
+
 ## [0.78.1] - 2026-12-10 (candidate; issuance blocked)
 
 - PATCH: enforce transport and shipment applicability for case road documents and full-consolidation preparation. Correct the original manifest template identity and field coordinates for MANIFIESTO DE CARGA 13018.docx. Official issuance, visual and integration validation remain blocked.
