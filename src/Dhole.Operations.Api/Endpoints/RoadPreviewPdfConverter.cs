@@ -6,12 +6,12 @@ namespace Dhole.Operations.Api.Endpoints;
 
 // Convert only an in-memory DOCX produced by the pinned, reviewed template binder.
 // Never accept arbitrary uploads, executable names, command arguments or paths.
-internal static class RoadPreviewPdfConverter
+public static class RoadPreviewPdfConverter
 {
     private static readonly SemaphoreSlim Slots = new(2, 2);
     private const int MaxBytes = 20 * 1024 * 1024;
 
-    internal static void ValidatePackage(byte[] docx)
+    public static void ValidatePackage(byte[] docx)
     {
         using var input = new MemoryStream(docx, writable: false);
         using var archive = new ZipArchive(input, ZipArchiveMode.Read);
