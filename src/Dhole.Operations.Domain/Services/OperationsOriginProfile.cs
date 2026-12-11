@@ -63,6 +63,15 @@ public static class OperationsOriginProfile
     // Route, ETD/ETA, confirmed departure and documents use the existing operational services.
     private static readonly Field[] Ftl = [
         F("roadCarrier", "COORDINATION", "CATALOG"), F("roadRouteConfirmed", "SHIPMENT", "BOOLEAN"),
+        F("driver", "COORDINATION", "TEXT"),
+        F("passport", "COORDINATION", "TEXT"),
+        F("driverLicense", "COORDINATION", "TEXT"),
+        F("driverNationality", "COORDINATION", "TEXT"),
+        F("tractorPlate", "COORDINATION", "TEXT"),
+        F("trailerPlate", "COORDINATION", "TEXT"),
+        F("exitCustoms", "COORDINATION", "TEXT"),
+        F("entryCustoms", "COORDINATION", "TEXT"),
+        F("carrierCode", "COORDINATION", "TEXT"),
         F("roadBorderNotes", "COORDINATION", "TEXT"), F("roadBorderDate", "COORDINATION", "DATE"),
         F("roadDocumentsSentDate", "DOCUMENTS", "DATE"), F("roadExportConfirmedDate", "DOCUMENTS", "DATE"),
         F("roadReservationReference", "COORDINATION", "REFERENCE"),
@@ -81,7 +90,7 @@ public static class OperationsOriginProfile
         F("imo", "CARGO", "BOOLEAN"), F("overweight", "CARGO", "BOOLEAN")
     ];
     private static readonly Field[] Ltl = [
-        .. Ftl.Where(f => f.Code is "roadCarrier" or "roadRouteConfirmed" or "roadBorderNotes" or "roadBorderDate" or "roadDocumentsSentDate" or "roadExportConfirmedDate" or
+        .. Ftl.Where(f => f.Code is "driver" or "passport" or "driverLicense" or "driverNationality" or "tractorPlate" or "trailerPlate" or "exitCustoms" or "entryCustoms" or "carrierCode" or "actualLoadingDate" or "roadCarrier" or "roadRouteConfirmed" or "roadBorderNotes" or "roadBorderDate" or "roadDocumentsSentDate" or "roadExportConfirmedDate" or
             "roadReservationReference" or "roadReservationConfirmedDate" or "roadCapacityConfirmed" or
             "plannedPickupDate" or "actualPickupDate" or "tracking" or "roadWaybillNumber" or "cartaPorteReference" or
             "clientPoReference" or "invoiceReference" or "imo"),

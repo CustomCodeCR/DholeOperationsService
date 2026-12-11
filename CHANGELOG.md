@@ -1,3 +1,7 @@
+## [0.79.3] - 2026-12-10
+
+- PATCH: road FTL/LTL initial driver, vehicle and customs plan fields are canonical Origin data, not editable document copies. Preserve historical print-only evidence on unrelated saves. Shares a minimal operational CP draft reference and proposes authorized, unambiguous QUO sale subtotals. Official issuance remains disabled.
+
 ## [0.79.2] - 2026-12-10
 
 - PATCH: project canonical road-document fields from persisted case and prevent duplicate draft overrides; preserve source ownership and multi-equipment seal information. Official issuance remains disabled.

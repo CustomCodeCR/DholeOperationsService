@@ -89,14 +89,38 @@ public static class OperationsRoadDocumentDraftEndpoints
     internal static DraftPayload ReadDraft(OperationsRoadDocumentDraft? saved) =>
         saved is null ? Empty : JsonSerializer.Deserialize<DraftPayload>(saved.PayloadJson, Json) ?? Empty;
 
+    private static async Task<object?> CommercialSuggestion(OperationsCase operation, HttpContext http,
+        OperationsDbContext db, CancellationToken ct)
+    {
+        // Do not expose internal costs, or bypass the existing sale visibility permission.
+        if (!OperationsCaseAccess.HasScope(http.User, "operations.cost.read") ||
+            !OperationsCaseAccess.HasScope(http.User, "operations.finance.manage")) return null;
+        var snapshot = await OperationsCostRevisionReference.LoadAsync(db, operation.Id, ct);
+        if (snapshot is null || !await OperationsCostRevisionReference.HasUnambiguousAllocationAsync(db, operation, snapshot, ct))
+            return null;
+        var rows = OperationsCommercialSnapshotReader.Costs(snapshot.SnapshotJson, true);
+        var freight = rows.Where(x => x.CostDetailType == "Freight").ToArray();
+        var insurance = rows.Where(x => x.CostDetailType == "Insurance").ToArray();
+        if (freight.Length != 1 || insurance.Length > 1) return null;
+        var line = freight[0];
+        if (line.CurrencyCode is not { Length: 3 } iso || iso.Any(c => c is < 'A' or > 'Z') ||
+            line.SaleAmount is null || !ValidAmount(line.SaleAmount)) return null;
+        if (insurance.Length == 1 && (insurance[0].CurrencyCode != iso ||
+            insurance[0].SaleAmount is null || !ValidAmount(insurance[0].SaleAmount))) return null;
+        // Sale subtotal (before tax), never supplier cost or commercial invoice value.
+        return new { currency = iso, internationalFreight = line.SaleAmount,
+            insurance = insurance.SingleOrDefault()?.SaleAmount, commercialRevision = snapshot.CommercialRevision };
+    }
+
     private static async Task<object> Projection(Guid id, OperationsCase operation, OperationsRoadDocumentDraft? saved,
-        bool canEdit, OperationsDbContext db, CancellationToken ct)
+        bool canEdit, HttpContext http, OperationsDbContext db, CancellationToken ct)
     {
         var draft = ReadDraft(saved);
         var cargo = await ReadCargo(id, operation, draft, db, ct);
         return new { caseId = id, caseVersion = operation.Version, draftVersion = saved?.Version ?? 0,
             canEdit, gcf = cargo.Gcf, cpNumber = cargo.CpNumber, draft, documents = cargo.Documents,
-            inheritedFields = RoadDocumentSharedFields.Read(operation.OpeningDataJson, operation.OriginCountryCode, operation.DestinationCountryCode),
+            inheritedFields = RoadDocumentSharedFields.Read(operation.OpeningDataJson, operation.OriginCountryCode, operation.DestinationCountryCode, operation.ModalityCode),
+            commercialSuggestion = await CommercialSuggestion(operation, http, db, ct),
             totalPackages = cargo.TotalPackages, totalGrossWeightKg = cargo.TotalGrossWeightKg,
             totalFreightAndInsurance = cargo.TotalFreightAndInsurance,
             inputBlockers = RoadDocumentRules.Validate(cargo),
@@ -106,6 +130,24 @@ public static class OperationsRoadDocumentDraftEndpoints
 
     public static void Map(RouteGroupBuilder api)
     {
+        // The CP reference is operational, unlike the full financial/document draft.
+        // Origin and Transit consume this minimal projection, never sale data.
+        api.MapGet("/cases/{id:guid}/road-document-reference", async (Guid id, HttpContext http,
+            OperationsCaseAccess access, OperationsDbContext db, IConfiguration config, CancellationToken ct) =>
+        {
+            if (!Enabled(config) || !OperationsCaseAccess.HasScope(http.User, "operations.case.read") ||
+                !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
+            var operation = await db.Cases.AsNoTracking().SingleOrDefaultAsync(c => c.Id == id, ct);
+            if (operation is null || !Supported(operation.ModalityCode, operation.OpeningDataJson)) return Results.NotFound();
+            var saved = await db.RoadDocumentDrafts.AsNoTracking().SingleOrDefaultAsync(d => d.CaseId == id, ct);
+            var cargo = await ReadCargo(id, operation, ReadDraft(saved), db, ct);
+            http.Response.Headers.CacheControl = "private, no-store";
+            return Results.Ok(new { caseId = id, caseVersion = operation.Version,
+                draftVersion = saved?.Version ?? 0, gcf = cargo.Gcf,
+                cpNumber = saved is null ? null : cargo.CpNumber,
+                state = saved is null ? "NOT_PREPARED" : "DRAFT_ONLY" });
+        });
+
         api.MapGet("/cases/{id:guid}/road-document-draft", async (Guid id, HttpContext http,
             OperationsCaseAccess access, OperationsDbContext db, IConfiguration config, CancellationToken ct) =>
         {
@@ -117,7 +159,7 @@ public static class OperationsRoadDocumentDraftEndpoints
             var stage = await OperationsRoadDocumentAccess.EditOwnerAsync(id, http.User, access, db, ct);
             var saved = await db.RoadDocumentDrafts.AsNoTracking().SingleOrDefaultAsync(d => d.CaseId == id, ct);
             http.Response.Headers.CacheControl = "private, no-store";
-            return Results.Ok(await Projection(id, operation, saved, stage is not null, db, ct));
+            return Results.Ok(await Projection(id, operation, saved, stage is not null, http, db, ct));
         });
 
         api.MapPut("/cases/{id:guid}/road-document-draft", async (Guid id, SaveRequest input, HttpContext http,
@@ -144,10 +186,18 @@ public static class OperationsRoadDocumentDraftEndpoints
                 OcrSourceVersionIds = input.Draft.OcrSourceVersionIds ?? before?.OcrSourceVersionIds
             };
             // Keep historic values for audit, but never accept new overrides for a source-owned field.
-            var inherited = RoadDocumentSharedFields.Read(operation.OpeningDataJson, operation.OriginCountryCode, operation.DestinationCountryCode);
+            var inherited = RoadDocumentSharedFields.Read(operation.OpeningDataJson, operation.OriginCountryCode, operation.DestinationCountryCode, operation.ModalityCode);
             if (next.ReviewedFields is not null)
-                next = next with { ReviewedFields = next.ReviewedFields.Where(x => !inherited.ContainsKey(x.Key))
-                    .ToDictionary(x => x.Key, x => x.Value, StringComparer.Ordinal) };
+            {
+                var additional = next.ReviewedFields.Where(x => !inherited.ContainsKey(x.Key))
+                    .ToDictionary(x => x.Key, x => x.Value, StringComparer.Ordinal);
+                // Historical print-only values are evidence until manually reconciled at their owner.
+                // Never promote them to confirmed origin data or discard them on an unrelated save.
+                if (before?.ReviewedFields is not null)
+                    foreach (var field in before.ReviewedFields.Where(x => inherited.ContainsKey(x.Key)))
+                        additional[field.Key] = field.Value;
+                next = next with { ReviewedFields = additional };
+            }
             if (next.OcrSourceVersionIds is { Length: > 0 } sourceIds)
             {
                 var count = await db.Documents.AsNoTracking().Where(d => d.CaseId == id &&
@@ -176,7 +226,7 @@ public static class OperationsRoadDocumentDraftEndpoints
             try { await db.SaveChangesAsync(ct); await tx.CommitAsync(ct); }
             catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code = "OPERATIONS_ROAD_DRAFT_VERSION_CONFLICT" }); }
             http.Response.Headers.CacheControl = "private, no-store";
-            return Results.Ok(await Projection(id, operation, saved, true, db, ct));
+            return Results.Ok(await Projection(id, operation, saved, true, http, db, ct));
         });
     }
 }

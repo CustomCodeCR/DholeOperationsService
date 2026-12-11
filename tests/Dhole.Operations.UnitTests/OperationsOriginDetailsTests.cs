@@ -130,4 +130,21 @@ public sealed class OperationsOriginDetailsTests
         Assert.AreEqual("H1", OperationsOriginDetails.ProjectDetails(shared)["hblNumber"]!.ToString());
         Assert.IsNotNull(opening["originDetails"]);
     }
+    [TestMethod]
+    public void RoadDriverVehicleAndCustomsAreCanonicalOriginFields()
+    {
+        foreach (var mode in new[] { "FTL", "LTL" })
+        {
+            var opening = OperationsCargoMeasurements.Parse("{}");
+            var profile = OperationsOriginProfile.Resolve(mode, "ROAD", false, false);
+            Assert.IsTrue(OperationsOriginDetails.TryApply(opening, profile,
+                Patch("""{"driver":"Conductor de prueba","tractorPlate":"ABC123","entryCustoms":"Puesto A","actualLoadingDate":"2026-12-10"}"""), out _));
+            Assert.AreEqual("ABC123", opening["tractorPlate"]!.ToString());
+            Assert.AreEqual("Puesto A", OperationsOriginDetails.ProjectDetails(opening)["entryCustoms"]!.ToString());
+            Assert.IsNull(opening["originDetails"]);
+        }
+        var maritime = OperationsOriginProfile.Resolve("FCL", "SEA", false, false);
+        Assert.IsFalse(OperationsOriginDetails.TryApply(OperationsCargoMeasurements.Parse("{}"), maritime,
+            Patch("""{"driver":"No aplica"}"""), out _));
+    }
 }
