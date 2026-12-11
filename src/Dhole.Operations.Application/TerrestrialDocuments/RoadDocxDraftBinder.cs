@@ -113,8 +113,16 @@ public static class RoadDocxDraftBinder
                     action(document);
                     // The blank source form retains its original labels. A generated draft
                     // must not present itself as the official original, even in a header.
-                    foreach (var paragraph in document.Descendants(W + "p").Where(p => Text(p).Trim() == "ORIGINAL").ToArray())
-                        SetParagraph(paragraph, "BORRADOR", "center", 16);
+                    foreach (var node in document.Descendants(W + "t").Where(n => n.Value.Trim() == "ORIGINAL").ToArray())
+                    {
+                        node.Value = "BORRADOR";
+                        var run = node.Parent!;
+                        var props = run.Element(W + "rPr");
+                        if (props is null) { props = new XElement(W + "rPr"); run.AddFirst(props); }
+                        foreach (var name in new[] { "sz", "szCs" }) props.Elements(W + name).Remove();
+                        props.Add(new XElement(W + "sz", new XAttribute(W + "val", "16")),
+                            new XElement(W + "szCs", new XAttribute(W + "val", "16")));
+                    }
                     document.Save(to, SaveOptions.DisableFormatting);
                 }
                 else from.CopyTo(to);
