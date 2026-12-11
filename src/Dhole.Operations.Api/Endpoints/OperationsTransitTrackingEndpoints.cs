@@ -118,7 +118,14 @@ internal static class OperationsTransitTrackingEndpoints
                 OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.transit.tracking.recorded", null,
                     new { row.RequestId, row.Status, row.Location, row.OccurredAt, row.NextUpdateAt, row.Kind, row.Detail, row.Reference,
                         departureAt = departure, legacyEta = eta, direct = Direct(c) });
-                await Changed(db, c, stage, ct); await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);
+                await Changed(db, c, stage, ct);
+                if (Mode(c) == "MARITIME" && input.LegacyEta.HasValue && data.LegacyEta != eta)
+                {
+                    var inheritedEta = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(c.OpeningDataJson))["eta"]?.ToString();
+                    await OperationsOutboxFactory.QueueScheduleChangeAsync(db, c, "ETA",
+                        data.LegacyEta?.ToString("O") ?? inheritedEta, eta?.ToString("O"), "Tránsito", ct);
+                }
+                await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);
                 await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
                 return Results.Ok(new { caseId = id, caseVersion = c.Version, duplicate = false });
             }
