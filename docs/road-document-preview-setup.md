@@ -28,3 +28,7 @@ The generator uses the exact previously supplied originals, not a substitute lay
 ## Still required before official issuance
 
 Protected immutable issuance/version history, current full issuance checks, authorizations, visual proof, deployment validation and audit/outbox integration. Never change official issuance readiness merely because preview CI passes.
+
+## Runtime prerequisite gate
+
+After deployment, `bash scripts/verify_road_preview_runtime.sh <operations-api-container-id>` validates the effective flags, exact template hashes and converter availability without disclosing contents. The staging workflow fails if any prerequisite is missing. This check does not substitute for authenticated Word/PDF downloads or layout approval.
