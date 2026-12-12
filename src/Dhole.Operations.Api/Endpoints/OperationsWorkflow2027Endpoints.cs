@@ -85,7 +85,9 @@ public static class OperationsWorkflow2027Endpoints
                 foreach (var department in departments.Where(d => stages.All(s => s.DepartmentCode != d)))
                 {
                     var stage = new OperationsCaseStage { CaseId = id, DepartmentCode = department,
-                        Status = department == "DOCUMENTACION" || localExport && department == "COSTA_RICA" ? "PENDING" : "WAITING_ARRIVAL" };
+                        Status = department == "DOCUMENTACION" || localExport && department == "COSTA_RICA" ? "PENDING" : "WAITING_ARRIVAL",
+                        DestinationCommonJson = localExport && department == "COSTA_RICA" ? OperationsDestinationCommonPolicy.Serialize(new()
+                        { [OperationsDestinationCommonPolicy.LocalExportKey] = OperationsDestinationCommonPolicy.Empty() }) : null };
                     db.CaseStages.Add(stage); stages.Add(stage);
                     OperationsAuditWriter.Case(db, id, stage.Id, actor.Value,
                         stage.Status == "PENDING" ? "operations.workflow.stage.queued" : "operations.workflow.stage.prepared",
