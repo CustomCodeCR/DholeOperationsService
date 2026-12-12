@@ -90,6 +90,32 @@ public sealed class OperationsDestinationCommonPolicyTests
     }
 
     [TestMethod]
+    public void CostaRicaLocalExportUsesExplicitStageWithoutInventingArrival()
+    {
+        var operation = new OperationsCase { OriginCountryCode="CR", DestinationCountryCode="US", ModalityCode="FCL", OpeningDataJson="{\"shipmentType\":\"FCL\",\"transportType\":\"MARITIME\"}" };
+        var stage = new OperationsCaseStage { DepartmentCode="COSTA_RICA", Status="READY" };
+        Assert.IsTrue(Policy.CostaRicaExport(operation));
+        Assert.IsEmpty(Policy.Scopes(operation,stage,[],[],[stage]));
+        stage.DestinationCommonJson=Policy.Serialize(new() { [Policy.LocalExportKey]=Policy.Empty() });
+        var scope=Policy.Scopes(operation,stage,[],[],[stage]).Single();
+        Assert.AreEqual(Policy.LocalExportKind,scope.Kind);
+        Assert.IsNull(scope.Arrival);
+        Assert.IsFalse(Policy.Evaluate(scope,Policy.Empty(),[],[],[],Now).Single(c=>c.Code=="CRC-08").Complete);
+        var fields=new Dictionary<string,string> { ["EXPORT_LOCAL_DATE"]="2026-12-10",["EXPORT_HANDOFF_DATE"]="2026-12-11",["EXPORT_COORDINATION_NOTE"]="Gestión local registrada",["EXPORT_HANDOFF_REFERENCE"]="Transferencia a equipo autorizado" };
+        Assert.IsTrue(Policy.ValidInput(scope,fields,[],Now));
+        Assert.IsTrue(Policy.Evaluate(scope,new(fields,[],Now,true),[],[],[],Now).All(c=>c.Complete));
+        fields["EXPORT_HANDOFF_DATE"]="2026-12-09";
+        Assert.IsFalse(Policy.ValidInput(scope,fields,[],Now));
+        operation.ModalityCode="FTL";
+        operation.OpeningDataJson="{\"shipmentType\":\"FTL\",\"transportType\":\"ROAD\"}";
+        Assert.IsFalse(Policy.CostaRicaExport(operation));
+        Assert.IsEmpty(Policy.Scopes(operation,stage,[],[],[stage]));
+        operation.ModalityCode="AIR";
+        operation.OpeningDataJson="{\"shipmentType\":\"AIR\",\"transportType\":\"AIR\"}";
+        Assert.IsTrue(Policy.CostaRicaExport(operation));
+    }
+
+    [TestMethod]
     public void IntermediatePortWithoutContractNeverCreatesScopeAndDirectFinalIsSupported()
     {
         var operation=new OperationsCase{OriginCountryCode="GT",DestinationCountryCode="CR",ModalityCode="FTL",OpeningDataJson="{\"shipmentType\":\"FTL\",\"transportType\":\"ROAD\"}"};
