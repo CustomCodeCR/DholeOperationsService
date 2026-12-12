@@ -1,4 +1,4 @@
-## [0.88.0] - 2026-12-12 (draft; not ready for integration)
+## [0.88.0] - 2026-12-12 (staging candidate)
 
 - Add dedicated Costa Rica regional partial stage, scoped membership and service applicability; retain local Costa Rica import/delivery/warehouse/tax ownership and Panama isolation. Verify the catalog and scope boundaries.
 
