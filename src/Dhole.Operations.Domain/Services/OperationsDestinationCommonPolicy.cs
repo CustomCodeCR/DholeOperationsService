@@ -106,6 +106,12 @@ public static class OperationsDestinationCommonPolicy
         if (scope.Warehouse)
         {
             Add("WAREHOUSE","Almacén fiscal o general","warehouse",1);
+            if (scope.Country == "CR")
+            {
+                Add("WAREHOUSE_TYPE","Tipo de almacén","warehouse-type",1);
+                Add("RECEIVED_PACKAGES","Bultos recibidos","integer",1);
+                Add("RECEIPT_DIFFERENCES","Diferencias de recepción (sin diferencias o referencia de incidencia)","text",1);
+            }
             Add("PLANNED_WAREHOUSE_ENTRY","Fecha programada de ingreso","date",1);
             Add("ACTUAL_WAREHOUSE_ENTRY","Fecha real de ingreso","date",1);
             Add("WAREHOUSE_ENTRY_REFERENCE","Referencia de ingreso","text",1);
@@ -115,15 +121,17 @@ public static class OperationsDestinationCommonPolicy
             Add("ESTIMATED_DECONSOLIDATION","Fecha estimada de desconsolidación","date",1);
             Add("ACTUAL_DECONSOLIDATION","Fecha real de desconsolidación","date",1);
             Add("DECONSOLIDATION_REFERENCE","Referencia de desconsolidación","text",1);
+            if (scope.Country == "CR") Add("DECONSOLIDATION_PROOF","Evidencia de desconsolidación","document",1);
         }
         if (scope.Customs)
         {
             Add("CUSTOMS_AGENCY","Agencia aduanal","customs",3);
-            Add("CUSTOMS_DECLARATION","Número de declaración aduanera","text",3);
+            Add("CUSTOMS_DECLARATION",scope.Country == "CR" ? "Número de DUA" : "Número de declaración aduanera","text",3);
             Add("CUSTOMS_STATUS","Estado de trámite aduanal","customs-status",3);
             Add("CUSTOMS_SUBMISSION_DATE","Fecha de presentación","date",3);
             Add("CUSTOMS_RELEASE_DATE","Fecha de liberación aduanal","date",3);
             Add("CUSTOMS_RELEASE_PROOF","Evidencia de liberación aduanal","document",3);
+            if (scope.Country == "CR") Add("CUSTOMS_INCIDENT_REFERENCE","Referencia de incidencia aduanal (si aplica)","text",3);
         }
         if (scope.Delivery)
         {
@@ -142,6 +150,11 @@ public static class OperationsDestinationCommonPolicy
         Add("INCIDENT_STATUS","Estado de incidencias y sobrecostos","incident-status",5);
         Add("INCIDENT_DETAILS","Gestión, resolución o escalamiento","text",5);
         Add("SURCHARGES","Referencia de costo de Pricing / Finanzas","cost",5);
+        if (scope.Country == "CR")
+        {
+            Add("LOCAL_COORDINATION_STATUS","Pendientes con Documentación y Tránsito","coordination-status",5);
+            Add("LOCAL_COORDINATION_NOTE","Comunicación registrada y resultado","text",5);
+        }
         return fields.ToArray();
     }
 
@@ -151,6 +164,7 @@ public static class OperationsDestinationCommonPolicy
     {
         "ARRIVAL_NOTICE" => (d.OwnerStageId == scope.NoticeStageId || d.OwnerStageId == scope.StageId) && d.DocumentTypeCode is "ARRIVAL_NOTICE" or "GENERATED_ARRIVAL_NOTICE",
         "CUSTOMS_RELEASE_PROOF" => d.OwnerStageId == scope.StageId && d.DocumentTypeCode == "CUSTOMS_RELEASE",
+        "DECONSOLIDATION_PROOF" => scope.Country == "CR" && d.OwnerStageId == scope.StageId && d.DocumentTypeCode is ("WAREHOUSE_RECEIPT" or "CONSOLIDATION_DOCUMENT"),
         "DELIVERY_PROOF" => d.OwnerStageId == scope.StageId && d.DocumentTypeCode == "PROOF_OF_DELIVERY",
         "RETURN_PROOF" => d.OwnerStageId == scope.StageId && d.DocumentTypeCode == "EQUIPMENT_RETURN_PROOF",
         "FREE_DAYS_CONDITION" => d.OwnerStageId == scope.StageId && d.DocumentTypeCode == "FREE_DAYS_CONDITION",
@@ -171,6 +185,9 @@ public static class OperationsDestinationCommonPolicy
             if ((field.Kind is "document" or "warehouse" or "customs" or "carrier" or "location" or "contact" or "cost") && Id(value) is null) return false;
             if (field.Kind == "address" && !scope.Addresses.Contains(value,StringComparer.Ordinal)) return false;
             if (field.Kind == "contact" && !scope.ContactIds.Contains(value,StringComparer.OrdinalIgnoreCase)) return false;
+            if (field.Kind == "integer" && (!int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var count) || count < 0)) return false;
+            if (field.Kind == "warehouse-type" && value is not ("FISCAL" or "GENERAL")) return false;
+            if (field.Kind == "coordination-status" && value is not ("NONE" or "RECORDED")) return false;
             if (field.Kind == "customs-status" && value is not ("PENDING" or "SUBMITTED" or "HOLD" or "RELEASED")) return false;
             if (field.Kind == "incident-status" && value is not ("NONE" or "OPEN" or "RESOLVED" or "ESCALATED")) return false;
         }
@@ -239,6 +256,22 @@ public static class OperationsDestinationCommonPolicy
         Add("DES-10","Gestionar incidencias y sobrecostos",incident == "NONE" && !Has("SURCHARGES") && !overdue ||
             incident is "RESOLVED" or "ESCALATED" && Has("INCIDENT_DETAILS"));
         Add("DES-11","Mantener información actualizada",arrived && data.SavedAt != default && data.SavedAt >= scope.Arrival!.Value && data.SavedAt <= now);
+        if (scope.Country == "CR")
+        {
+            bool Done(string code) => result.Any(c => c.Code == code && c.Complete);
+            if (scope.Warehouse) Add("CRC-01","Coordinar almacén fiscal o general",arrived &&
+                Has("WAREHOUSE","WAREHOUSE_TYPE","ACTUAL_WAREHOUSE_ENTRY","WAREHOUSE_ENTRY_REFERENCE","RECEIVED_PACKAGES","RECEIPT_DIFFERENCES") &&
+                int.TryParse(Get("RECEIVED_PACKAGES"), NumberStyles.None, CultureInfo.InvariantCulture, out var packages) && packages >= 0);
+            if (scope.Deconsolidation) Add("CRC-02","Confirmar desconsolidación",arrived &&
+                Has("ACTUAL_DECONSOLIDATION","DECONSOLIDATION_REFERENCE") && Doc("DECONSOLIDATION_PROOF"));
+            if (scope.Customs) Add("CRC-03","Validar gestión aduanal y liberaciones",Done("DES-06"));
+            if (scope.Delivery) Add("CRC-04","Coordinar transporte y entrega",Done("DES-07") && Done("DES-08"));
+            if (scope.Equipment) Add("CRC-05","Controlar días libres y devolución",Done("DES-04") && Done("DES-09"));
+            Add("CRC-06","Gestionar incidencias locales",Done("DES-10"));
+            Add("CRC-07","Coordinar pendientes con Documentación y Tránsito",
+                Get("LOCAL_COORDINATION_STATUS") == "NONE" && release ||
+                Get("LOCAL_COORDINATION_STATUS") == "RECORDED" && Has("LOCAL_COORDINATION_NOTE"));
+        }
         Add("DES-12","Validar gestiones locales y transferir resultados",data.Validated && result.All(r=>r.Complete));
         return result.ToArray();
     }
@@ -256,5 +289,5 @@ public static class OperationsDestinationCommonPolicy
             .OrderBy(check=>check.Code,StringComparer.Ordinal).ToArray();
     }
 
-    public static bool IsRule(string? code) => code is "DES-01" or "DES-02" or "DES-03" or "DES-04" or "DES-05" or "DES-06" or "DES-07" or "DES-08" or "DES-09" or "DES-10" or "DES-11" or "DES-12";
+    public static bool IsRule(string? code) => code is "DES-01" or "DES-02" or "DES-03" or "DES-04" or "DES-05" or "DES-06" or "DES-07" or "DES-08" or "DES-09" or "DES-10" or "DES-11" or "DES-12" or "CRC-01" or "CRC-02" or "CRC-03" or "CRC-04" or "CRC-05" or "CRC-06" or "CRC-07";
 }
