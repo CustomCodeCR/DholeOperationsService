@@ -447,7 +447,7 @@ public sealed class OperationsOriginTransferPostgresTests
         var notices = payloads.Select(p => System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>(p))
             .Where(p => p.GetProperty("entityId").GetString() == created.Id.ToString("D") &&
                 p.GetProperty("notificationType").GetString() == "operations.stage.assignment-pending").ToArray();
-        Assert.AreEqual(2, notices.Length);
+        Assert.HasCount(2, notices);
         Assert.IsTrue(notices.All(p => p.GetProperty("recipients")[0].GetProperty("userId").GetString() == supervisorId.ToString("D")));
 
         member.IsAvailable = true;
