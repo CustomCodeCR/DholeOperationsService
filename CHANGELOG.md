@@ -1,9 +1,8 @@
-## [0.85.0] - 2026-12-11 (draft; not for integration)
+## [0.85.0] - 2026-12-11 (staging candidate)
 
-- Add versioned, country/stage-authorized partial saving of approved destination profile fields, without completing the stage; use existing case update outbox event and audit. Expose inherited ETA and actual arrival per authorized destination leg.
-- Validate known date fields on draft and completion; reconcile DES-02 from actual chronological arrival on explicitly assigned destination legs, with no manual bypass.
-- Add common destination stage/leg records, scoped reference validation, calendar free-day computation and DES-01–12 current-facts rules, progressive saves and validated direct final stage completion. Existing approved country profiles remain enforced for explicit legs.
-- Pending validation: typed catalog and document references, legacy stages without itinerary, per-unit free-day calculations, DES-01–12 applicability and evidence reconciliation, centralized release manifest, CI and staging. Do not merge until complete.
+- Add authorized stage/leg common Destination records, additive PostgreSQL persistence, versioned progressive saves, scoped catalog/document references, and existing approved profile fields.
+- Reconcile applicable DES-01–12 from current facts, verify documentary release and evidence, compute calendar free days per equipment, validate direct final stages and explicit-leg handoff, retain audit and existing realtime outbox.
+- Add regression coverage for scope, date and free-day calculations, rejected evidence, applicable checklist and direct operations. Authenticated staging pending; no production authorization.
 
 ## [0.84.2] - 2026-12-11 (staging candidate)
 

@@ -5,6 +5,6 @@
   "version": "0.85.0",
   "ecosystemVersion": "3.44.0",
   "releaseId": "DH-20261211-DESTINATION-BENTO-3440",
-  "releaseStatus": "draft-incomplete-not-for-merge",
+  "releaseStatus": "candidate-ci-staging-pending",
   "businessReleaseId": "DH-20261211-DESTINATION-BENTO-3440"
 }
