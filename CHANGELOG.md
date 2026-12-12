@@ -1,7 +1,7 @@
-## [0.87.0] - 2026-12-12 (incomplete candidate)
+## [0.87.0] - 2026-12-12 (staging candidate)
 
 - Add Panama stage-scoped port, local transfer reference and connection evidence, and applicable PAN-01/02/06/07/09/10/11 checks using current facts and existing versioned destination saves. Preserve Costa Rica and shared rules.
-- Draft only: TI, DMC, Zona Libre, traspasos, operational liquidation and local export require verified catalog/document/service applicability. CI and staging not yet validated; do not merge.
+- Add scoped TI, DMC, Zona Libre, traspasos and operational settlement, approved document references, catalog validation, explicit applicability when not derivable, and local export stage support. Financial approval remains independent. CI and authenticated staging pending.
 
 ## [0.86.0] - 2026-12-11 (staging candidate)
 

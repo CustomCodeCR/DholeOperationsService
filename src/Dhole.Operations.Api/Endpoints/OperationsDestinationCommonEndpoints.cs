@@ -62,7 +62,7 @@ public static class OperationsDestinationCommonEndpoints
         .Where(d=>Policy.DocumentMatches(scope,code,d)).Select(d=>new OperationsDestinationCatalog.Option(d.Id.ToString("D"),
             d.Versions.OrderByDescending(v=>v.VersionNumber).FirstOrDefault()?.FileName??d.DocumentTypeCode)).ToArray();
     public sealed record CompleteRequest(long ExpectedCaseVersion,long ExpectedStageVersion);
-    private static readonly string[] DocumentCodes=["ARRIVAL_NOTICE","CUSTOMS_RELEASE_PROOF","DELIVERY_PROOF","RETURN_PROOF","FREE_DAYS_CONDITION","DECONSOLIDATION_PROOF"];
+    private static readonly string[] DocumentCodes=["ARRIVAL_NOTICE","CUSTOMS_RELEASE_PROOF","DELIVERY_PROOF","RETURN_PROOF","FREE_DAYS_CONDITION","DECONSOLIDATION_PROOF","PA_ZLC_PROOF","PA_TI_DOCUMENT","PA_DMC_DOCUMENT","PA_TRANSFER_DOCUMENT","PA_SETTLEMENT_INVOICES","PA_SETTLEMENT_SUPPORTS","PA_EXPORT_CUSTOMS_PROOF"];
 
     public static IEndpointRouteBuilder MapOperationsDestinationCommonEndpoints(this IEndpointRouteBuilder app)
     {
@@ -160,11 +160,16 @@ public static class OperationsDestinationCommonEndpoints
                     }
                     return rows.Any(x=>string.Equals(x.Value,value,StringComparison.OrdinalIgnoreCase));
                 }
+                var allowedCosts=await CostOptions(db,id,http,ct);
                 foreach(var field in Policy.Fields(scope).Where(f=>fields.ContainsKey(f.Code)))
                 {
                     var value=fields[field.Code];
                     if((field.Kind is "location" or "warehouse" or "customs" or "carrier") && !await CatalogValid(field.Kind,value))
                         return Results.Conflict(new {code="OPERATIONS_DESTINATION_CATALOG_UNVERIFIED",field=field.Code});
+                    if(field.Kind=="document-list" && Policy.ReferenceIds(value).Any(id=>!DocOptions(scope,field.Code,data).Any(x=>string.Equals(x.Value,id,StringComparison.OrdinalIgnoreCase))))
+                        return Results.Conflict(new {code="OPERATIONS_DESTINATION_DOCUMENT_UNVERIFIED",field=field.Code});
+                    if(field.Kind=="cost-list" && Policy.ReferenceIds(value).Any(id=>!allowedCosts.Any(x=>string.Equals(x.Value,id,StringComparison.OrdinalIgnoreCase))))
+                        return Results.Conflict(new {code="OPERATIONS_DESTINATION_COST_UNVERIFIED",field=field.Code});
                     if(field.Kind=="document" && !DocOptions(scope,field.Code,data).Any(x=>string.Equals(x.Value,value,StringComparison.OrdinalIgnoreCase)))
                         return Results.Conflict(new {code="OPERATIONS_DESTINATION_DOCUMENT_UNVERIFIED",field=field.Code});
                     if(field.Kind=="cost" && !(await CostOptions(db,id,http,ct)).Any(x=>string.Equals(x.Value,value,StringComparison.OrdinalIgnoreCase)))
@@ -187,6 +192,12 @@ public static class OperationsDestinationCommonEndpoints
                     var label=options.GetValueOrDefault(field.Kind)?.FirstOrDefault(o=>string.Equals(o.Value,value,StringComparison.OrdinalIgnoreCase))?.Label;
                     if(field.Kind=="document") label=DocOptions(scope,field.Code,data).FirstOrDefault(o=>string.Equals(o.Value,value,StringComparison.OrdinalIgnoreCase))?.Label;
                     if(field.Kind=="cost") label=(await CostOptions(db,id,http,ct)).FirstOrDefault(o=>string.Equals(o.Value,value,StringComparison.OrdinalIgnoreCase))?.Label;
+                    if(field.Kind is "document-list" or "cost-list" or "service-list")
+                    {
+                        var list=field.Kind=="document-list"?DocOptions(scope,field.Code,data):
+                            field.Kind=="cost-list"?allowedCosts:(scope.LocalServices??[]).Select(x=>new OperationsDestinationCatalog.Option(x.Value,x.Label)).ToArray();
+                        label=string.Join(", ",Policy.ReferenceIds(value).Select(id=>list.FirstOrDefault(o=>string.Equals(o.Value,id,StringComparison.OrdinalIgnoreCase))?.Label??id));
+                    }
                     if(!string.IsNullOrWhiteSpace(label)) labels[field.Code]=label;
                 }
                 foreach(var unit in input.Units.Where(u=>u.ReturnLocationId.HasValue))
@@ -199,7 +210,7 @@ public static class OperationsDestinationCommonEndpoints
                 if(input.Validate && checks.Any(c=>!c.Complete))
                     return Results.Conflict(new {code="OPERATIONS_DESTINATION_CHECKLIST_INCOMPLETE",pending=checks.Where(c=>!c.Complete).Select(c=>c.Code)});
                 // Observations remain linked to the exact authorized team and destination stage.
-                foreach(var key in new[]{"DELIVERY_NOTES","INCIDENT_DETAILS","LOCAL_COORDINATION_NOTE","CUSTOMS_INCIDENT_REFERENCE","RECEIPT_DIFFERENCES","EXPORT_COORDINATION_NOTE","EXPORT_HANDOFF_REFERENCE"})
+                foreach(var key in new[]{"DELIVERY_NOTES","INCIDENT_DETAILS","LOCAL_COORDINATION_NOTE","CUSTOMS_INCIDENT_REFERENCE","RECEIPT_DIFFERENCES","EXPORT_COORDINATION_NOTE","EXPORT_HANDOFF_REFERENCE","PA_INCIDENT_DETAILS","PA_CONNECTION_REFERENCE","PA_SETTLEMENT_NOTE","PA_TI_RESULT","PA_DMC_RESULT","PA_TRANSFER_RESULT"})
                     if(stage.TeamId.HasValue && fields.TryGetValue(key,out var note) && previous.Fields.GetValueOrDefault(key)!=note)
                         db.InternalNotes.Add(new OperationsInternalNote {CaseId=id,CaseStageId=stageId,OwnerTeamId=stage.TeamId,CreatedBy=actor.Value,Body="Destino · "+scopeKey+" · "+note});
                 saved[scopeKey]=progress;
