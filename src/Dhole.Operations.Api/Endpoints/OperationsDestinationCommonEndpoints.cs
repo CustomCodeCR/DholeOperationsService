@@ -62,7 +62,7 @@ public static class OperationsDestinationCommonEndpoints
         .Where(d=>Policy.DocumentMatches(scope,code,d)).Select(d=>new OperationsDestinationCatalog.Option(d.Id.ToString("D"),
             d.Versions.OrderByDescending(v=>v.VersionNumber).FirstOrDefault()?.FileName??d.DocumentTypeCode)).ToArray();
     public sealed record CompleteRequest(long ExpectedCaseVersion,long ExpectedStageVersion);
-    private static readonly string[] DocumentCodes=["ARRIVAL_NOTICE","CUSTOMS_RELEASE_PROOF","DELIVERY_PROOF","RETURN_PROOF","FREE_DAYS_CONDITION"];
+    private static readonly string[] DocumentCodes=["ARRIVAL_NOTICE","CUSTOMS_RELEASE_PROOF","DELIVERY_PROOF","RETURN_PROOF","FREE_DAYS_CONDITION","DECONSOLIDATION_PROOF"];
 
     public static IEndpointRouteBuilder MapOperationsDestinationCommonEndpoints(this IEndpointRouteBuilder app)
     {
@@ -199,7 +199,7 @@ public static class OperationsDestinationCommonEndpoints
                 if(input.Validate && checks.Any(c=>!c.Complete))
                     return Results.Conflict(new {code="OPERATIONS_DESTINATION_CHECKLIST_INCOMPLETE",pending=checks.Where(c=>!c.Complete).Select(c=>c.Code)});
                 // Observations remain linked to the exact authorized team and destination stage.
-                foreach(var key in new[]{"DELIVERY_NOTES","INCIDENT_DETAILS"})
+                foreach(var key in new[]{"DELIVERY_NOTES","INCIDENT_DETAILS","LOCAL_COORDINATION_NOTE","CUSTOMS_INCIDENT_REFERENCE","RECEIPT_DIFFERENCES"})
                     if(stage.TeamId.HasValue && fields.TryGetValue(key,out var note) && previous.Fields.GetValueOrDefault(key)!=note)
                         db.InternalNotes.Add(new OperationsInternalNote {CaseId=id,CaseStageId=stageId,OwnerTeamId=stage.TeamId,CreatedBy=actor.Value,Body="Destino · "+scopeKey+" · "+note});
                 saved[scopeKey]=progress;
