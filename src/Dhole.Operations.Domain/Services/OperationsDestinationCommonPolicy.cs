@@ -11,11 +11,12 @@ public static class OperationsDestinationCommonPolicy
     public sealed record Field(string Code, string Label, string Kind, int Phase);
     public sealed record Unit(string Number, DateOnly? Start, string? Counting, int? AuthorizedDays,
         Guid? ConditionDocumentId, DateOnly? PlannedReturn, DateOnly? ActualReturn, Guid? ReturnLocationId, Guid? ProofId);
-    public sealed record Progress(Dictionary<string,string> Fields, Unit[] Units, DateTimeOffset SavedAt, bool Validated, Dictionary<string,string>? Labels = null);
+    public sealed record Progress(Dictionary<string,string> Fields, Unit[] Units, DateTimeOffset SavedAt, bool Validated, Dictionary<string,string>? Labels = null, TaxPayment? Tax = null);
+    public sealed record TaxPayment(string Reference,decimal Amount,string CurrencyId,DateOnly RequestedAt,DateOnly PaidAt,string PaymentReference,Guid DocumentId,Guid ConfirmedBy,DateTimeOffset ConfirmedAtUtc);
     public sealed record Scope(string Key, Guid StageId, Guid? LegId, string Country, string Kind, string Transport,
         Guid? TerminalId, string? TerminalLabel, DateTimeOffset? Eta, DateTimeOffset? Arrival,
         Guid? NoticeStageId, bool NoticeUnambiguous, bool Warehouse, bool Deconsolidation, bool Discharge, bool Customs, bool Delivery,
-        bool Equipment, bool ExplicitEquipmentAssociation, string[] EquipmentNumbers, int? QuotedDays, string[] Addresses, string[] ContactIds, int? ExpectedPackages = null, string[]? PanamaRequired = null, LocalService[]? LocalServices = null, string? RegionalFromCountry = null, bool RegionalPickup = false, string[]? RegionalPickupAddresses = null, bool RegionalMultimodal = false);
+        bool Equipment, bool ExplicitEquipmentAssociation, string[] EquipmentNumbers, int? QuotedDays, string[] Addresses, string[] ContactIds, int? ExpectedPackages = null, string[]? PanamaRequired = null, LocalService[]? LocalServices = null, string? RegionalFromCountry = null, bool RegionalPickup = false, string[]? RegionalPickupAddresses = null, bool RegionalMultimodal = false, bool RegionalTax = false);
     public sealed record LocalService(string Value, string Label);
     public sealed record DayStatus(int? Days, DateOnly? Expiry, int? Remaining, string Alert);
     public sealed record Check(string Code, string Title, bool Complete);
@@ -23,7 +24,21 @@ public static class OperationsDestinationCommonPolicy
     // Regional execution is scoped to the six fully covered countries.
     // CR partial services and PA inventory require independent service authorization.
     public static bool RegionalCountry(string? country) => country is "GT" or "SV" or "HN" or "NI" or "CO" or "CW";
-    private static bool RegionalTransport(Scope scope) => scope.Transport == "ROAD" || scope.Delivery || scope.Kind == "ENTRY_TRANSFER";
+    private static bool RegionalTransport(Scope scope) => scope.RegionalPickup || scope.Transport == "ROAD" || scope.Delivery || scope.Kind == "ENTRY_TRANSFER";
+    public static bool RegionalExportService(OperationsCaseServiceLine service) => !service.RequiresPricingReview &&
+        (OperationsOpeningDraftPolicy.IsPickupService(service.ServiceCode,service.ServiceName) || Code(service,"CUSTOMS_FOREIGN","EXPORT_CUSTOMS","CUSTOMS_EXPORT"));
+    public static bool RegionalTaxService(OperationsCaseServiceLine service) => Code(service,"CUSTOMS_TAXES","TAX_PAYMENT","CUSTOMS_TAX_PAYMENT","DUTY_PAYMENT") ||
+        !service.RequiresPricingReview && string.Equals(service.ServiceName.Trim(),"Pago de impuestos",StringComparison.OrdinalIgnoreCase);
+    public static bool TaxRequest(Dictionary<string,string> fields,out decimal amount,out DateOnly requested)
+    {
+        amount=0;requested=default;
+        if (!decimal.TryParse(fields.GetValueOrDefault("REG_TAX_AMOUNT"),NumberStyles.AllowDecimalPoint,CultureInfo.InvariantCulture,out amount) ||
+            amount<=0 || amount>999999999999m || decimal.Round(amount,2)!=amount || Date(fields.GetValueOrDefault("REG_TAX_REQUEST_DATE")) is not { } date ||
+            Id(fields.GetValueOrDefault("REG_TAX_CURRENCY")) is null || string.IsNullOrWhiteSpace(fields.GetValueOrDefault("REG_TAX_REFERENCE"))) return false;
+        requested=date;return true;
+    }
+    public static bool TaxMatches(Progress progress) => progress.Tax is { } tax && TaxRequest(progress.Fields,out var amount,out var date) &&
+        tax.Amount==amount && tax.RequestedAt==date && tax.Reference==progress.Fields["REG_TAX_REFERENCE"] && tax.CurrencyId==progress.Fields["REG_TAX_CURRENCY"];
     public static Progress Empty() => new(new(StringComparer.Ordinal), [], default, false);
     public static Dictionary<string,Progress> Read(string? json)
     {
@@ -63,7 +78,9 @@ public static class OperationsDestinationCommonPolicy
         return OperationsTransportOwnership.Transport(operation) is "MARITIME" or "ROAD" or "AIR";
     }
     public static bool LocalExport(OperationsCase operation,string country) =>
-        country == "CR" ? CostaRicaExport(operation) : country == "PA" && PanamaExport(operation);
+        country == "CR" ? CostaRicaExport(operation) : country == "PA" ? PanamaExport(operation) :
+            RegionalCountry(country) && operation.OriginCountryCode==country && !string.IsNullOrWhiteSpace(operation.DestinationCountryCode) &&
+            operation.DestinationCountryCode!=country && OperationsTransportOwnership.Transport(operation) is ("MARITIME" or "ROAD" or "AIR");
 
     private static readonly string[] PanamaKinds = ["ZLC","TI","DMC","TRANSFER"];
     private static string[] PanamaRequired(IEnumerable<OperationsCaseServiceLine> services,string? route) =>
@@ -124,15 +141,20 @@ public static class OperationsDestinationCommonPolicy
                 customs, delivery, container, explicitAssociation, knownEquipment, container ? quotedDays : null,
                 final ? addresses : [], contacts, expectedPackages, country == "PA" ? PanamaRequired(applicable,label) : null, country == "PA" ? ServiceOptions(applicable) : null,
                 RegionalCountry(country) ? leg?.FromCountryCode ?? operation.OriginCountryCode : null, pickup, pickupAddresses,
-                RegionalCountry(country) && active.Select(l=>l.TransportCode).Distinct().Count()>1);
+                RegionalCountry(country) && active.Select(l=>l.TransportCode).Distinct().Count()>1,
+                RegionalCountry(country) && applicable.Any(RegionalTaxService));
         }
-        if (LocalExport(operation,country) && Read(stage.DestinationCommonJson).ContainsKey(LocalExportKey) && stage.Status != "WAITING_ARRIVAL" &&
+        if (LocalExport(operation,country) && (!RegionalCountry(country) || services.Any(RegionalExportService)) && Read(stage.DestinationCommonJson).ContainsKey(LocalExportKey) && stage.Status != "WAITING_ARRIVAL" &&
             !active.Any(l => l.DestinationStageId == stage.Id))
             return [new(LocalExportKey, stage.Id, null, country, LocalExportKind, OperationsTransportOwnership.Transport(operation),
                 null, null, null, null, null, false, false, false, false, false, false,
                 false, false, [], null, [], [], null,
                 country=="PA" ? PanamaRequired(services.Where(s=>!s.RequiresPricingReview),Text(opening["pol"])) : null,
-                country=="PA" ? ServiceOptions(services.Where(s=>!s.RequiresPricingReview)) : null)];
+                country=="PA" ? ServiceOptions(services.Where(s=>!s.RequiresPricingReview)) : null,
+                RegionalPickup:RegionalCountry(country) && services.Any(s=>!s.RequiresPricingReview && OperationsOpeningDraftPolicy.IsPickupService(s.ServiceCode,s.ServiceName)),
+                RegionalPickupAddresses:(opening["pickupLocations"] is JsonArray points ? points.OfType<JsonObject>().Select(x=>Text(x["address"])) : Array.Empty<string?>())
+                    .Append(Text(opening["pickupAddress"])).Where(x=>!string.IsNullOrWhiteSpace(x)).Select(x=>x!).Distinct(StringComparer.Ordinal).ToArray()) with
+                {Customs=RegionalCountry(country)&&services.Any(s=>Code(s,"CUSTOMS_FOREIGN","EXPORT_CUSTOMS","CUSTOMS_EXPORT"))}];
         if (active.Length > 0)
             return active.Where(l => l.DestinationStageId == stage.Id && l.ToCountryCode == country &&
                     (l.DestinationKind == "FINAL" && country == operation.DestinationCountryCode ||
@@ -165,6 +187,30 @@ public static class OperationsDestinationCommonPolicy
             Add("EXPORT_HANDOFF_DATE","Fecha real de transferencia","date",8);
             Add("EXPORT_HANDOFF_REFERENCE","Referencia y resultado de transferencia al equipo del tramo","text",8);
             if (scope.Country=="PA") AddPanamaFields(scope,fields);
+            if (RegionalCountry(scope.Country))
+            {
+                Add("REG_AGENT","Agente regional","agent",15);
+                Add("REG_COORDINATION_REFERENCE","Comunicación registrada con agentes y proveedores","text",15);
+                Add("INCIDENT_STATUS","Estado de incidencias","incident-status",5);
+                Add("INCIDENT_DETAILS","Gestión, resolución o escalamiento","text",5);
+                if(scope.RegionalPickup)
+                {
+                    Add("REG_CARRIER","Transportista regional","carrier",15);
+                    Add("REG_BOOKING_REFERENCE","Referencia de reserva del tramo","text",15);
+                    Add("REG_PICKUP_ADDRESS","Lugar de recolección","pickup-address",4);
+                    Add("REG_PICKUP_DATE","Fecha real de recolección","date",4);
+                    Add("REG_PICKUP_PROOF","Evidencia de recolección","document",4);
+                }
+                if(scope.Customs)
+                {
+                    Add("CUSTOMS_AGENCY","Agencia aduanal","customs",3);
+                    Add("CUSTOMS_DECLARATION","Número de declaración de exportación","text",3);
+                    Add("CUSTOMS_STATUS","Estado de trámite aduanal","customs-status",3);
+                    Add("CUSTOMS_SUBMISSION_DATE","Fecha de presentación","date",3);
+                    Add("CUSTOMS_RELEASE_DATE","Fecha de liberación","date",3);
+                    Add("CUSTOMS_RELEASE_PROOF","Documento de liberación","document",3);
+                }
+            }
             return fields.ToArray();
         }
         if (scope.Transport == "MARITIME") Add("ARRIVAL_NOTICE","Aviso de arribo recibido","document",1);
@@ -263,6 +309,13 @@ public static class OperationsDestinationCommonPolicy
                 Add("REG_PICKUP_DATE","Fecha real de recolección","date",4);
                 Add("REG_PICKUP_PROOF","Evidencia de recolección","document",4);
             }
+            if (scope.RegionalTax)
+            {
+                Add("REG_TAX_REFERENCE","Referencia de impuesto","text",19);
+                Add("REG_TAX_AMOUNT","Monto solicitado","decimal",19);
+                Add("REG_TAX_CURRENCY","Moneda","currency",19);
+                Add("REG_TAX_REQUEST_DATE","Fecha de solicitud","date",19);
+            }
             if (scope.Warehouse)
             {
                 Add("REG_RECEIVED_QUANTITY","Cantidad recibida","integer",17);
@@ -357,6 +410,7 @@ public static class OperationsDestinationCommonPolicy
         "DELIVERY_PROOF" => d.OwnerStageId == scope.StageId && d.DocumentTypeCode == "PROOF_OF_DELIVERY",
         "RETURN_PROOF" => d.OwnerStageId == scope.StageId && d.DocumentTypeCode == "EQUIPMENT_RETURN_PROOF",
         "FREE_DAYS_CONDITION" => d.OwnerStageId == scope.StageId && d.DocumentTypeCode == "FREE_DAYS_CONDITION",
+        "REG_TAX_RECEIPT" => RegionalCountry(scope.Country) && scope.RegionalTax && d.OwnerStageId==scope.StageId && d.DocumentTypeCode=="REG_TAX_PAYMENT_RECEIPT",
         "REG_BORDER_DOCUMENT" => RegionalCountry(scope.Country) && d.OwnerStageId==scope.StageId && d.DocumentTypeCode is ("BORDER_TRANSIT_DOCUMENT" or "CUSTOMS_TRANSIT_DOCUMENT" or "BORDER_CROSSING_DOCUMENT"),
         "REG_PICKUP_PROOF" => RegionalCountry(scope.Country) && d.OwnerStageId==scope.StageId && d.DocumentTypeCode is ("WAREHOUSE_RECEIPT" or "ROAD_WAYBILL" or "PROOF_OF_DELIVERY"),
         "PA_ZLC_PROOF" => scope.Country=="PA" && d.OwnerStageId==scope.StageId && d.DocumentTypeCode=="PA_ZONE_EXIT",
@@ -381,7 +435,7 @@ public static class OperationsDestinationCommonPolicy
             if (field.Kind == "date" && (Date(value) is not { } date || (key.StartsWith("ACTUAL_",StringComparison.Ordinal) || key is "DISCHARGE_DATE" or "CUSTOMS_RELEASE_DATE" or "CUSTOMS_SUBMISSION_DATE" or "EXPORT_LOCAL_DATE" or "EXPORT_HANDOFF_DATE" or "PA_CONNECTION_DATE") && date > today)) return false;
             if (field.Kind=="date" && scope.Arrival.HasValue && (key.StartsWith("ACTUAL_",StringComparison.Ordinal)||key is "DISCHARGE_DATE" or "PA_CONNECTION_DATE") &&
                 Date(value) is { } eventDate && eventDate<LocalDate(scope.Arrival.Value,scope.Country)) return false;
-            if ((field.Kind is "document" or "warehouse" or "customs" or "carrier" or "location" or "contact" or "cost" or "agent") && Id(value) is null) return false;
+            if ((field.Kind is "document" or "warehouse" or "customs" or "carrier" or "location" or "contact" or "cost" or "agent" or "currency") && Id(value) is null) return false;
             if(field.Kind is "service-list" or "cost-list" or "document-list")
             {
                 var ids=ReferenceIds(value);
@@ -398,6 +452,8 @@ public static class OperationsDestinationCommonPolicy
             if (field.Kind=="instant" && (!System.Text.RegularExpressions.Regex.IsMatch(value,@"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?(Z|[+-]\d{2}:\d{2})$") || Instant(value) is not { } actual || actual>now)) return false;
             if (field.Kind=="pickup-address" && !(scope.RegionalPickupAddresses??[]).Contains(value,StringComparer.Ordinal)) return false;
             if (field.Kind=="date" && key=="REG_PICKUP_DATE" && Date(value)>today) return false;
+            if (field.Kind=="decimal" && (!decimal.TryParse(value,NumberStyles.AllowDecimalPoint,CultureInfo.InvariantCulture,out var amount) || amount<=0 || amount>999999999999m || decimal.Round(amount,2)!=amount)) return false;
+            if (field.Kind=="date" && key=="REG_TAX_REQUEST_DATE" && Date(value)>today) return false;
             if (field.Kind == "address" && !scope.Addresses.Contains(value,StringComparer.Ordinal)) return false;
             if (field.Kind == "contact" && !scope.ContactIds.Contains(value,StringComparer.OrdinalIgnoreCase)) return false;
             if (field.Kind == "integer" && (!int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var count) || count < 0)) return false;
@@ -448,9 +504,21 @@ public static class OperationsDestinationCommonPolicy
         {
             var localDate = Date(Get("EXPORT_LOCAL_DATE"));
             var handoffDate = Date(Get("EXPORT_HANDOFF_DATE"));
-            Add(scope.Country=="PA"?"PAN-07":"CRC-08",scope.Country=="PA"?"Confirmar transferencia de exportación":"Coordinar exportaciones marítimas y aéreas",
+            Add(RegionalCountry(scope.Country)?"REG-10":scope.Country=="PA"?"PAN-07":"CRC-08",RegionalCountry(scope.Country)?"Confirmar transferencia de exportación regional":scope.Country=="PA"?"Confirmar transferencia de exportación":"Coordinar exportaciones marítimas y aéreas",
                 localDate.HasValue && handoffDate.HasValue && localDate.Value <= handoffDate.Value && handoffDate.Value <= today &&
                 Has("EXPORT_COORDINATION_NOTE","EXPORT_HANDOFF_REFERENCE"));
+            if(RegionalCountry(scope.Country))
+            {
+                Add("REG-01","Confirmar cobertura regional",scope.Transport is "MARITIME" or "ROAD" or "AIR");
+                Add("REG-02","Coordinar agentes y proveedores",Has("REG_AGENT","REG_COORDINATION_REFERENCE"));
+                if(scope.RegionalPickup)
+                {
+                    Add("REG-03","Confirmar transporte regional",Has("REG_CARRIER","REG_BOOKING_REFERENCE"));
+                    Add("REG-04","Confirmar recolección",Has("REG_PICKUP_ADDRESS","REG_PICKUP_DATE") && Doc("REG_PICKUP_PROOF"));
+                }
+                if(scope.Customs) Add("REG-05","Validar aduanas de exportación",Has("CUSTOMS_AGENCY","CUSTOMS_DECLARATION","CUSTOMS_SUBMISSION_DATE","CUSTOMS_RELEASE_DATE") && Get("CUSTOMS_STATUS")=="RELEASED" && Doc("CUSTOMS_RELEASE_PROOF"));
+                Add("REG-11","Gestionar incidencias",Get("INCIDENT_STATUS")=="NONE" || Get("INCIDENT_STATUS") is "RESOLVED" or "ESCALATED" && Has("INCIDENT_DETAILS"));
+            }
             if(scope.Country=="PA")
             {
                 Add("PAN-01","Coordinar recolección y transporte local de exportación",Has("PA_EXPORT_PROVIDER","PA_EXPORT_PICKUP","PA_EXPORT_PLANNED","PA_EXPORT_ACTUAL"));
@@ -548,6 +616,8 @@ public static class OperationsDestinationCommonPolicy
                 Add("REG-BORDER","Validar cruce fronterizo",Has("REG_BORDER_LOCATION","REG_BORDER_ESTIMATE","REG_BORDER_NUMBER","REG_BORDER_RESULT") &&
                     Instant(Get("REG_BORDER_ENTRY")) is { } entered && Instant(Get("REG_BORDER_EXIT")) is { } exited && exited>=entered && exited<=now && Doc("REG_BORDER_DOCUMENT"));
             if (scope.Customs) Add("REG-05","Validar aduanas y nacionalización",Done("DES-06"));
+            if (scope.RegionalTax) Add("REG-06","Confirmar pago de impuestos",TaxMatches(data) && data.Tax is { } tax &&
+                tax.PaidAt>=tax.RequestedAt && tax.PaidAt<=today && docs.Any(d=>d.Id==tax.DocumentId && DocumentMatches(scope,"REG_TAX_RECEIPT",d)));
             if (scope.Warehouse) Add("REG-07","Confirmar almacenaje",Done("DES-03") && Has("REG_RECEIVED_QUANTITY") &&
                 (Has("REG_WAREHOUSE_EXIT") == Has("REG_WITHDRAWN_QUANTITY")));
             if (scope.Delivery && scope.Kind=="FINAL") Add("REG-08","Confirmar entrega",Done("DES-08"));
@@ -604,5 +674,5 @@ public static class OperationsDestinationCommonPolicy
             .OrderBy(check=>check.Code,StringComparer.Ordinal).ToArray();
     }
 
-    public static bool IsRule(string? code) => code is "DES-01" or "DES-02" or "DES-03" or "DES-04" or "DES-05" or "DES-06" or "DES-07" or "DES-08" or "DES-09" or "DES-10" or "DES-11" or "DES-12" or "CRC-01" or "CRC-02" or "CRC-03" or "CRC-04" or "CRC-05" or "CRC-06" or "CRC-07" or "CRC-08" or "PAN-01" or "PAN-02" or "PAN-06" or "PAN-07" or "PAN-09" or "PAN-10" or "PAN-11" or "PAN-03" or "PAN-04" or "PAN-05" or "PAN-08" or "REG-01" or "REG-02" or "REG-03" or "REG-04" or "REG-BORDER" or "REG-09" or "REG-05" or "REG-07" or "REG-08" or "REG-10" or "REG-11";
+    public static bool IsRule(string? code) => code is "DES-01" or "DES-02" or "DES-03" or "DES-04" or "DES-05" or "DES-06" or "DES-07" or "DES-08" or "DES-09" or "DES-10" or "DES-11" or "DES-12" or "CRC-01" or "CRC-02" or "CRC-03" or "CRC-04" or "CRC-05" or "CRC-06" or "CRC-07" or "CRC-08" or "PAN-01" or "PAN-02" or "PAN-06" or "PAN-07" or "PAN-09" or "PAN-10" or "PAN-11" or "PAN-03" or "PAN-04" or "PAN-05" or "PAN-08" or "REG-01" or "REG-02" or "REG-03" or "REG-04" or "REG-BORDER" or "REG-09" or "REG-05" or "REG-06" or "REG-07" or "REG-08" or "REG-10" or "REG-11";
 }

@@ -66,6 +66,11 @@ public static class OperationsWorkflow2027Endpoints
                 var transfers = input.Transfers ?? [];
                 var exportCountry = operation.OriginCountryCode;
                 var localExport = exportCountry is not null && OperationsDestinationCommonPolicy.LocalExport(operation,exportCountry);
+                if(localExport && OperationsDestinationCommonPolicy.RegionalCountry(exportCountry))
+                {
+                    var serviceRows=await db.CaseServiceLines.AsNoTracking().Where(s=>s.CaseId==id&&!s.RequiresPricingReview).ToArrayAsync(ct);
+                    localExport=serviceRows.Any(OperationsDestinationCommonPolicy.RegionalExportService);
+                }
                 var exportDepartment = localExport ? OperationsItineraryPolicy.DestinationDepartment(exportCountry!) : null;
                 if (transfers.Any(x => x is null || !OperationsWorkflow2027Policy.SupportedDestination(x.CountryCode) ||
                     x.ServiceLineId == Guid.Empty || x.CountryCode == operation.DestinationCountryCode || localExport && x.CountryCode == exportCountry) ||
