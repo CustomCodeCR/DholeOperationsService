@@ -69,6 +69,8 @@ public static class OperationsDocumentEndpoints
             if (await db.InternalNotes.AsNoTracking().AnyAsync(n => n.Id == stageId, ct))
                 return await OperationsCollaborationEndpoints.CanAccessNoteAsync(stageId, null, true, http, access, db, ct)
                     ? Results.NoContent() : Results.StatusCode(403);
+            if(await db.InventoryItems.AsNoTracking().AnyAsync(x=>x.Id==stageId,ct))
+                return await OperationsInventoryEndpoints.CanAccessOwner(stageId,null,true,http,access,db,ct) ? Results.NoContent() : Results.StatusCode(403);
             return await CanUpload(stageId, http, access, db, ct) ? Results.NoContent() : Results.StatusCode(403);
         });
 
@@ -80,6 +82,8 @@ public static class OperationsDocumentEndpoints
             if (await db.InternalNotes.AsNoTracking().AnyAsync(n => n.Id == stageId, ct))
                 return await OperationsCollaborationEndpoints.CanAccessNoteAsync(stageId, fileId, false, http, access, db, ct)
                     ? Results.NoContent() : Results.StatusCode(403);
+            if(await db.InventoryItems.AsNoTracking().AnyAsync(x=>x.Id==stageId,ct))
+                return await OperationsInventoryEndpoints.CanAccessOwner(stageId,fileId,false,http,access,db,ct) ? Results.NoContent() : Results.StatusCode(403);
             var caseId = await db.CaseStages.AsNoTracking().Where(s => s.Id == stageId)
                 .Select(s => (Guid?)s.CaseId).SingleOrDefaultAsync(ct);
             if (!caseId.HasValue || !await access.CanReadAsync(caseId.Value, http.User, ct))

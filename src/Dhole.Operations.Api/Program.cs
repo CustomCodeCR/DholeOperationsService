@@ -172,6 +172,7 @@ app.MapOperationsTransitionEndpoints();
 app.MapOperationsClosureEndpoints();
 app.MapOperationsWorkflow2027Endpoints();
 app.MapOperationsDestinationCommonEndpoints();
+app.MapOperationsInventoryEndpoints();
 app.MapOperationsItineraryEndpoints();
 app.MapOperationsConsolidationItineraryEndpoints();
 app.MapOperationsTeamValidationEndpoints();
