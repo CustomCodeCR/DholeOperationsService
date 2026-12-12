@@ -51,7 +51,9 @@ public static class OperationsDocumentEndpoints
             l.DestinationKind == "ENTRY_TRANSFER" && l.DestinationStageId != null)
             .Select(l => l.ToCountryCode).ToListAsync(ct);
         if (pod is not null) countries.Add(pod);
+        var regionalCr=await db.CaseStages.AsNoTracking().AnyAsync(s=>s.CaseId==id&&s.DepartmentCode==OperationsDestinationCommonPolicy.RegionalCrDepartment,ct);
         return new[] { "APERTURAS", "DOCUMENTACION", "COORDINACION_ORIGEN", "TRANSITO" }
+            .Concat(regionalCr?new[]{OperationsDestinationCommonPolicy.RegionalCrDepartment}:Array.Empty<string>())
             .Concat(countries.Select(country => OperationsOriginRouting.Country(country, null)).OfType<string>()
                 .Select(OperationsItineraryPolicy.DestinationDepartment)).Distinct(StringComparer.Ordinal).ToArray();
     }

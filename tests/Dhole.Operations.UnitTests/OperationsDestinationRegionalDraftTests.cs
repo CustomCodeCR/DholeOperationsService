@@ -27,6 +27,20 @@ public sealed class OperationsDestinationRegionalDraftTests
     }
 
     [TestMethod]
+    public void CostaRicaPartialIsSeparateAndNeverIncludesImportServices()
+    {
+        var partial=Scope("CR") with {Kind=Policy.LocalExportKind,RegionalCrPartial=true,RegionalPickup=true,Customs=true,
+            Warehouse=false,Delivery=false,LocalServices=[new(Guid.NewGuid().ToString(),"Recolección")]};
+        var fields=Policy.Fields(partial);
+        Assert.IsTrue(fields.Any(f=>f.Code=="REG_PICKUP_PROOF"));
+        Assert.IsTrue(fields.Any(f=>f.Code=="CUSTOMS_RELEASE_PROOF"));
+        Assert.IsFalse(fields.Any(f=>f.Code.Contains("TAX")||f.Code.Contains("WAREHOUSE")||f.Code.Contains("DELIVERY")));
+        Assert.IsFalse(Policy.ValidInput(partial,new(){["REG_TAX_AMOUNT"]="10"},[],Now));
+        Assert.IsFalse(OperationsItineraryPolicy.IsDestinationForCase(Policy.RegionalCrDepartment,"CR",false));
+        Assert.AreEqual("COSTA_RICA",OperationsItineraryPolicy.DestinationDepartment("CR"));
+    }
+
+    [TestMethod]
     public void BorderEvidenceIsScopedAndChronological()
     {
         var scope=Scope("GT") with {RegionalFromCountry="SV"};

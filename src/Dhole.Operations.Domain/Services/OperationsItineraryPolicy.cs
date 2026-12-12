@@ -25,7 +25,8 @@ public static class OperationsItineraryPolicy
 
     public static bool IsDestinationForCase(string? department, string? podCountry, bool explicitTransfer) =>
         DestinationCountry(department) is { } country &&
-        (country == OperationsOriginRouting.Country(podCountry, null) || explicitTransfer);
+        (department == OperationsDestinationCommonPolicy.RegionalCrDepartment ? explicitTransfer :
+            country == OperationsOriginRouting.Country(podCountry, null) || explicitTransfer);
 
     public static string? Validate(IReadOnlyList<LegInput> legs, IReadOnlyDictionary<Guid, Location> locations,
         string? originCountry, string? finalCountry)

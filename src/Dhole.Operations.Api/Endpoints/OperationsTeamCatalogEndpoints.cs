@@ -36,6 +36,7 @@ public static class OperationsTeamCatalogEndpoints
         ("DESTINO_GT", "Operaciones Guatemala"),
         ("DESTINO_CO", "Operaciones Colombia"),
         ("DESTINO_CW", "Operaciones Curazao"),
+        (OperationsDestinationCommonPolicy.RegionalCrDepartment, "Regional · Costa Rica parcial"),
         ("FINANZAS", "Finanzas"),
         ("INVENTARIOS", "Inventarios Regionales"),
         ("CUENTAS_CORPORATIVAS", "Cuentas Corporativas"),
@@ -63,6 +64,8 @@ public static class OperationsTeamCatalogEndpoints
         "DESTINO_GT" => ["operations.case.read", "operations.destination.read", "operations.destination.update", "operations.destination.gt", "operations.realtime.read"],
         "DESTINO_CO" => ["operations.case.read", "operations.destination.read", "operations.destination.update", "operations.destination.co", "operations.realtime.read"],
         "DESTINO_CW" => ["operations.case.read", "operations.destination.read", "operations.destination.update", "operations.destination.cw", "operations.realtime.read"],
+        OperationsDestinationCommonPolicy.RegionalCrDepartment => ["operations.case.read","operations.destination.read","operations.destination.update",OperationsDestinationCommonPolicy.RegionalCrScope,"operations.realtime.read","operations.document.upload"],
+        "INVENTARIOS" => ["operations.case.read","operations.inventory.read","operations.inventory.write","operations.crm.account.select","operations.realtime.read"],
         "FINANZAS" => ["operations.case.read", "operations.cost.read", "operations.finance.manage", "operations.realtime.read"],
         _ => []
     };
@@ -70,6 +73,8 @@ public static class OperationsTeamCatalogEndpoints
     public static string[] SupervisorScopes(string department, string? teamName = null) => department switch
     {
         "APERTURAS" or "COORDINACION_ORIGEN" or "DOCUMENTACION" or "TRANSITO" or "PANAMA" or "COSTA_RICA" or "DESTINO_NI" or "DESTINO_HN" or "DESTINO_SV" or "DESTINO_GT" or "DESTINO_CO" or "DESTINO_CW" => [.. OperatorScopes(department, teamName), "operations.audit.read"],
+        OperationsDestinationCommonPolicy.RegionalCrDepartment => [..OperatorScopes(department,teamName),"operations.audit.read"],
+        "INVENTARIOS" => [..OperatorScopes(department,teamName),"operations.inventory.reconcile","operations.audit.read"],
         "FINANZAS" => OperatorScopes(department, teamName),
         _ => []
     };

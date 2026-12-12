@@ -22,8 +22,11 @@ public static class OperationsDestinationCommonEndpoints
         Dictionary<string,string> Fields,Policy.Unit[] Units,bool Validate);
     private static bool Has(HttpContext http,string scope)=>OperationsCaseAccess.HasScope(http.User,scope);
     private static bool Open(OperationsCase operation)=>operation.Status is "ACTIVE" or "OPEN" or "APERTURA_VALIDADA";
-    private static bool Permitted(HttpContext http,string country,bool write)
+    private static bool Permitted(HttpContext http,string country,bool write,string department)
     {
+        if(department==Policy.RegionalCrDepartment)
+            return Has(http,"operations.destination.read") && (!write || Has(http,"operations.destination.update")) &&
+                (Has(http,Policy.RegionalCrScope)||Has(http,"operations.destination.all"));
         var legacy=country=="CR"?"operations.costa-rica.manage":country=="PA"?"operations.panama.manage":null;
         return legacy is not null && Has(http,legacy) ||
             Has(http,"operations.destination.read") && (!write || Has(http,"operations.destination.update")) &&
@@ -32,13 +35,13 @@ public static class OperationsDestinationCommonEndpoints
     private static async Task<bool> CanRead(OperationsCase operation,OperationsCaseStage stage,HttpContext http,
         OperationsCaseAccess access,OperationsDbContext db,CancellationToken ct)
     {
-        if(OperationsItineraryPolicy.DestinationCountry(stage.DepartmentCode) is not { } country || !Permitted(http,country,false)) return false;
+        if(OperationsItineraryPolicy.DestinationCountry(stage.DepartmentCode) is not { } country || !Permitted(http,country,false,stage.DepartmentCode)) return false;
         var company=OperationsCaseAccess.IsSystemAdministrator(http.User)?null:await access.ResolveCompanyIdAsync(http.User,ct);
         return await access.FilterVisibleCases(db.Cases.AsNoTracking().Where(c=>c.Id==operation.Id),http.User,company,department:stage.DepartmentCode).AnyAsync(ct);
     }
     private static async Task<bool> CanEdit(OperationsCase operation,OperationsCaseStage stage,HttpContext http,OperationsCaseAccess access,CancellationToken ct)=>
         Open(operation) && stage.Status is ("READY" or "IN_PROGRESS") &&
-        OperationsItineraryPolicy.DestinationCountry(stage.DepartmentCode) is { } country && Permitted(http,country,true) &&
+        OperationsItineraryPolicy.DestinationCountry(stage.DepartmentCode) is { } country && Permitted(http,country,true,stage.DepartmentCode) &&
         await access.CanEditAssignedStageAsync(stage.Id,http.User,ct);
 
     private sealed record CaseData(OperationsCaseStage[] Stages,OperationsItineraryLeg[] Legs,OperationsCaseServiceLine[] Services,
