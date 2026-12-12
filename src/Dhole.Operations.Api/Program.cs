@@ -33,6 +33,7 @@ builder.Services.AddScoped<OperationsCrmAccountResolver>();
 builder.Services.AddHttpClient("config-operations-opening", client => client.Timeout = TimeSpan.FromSeconds(10))
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddScoped<OperationsOpeningCatalogValidator>();
+builder.Services.AddScoped<OperationsDestinationCatalog>();
 builder.Services.AddScoped<OperationsTransitionChecklist>();
 builder.Services.AddScoped<OperationsItineraryCatalog>();
 builder.Services.AddAuthorization(options =>
@@ -170,6 +171,7 @@ app.MapOperationsCustomerNotificationEndpoints();
 app.MapOperationsTransitionEndpoints();
 app.MapOperationsClosureEndpoints();
 app.MapOperationsWorkflow2027Endpoints();
+app.MapOperationsDestinationCommonEndpoints();
 app.MapOperationsItineraryEndpoints();
 app.MapOperationsConsolidationItineraryEndpoints();
 app.MapOperationsTeamValidationEndpoints();

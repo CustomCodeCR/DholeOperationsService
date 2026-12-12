@@ -15,7 +15,7 @@ public static class OperationsDestinationCommonPolicy
     public sealed record Scope(string Key, Guid StageId, Guid? LegId, string Country, string Kind, string Transport,
         Guid? TerminalId, string? TerminalLabel, DateTimeOffset? Eta, DateTimeOffset? Arrival,
         Guid? NoticeStageId, bool Warehouse, bool Deconsolidation, bool Discharge, bool Customs, bool Delivery,
-        bool Equipment, string[] EquipmentNumbers, int? QuotedDays, string[] Addresses, string[] ContactIds);
+        bool Equipment, bool ExplicitEquipmentAssociation, string[] EquipmentNumbers, int? QuotedDays, string[] Addresses, string[] ContactIds);
     public sealed record DayStatus(int? Days, DateOnly? Expiry, int? Remaining, string Alert);
     public sealed record Check(string Code, string Title, bool Complete);
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
@@ -64,13 +64,14 @@ public static class OperationsDestinationCommonPolicy
                 final && shipment == "LCL" && transport == "MARITIME";
             var customs = applicable.Any(s => country == "CR" ? Code(s, "CUSTOMS_CR", "CUSTOMS", "EXONERATION") : Code(s, "CUSTOMS_FOREIGN", "CUSTOMS", "EXONERATION"));
             var delivery = applicable.Any(s => OperationsOpeningDraftPolicy.IsDeliveryService(s.ServiceCode, s.ServiceName) || Code(s,"DELIVERY"));
-            var container = transport == "MARITIME" && shipment == "FCL";
-            // Case equipment is not silently assigned to multiple ocean legs.
-            var knownEquipment = container && active.Count(l => l.TransportCode == "MARITIME") <= 1 ? units : [];
+            var container = transport == "MARITIME" && shipment == "FCL" &&
+                (final || applicable.Any(s => Code(s,"INT_TRANSPORT","EQUIPMENT_RETURN","CONTAINER_RETURN","PORT_HANDLING","DELIVERY")));
+            var explicitAssociation = container && active.Count(l => l.TransportCode == "MARITIME") > 1;
+            var knownEquipment = container ? units : [];
             return new(leg?.Id.ToString("D") ?? "legacy", stage.Id, leg?.Id, country, final ? "FINAL" : "ENTRY_TRANSFER",
                 transport, terminal, label, eta, arrival, owner?.Id ?? leg?.TransitStageId,
                 warehouse || deconsolidation, deconsolidation, transport == "MARITIME" || warehouse,
-                customs, delivery, container, knownEquipment, container ? quotedDays : null,
+                customs, delivery, container, explicitAssociation, knownEquipment, container ? quotedDays : null,
                 final ? addresses : [], final ? contacts : []);
         }
         if (active.Length > 0)
@@ -97,6 +98,7 @@ public static class OperationsDestinationCommonPolicy
         var fields = new List<Field>();
         void Add(string code, string label, string kind, int phase) => fields.Add(new(code,label,kind,phase));
         if (scope.Transport == "MARITIME") Add("ARRIVAL_NOTICE","Aviso de arribo recibido","document",1);
+        if (!scope.TerminalId.HasValue) Add("TERMINAL","Terminal de llegada","location",1);
         if (scope.Discharge) Add("DISCHARGE_DATE","Fecha real de descarga","date",1);
         if (scope.Warehouse)
         {
@@ -205,11 +207,11 @@ public static class OperationsDestinationCommonPolicy
         var arrived = scope.Arrival.HasValue && scope.Arrival.Value <= now;
         Add("DES-02","Confirmar arribo efectivo",arrived);
         if (scope.Discharge || scope.Warehouse || scope.Deconsolidation)
-            Add("DES-03","Coordinar terminal, almacén y desconsolidación",arrived && scope.TerminalId.HasValue &&
+            Add("DES-03","Coordinar terminal, almacén y desconsolidación",arrived && (scope.TerminalId.HasValue || Has("TERMINAL")) &&
                 (!scope.Discharge || Has("DISCHARGE_DATE")) &&
                 (!scope.Warehouse || Has("WAREHOUSE","ACTUAL_WAREHOUSE_ENTRY","WAREHOUSE_ENTRY_REFERENCE")) &&
                 (!scope.Deconsolidation || Has("ACTUAL_DECONSOLIDATION","DECONSOLIDATION_REFERENCE")));
-        var allUnits = scope.EquipmentNumbers.Length > 0 && scope.EquipmentNumbers.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(data.Units.Select(u=>u.Number));
+        var allUnits = data.Units.Length > 0 && (scope.ExplicitEquipmentAssociation || scope.EquipmentNumbers.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(data.Units.Select(u=>u.Number)));
         if (scope.Equipment)
             Add("DES-04","Controlar días libres",allUnits && data.Units.All(u=>FreeDays(scope,u,docs,today).Expiry.HasValue));
         var documentation = stages.SingleOrDefault(s=>s.DepartmentCode=="DOCUMENTACION");
