@@ -1,8 +1,10 @@
 ## [0.88.0] - 2026-12-12 (draft; not ready for integration)
 
+- Add dedicated Costa Rica regional partial stage, scoped membership and service applicability; retain local Costa Rica import/delivery/warehouse/tax ownership and Panama isolation. Verify the catalog and scope boundaries.
+
 - Add stage-scoped regional coordination, transport reservation, warehouse quantities and transfer references for GT, SV, HN, NI, CO and CW, with evidence-derived REG checks and existing versioned destination persistence.
 - Add regional export and pickup, border evidence, multimodal references, tax requests and separate financial confirmation, independent inventory ledger, reconciliation, and durable realtime invalidations.
-- Pending: CR partial service ownership, full QA of current head and staging. Financial confirmation records evidence in Operations; no external accounting synchronization is asserted. No production authorization.
+- Pending: full QA of current head and staging. Financial confirmation records evidence in Operations; no external accounting synchronization is asserted. No production authorization.
 
 ## [0.87.0] - 2026-12-12 (staging candidate)
 

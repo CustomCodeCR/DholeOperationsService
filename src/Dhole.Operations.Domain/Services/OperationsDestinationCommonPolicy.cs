@@ -32,7 +32,7 @@ public static class OperationsDestinationCommonPolicy
         RegionalCrRoute(operation) && !service.RequiresPricingReview &&
         OperationsOpeningDraftPolicy.IsPickupService(service.ServiceCode,service.ServiceName);
     public static bool RegionalCrCustoms(OperationsCase operation,OperationsCaseServiceLine service) =>
-        RegionalCrRoute(operation) && OperationsTransportOwnership.Transport(operation)=="ROAD" &&
+        RegionalCrRoute(operation) && operation.DestinationCountryCode is ("GT" or "SV" or "HN" or "NI") && OperationsTransportOwnership.Transport(operation)=="ROAD" &&
         Code(service,"CUSTOMS_FOREIGN","EXPORT_CUSTOMS","CUSTOMS_EXPORT");
     public static bool RegionalCrApplicable(OperationsCase operation,IEnumerable<OperationsCaseServiceLine> services) =>
         services.Any(s=>RegionalCrPickup(operation,s)||RegionalCrCustoms(operation,s));

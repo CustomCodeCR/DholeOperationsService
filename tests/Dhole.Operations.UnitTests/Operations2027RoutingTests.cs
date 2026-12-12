@@ -70,10 +70,20 @@ public sealed class Operations2027RoutingTests
         var teams = OperationsTeamCatalogEndpoints.StandardTeams;
         Assert.IsTrue(teams.Contains(("COORDINACION_ORIGEN", OperationsOriginRouting.CostaRicaOriginTeam)));
         Assert.IsTrue(teams.Contains(("COORDINACION_ORIGEN", OperationsOriginRouting.PanamaOriginTeam)));
+        Assert.IsTrue(teams.Contains((OperationsDestinationCommonPolicy.RegionalCrDepartment,"Regional · Costa Rica parcial")));
+        var regional=OperationsTeamCatalogEndpoints.OperatorScopes(OperationsDestinationCommonPolicy.RegionalCrDepartment);
+        CollectionAssert.Contains(regional,OperationsDestinationCommonPolicy.RegionalCrScope);
+        CollectionAssert.DoesNotContain(regional,"operations.destination.cr");
+        CollectionAssert.DoesNotContain(regional,"operations.destination.pa");
+        var inventory=OperationsTeamCatalogEndpoints.OperatorScopes("INVENTARIOS");
+        CollectionAssert.Contains(inventory,"operations.inventory.write");
+        CollectionAssert.DoesNotContain(inventory,"operations.inventory.reconcile");
+        CollectionAssert.Contains(OperationsTeamCatalogEndpoints.SupervisorScopes("INVENTARIOS"),"operations.inventory.reconcile");
+        Assert.IsFalse(inventory.Any(scope=>scope.StartsWith("operations.destination.")));
         foreach (var department in new[] { "INVENTARIOS", "CUENTAS_CORPORATIVAS", "PRICING" })
         {
             Assert.IsTrue(teams.Any(t => t.Department == department));
-            Assert.IsEmpty(OperationsTeamCatalogEndpoints.OperatorScopes(department));
+            if(department!="INVENTARIOS") Assert.IsEmpty(OperationsTeamCatalogEndpoints.OperatorScopes(department));
         }
     }
 }
