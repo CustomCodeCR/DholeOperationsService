@@ -17,6 +17,16 @@ public sealed class OperationsWorkflow2027PolicyTests
     }
 
     [TestMethod]
+    public void DestinationDraftAllowsPartialApprovedFieldsWithoutCompletingProfile()
+    {
+        Assert.IsTrue(OperationsWorkflow2027Policy.ValidDraftFields(["A", "B"], new Dictionary<string,string> { ["A"]="confirmed" }));
+        Assert.IsTrue(OperationsWorkflow2027Policy.ValidDraftFields(["A", "B"], new Dictionary<string,string> { ["A"]="" }));
+        Assert.IsFalse(OperationsWorkflow2027Policy.ValidDraftFields(["A"], new Dictionary<string,string> { ["B"]="record" }));
+        Assert.IsFalse(OperationsWorkflow2027Policy.ValidDraftFields(["A"], new Dictionary<string,string> { ["A"]=new string('x', 2001) }));
+        Assert.IsFalse(OperationsWorkflow2027Policy.ValidProfileFields(["A", "B"], new Dictionary<string,string> { ["A"]="confirmed" }));
+    }
+
+    [TestMethod]
     public void DestinationRequiresApprovedProfileFieldsWithoutExtras()
     {
         Assert.IsTrue(OperationsWorkflow2027Policy.ValidProfileFields(["A", "B"], new Dictionary<string,string> { ["A"]="confirmed", ["B"]="record" }));

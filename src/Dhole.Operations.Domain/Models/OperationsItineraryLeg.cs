@@ -21,6 +21,7 @@ public sealed class OperationsItineraryLeg
     public Guid? DestinationServiceLineId { get; set; }
     public string Status { get; set; } = "DRAFT";
     public string? DestinationExecutionJson { get; set; }
+    public string? DestinationDraftJson { get; set; }
     public Guid? SrmProviderId { get; set; }
     public DateTimeOffset? PlannedDepartureAtUtc { get; set; }
     public DateTimeOffset? PlannedArrivalAtUtc { get; set; }

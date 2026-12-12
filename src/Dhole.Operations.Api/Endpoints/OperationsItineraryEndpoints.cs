@@ -42,6 +42,22 @@ public static class OperationsItineraryEndpoints
         catch (JsonException) { return []; }
     }
 
+    private static Dictionary<string,string> CurrentDraft(string? json, Guid? profileId, int? version)
+    {
+        if (string.IsNullOrWhiteSpace(json) || profileId is null || version is null) return [];
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object ||
+                !root.TryGetProperty("ProfileId", out var id) || !id.TryGetGuid(out var savedId) || savedId != profileId ||
+                !root.TryGetProperty("ProfileVersion", out var revision) || !revision.TryGetInt32(out var savedRevision) || savedRevision != version)
+                return [];
+            return CompletedFields(json);
+        }
+        catch (JsonException) { return []; }
+    }
+
     public static IEndpointRouteBuilder MapOperationsItineraryEndpoints(this IEndpointRouteBuilder app)
     {
         var api = app.MapGroup("/api/operations").RequireAuthorization();
@@ -105,7 +121,7 @@ public static class OperationsItineraryEndpoints
                 .Select(x => new { legId = x.Id, x.Sequence, countryCode = x.ToCountryCode, locationId = x.ToLocationId,
                     locationLabel = x.ToLabel, kind = x.DestinationKind, stageId = x.DestinationStageId,
                     stageStatus = stages.Single(s => s.Id == x.DestinationStageId).Status, x.Status, x.Version,
-                    x.ActualArrivalAtUtc, destinationCompleted = x.DestinationExecutionJson != null, completedFields = CompletedFields(x.DestinationExecutionJson) }).ToArray();
+                    x.EstimatedArrivalAtUtc, x.ActualArrivalAtUtc, x.TransportCode, x.DestinationDraftJson, destinationCompleted = x.DestinationExecutionJson != null, completedFields = CompletedFields(x.DestinationExecutionJson) }).ToArray();
             var selections = destinations.Select(x => new OperationsItineraryCatalog.ProfileSelection(x.countryCode, x.kind)).Distinct().ToArray();
             var profiles = await catalog.ResolveProfilesAsync(selections, http.Request.Headers.Authorization.ToString(), ct);
             var sections = destinations.Select(x =>
@@ -115,7 +131,8 @@ public static class OperationsItineraryEndpoints
                 return new { x.legId, x.Sequence, x.countryCode, x.locationId, x.locationLabel, x.kind, x.stageId, x.stageStatus,
                     configurationState = profile?.State ?? "CONFIG_UNAVAILABLE", profileId = profile?.ProfileId,
                     profileVersion = profile?.Version, fields = profile?.Fields ?? Array.Empty<string>(),
-                    legStatus = x.Status, legVersion = x.Version, x.ActualArrivalAtUtc, x.destinationCompleted, x.completedFields,
+                    legStatus = x.Status, legVersion = x.Version, x.EstimatedArrivalAtUtc, x.ActualArrivalAtUtc, x.TransportCode, x.destinationCompleted, x.completedFields,
+                    draftFields = x.destinationCompleted ? new Dictionary<string,string>() : CurrentDraft(x.DestinationDraftJson, profile?.ProfileId, profile?.Version),
                     canComplete = workflowEnabled && editableDestinations.Contains(x.stageId!.Value) && Has(http, "operations.destination.update") &&
                         x.stageStatus is ("READY" or "IN_PROGRESS") && x.Status == "COMPLETED" && !x.destinationCompleted &&
                         profile?.State == "APPROVED_METADATA" };

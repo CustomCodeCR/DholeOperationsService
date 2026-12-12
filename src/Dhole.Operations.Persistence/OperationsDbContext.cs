@@ -157,6 +157,7 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
             e.Property(x => x.ToCountryCode).HasMaxLength(2).IsRequired();
             e.Property(x => x.DestinationKind).HasMaxLength(20).IsRequired();
             e.Property(x => x.DestinationExecutionJson).HasColumnType("jsonb");
+            e.Property(x => x.DestinationDraftJson).HasColumnType("jsonb");
             e.Property(x => x.EstimatedDepartureSource).HasMaxLength(30);
             e.Property(x => x.EstimatedArrivalSource).HasMaxLength(30);
             e.Property(x => x.Status).HasMaxLength(30).IsRequired();

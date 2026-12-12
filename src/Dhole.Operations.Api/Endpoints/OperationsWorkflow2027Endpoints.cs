@@ -19,6 +19,8 @@ public static class OperationsWorkflow2027Endpoints
     public sealed record ActualRequest(long ExpectedCaseVersion, long ExpectedLegVersion, string Kind, DateTimeOffset ActualAt, string Evidence);
     public sealed record DestinationRequest(long ExpectedCaseVersion, long ExpectedLegVersion, Guid ProfileId, int ProfileVersion,
         Dictionary<string, string> Fields, string Evidence);
+    public sealed record DestinationDraftRequest(long ExpectedCaseVersion, long ExpectedLegVersion, Guid ProfileId, int ProfileVersion,
+        Dictionary<string, string> Fields);
     public sealed record DocumentationRequest(long ExpectedCaseVersion, long ExpectedStageVersion, string Evidence);
 
     private static bool Enabled(IConfiguration config) => config.GetValue<bool>("OperationsWorkflow2027:Enabled") &&
@@ -169,6 +171,57 @@ public static class OperationsWorkflow2027Endpoints
                     new { legId, input.Kind, actual, evidence = input.Evidence.Trim(), leg.Version });
                 await Changed(db, operation, ct); await tx.CommitAsync(ct);
                 return Results.Ok(new { caseId = id, caseVersion = operation.Version, legVersion = leg.Version, duplicate = false });
+            }
+            catch (DbUpdateConcurrencyException) { return Conflict(); }
+            catch (PostgresException e) when (e.SqlState is "40001" or "40P01") { return Conflict(); }
+        });
+
+        // Saving an approved profile draft never completes a checklist or advances a stage.
+        api.MapPost("/cases/{id:guid}/itinerary/{legId:guid}/destination/draft", async (Guid id, Guid legId,
+            DestinationDraftRequest input, HttpContext http, OperationsDbContext db, OperationsCaseAccess access,
+            IConfiguration config, OperationsItineraryCatalog catalog, CancellationToken ct) =>
+        {
+            if (!Enabled(config)) return Results.Conflict(new { code = "OPERATIONS_WORKFLOW_DISABLED" });
+            var actor = OperationsCaseAccess.UserId(http.User);
+            if (actor is null || !Has(http, "operations.destination.read") || !Has(http, "operations.destination.update") ||
+                !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
+            if (input.ExpectedCaseVersion < 1 || input.ExpectedLegVersion < 1 || input.ProfileId == Guid.Empty || input.ProfileVersion < 1)
+                return Results.BadRequest();
+            try
+            {
+                await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+                await OperationsStageChecklistGate.LockAsync(db, id, ct);
+                await Lock(db, id, ct);
+                var operation = await db.Cases.SingleOrDefaultAsync(c => c.Id == id, ct);
+                var leg = await db.ItineraryLegs.SingleOrDefaultAsync(l => l.CaseId == id && l.Id == legId, ct);
+                if (operation is null || leg is null || !Open(operation) || !leg.DestinationStageId.HasValue ||
+                    !CountryGrant(http, leg.ToCountryCode) || !await access.CanEditAssignedStageAsync(leg.DestinationStageId.Value, http.User, ct))
+                    return Results.Forbid();
+                if (operation.Version != input.ExpectedCaseVersion || leg.Version != input.ExpectedLegVersion) return Conflict();
+                var stage = await db.CaseStages.SingleOrDefaultAsync(s => s.CaseId == id && s.Id == leg.DestinationStageId &&
+                    s.DepartmentCode == OperationsItineraryPolicy.DestinationDepartment(leg.ToCountryCode), ct);
+                if (stage is null || stage.Status is not ("READY" or "IN_PROGRESS") || leg.Status != "COMPLETED" ||
+                    leg.ActualArrivalAtUtc == null || leg.DestinationKind is not ("FINAL" or "ENTRY_TRANSFER") || leg.DestinationExecutionJson != null)
+                    return Results.Conflict(new { code = "OPERATIONS_DESTINATION_NOT_READY" });
+                var key = new OperationsItineraryCatalog.ProfileSelection(leg.ToCountryCode, leg.DestinationKind);
+                var profiles = await catalog.ResolveProfilesAsync([key], http.Request.Headers.Authorization.ToString(), ct);
+                if (profiles is null || !profiles.TryGetValue(key, out var profile) || profile.State != "APPROVED_METADATA" ||
+                    profile.ProfileId != input.ProfileId || profile.Version != input.ProfileVersion ||
+                    !OperationsWorkflow2027Policy.ValidDraftFields(profile.Fields, input.Fields))
+                    return Results.Conflict(new { code = "OPERATIONS_DESTINATION_PROFILE_UNVERIFIED" });
+                var next = JsonSerializer.Serialize(new { input.ProfileId, input.ProfileVersion,
+                    fields = input.Fields.OrderBy(x => x.Key, StringComparer.Ordinal).ToDictionary(x => x.Key, x => x.Value.Trim()) });
+                if (leg.DestinationDraftJson != null &&
+                    System.Text.Json.Nodes.JsonNode.DeepEquals(System.Text.Json.Nodes.JsonNode.Parse(leg.DestinationDraftJson),
+                        System.Text.Json.Nodes.JsonNode.Parse(next)))
+                    return Results.Ok(new { caseId = id, caseVersion = operation.Version, legVersion = leg.Version, changed = false });
+                leg.DestinationDraftJson = next;
+                leg.Version++;
+                OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.destination.draft.updated", null,
+                    new { legId, input.ProfileId, input.ProfileVersion, leg.Version, fieldCodes = input.Fields.Keys.ToArray() });
+                await Changed(db, operation, ct);
+                await tx.CommitAsync(ct);
+                return Results.Ok(new { caseId = id, caseVersion = operation.Version, legVersion = leg.Version, changed = true });
             }
             catch (DbUpdateConcurrencyException) { return Conflict(); }
             catch (PostgresException e) when (e.SqlState is "40001" or "40P01") { return Conflict(); }

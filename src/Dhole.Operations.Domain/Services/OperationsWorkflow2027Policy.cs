@@ -14,6 +14,12 @@ public static class OperationsWorkflow2027Policy
         DateTimeOffset actual, DateTimeOffset now) =>
         status == "IN_PROGRESS" && existingArrival is null && departure.HasValue && departure.Value <= actual && actual <= now;
 
+    public static bool ValidDraftFields(string[] required, IReadOnlyDictionary<string, string>? fields) =>
+        required.Length is > 0 and <= 50 && required.Distinct(StringComparer.Ordinal).Count() == required.Length &&
+        fields is not null && fields.Count <= required.Length &&
+        fields.Keys.All(k => required.Contains(k, StringComparer.Ordinal)) &&
+        fields.Values.All(v => v is not null && v.Length <= 2000);
+
     public static bool ValidProfileFields(string[] required, IReadOnlyDictionary<string, string>? fields) =>
         required.Length is > 0 and <= 50 && required.Distinct(StringComparer.Ordinal).Count() == required.Length &&
         fields is not null && required.ToHashSet(StringComparer.Ordinal).SetEquals(fields.Keys) &&
