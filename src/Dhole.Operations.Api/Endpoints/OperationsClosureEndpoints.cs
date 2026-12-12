@@ -178,7 +178,7 @@ public static class OperationsClosureEndpoints
             activeAssignments.Any(a => a.DepartmentCode != "FINANZAS"))
             blockers.Add("OPERATIONAL_STAGES_INCOMPLETE");
         var directDestinationComplete=false;
-        if(legs.Length==0)
+        if(legs.Length==0 && !string.IsNullOrWhiteSpace(operation.DestinationCountryCode))
         {
             var finalStage=fullStages.SingleOrDefault(s=>s.Status=="COMPLETED" && OperationsItineraryPolicy.DestinationCountry(s.DepartmentCode)==operation.DestinationCountryCode);
             if(finalStage is not null)
