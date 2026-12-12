@@ -42,13 +42,13 @@ public sealed class OperationsWorkflow2027PolicyTests
         var now = DateTimeOffset.UtcNow;
         var leg = new OperationsItineraryLeg { DestinationStageId = stage, DestinationKind = "FINAL", ToCountryCode = "CR",
             Status = "COMPLETED", ActualDepartureAtUtc = now.AddHours(-2), ActualArrivalAtUtc = now.AddHours(-1) };
-        Assert.AreEqual(1, OperationsDestinationChecklistPolicy.Rules(stage, "COSTA_RICA", [leg]).Length);
+        Assert.HasCount(1, OperationsDestinationChecklistPolicy.Rules(stage, "COSTA_RICA", [leg]));
         Assert.IsTrue(OperationsDestinationChecklistPolicy.ArrivalConfirmed(stage, "COSTA_RICA", [leg], now));
         Assert.IsFalse(OperationsDestinationChecklistPolicy.ArrivalConfirmed(stage, "PANAMA", [leg], now));
         leg.ActualArrivalAtUtc = now.AddHours(1);
         Assert.IsFalse(OperationsDestinationChecklistPolicy.ArrivalConfirmed(stage, "COSTA_RICA", [leg], now));
         leg.DestinationKind = "ENTRY_TRANSFER";
-        Assert.AreEqual(0, OperationsDestinationChecklistPolicy.Rules(stage, "COSTA_RICA", [leg]).Length);
+        Assert.IsEmpty(OperationsDestinationChecklistPolicy.Rules(stage, "COSTA_RICA", [leg]));
     }
 
     [TestMethod]
