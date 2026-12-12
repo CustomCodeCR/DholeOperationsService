@@ -41,7 +41,8 @@ public sealed class OperationsDestinationCommonPolicyTests
         var customs=Doc(stage,"CUSTOMS_RELEASE");
         var delivery=Doc(stage,"PROOF_OF_DELIVERY");
         var equipment=Doc(stage,"EQUIPMENT_RETURN_PROOF");
-        var docs=new[]{release,arrival,customs,delivery,equipment};
+        var deconsolidation=Doc(stage,"WAREHOUSE_RECEIPT");
+        var docs=new[]{release,arrival,customs,delivery,equipment,deconsolidation};
         var stages=new[]{new OperationsCaseStage{Id=docsStage,DepartmentCode="DOCUMENTACION",Status="IN_PROGRESS"}};
         var tasks=new[]{new OperationsCaseTask{CaseStageId=docsStage,RuleCode="DOC_2027_RELEASE",Status="COMPLETED"}};
         var fields=new Dictionary<string,string>{
@@ -50,19 +51,68 @@ public sealed class OperationsDestinationCommonPolicyTests
             ["CUSTOMS_DECLARATION"]="D-1",["CUSTOMS_SUBMISSION_DATE"]="2026-12-10",["CUSTOMS_RELEASE_DATE"]="2026-12-11",["CUSTOMS_STATUS"]="RELEASED",
             ["CUSTOMS_RELEASE_PROOF"]=customs.Id.ToString(),["LOCAL_CARRIER"]=Guid.NewGuid().ToString(),["PICKUP_LOCATION"]=Guid.NewGuid().ToString(),
             ["DELIVERY_ADDRESS"]=scope.Addresses[0],["DELIVERY_CONTACT"]=scope.ContactIds[0],["PLANNED_PICKUP"]="2026-12-11",["PLANNED_DELIVERY"]="2026-12-12",
-            ["ACTUAL_PICKUP"]="2026-12-11",["ACTUAL_DELIVERY"]="2026-12-12",["DELIVERY_PROOF"]=delivery.Id.ToString(),["INCIDENT_STATUS"]="NONE"};
+            ["ACTUAL_PICKUP"]="2026-12-11",["ACTUAL_DELIVERY"]="2026-12-12",["DELIVERY_PROOF"]=delivery.Id.ToString(),["INCIDENT_STATUS"]="NONE",
+            ["WAREHOUSE_TYPE"]="FISCAL",["RECEIVED_PACKAGES"]="10",["RECEIPT_DIFFERENCES"]="Sin diferencias",
+            ["DECONSOLIDATION_PROOF"]=deconsolidation.Id.ToString(),["LOCAL_COORDINATION_STATUS"]="NONE"};
         var unit=new Policy.Unit(scope.EquipmentNumbers[0],new DateOnly(2026,12,10),"CALENDAR_INCLUSIVE",null,null,new DateOnly(2026,12,12),new DateOnly(2026,12,12),Guid.NewGuid(),equipment.Id);
         var progress=new Policy.Progress(fields,[unit],Now,true);
         Assert.IsTrue(Policy.ValidInput(scope,fields,[unit],Now));
         var checks=Policy.Evaluate(scope,progress,docs,stages,tasks,Now);
-        Assert.HasCount(12,checks);
+        Assert.HasCount(19,checks);
         Assert.IsTrue(checks.All(c=>c.Complete));
         delivery.Status="REJECTED";
         checks=Policy.Evaluate(scope,progress,docs,stages,tasks,Now);
         Assert.IsFalse(checks.Single(c=>c.Code=="DES-08").Complete);
+        Assert.IsFalse(checks.Single(c=>c.Code=="CRC-04").Complete);
         Assert.IsFalse(checks.Single(c=>c.Code=="DES-12").Complete);
         fields["ACTUAL_DELIVERY"]="2026-12-09";
         Assert.IsFalse(Policy.ValidInput(scope,fields,[unit],Now));
+    }
+
+    [TestMethod]
+    public void CostaRicaRequirementsAreCountryAndServiceScoped()
+    {
+        var scope = Scope(Guid.NewGuid(),Guid.NewGuid());
+        var fields = Policy.Fields(scope);
+        Assert.IsTrue(fields.Any(f => f.Code == "WAREHOUSE_TYPE"));
+        Assert.IsTrue(fields.Any(f => f.Code == "DECONSOLIDATION_PROOF"));
+        Assert.IsFalse(Policy.ValidInput(scope,new() {["RECEIVED_PACKAGES"]="-1"},[],Now));
+        Assert.IsFalse(Policy.ValidInput(scope,new() {["RECEIVED_PACKAGES"]="1.5"},[],Now));
+        Assert.IsTrue(Policy.ValidInput(scope,new() {["RECEIVED_PACKAGES"]="0",["WAREHOUSE_TYPE"]="FISCAL"},[],Now));
+        var noServices = scope with {Warehouse=false,Deconsolidation=false,Customs=false,Delivery=false,Equipment=false};
+        var checks = Policy.Evaluate(noServices,Policy.Empty(),[],[],[],Now);
+        Assert.IsFalse(checks.Any(c=>c.Code is "CRC-01" or "CRC-02" or "CRC-03" or "CRC-04" or "CRC-05"));
+        Assert.IsTrue(checks.Any(c=>c.Code=="CRC-06"));
+        Assert.IsTrue(checks.Any(c=>c.Code=="CRC-07"));
+        var panama = scope with {Country="PA"};
+        Assert.IsFalse(Policy.Fields(panama).Any(f=>f.Code=="WAREHOUSE_TYPE"));
+        Assert.IsFalse(Policy.Evaluate(panama,Policy.Empty(),[],[],[],Now).Any(c=>c.Code.StartsWith("CRC-")));
+    }
+
+    [TestMethod]
+    public void CostaRicaLocalExportUsesExplicitStageWithoutInventingArrival()
+    {
+        var operation = new OperationsCase { OriginCountryCode="CR", DestinationCountryCode="US", ModalityCode="FCL", OpeningDataJson="{\"shipmentType\":\"FCL\",\"transportType\":\"MARITIME\"}" };
+        var stage = new OperationsCaseStage { DepartmentCode="COSTA_RICA", Status="READY" };
+        Assert.IsTrue(Policy.CostaRicaExport(operation));
+        Assert.IsEmpty(Policy.Scopes(operation,stage,[],[],[stage]));
+        stage.DestinationCommonJson=Policy.Serialize(new() { [Policy.LocalExportKey]=Policy.Empty() });
+        var scope=Policy.Scopes(operation,stage,[],[],[stage]).Single();
+        Assert.AreEqual(Policy.LocalExportKind,scope.Kind);
+        Assert.IsNull(scope.Arrival);
+        Assert.IsFalse(Policy.Evaluate(scope,Policy.Empty(),[],[],[],Now).Single(c=>c.Code=="CRC-08").Complete);
+        var fields=new Dictionary<string,string> { ["EXPORT_LOCAL_DATE"]="2026-12-10",["EXPORT_HANDOFF_DATE"]="2026-12-11",["EXPORT_COORDINATION_NOTE"]="Gestión local registrada",["EXPORT_HANDOFF_REFERENCE"]="Transferencia a equipo autorizado" };
+        Assert.IsTrue(Policy.ValidInput(scope,fields,[],Now));
+        Assert.IsTrue(Policy.Evaluate(scope,new(fields,[],Now,true),[],[],[],Now).All(c=>c.Complete));
+        fields["EXPORT_HANDOFF_DATE"]="2026-12-09";
+        Assert.IsFalse(Policy.ValidInput(scope,fields,[],Now));
+        operation.ModalityCode="FTL";
+        operation.OpeningDataJson="{\"shipmentType\":\"FTL\",\"transportType\":\"ROAD\"}";
+        Assert.IsFalse(Policy.CostaRicaExport(operation));
+        Assert.IsEmpty(Policy.Scopes(operation,stage,[],[],[stage]));
+        operation.ModalityCode="AIR";
+        operation.OpeningDataJson="{\"shipmentType\":\"AIR\",\"transportType\":\"AIR\"}";
+        Assert.IsTrue(Policy.CostaRicaExport(operation));
     }
 
     [TestMethod]

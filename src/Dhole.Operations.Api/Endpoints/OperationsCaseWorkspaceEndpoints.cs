@@ -121,7 +121,7 @@ public static class OperationsCaseWorkspaceEndpoints
             var cases = db.Cases.AsNoTracking().Where(c => c.Id == id);
             var stages = await db.CaseStages.AsNoTracking()
                 .Where(s => s.CaseId == id && s.Status != "SKIPPED")
-                .Select(s => new { s.Id, s.DepartmentCode, s.Status, s.TeamId })
+                .Select(s => new { s.Id, s.DepartmentCode, s.Status, s.TeamId, s.DestinationCommonJson })
                 .ToArrayAsync(ct);
 
             bool Has(string scope) => OperationsCaseAccess.HasScope(http.User, scope);
@@ -186,7 +186,8 @@ public static class OperationsCaseWorkspaceEndpoints
                 var country = OperationsItineraryPolicy.DestinationCountry(department);
                 if (country is null || !stages.Any(s => s.DepartmentCode == department &&
                     OperationsItineraryPolicy.IsDestinationForCase(department, podCountry,
-                        transfers.Any(t => t.DestinationStageId == s.Id && t.ToCountryCode == country)))) continue;
+                        transfers.Any(t => t.DestinationStageId == s.Id && t.ToCountryCode == country) ||
+                        country == "CR" && s.Status != "WAITING_ARRIVAL" && OperationsDestinationCommonPolicy.CostaRicaExport(operation) && OperationsDestinationCommonPolicy.Read(s.DestinationCommonJson).ContainsKey(OperationsDestinationCommonPolicy.LocalExportKey)))) continue;
                 var legacy = country == "CR" ? "operations.costa-rica.manage" :
                     country == "PA" ? "operations.panama.manage" : null;
                 var permitted = legacy is not null && Has(legacy) ||
@@ -195,7 +196,8 @@ public static class OperationsCaseWorkspaceEndpoints
                 if (!await CanReadDepartment(department, permitted)) continue;
                 foreach (var stage in stages.Where(s => s.DepartmentCode == department &&
                     OperationsItineraryPolicy.IsDestinationForCase(department, podCountry,
-                        transfers.Any(t => t.DestinationStageId == s.Id && t.ToCountryCode == country))))
+                        transfers.Any(t => t.DestinationStageId == s.Id && t.ToCountryCode == country) ||
+                        country == "CR" && s.Status != "WAITING_ARRIVAL" && OperationsDestinationCommonPolicy.CostaRicaExport(operation) && OperationsDestinationCommonPolicy.Read(s.DestinationCommonJson).ContainsKey(OperationsDestinationCommonPolicy.LocalExportKey))))
                     destinationStages.Add(new { stageId = stage.Id, countryCode = country, stageStatus = stage.Status });
             }
 

@@ -1,3 +1,9 @@
+## [0.86.0] - 2026-12-11 (staging candidate)
+
+- Add Costa Rica scoped warehouse receipt, deconsolidation evidence, DUA label, local coordination, and evidence-driven CRC-01–07. Preserve country authorization, existing DES rules and outbox. CRC-08 adds an explicitly prepared, permission-scoped local export stage without fabricated arrival.
+
+- CRC-08: local maritime and air export coordination, dates and recorded handoff independent of international arrival; receipt differences calculated against known shipment package counts.
+
 ## [0.85.0] - 2026-12-11 (staging candidate)
 
 - Add authorized stage/leg common Destination records, additive PostgreSQL persistence, versioned progressive saves, scoped catalog/document references, and existing approved profile fields.
