@@ -62,7 +62,7 @@ public static class OperationsDestinationCommonEndpoints
         .Where(d=>Policy.DocumentMatches(scope,code,d)).Select(d=>new OperationsDestinationCatalog.Option(d.Id.ToString("D"),
             d.Versions.OrderByDescending(v=>v.VersionNumber).FirstOrDefault()?.FileName??d.DocumentTypeCode)).ToArray();
     public sealed record CompleteRequest(long ExpectedCaseVersion,long ExpectedStageVersion);
-    private static readonly string[] DocumentCodes=["ARRIVAL_NOTICE","CUSTOMS_RELEASE_PROOF","DELIVERY_PROOF","RETURN_PROOF","FREE_DAYS_CONDITION","DECONSOLIDATION_PROOF","PA_ZLC_PROOF","PA_TI_DOCUMENT","PA_DMC_DOCUMENT","PA_TRANSFER_DOCUMENT","PA_SETTLEMENT_INVOICES","PA_SETTLEMENT_SUPPORTS","PA_SETTLEMENT_EXTRA_PROOF","PA_EXPORT_CUSTOMS_PROOF"];
+    private static readonly string[] DocumentCodes=["ARRIVAL_NOTICE","CUSTOMS_RELEASE_PROOF","DELIVERY_PROOF","RETURN_PROOF","FREE_DAYS_CONDITION","DECONSOLIDATION_PROOF","PA_ZLC_PROOF","PA_TI_DOCUMENT","PA_DMC_DOCUMENT","PA_TRANSFER_DOCUMENT","PA_SETTLEMENT_INVOICES","PA_SETTLEMENT_SUPPORTS","PA_SETTLEMENT_EXTRA_PROOF","PA_EXPORT_CUSTOMS_PROOF","REG_BORDER_DOCUMENT","REG_PICKUP_PROOF"];
 
     public static IEndpointRouteBuilder MapOperationsDestinationCommonEndpoints(this IEndpointRouteBuilder app)
     {
@@ -114,7 +114,7 @@ public static class OperationsDestinationCommonEndpoints
             if(stage is null || !await CanRead(operation,stage,http,access,db,ct) || !await CanEdit(operation,stage,http,access,ct)) return Results.Forbid();
             var scope=Policy.Scopes(operation,stage,data.Legs,data.Services,data.Stages).SingleOrDefault(s=>s.Key==scopeKey);
             if(scope is null) return Results.NotFound();
-            var kinds=Policy.Fields(scope).Select(f=>f.Kind).Where(k=>k is "location" or "warehouse" or "customs" or "carrier")
+            var kinds=Policy.Fields(scope).Select(f=>f.Kind).Where(k=>k is "location" or "warehouse" or "customs" or "carrier" or "agent")
                 .Concat(scope.Equipment?new[]{"location"}:Array.Empty<string>()).Distinct().ToArray();
             var options=new Dictionary<string,OperationsDestinationCatalog.Option[]>();
             var unavailable=new List<string>();
@@ -164,7 +164,7 @@ public static class OperationsDestinationCommonEndpoints
                 foreach(var field in Policy.Fields(scope).Where(f=>fields.ContainsKey(f.Code)))
                 {
                     var value=fields[field.Code];
-                    if((field.Kind is "location" or "warehouse" or "customs" or "carrier") && !await CatalogValid(field.Kind,value))
+                    if((field.Kind is "location" or "warehouse" or "customs" or "carrier" or "agent") && !await CatalogValid(field.Kind,value))
                         return Results.Conflict(new {code="OPERATIONS_DESTINATION_CATALOG_UNVERIFIED",field=field.Code});
                     if(field.Kind=="document-list" && Policy.ReferenceIds(value).Any(id=>!DocOptions(scope,field.Code,data).Any(x=>string.Equals(x.Value,id,StringComparison.OrdinalIgnoreCase))))
                         return Results.Conflict(new {code="OPERATIONS_DESTINATION_DOCUMENT_UNVERIFIED",field=field.Code});
@@ -210,7 +210,7 @@ public static class OperationsDestinationCommonEndpoints
                 if(input.Validate && checks.Any(c=>!c.Complete))
                     return Results.Conflict(new {code="OPERATIONS_DESTINATION_CHECKLIST_INCOMPLETE",pending=checks.Where(c=>!c.Complete).Select(c=>c.Code)});
                 // Observations remain linked to the exact authorized team and destination stage.
-                foreach(var key in new[]{"DELIVERY_NOTES","INCIDENT_DETAILS","LOCAL_COORDINATION_NOTE","CUSTOMS_INCIDENT_REFERENCE","RECEIPT_DIFFERENCES","EXPORT_COORDINATION_NOTE","EXPORT_HANDOFF_REFERENCE","PA_INCIDENT_DETAILS","PA_CONNECTION_REFERENCE","PA_SETTLEMENT_NOTE","PA_TI_RESULT","PA_DMC_RESULT","PA_TRANSFER_RESULT"})
+                foreach(var key in new[]{"DELIVERY_NOTES","INCIDENT_DETAILS","LOCAL_COORDINATION_NOTE","CUSTOMS_INCIDENT_REFERENCE","RECEIPT_DIFFERENCES","EXPORT_COORDINATION_NOTE","EXPORT_HANDOFF_REFERENCE","PA_INCIDENT_DETAILS","PA_CONNECTION_REFERENCE","PA_SETTLEMENT_NOTE","PA_TI_RESULT","PA_DMC_RESULT","PA_TRANSFER_RESULT","REG_COORDINATION_REFERENCE","REG_CONNECTION_REFERENCE","REG_BORDER_INCIDENT"})
                     if(stage.TeamId.HasValue && fields.TryGetValue(key,out var note) && previous.Fields.GetValueOrDefault(key)!=note)
                         db.InternalNotes.Add(new OperationsInternalNote {CaseId=id,CaseStageId=stageId,OwnerTeamId=stage.TeamId,CreatedBy=actor.Value,Body="Destino · "+scopeKey+" · "+note});
                 saved[scopeKey]=progress;

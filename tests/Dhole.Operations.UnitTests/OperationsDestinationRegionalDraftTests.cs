@@ -27,6 +27,16 @@ public sealed class OperationsDestinationRegionalDraftTests
     }
 
     [TestMethod]
+    public void BorderEvidenceIsScopedAndChronological()
+    {
+        var scope=Scope("GT") with {RegionalFromCountry="SV"};
+        Assert.IsTrue(Policy.Fields(scope).Any(f=>f.Code=="REG_BORDER_DOCUMENT"));
+        Assert.IsFalse(Policy.ValidInput(scope,new(){["REG_BORDER_ENTRY"]="2026-12-11T12:00:00Z",["REG_BORDER_EXIT"]="2026-12-11T11:00:00Z"},[],Now));
+        Assert.IsFalse(Policy.ValidInput(scope,new(){["REG_BORDER_ENTRY"]="2026-12-11T12:00:00"},[],Now));
+        Assert.IsFalse(Policy.Evaluate(scope,Policy.Empty(),[],[],[],Now).Single(c=>c.Code=="REG-BORDER").Complete);
+    }
+
+    [TestMethod]
     public void WarehouseCannotWithdrawMoreThanReceivedOrBeforeEntry()
     {
         var scope=Scope("GT");
