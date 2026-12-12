@@ -138,6 +138,11 @@ public sealed class OperationsDestinationCommonPolicyTests
         var docs=new[]{ti,dmc,transfer,support};
         var checks=Policy.Evaluate(scope,progress,docs,[],[],Now);
         Assert.IsTrue(checks.Where(c=>c.Code is "PAN-03" or "PAN-04" or "PAN-05" or "PAN-08").All(c=>c.Complete));
+        fields["PA_SETTLEMENT_EXTRA"]=Guid.NewGuid().ToString("D");
+        Assert.IsFalse(Policy.Evaluate(scope,progress,docs,[],[],Now).Single(c=>c.Code=="PAN-08").Complete);
+        var authorization=Doc(stage,"PA_EXTRA_COST_AUTHORIZATION");
+        fields["PA_SETTLEMENT_EXTRA_PROOF"]=authorization.Id.ToString("D");
+        Assert.IsTrue(Policy.Evaluate(scope,progress,[..docs,authorization],[],[],Now).Single(c=>c.Code=="PAN-08").Complete);
         ti.Status="REJECTED";
         Assert.IsFalse(Policy.Evaluate(scope,progress,docs,[],[],Now).Single(c=>c.Code=="PAN-03").Complete);
         fields["PA_TI_EXECUTION"]="2026-12-13";

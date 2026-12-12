@@ -267,12 +267,22 @@ public static class OperationsDestinationCommonPolicy
         Add("TRANSFER_RESULT","Resultado","text",12);
         Add("SETTLEMENT_SERVICES","Servicios locales ejecutados","service-list",14);
         Add("SETTLEMENT_COSTS","Costos de servicios (referencias)","cost-list",14);
-        Add("SETTLEMENT_EXTRA","Costos extraordinarios (referencias autorizadas)","cost-list",14);
+        Add("SETTLEMENT_EXTRA","Costos extraordinarios (referencias)","cost-list",14);
+        Add("SETTLEMENT_EXTRA_PROOF","Soporte aprobado de autorización de cargos extraordinarios","document-list",14);
         Add("SETTLEMENT_INVOICES","Facturas de proveedores","document-list",14);
         Add("SETTLEMENT_SUPPORTS","Soportes de liquidación","document-list",14);
         Add("SETTLEMENT_DATE","Fecha de liquidación operativa","date",14);
         Add("SETTLEMENT_RESULT","Resultado de validación operativa","pa-settlement-status",14);
         Add("SETTLEMENT_NOTE","Observaciones y referencias de liquidación","text",14);
+        if(scope.Kind!=LocalExportKind && scope.Discharge && !scope.Delivery)
+        {
+            Add("PORT_MOVE_APPLIES","Aplica retiro / traslado desde puerto","pa-applicability",4);
+            Add("PORT_MOVE_PROVIDER","Transportista","carrier",4);
+            Add("PORT_MOVE_PLANNED","Fecha programada de retiro","date",4);
+            Add("PORT_MOVE_ACTUAL","Fecha real de retiro","date",4);
+            Add("PORT_MOVE_DESTINATION","Destino del traslado","location",4);
+            Add("PORT_MOVE_REFERENCE","Referencia de traslado","text",4);
+        }
         if(scope.Kind==LocalExportKind)
         {
             if(scope.Transport=="MARITIME") Add("OPERATION_PORT","Puerto de operación","location",1);
@@ -303,6 +313,7 @@ public static class OperationsDestinationCommonPolicy
         "PA_TRANSFER_DOCUMENT" => scope.Country=="PA" && d.OwnerStageId==scope.StageId && d.DocumentTypeCode=="PA_TRANSFER_PROOF",
         "PA_SETTLEMENT_INVOICES" => scope.Country=="PA" && d.OwnerStageId==scope.StageId && d.DocumentTypeCode=="PA_SUPPLIER_INVOICE",
         "PA_SETTLEMENT_SUPPORTS" => scope.Country=="PA" && d.OwnerStageId==scope.StageId && d.DocumentTypeCode=="PA_SETTLEMENT_SUPPORT",
+        "PA_SETTLEMENT_EXTRA_PROOF" => scope.Country=="PA" && d.OwnerStageId==scope.StageId && d.DocumentTypeCode=="PA_EXTRA_COST_AUTHORIZATION",
         "PA_EXPORT_CUSTOMS_PROOF" => scope.Country=="PA" && d.OwnerStageId==scope.StageId && d.DocumentTypeCode is "CUSTOMS_DECLARATION" or "CUSTOMS_RELEASE",
         _ => false
     });
@@ -479,7 +490,10 @@ public static class OperationsDestinationCommonPolicy
         bool Decided(string kind)=>(scope.PanamaRequired??[]).Contains(kind) || Get(kind+"_APPLIES") is "YES" or "NO";
         var zone= !Applies("ZLC") || Has("ZLC_WAREHOUSE","ZLC_ENTRY","ZLC_ENTRY_REF","ZLC_EXIT") && (!Has("ZLC_PROOF") || Docs("ZLC_PROOF"));
         var idx=result.FindIndex(c=>c.Code=="PAN-02");
-        var applicableReviewed=PanamaKinds.All(Decided);
+        var portMove=scope.Kind!=LocalExportKind && scope.Discharge && !scope.Delivery;
+        var applicableReviewed=PanamaKinds.All(Decided) && (!portMove || Get("PORT_MOVE_APPLIES") is "YES" or "NO");
+        if(portMove && Get("PORT_MOVE_APPLIES")=="YES")
+            Add("PAN-01","Coordinar retiro y transporte local desde puerto",Has("PORT_MOVE_PROVIDER","PORT_MOVE_PLANNED","PORT_MOVE_ACTUAL","PORT_MOVE_DESTINATION","PORT_MOVE_REFERENCE"));
         if(idx>=0) result[idx]=result[idx] with { Title="Coordinar puerto, Zona Libre y almacenes",Complete=result[idx].Complete && zone && applicableReviewed };
         else Add("PAN-02","Revisar aplicabilidad de puerto, Zona Libre y almacenes",zone && applicableReviewed);
         if(Applies("TI")) Add("PAN-03","Gestionar tránsito interno",Has("TI_NUMBER","TI_REQUEST","TI_APPROVAL","TI_EXECUTION","TI_ORIGIN","TI_DESTINATION","TI_RESULT") && Get("TI_STATUS")=="EXECUTED" && Docs("TI_DOCUMENT"));
@@ -491,7 +505,8 @@ public static class OperationsDestinationCommonPolicy
         var validServices=serviceScope.Length==0 ? selected.Length==0 : selected.Length>0 && selected.All(id=>serviceScope.Any(s=>string.Equals(s.Value,id,StringComparison.OrdinalIgnoreCase)));
         Add("PAN-08","Registrar liquidación operativa",validServices && Has("SETTLEMENT_DATE","SETTLEMENT_NOTE") &&
             Get("SETTLEMENT_RESULT") is "VALIDATED" or "ESCALATED" && Docs("SETTLEMENT_SUPPORTS") &&
-            (!Has("SETTLEMENT_INVOICES") || Docs("SETTLEMENT_INVOICES")));
+            (!Has("SETTLEMENT_INVOICES") || Docs("SETTLEMENT_INVOICES")) &&
+            (!Has("SETTLEMENT_EXTRA") || Docs("SETTLEMENT_EXTRA_PROOF")));
     }
 
     public static Check[] StageChecks(OperationsCase operation, OperationsCaseStage stage,
