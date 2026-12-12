@@ -115,6 +115,24 @@ public static class OperationsOutboxFactory
         }));
     }
 
+    public static OutboxMessage CreateWorkflowPendingNotification(Guid caseId, string idtra, string department,
+        Guid stageId, Guid userId, string? email = null)
+    {
+        if (caseId == Guid.Empty || stageId == Guid.Empty || userId == Guid.Empty ||
+            (email is not null && !System.Net.Mail.MailAddress.TryCreate(email, out _)))
+            throw new ArgumentException("Workflow notification requires an authorized persisted recipient.");
+        var channel = email is null ? "System" : "Email";
+        return Create(NotificationRequested, JsonSerializer.Serialize(new
+        {
+            notificationType = "operations.stage.assignment-pending", channel, entityType = "OperationsCase",
+            entityId = caseId.ToString("D"), subject = $"Etapa pendiente de asignación: {idtra}",
+            body = $"Revisa la asignación de {department} para el expediente {idtra}.",
+            idempotencyKey = $"operations:stage:assignment-pending:{stageId:D}:{userId:D}:{channel.ToLowerInvariant()}",
+            recipients = new[] { new { userId = userId.ToString("D"), address = email } },
+            payload = new { caseId, stageId, department, route = $"/operations/cases/{caseId:D}" }
+        }));
+    }
+
     public static OutboxMessage CreateWorkflowAssignedNotification(Guid caseId, string idtra, string department,
         Guid assignmentId, Guid userId, string? email = null)
     {

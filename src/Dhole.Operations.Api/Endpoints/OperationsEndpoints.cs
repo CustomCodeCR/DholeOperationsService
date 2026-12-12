@@ -25,6 +25,8 @@ public static class OperationsEndpoints
     public sealed record NewMemberRequest(Guid UserId, decimal CapacityPoints, bool IsSupervisor, bool IsAvailable = true, string? RoleCode = null);
     public sealed record NewMembersBatchRequest(Guid[] UserIds, decimal CapacityPoints,
         bool IsSupervisor, bool IsAvailable = true, string? RoleCode = null);
+    public sealed record OrganizationMembersRequest(Guid[] TeamIds, Guid[] UserIds,
+        decimal CapacityPoints, bool IsAvailable = true);
     public sealed record NewAssignmentRuleRequest(
         Guid TeamId, string DepartmentCode, string? ModalityCode,
         string? OriginCountryCode, string? DestinationCountryCode, int Priority = 0);
@@ -264,7 +266,7 @@ public static class OperationsEndpoints
         // Server-side filtering is required: a page-local search hides authorized
         // IDTRAs on later pages and makes dashboard counters disagree with Trámites.
         api.MapGet("/cases", async (
-            int? page, int? pageSize, string? q, string? status, string? apertureType, Guid? accountId,
+            int? page, int? pageSize, string? q, string? status, string? apertureType, Guid? accountId, bool? unassigned,
             HttpContext http, OperationsCaseAccess access,
             OperationsDbContext db, OperationsAssignedUserLabels labels, CancellationToken ct) =>
         {
@@ -305,6 +307,13 @@ public static class OperationsEndpoints
                 query = query.Where(c => c.ApertureType == apertureType);
             if (accountId.HasValue && accountId.Value != Guid.Empty)
                 query = query.Where(c => c.AccountId == accountId.Value);
+            // Filter the authorized case query before pagination. Waiting-arrival and dual-review
+            // openings are not missing single-operator assignments.
+            if (unassigned == true)
+                query = query.Where(c => (c.Status == "ACTIVE" || c.Status == "OPEN" || c.Status == "APERTURA_VALIDADA") &&
+                    c.Stages.Any(s => s.DepartmentCode != "APERTURAS" &&
+                        (s.Status == "PENDING" || s.Status == "READY" || s.Status == "IN_PROGRESS") &&
+                        !db.StageAssignments.Any(a => a.CaseStageId == s.Id && a.ReleasedAtUtc == null)));
             var total = await query.CountAsync(ct);
             var ordered = query.OrderByIdtraDescending();
             if (!string.IsNullOrWhiteSpace(q))
@@ -324,6 +333,12 @@ public static class OperationsEndpoints
                     QuoteNumber = db.CaseQuoteLinks.Where(q => q.CaseId == c.Id && q.IsPrimary)
                         .OrderByDescending(q => q.SnapshotVersion).Select(q => q.QuoteNumber).FirstOrDefault(),
                     c.Status, c.Priority, c.CreatedAtUtc, c.UpdatedAtUtc,
+                    UnassignedDepartments = c.Stages.Where(s =>
+                        (c.Status == "ACTIVE" || c.Status == "OPEN" || c.Status == "APERTURA_VALIDADA") &&
+                        s.DepartmentCode != "APERTURAS" &&
+                        (s.Status == "PENDING" || s.Status == "READY" || s.Status == "IN_PROGRESS") &&
+                        !db.StageAssignments.Any(a => a.CaseStageId == s.Id && a.ReleasedAtUtc == null))
+                        .Select(s => s.DepartmentCode).ToArray(),
                     PendingValidatorIds = db.ApertureValidations.Where(v => v.CaseStage.CaseId == c.Id &&
                         v.Status == "PENDING" && v.CaseStage.Status == "PENDING_VALIDATION" &&
                         c.Status == "PENDING_VALIDATION").OrderBy(v => v.Slot).Take(1).Select(v => v.UserId).ToArray(),
@@ -441,7 +456,8 @@ public static class OperationsEndpoints
                 .ToArrayAsync(ct);
             return Results.Ok(teams.Where(t => t.IsActive || !OperationsOriginRouting.IsRetiredLandTeam(t.DepartmentCode, t.Name))
                 .Select(t => new { t.Id, t.CompanyId, t.DepartmentCode, t.Name, t.IsActive,
-                t.Members, OperatorScopes = OperationsTeamCatalogEndpoints.OperatorScopes(t.DepartmentCode, t.Name),
+                t.Members, OrganizationKey = OperationsTeamMemberBatchPolicy.OrganizationKey(t.DepartmentCode, t.Name),
+                OperatorScopes = OperationsTeamCatalogEndpoints.OperatorScopes(t.DepartmentCode, t.Name),
                 SupervisorScopes = OperationsTeamCatalogEndpoints.SupervisorScopes(t.DepartmentCode, t.Name),
                 RoleProfiles = OperationsTeamCatalogEndpoints.RoleProfiles(t.DepartmentCode, t.Name) }));
         });
@@ -558,6 +574,70 @@ public static class OperationsEndpoints
             if (pending.Length > 0) await db.SaveChangesAsync(ct);
             return Results.Ok(new { assigned = pending.Length,
                 skippedExisting = existingIds.Count, total = ids.Length });
+        });
+
+        // Add explicitly chosen operational responsibilities in one transaction.
+        // Never infer that joining an organizational team grants every country or inventory scope.
+        api.MapPost("/teams/organization/members/bulk", async (
+            OrganizationMembersRequest input, HttpContext http, OperationsCaseAccess access,
+            OperationsDbContext db, OperationsAuthUserVerifier auth, CancellationToken ct) =>
+        {
+            var actor = OperationsCaseAccess.UserId(http.User);
+            if (actor is null || !OperationsCaseAccess.HasTeamPermission(http.User, "operations.team.member.assign"))
+                return Results.Forbid();
+            var invalid = OperationsTeamMemberBatchPolicy.Validate(input.UserIds, input.CapacityPoints);
+            if (invalid is not null) return Results.BadRequest(new { code = invalid });
+            invalid = OperationsTeamMemberBatchPolicy.ValidateResponsibilities(input.TeamIds, input.UserIds.Length);
+            if (invalid is not null) return Results.BadRequest(new { code = invalid });
+            var company = await access.ResolveCompanyIdAsync(http.User, ct);
+            var isAdmin = OperationsCaseAccess.IsSystemAdministrator(http.User);
+            if (!isAdmin && company is null) return Results.Forbid();
+            try
+            {
+                foreach (var userId in input.UserIds)
+                    if (!await auth.IsEligibleAsync(userId, http.Request.Headers.Authorization.ToString(), ct))
+                        return Results.BadRequest(new { code = "AUTH_USER_NOT_ELIGIBLE", userId });
+            }
+            catch (UnauthorizedAccessException) { return Results.Forbid(); }
+            catch (HttpRequestException) { return Results.Problem(statusCode: 503, title: "Auth eligibility unavailable"); }
+            catch (TaskCanceledException) when (!ct.IsCancellationRequested)
+                { return Results.Problem(statusCode: 503, title: "Auth eligibility timed out"); }
+
+            try
+            {
+                await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct);
+                var selected = await db.Teams.Where(t => input.TeamIds.Contains(t.Id)).ToArrayAsync(ct);
+                if (selected.Length != input.TeamIds.Length || selected.Any(t => !isAdmin && t.CompanyId != company))
+                    return Results.Forbid();
+                var group = OperationsTeamMemberBatchPolicy.OrganizationKey(selected[0].DepartmentCode, selected[0].Name);
+                if (group is null || selected.Any(t => !t.IsActive || t.CompanyId != selected[0].CompanyId ||
+                    OperationsTeamMemberBatchPolicy.OrganizationKey(t.DepartmentCode, t.Name) != group))
+                    return Results.BadRequest(new { code = "TEAM_RESPONSIBILITY_GROUP_INVALID" });
+                var existing = await db.TeamMembers.AsNoTracking()
+                    .Where(m => input.TeamIds.Contains(m.TeamId) && input.UserIds.Contains(m.UserId))
+                    .Select(m => new { m.TeamId, m.UserId }).ToArrayAsync(ct);
+                var present = existing.Select(m => (m.TeamId, m.UserId)).ToHashSet();
+                var assigned = 0;
+                foreach (var team in selected)
+                foreach (var userId in input.UserIds)
+                {
+                    if (present.Contains((team.Id, userId))) continue; // never overwrite existing role or capacity
+                    var member = new OperationsTeamMember { TeamId = team.Id, UserId = userId,
+                        CapacityPoints = input.CapacityPoints, RoleCode = OperationsTeamResponsibility.Operator,
+                        IsSupervisor = false, IsAvailable = input.IsAvailable };
+                    db.TeamMembers.Add(member);
+                    OperationsAuditWriter.Team(db, team.Id, actor.Value, "operations.team.member.added", null,
+                        new { member.UserId, member.CapacityPoints, member.IsAvailable, member.IsSupervisor, member.RoleCode });
+                    assigned++;
+                }
+                if (assigned > 0) await db.SaveChangesAsync(ct);
+                await tx.CommitAsync(ct);
+                return Results.Ok(new { assigned, skippedExisting = existing.Length, total = input.TeamIds.Length * input.UserIds.Length });
+            }
+            catch (Npgsql.PostgresException e) when (e.SqlState is "23505" or "40001" or "40P01")
+                { return Results.Conflict(new { code = "TEAM_RESPONSIBILITY_CONFLICT" }); }
+            catch (DbUpdateException e) when (e.InnerException is Npgsql.PostgresException p && p.SqlState is "23505" or "40001" or "40P01")
+                { return Results.Conflict(new { code = "TEAM_RESPONSIBILITY_CONFLICT" }); }
         });
 
         api.MapPost("/assignment-rules", async (

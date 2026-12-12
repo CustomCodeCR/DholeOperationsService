@@ -673,7 +673,8 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
 
         await db.Entry(stage).ReloadAsync(ct);
         await db.Entry(operation).ReloadAsync(ct);
-        if (stage.Status is "COMPLETED" or "SKIPPED" or "WAITING_ARRIVAL" ||
+        if (operation.Status is "CANCELLED" or "COMPLETED" ||
+            stage.Status is "COMPLETED" or "SKIPPED" or "WAITING_ARRIVAL" or "CANCELLED" ||
             await db.StageAssignments.AnyAsync(x => x.CaseStageId == stage.Id && x.ReleasedAtUtc == null, ct))
             return null;
 
@@ -832,6 +833,11 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         // Keep the stage pending when the pool cannot supply an authorized user.
         if (terrestrialOrigin && stage.TeamId.HasValue)
             pools = pools.Where(pool => pool.Team.Id == stage.TeamId.Value).ToList();
+        var workflowStage = stage.DepartmentCode is "DOCUMENTACION" or "FINANZAS" ||
+            OperationsItineraryPolicy.DestinationCountry(stage.DepartmentCode) is not null;
+        // A previously designated workflow owner is not silently replaced by another pool.
+        if (workflowStage && stage.TeamId.HasValue)
+            pools = pools.Where(pool => pool.Team.Id == stage.TeamId.Value).ToList();
         var load = await db.StageAssignments.AsNoTracking()
             .Where(x => x.ReleasedAtUtc == null && x.CaseStage.Case.CompanyId == operation.CompanyId &&
                 x.CaseStage.Status != "COMPLETED" && x.CaseStage.Status != "SKIPPED")
@@ -853,8 +859,6 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
 
         var selected = candidates.FirstOrDefault();
         OperationsAssignmentRecipient? recipient = null;
-        var workflowStage = stage.DepartmentCode is "DOCUMENTACION" or "FINANZAS" ||
-            OperationsItineraryPolicy.DestinationCountry(stage.DepartmentCode) is not null;
         if (isOrigin || transitHandoff || workflowStage)
         {
             selected = null;
@@ -867,7 +871,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         }
         if (selected is null)
         {
-            if ((terrestrialOrigin || recoveredOrigin) && stage.TeamId == null)
+            if ((terrestrialOrigin || recoveredOrigin || workflowStage) && stage.TeamId == null)
             {
                 var teamIds = pools.Select(p => p.Team.Id).Distinct().ToArray();
                 if (teamIds.Length == 1)
@@ -877,7 +881,8 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                     operation.Version++;
                     operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
                     OperationsAuditWriter.Case(db, operation.Id, stage.Id, input.ActorUserId,
-                        "operations.origin.team.assigned", null, new { teamId = stage.TeamId, operation.ModalityCode });
+                        workflowStage ? "operations.workflow.team.assigned" : "operations.origin.team.assigned",
+                        null, new { teamId = stage.TeamId, operation.ModalityCode, stage.DepartmentCode });
                     Enqueue("operations.case.updated.v1", new { caseId = operation.Id, stageId = stage.Id, version = operation.Version, teamId = stage.TeamId });
                     await db.SaveChangesAsync(ct);
                     await OperationsChecklistSynchronizer.ReconcileAsync(db, operation.Id, ct);
@@ -899,6 +904,53 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                 operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
                 Enqueue("operations.case.updated.v1", new { caseId = operation.Id, stageId = stage.Id, version = operation.Version });
                 await db.SaveChangesAsync(ct);
+            }
+            if (workflowStage && stage.Status is ("PENDING" or "READY" or "IN_PROGRESS"))
+            {
+                // Persist one actionable reason, independent of whether anyone is eligible to receive an alert.
+                const string pendingAction = "operations.workflow.assignment.pending";
+                var reason = pools.Count == 0 ? "NO_MATCHING_RULE" :
+                    candidates.Count == 0 ? "NO_AVAILABLE_MEMBER" : "NO_AUTHORIZED_MEMBER";
+                if (!await db.CaseAuditEntries.AnyAsync(a => a.CaseStageId == stage.Id && a.ActionCode == pendingAction, ct))
+                {
+                    OperationsAuditWriter.Case(db, operation.Id, stage.Id, input.ActorUserId, pendingAction,
+                        null, new { stage.DepartmentCode, stage.TeamId, reason });
+                    operation.Version++;
+                    operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
+                    Enqueue("operations.case.updated.v1", new { caseId = operation.Id, stageId = stage.Id, version = operation.Version });
+                    await db.SaveChangesAsync(ct);
+                }
+                const string notifiedAction = "operations.workflow.assignment.pending.notified";
+                if (eligibility is not null && !await db.CaseAuditEntries.AnyAsync(a => a.CaseStageId == stage.Id && a.ActionCode == notifiedAction, ct))
+                {
+                    var supervisors = pools.SelectMany(p => p.Team.Members)
+                        .Where(m => m.IsSupervisor && (m.IsAvailable || OperationsTeamResponsibility.IsLeadership(m.RoleCode)))
+                        .Select(m => m.UserId).Distinct().ToArray();
+                    if (supervisors.Length == 0)
+                        supervisors = await db.TeamMembers.AsNoTracking().Where(m => m.Team.IsActive &&
+                            m.Team.CompanyId == operation.CompanyId &&
+                            (m.RoleCode == OperationsTeamResponsibility.OperationsHead ||
+                             m.RoleCode == OperationsTeamResponsibility.LogisticsManager))
+                            .Select(m => m.UserId).Distinct().ToArrayAsync(ct);
+                    var count = 0;
+                    foreach (var supervisor in supervisors)
+                    {
+                        var contact = await eligibility.GetRecipientAsync(supervisor, ct);
+                        if (contact is null) continue;
+                        db.OutboxMessages.Add(OperationsOutboxFactory.CreateWorkflowPendingNotification(
+                            operation.Id, operation.Idtra, stage.DepartmentCode, stage.Id, supervisor));
+                        if (System.Net.Mail.MailAddress.TryCreate(contact.Email, out var email))
+                            db.OutboxMessages.Add(OperationsOutboxFactory.CreateWorkflowPendingNotification(
+                                operation.Id, operation.Idtra, stage.DepartmentCode, stage.Id, supervisor, email.Address));
+                        count++;
+                    }
+                    if (count > 0)
+                    {
+                        OperationsAuditWriter.Case(db, operation.Id, stage.Id, input.ActorUserId, notifiedAction,
+                            null, new { stage.DepartmentCode, reason, recipientCount = count });
+                        await db.SaveChangesAsync(ct);
+                    }
+                }
             }
             if (transitHandoff && eligibility is not null)
             {
@@ -944,7 +996,9 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         // A confirmed maritime departure already starts Transit; assigning the
         // authorized operator is not a second manual start requirement.
         var resumedTracking = recoveredOrigin && await db.OriginProgress.AnyAsync(p => p.CaseStageId == stage.Id && p.ActualDepartureAtUtc != null, ct);
-        stage.Status = automaticFclTransit is not null || resumedTracking ? "IN_PROGRESS" : "READY";
+        // Restoring an assignment on an already active workflow stage must not reset its progress.
+        if (!workflowStage || stage.Status == "PENDING")
+            stage.Status = automaticFclTransit is not null || resumedTracking ? "IN_PROGRESS" : "READY";
         if (automaticFclTransit is not null || resumedTracking) stage.StartedAtUtc ??= DateTimeOffset.UtcNow;
         stage.Version++;
         operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
@@ -1002,7 +1056,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         Enqueue("operations.case.assigned.v1",
             new { caseId = operation.Id, stageId = stage.Id, actorId = input.ActorUserId, version = operation.Version });
         await db.SaveChangesAsync(ct);
-        if (terrestrialOrigin)
+        if (terrestrialOrigin || workflowStage)
         {
             // Generate the receiving checklist in the assignment transaction, not on a later refresh.
             await OperationsChecklistSynchronizer.ReconcileAsync(db, operation.Id, ct);
