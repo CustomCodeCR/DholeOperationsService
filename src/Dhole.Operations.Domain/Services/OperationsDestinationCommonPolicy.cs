@@ -89,7 +89,7 @@ public static class OperationsDestinationCommonPolicy
                 customs, delivery, container, explicitAssociation, knownEquipment, container ? quotedDays : null,
                 final ? addresses : [], contacts);
         }
-        if (country == "CR" && CostaRicaExport(operation) && stage.Status != "WAITING_ARRIVAL" &&
+        if (country == "CR" && CostaRicaExport(operation) && Read(stage.DestinationCommonJson).ContainsKey(LocalExportKey) && stage.Status != "WAITING_ARRIVAL" &&
             !active.Any(l => l.DestinationStageId == stage.Id))
             return [new(LocalExportKey, stage.Id, null, "CR", LocalExportKind, OperationsTransportOwnership.Transport(operation),
                 null, null, null, null, null, false, false, false, false, false, false,
