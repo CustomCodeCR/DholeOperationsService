@@ -70,6 +70,26 @@ public sealed class OperationsDestinationCommonPolicyTests
     }
 
     [TestMethod]
+    public void CostaRicaRequirementsAreCountryAndServiceScoped()
+    {
+        var scope = Scope(Guid.NewGuid(),Guid.NewGuid());
+        var fields = Policy.Fields(scope);
+        Assert.IsTrue(fields.Any(f => f.Code == "WAREHOUSE_TYPE"));
+        Assert.IsTrue(fields.Any(f => f.Code == "DECONSOLIDATION_PROOF"));
+        Assert.IsFalse(Policy.ValidInput(scope,new() {["RECEIVED_PACKAGES"]="-1"},[],Now));
+        Assert.IsFalse(Policy.ValidInput(scope,new() {["RECEIVED_PACKAGES"]="1.5"},[],Now));
+        Assert.IsTrue(Policy.ValidInput(scope,new() {["RECEIVED_PACKAGES"]="0",["WAREHOUSE_TYPE"]="FISCAL"},[],Now));
+        var noServices = scope with {Warehouse=false,Deconsolidation=false,Customs=false,Delivery=false,Equipment=false};
+        var checks = Policy.Evaluate(noServices,Policy.Empty(),[],[],[],Now);
+        Assert.IsFalse(checks.Any(c=>c.Code is "CRC-01" or "CRC-02" or "CRC-03" or "CRC-04" or "CRC-05"));
+        Assert.IsTrue(checks.Any(c=>c.Code=="CRC-06"));
+        Assert.IsTrue(checks.Any(c=>c.Code=="CRC-07"));
+        var panama = scope with {Country="PA"};
+        Assert.IsFalse(Policy.Fields(panama).Any(f=>f.Code=="WAREHOUSE_TYPE"));
+        Assert.IsFalse(Policy.Evaluate(panama,Policy.Empty(),[],[],[],Now).Any(c=>c.Code.StartsWith("CRC-")));
+    }
+
+    [TestMethod]
     public void IntermediatePortWithoutContractNeverCreatesScopeAndDirectFinalIsSupported()
     {
         var operation=new OperationsCase{OriginCountryCode="GT",DestinationCountryCode="CR",ModalityCode="FTL",OpeningDataJson="{\"shipmentType\":\"FTL\",\"transportType\":\"ROAD\"}"};
