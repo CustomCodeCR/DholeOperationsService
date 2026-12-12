@@ -159,20 +159,30 @@ public sealed class OperationsOriginAssignmentWorker(
                 if (configuration.GetValue<bool>("OperationsWorkflow2027:Enabled"))
                 {
                     // Only stages with a durable queue receipt from the workflow API.
-                    var queued = await (from entry in db.CaseAuditEntries.AsNoTracking()
-                        join stage in db.CaseStages.AsNoTracking() on entry.CaseStageId equals (Guid?)stage.Id
-                        where entry.CaseId == stage.CaseId && entry.ActionCode == "operations.workflow.stage.queued" &&
-                            entry.ActorUserId != null && stage.Status == "PENDING" &&
-                            (stage.Case.Status == "ACTIVE" || stage.Case.Status == "APERTURA_VALIDADA" || stage.Case.Status == "OPEN")
-                        orderby entry.OccurredAtUtc, entry.Id
-                        select new { stage.CaseId, StageId = stage.Id, Actor = entry.ActorUserId!.Value }).Take(500).ToArrayAsync(stoppingToken);
-                    foreach (var item in queued.DistinctBy(x => x.StageId))
+                    // Select stages rather than audit rows. An old unstaffed pool must not
+                    // consume the first 500 receipts indefinitely and starve later stages.
+                    // Recover active stages only when they have a durable queue receipt.
+                    var queued = await db.CaseStages.AsNoTracking()
+                        .Where(stage => (stage.Status == "PENDING" || stage.Status == "READY" || stage.Status == "IN_PROGRESS") &&
+                            (stage.Case.Status == "ACTIVE" || stage.Case.Status == "APERTURA_VALIDADA" || stage.Case.Status == "OPEN") &&
+                            !db.StageAssignments.Any(a => a.CaseStageId == stage.Id && a.ReleasedAtUtc == null))
+                        .Select(stage => new {
+                            stage.CaseId, StageId = stage.Id,
+                            Actor = db.CaseAuditEntries.AsNoTracking()
+                                .Where(entry => entry.CaseId == stage.CaseId && entry.CaseStageId == stage.Id &&
+                                    entry.ActionCode == "operations.workflow.stage.queued" && entry.ActorUserId != null)
+                                .OrderByDescending(entry => entry.OccurredAtUtc).ThenByDescending(entry => entry.Id)
+                                .Select(entry => entry.ActorUserId).FirstOrDefault()
+                        })
+                        .Where(item => item.Actor != null && item.Actor != Guid.Empty)
+                        .OrderBy(item => item.StageId).ToArrayAsync(stoppingToken);
+                    foreach (var item in queued)
                     {
                         try
                         {
                             using var assignmentScope = scopeFactory.CreateScope();
                             await assignmentScope.ServiceProvider.GetRequiredService<AssignStageHandler>().HandleAsync(
-                                new AssignStageCommand(item.CaseId, item.StageId, item.Actor), stoppingToken);
+                                new AssignStageCommand(item.CaseId, item.StageId, item.Actor!.Value), stoppingToken);
                         }
                         catch (Exception error) when (error is not OperationCanceledException)
                         {
