@@ -6,6 +6,7 @@ using Dhole.Operations.Domain.Models;
 using Dhole.Operations.Domain.Services;
 using Dhole.Operations.Persistence;
 using Dhole.Operations.Persistence.Audit;
+using Dhole.Operations.Persistence.Cases;
 using Dhole.Operations.Persistence.Messaging;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
@@ -268,6 +269,7 @@ public static class OperationsWorkflow2027Endpoints
                 var commonScope=OperationsDestinationCommonPolicy.Scopes(operation,stage,legs,commonServices,stages).SingleOrDefault(s=>s.LegId==leg.Id);
                 var commonProgress=OperationsDestinationCommonPolicy.Read(stage.DestinationCommonJson).GetValueOrDefault(leg.Id.ToString("D"));
                 if(commonScope is null || commonProgress is null ||
+                    input.Fields.Any(field=>commonProgress.Fields.TryGetValue(field.Key,out var commonValue) && !string.Equals(field.Value.Trim(),commonValue,StringComparison.Ordinal)) ||
                     OperationsDestinationCommonPolicy.Evaluate(commonScope,commonProgress,commonDocs,stages,commonTasks,DateTimeOffset.UtcNow).Any(c=>!c.Complete))
                     return Results.Conflict(new {code="OPERATIONS_DESTINATION_CHECKLIST_INCOMPLETE"});
                 if(legs.Where(l=>l.DestinationStageId==stage.Id && l.Id!=leg.Id && l.Status!="CANCELLED").All(l=>l.DestinationExecutionJson!=null))

@@ -11,10 +11,10 @@ public static class OperationsDestinationCommonPolicy
     public sealed record Field(string Code, string Label, string Kind, int Phase);
     public sealed record Unit(string Number, DateOnly? Start, string? Counting, int? AuthorizedDays,
         Guid? ConditionDocumentId, DateOnly? PlannedReturn, DateOnly? ActualReturn, Guid? ReturnLocationId, Guid? ProofId);
-    public sealed record Progress(Dictionary<string,string> Fields, Unit[] Units, DateTimeOffset SavedAt, bool Validated);
+    public sealed record Progress(Dictionary<string,string> Fields, Unit[] Units, DateTimeOffset SavedAt, bool Validated, Dictionary<string,string>? Labels = null);
     public sealed record Scope(string Key, Guid StageId, Guid? LegId, string Country, string Kind, string Transport,
         Guid? TerminalId, string? TerminalLabel, DateTimeOffset? Eta, DateTimeOffset? Arrival,
-        Guid? NoticeStageId, bool Warehouse, bool Deconsolidation, bool Discharge, bool Customs, bool Delivery,
+        Guid? NoticeStageId, bool NoticeUnambiguous, bool Warehouse, bool Deconsolidation, bool Discharge, bool Customs, bool Delivery,
         bool Equipment, bool ExplicitEquipmentAssociation, string[] EquipmentNumbers, int? QuotedDays, string[] Addresses, string[] ContactIds);
     public sealed record DayStatus(int? Days, DateOnly? Expiry, int? Remaining, string Alert);
     public sealed record Check(string Code, string Title, bool Complete);
@@ -41,7 +41,7 @@ public static class OperationsDestinationCommonPolicy
     public static Scope[] Scopes(OperationsCase operation, OperationsCaseStage stage, IReadOnlyCollection<OperationsItineraryLeg> legs,
         IReadOnlyCollection<OperationsCaseServiceLine> services, IReadOnlyCollection<OperationsCaseStage> stages)
     {
-        if (OperationsItineraryPolicy.DestinationCountry(stage.DepartmentCode) is not { } country || stage.Status == "SKIPPED") return [];
+        if (OperationsItineraryPolicy.DestinationCountry(stage.DepartmentCode) is not { } country || !OperationsWorkflow2027Policy.SupportedDestination(country) || stage.Status == "SKIPPED") return [];
         var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
         var shipment = (Text(opening["shipmentType"]) ?? operation.ModalityCode).ToUpperInvariant();
         var units = opening["equipmentUnits"] is JsonArray equipment
@@ -70,9 +70,10 @@ public static class OperationsDestinationCommonPolicy
             var knownEquipment = container ? units : [];
             return new(leg?.Id.ToString("D") ?? "legacy", stage.Id, leg?.Id, country, final ? "FINAL" : "ENTRY_TRANSFER",
                 transport, terminal, label, eta, arrival, owner?.Id ?? leg?.TransitStageId,
+                leg is null || active.Count(l=>l.TransitStageId==leg.TransitStageId && l.DestinationKind!="NONE")==1,
                 warehouse || deconsolidation, deconsolidation, transport == "MARITIME" || warehouse,
                 customs, delivery, container, explicitAssociation, knownEquipment, container ? quotedDays : null,
-                final ? addresses : [], final ? contacts : []);
+                final ? addresses : [], contacts);
         }
         if (active.Length > 0)
             return active.Where(l => l.DestinationStageId == stage.Id && l.ToCountryCode == country &&
@@ -85,6 +86,8 @@ public static class OperationsDestinationCommonPolicy
         if (country != operation.DestinationCountryCode) return [];
         var mode = OperationsTransportOwnership.Transport(operation);
         if (mode is not ("MARITIME" or "ROAD" or "AIR")) return [];
+        if (mode=="MARITIME" && Id(Text(opening["poeCatalogId"])) is Guid entry && Id(Text(opening["podCatalogId"])) is Guid finalId && entry!=finalId)
+            return []; // A legacy port call cannot attest final arrival in a multimodal route.
         var owner = stages.SingleOrDefault(s => s.DepartmentCode == (mode is "ROAD" or "AIR" ? "COORDINACION_ORIGEN" : "TRANSITO"));
         var tracking = TransitTracking.Read(owner?.TransitTrackingJson);
         var actual = owner?.Status == "COMPLETED" && tracking.ArrivalEvidence?.Trim().Length >= 10 ? tracking.LegacyArrivalAt : null;
@@ -126,7 +129,7 @@ public static class OperationsDestinationCommonPolicy
         {
             Add("LOCAL_CARRIER","Transportista local","carrier",4);
             Add("PICKUP_LOCATION","Lugar de retiro","location",4);
-            Add("DELIVERY_ADDRESS","Dirección de entrega","address",4);
+            Add("DELIVERY_ADDRESS",scope.Kind=="FINAL"?"Dirección de entrega":"Ubicación de transferencia",scope.Kind=="FINAL"?"address":"location",4);
             Add("DELIVERY_CONTACT","Contacto de entrega","contact",4);
             Add("PLANNED_PICKUP","Fecha programada de retiro","date",4);
             Add("ACTUAL_PICKUP","Fecha real de retiro","date",4);
@@ -163,6 +166,8 @@ public static class OperationsDestinationCommonPolicy
             if (!definitions.TryGetValue(key,out var field) || value is null || value.Length > 2000) return false;
             if (string.IsNullOrWhiteSpace(value)) continue;
             if (field.Kind == "date" && (Date(value) is not { } date || (key.StartsWith("ACTUAL_",StringComparison.Ordinal) || key is "DISCHARGE_DATE" or "CUSTOMS_RELEASE_DATE" or "CUSTOMS_SUBMISSION_DATE") && date > today)) return false;
+            if (field.Kind=="date" && scope.Arrival.HasValue && (key.StartsWith("ACTUAL_",StringComparison.Ordinal)||key=="DISCHARGE_DATE") &&
+                Date(value) is { } eventDate && eventDate<LocalDate(scope.Arrival.Value,scope.Country)) return false;
             if ((field.Kind is "document" or "warehouse" or "customs" or "carrier" or "location" or "contact" or "cost") && Id(value) is null) return false;
             if (field.Kind == "address" && !scope.Addresses.Contains(value,StringComparer.Ordinal)) return false;
             if (field.Kind == "contact" && !scope.ContactIds.Contains(value,StringComparer.OrdinalIgnoreCase)) return false;
@@ -204,7 +209,8 @@ public static class OperationsDestinationCommonPolicy
         bool Has(params string[] codes) => codes.All(c=>!string.IsNullOrWhiteSpace(Get(c)));
         bool Doc(string code) => Guid.TryParse(Get(code),out var id) && docs.Any(d=>d.Id == id && DocumentMatches(scope,code,d));
         void Add(string code,string title,bool done) => result.Add(new(code,title,done));
-        if (scope.Transport == "MARITIME") Add("DES-01","Recibir aviso de arribo",Doc("ARRIVAL_NOTICE") && scope.Eta.HasValue);
+        if (scope.Transport == "MARITIME") Add("DES-01","Recibir aviso de arribo",scope.Eta.HasValue &&
+            (Doc("ARRIVAL_NOTICE") || !Has("ARRIVAL_NOTICE") && scope.NoticeUnambiguous && docs.Count(d=>DocumentMatches(scope,"ARRIVAL_NOTICE",d))==1));
         var arrived = scope.Arrival.HasValue && scope.Arrival.Value <= now;
         Add("DES-02","Confirmar arribo efectivo",arrived);
         if (scope.Discharge || scope.Warehouse || scope.Deconsolidation)

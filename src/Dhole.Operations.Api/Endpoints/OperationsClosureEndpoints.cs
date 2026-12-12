@@ -149,8 +149,8 @@ public static class OperationsClosureEndpoints
     private static async Task<Readiness> Evaluate(OperationsDbContext db, OperationsCase operation, CancellationToken ct)
     {
         var id = operation.Id;
-        var stages = await db.CaseStages.AsNoTracking().Where(x => x.CaseId == id).OrderBy(x => x.Id)
-            .Select(x => new { x.Id, x.DepartmentCode, x.Status, x.Version }).ToArrayAsync(ct);
+        var fullStages=await db.CaseStages.AsNoTracking().Where(x=>x.CaseId==id).OrderBy(x=>x.Id).ToArrayAsync(ct);
+        var stages=fullStages.Select(x=>new {x.Id,x.DepartmentCode,x.Status,x.Version}).ToArray();
         var legs = await db.ItineraryLegs.AsNoTracking().Where(x => x.CaseId == id).OrderBy(x => x.Id)
             .Select(x => new { x.Id, x.Status, x.Version, x.DestinationKind, x.ToCountryCode, x.DestinationStageId, x.ActualDepartureAtUtc, x.ActualArrivalAtUtc, x.DestinationExecutionJson }).ToArrayAsync(ct);
         var docs = await db.Documents.AsNoTracking().Where(x => x.CaseId == id).OrderBy(x => x.Id)
@@ -173,16 +173,29 @@ public static class OperationsClosureEndpoints
         if (operation.Status != "ACTIVE") blockers.Add("CASE_NOT_ACTIVE");
         if (stages.Any(s => s.DepartmentCode != "FINANZAS" && s.Status is not ("COMPLETED" or "SKIPPED")) ||
             !stages.Any(s => s.DepartmentCode == "COORDINACION_ORIGEN" && s.Status == "COMPLETED") ||
-            !stages.Any(s => s.DepartmentCode == "TRANSITO" && s.Status == "COMPLETED") ||
+            !OperationsTransportOwnership.TransitSatisfied(operation,fullStages) ||
             !stages.Any(s => s.DepartmentCode == "DOCUMENTACION" && s.Status == "COMPLETED") ||
             activeAssignments.Any(a => a.DepartmentCode != "FINANZAS"))
             blockers.Add("OPERATIONAL_STAGES_INCOMPLETE");
-        if (legs.Length == 0 || legs.Any(l => l.Status != "COMPLETED" || l.ActualDepartureAtUtc == null ||
+        var directDestinationComplete=false;
+        if(legs.Length==0)
+        {
+            var finalStage=fullStages.SingleOrDefault(s=>s.Status=="COMPLETED" && OperationsItineraryPolicy.DestinationCountry(s.DepartmentCode)==operation.DestinationCountryCode);
+            if(finalStage is not null)
+            {
+                var serviceEntities=await db.CaseServiceLines.AsNoTracking().Where(s=>s.CaseId==id).ToArrayAsync(ct);
+                var operationalDocs=await db.Documents.AsNoTracking().Where(d=>d.CaseId==id && d.AccessClass==OperationsDocumentPolicy.Operational).ToArrayAsync(ct);
+                var allTasks=await db.CaseTasks.AsNoTracking().Where(t=>t.CaseId==id).ToArrayAsync(ct);
+                var checks=OperationsDestinationCommonPolicy.StageChecks(operation,finalStage,[],serviceEntities,fullStages,operationalDocs,allTasks,DateTimeOffset.UtcNow);
+                directDestinationComplete=OperationsTransportOwnership.TransitSatisfied(operation,fullStages) && checks.Length>0 && checks.All(c=>c.Complete);
+            }
+        }
+        if (!directDestinationComplete && (legs.Length == 0 || legs.Any(l => l.Status != "COMPLETED" || l.ActualDepartureAtUtc == null ||
             l.ActualArrivalAtUtc == null || l.ActualArrivalAtUtc < l.ActualDepartureAtUtc ||
             (l.DestinationKind != "NONE" && l.DestinationExecutionJson == null)) ||
             !legs.Any(l => l.DestinationKind == "FINAL" && l.ToCountryCode == operation.DestinationCountryCode &&
                 stages.Any(s => s.Id == l.DestinationStageId && s.Status == "COMPLETED" &&
-                    s.DepartmentCode == OperationsItineraryPolicy.DestinationDepartment(l.ToCountryCode))))
+                    s.DepartmentCode == OperationsItineraryPolicy.DestinationDepartment(l.ToCountryCode)))))
             blockers.Add("DESTINATION_OR_ITINERARY_INCOMPLETE");
         if (docs.Length == 0 || docs.Any(d => d.Status != "APPROVED" || d.OwnerStageId == null))
             blockers.Add("DOCUMENTATION_INCOMPLETE");

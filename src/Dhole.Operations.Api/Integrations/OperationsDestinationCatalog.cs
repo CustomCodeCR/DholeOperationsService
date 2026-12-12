@@ -45,6 +45,7 @@ public sealed class OperationsDestinationCatalog(IHttpClientFactory factory, ICo
                 using var request=new HttpRequestMessage(HttpMethod.Get,new Uri(new Uri(baseUri.AbsoluteUri.TrimEnd('/')+"/"),path));
                 request.Headers.Authorization=bearer;
                 using var response=await client.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,ct);
+                if(response.StatusCode==System.Net.HttpStatusCode.NotFound && group!="srm-suppliers") continue;
                 if(!response.IsSuccessStatusCode) return null;
                 using var json=await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(ct),cancellationToken:ct);
                 var rows=Unwrap(json.RootElement);

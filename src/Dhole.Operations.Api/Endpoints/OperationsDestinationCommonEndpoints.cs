@@ -87,7 +87,7 @@ public static class OperationsDestinationCommonEndpoints
                     var checks=Policy.Evaluate(scope,value,data.Documents,data.Stages,data.Tasks,now);
                     var documentation=data.Stages.SingleOrDefault(s=>s.DepartmentCode=="DOCUMENTACION");
                     var releaseTask=data.Tasks.FirstOrDefault(t=>t.CaseStageId==documentation?.Id && t.RuleCode=="DOC_2027_RELEASE" && t.Status=="COMPLETED");
-                    var releaseDocs=data.Documents.Where(d=>d.OwnerStageId==documentation?.Id && Policy.IsApprovedDocument(d) &&
+                    var releaseDocs=data.Documents.Where(d=>documentation!=null && d.OwnerStageId==documentation.Id && Policy.IsApprovedDocument(d) &&
                         d.DocumentTypeCode is "DOCUMENTARY_RELEASE" or "DELIVERY_ORDER" or "TELEX_RELEASE" or "SEA_WAYBILL" or "ORIGINAL_BL")
                         .Select(d=>new {d.Id,label=d.Versions.OrderByDescending(v=>v.VersionNumber).FirstOrDefault()?.FileName??d.DocumentTypeCode}).ToArray();
                     rows.Add(new {scope,stageVersion=stage.Version,stageStatus=stage.Status,
@@ -180,7 +180,21 @@ public static class OperationsDestinationCommonEndpoints
                 }
                 var saved=Policy.Read(stage.DestinationCommonJson);
                 var previous=saved.GetValueOrDefault(scopeKey)??Policy.Empty();
-                var progress=new Policy.Progress(fields,input.Units,now,input.Validate);
+                var labels=new Dictionary<string,string>(StringComparer.Ordinal);
+                foreach(var field in Policy.Fields(scope).Where(f=>fields.ContainsKey(f.Code)))
+                {
+                    var value=fields[field.Code];
+                    var label=options.GetValueOrDefault(field.Kind)?.FirstOrDefault(o=>string.Equals(o.Value,value,StringComparison.OrdinalIgnoreCase))?.Label;
+                    if(field.Kind=="document") label=DocOptions(scope,field.Code,data).FirstOrDefault(o=>string.Equals(o.Value,value,StringComparison.OrdinalIgnoreCase))?.Label;
+                    if(field.Kind=="cost") label=(await CostOptions(db,id,http,ct)).FirstOrDefault(o=>string.Equals(o.Value,value,StringComparison.OrdinalIgnoreCase))?.Label;
+                    if(!string.IsNullOrWhiteSpace(label)) labels[field.Code]=label;
+                }
+                foreach(var unit in input.Units.Where(u=>u.ReturnLocationId.HasValue))
+                {
+                    var label=options.GetValueOrDefault("location")?.FirstOrDefault(o=>string.Equals(o.Value,unit.ReturnLocationId!.Value.ToString("D"),StringComparison.OrdinalIgnoreCase))?.Label;
+                    if(!string.IsNullOrWhiteSpace(label)) labels["unit:"+unit.Number+":location"]=label;
+                }
+                var progress=new Policy.Progress(fields,input.Units,now,input.Validate,labels);
                 var checks=Policy.Evaluate(scope,progress,data.Documents,data.Stages,data.Tasks,now);
                 if(input.Validate && checks.Any(c=>!c.Complete))
                     return Results.Conflict(new {code="OPERATIONS_DESTINATION_CHECKLIST_INCOMPLETE",pending=checks.Where(c=>!c.Complete).Select(c=>c.Code)});
