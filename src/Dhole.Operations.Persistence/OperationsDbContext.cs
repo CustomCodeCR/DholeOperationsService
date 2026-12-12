@@ -188,6 +188,7 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
         {
             e.ToTable("operations_case_stages");
             e.Property(x => x.TransitTrackingJson).HasColumnType("jsonb");
+            e.Property(x => x.DestinationCommonJson).HasColumnType("jsonb");
             e.HasKey(x => x.Id);
             e.Property(x => x.DepartmentCode).HasMaxLength(30);
             e.Property(x => x.Status).HasMaxLength(30);
