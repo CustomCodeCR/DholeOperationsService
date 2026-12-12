@@ -41,7 +41,8 @@ public sealed class OperationsDestinationCommonPolicyTests
         var customs=Doc(stage,"CUSTOMS_RELEASE");
         var delivery=Doc(stage,"PROOF_OF_DELIVERY");
         var equipment=Doc(stage,"EQUIPMENT_RETURN_PROOF");
-        var docs=new[]{release,arrival,customs,delivery,equipment};
+        var deconsolidation=Doc(stage,"WAREHOUSE_RECEIPT");
+        var docs=new[]{release,arrival,customs,delivery,equipment,deconsolidation};
         var stages=new[]{new OperationsCaseStage{Id=docsStage,DepartmentCode="DOCUMENTACION",Status="IN_PROGRESS"}};
         var tasks=new[]{new OperationsCaseTask{CaseStageId=docsStage,RuleCode="DOC_2027_RELEASE",Status="COMPLETED"}};
         var fields=new Dictionary<string,string>{
@@ -50,16 +51,19 @@ public sealed class OperationsDestinationCommonPolicyTests
             ["CUSTOMS_DECLARATION"]="D-1",["CUSTOMS_SUBMISSION_DATE"]="2026-12-10",["CUSTOMS_RELEASE_DATE"]="2026-12-11",["CUSTOMS_STATUS"]="RELEASED",
             ["CUSTOMS_RELEASE_PROOF"]=customs.Id.ToString(),["LOCAL_CARRIER"]=Guid.NewGuid().ToString(),["PICKUP_LOCATION"]=Guid.NewGuid().ToString(),
             ["DELIVERY_ADDRESS"]=scope.Addresses[0],["DELIVERY_CONTACT"]=scope.ContactIds[0],["PLANNED_PICKUP"]="2026-12-11",["PLANNED_DELIVERY"]="2026-12-12",
-            ["ACTUAL_PICKUP"]="2026-12-11",["ACTUAL_DELIVERY"]="2026-12-12",["DELIVERY_PROOF"]=delivery.Id.ToString(),["INCIDENT_STATUS"]="NONE"};
+            ["ACTUAL_PICKUP"]="2026-12-11",["ACTUAL_DELIVERY"]="2026-12-12",["DELIVERY_PROOF"]=delivery.Id.ToString(),["INCIDENT_STATUS"]="NONE",
+            ["WAREHOUSE_TYPE"]="FISCAL",["RECEIVED_PACKAGES"]="10",["RECEIPT_DIFFERENCES"]="Sin diferencias",
+            ["DECONSOLIDATION_PROOF"]=deconsolidation.Id.ToString(),["LOCAL_COORDINATION_STATUS"]="NONE"};
         var unit=new Policy.Unit(scope.EquipmentNumbers[0],new DateOnly(2026,12,10),"CALENDAR_INCLUSIVE",null,null,new DateOnly(2026,12,12),new DateOnly(2026,12,12),Guid.NewGuid(),equipment.Id);
         var progress=new Policy.Progress(fields,[unit],Now,true);
         Assert.IsTrue(Policy.ValidInput(scope,fields,[unit],Now));
         var checks=Policy.Evaluate(scope,progress,docs,stages,tasks,Now);
-        Assert.HasCount(12,checks);
+        Assert.HasCount(19,checks);
         Assert.IsTrue(checks.All(c=>c.Complete));
         delivery.Status="REJECTED";
         checks=Policy.Evaluate(scope,progress,docs,stages,tasks,Now);
         Assert.IsFalse(checks.Single(c=>c.Code=="DES-08").Complete);
+        Assert.IsFalse(checks.Single(c=>c.Code=="CRC-04").Complete);
         Assert.IsFalse(checks.Single(c=>c.Code=="DES-12").Complete);
         fields["ACTUAL_DELIVERY"]="2026-12-09";
         Assert.IsFalse(Policy.ValidInput(scope,fields,[unit],Now));
