@@ -146,7 +146,7 @@ public static class OperationsDestinationCommonPolicy
         }
         if (LocalExport(operation,country) && (!RegionalCountry(country) || services.Any(RegionalExportService)) && Read(stage.DestinationCommonJson).ContainsKey(LocalExportKey) && stage.Status != "WAITING_ARRIVAL" &&
             !active.Any(l => l.DestinationStageId == stage.Id))
-            return [new(LocalExportKey, stage.Id, null, country, LocalExportKind, OperationsTransportOwnership.Transport(operation),
+            return [new Scope(LocalExportKey, stage.Id, null, country, LocalExportKind, OperationsTransportOwnership.Transport(operation),
                 null, null, null, null, null, false, false, false, false, false, false,
                 false, false, [], null, [], [], null,
                 country=="PA" ? PanamaRequired(services.Where(s=>!s.RequiresPricingReview),Text(opening["pol"])) : null,

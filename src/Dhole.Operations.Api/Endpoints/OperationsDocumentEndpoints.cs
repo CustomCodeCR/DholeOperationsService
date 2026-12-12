@@ -87,7 +87,7 @@ public static class OperationsDocumentEndpoints
             var caseId = await db.CaseStages.AsNoTracking().Where(s => s.Id == stageId)
                 .Select(s => (Guid?)s.CaseId).SingleOrDefaultAsync(ct);
             if (!caseId.HasValue || !await access.CanReadAsync(caseId.Value, http.User, ct))
-                return Results.StatusCode(403);
+                return await OperationsRegionalTaxEndpoints.CanReadReceipt(stageId,fileId,http,access,db,ct) ? Results.NoContent() : Results.StatusCode(403);
             return await Transversal(db, caseId.Value).AnyAsync(d =>
                 d.OwnerStageId == stageId && d.Versions.Any(v => v.StorageFileId == fileId), ct)
                 ? Results.NoContent() : Results.StatusCode(403);
