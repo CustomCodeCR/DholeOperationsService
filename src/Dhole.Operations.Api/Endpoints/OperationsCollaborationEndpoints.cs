@@ -348,7 +348,7 @@ public static class OperationsCollaborationEndpoints
             if (task.Version != input.ExpectedVersion || task.Status is not ("PENDING" or "IN_PROGRESS" or "COMPLETED")) return Results.Conflict();
             var operation = await db.Cases.AsNoTracking().SingleAsync(c => c.Id == id, ct);
             var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
-            if (task.RuleCode == "TRANSIT_2027_ORIGIN_REVIEW" || OperationsDestinationChecklistPolicy.AutomaticOnly(task.RuleCode))
+            if (task.RuleCode == "TRANSIT_2027_ORIGIN_REVIEW" || OperationsDestinationCommonPolicy.IsRule(task.RuleCode))
                 return Results.Conflict(new { code = "OPERATIONS_CHECKLIST_AUTOMATIC_EVIDENCE_REQUIRED" });
             var fclOrigin = OperationsMaritimeChecklistPolicy.Applies(operation.ModalityCode, opening) && await db.CaseStages.AsNoTracking().AnyAsync(s => s.Id == stage.Value && s.DepartmentCode == "COORDINACION_ORIGEN", ct);
             if (fclOrigin && OperationsMaritimeChecklistPolicy.FactAutomatic(task.RuleCode, operation.ModalityCode, opening))
@@ -385,7 +385,7 @@ public static class OperationsCollaborationEndpoints
             task.UpdatedAtUtc = DateTimeOffset.UtcNow; task.Version++;
             OperationsAuditWriter.Case(db,id,stage,actor.Value,"operations.checklist.completion.changed",before,new { task.Id,task.Status,task.CompletedBy,task.CompletedAtUtc,task.CompletionSource,task.Details }); Changed(db,id);
             await db.SaveChangesAsync(ct);
-            if (fclOrigin || OperationsFtlChecklistPolicy.Applies(operation.ModalityCode, opening) || OperationsAirChecklistPolicy.Applies(operation.ModalityCode, opening))
+            if (fclOrigin || task.RuleCode == "DOC_2027_RELEASE" || OperationsFtlChecklistPolicy.Applies(operation.ModalityCode, opening) || OperationsAirChecklistPolicy.Applies(operation.ModalityCode, opening))
             {
                 await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);
                 await db.SaveChangesAsync(ct);

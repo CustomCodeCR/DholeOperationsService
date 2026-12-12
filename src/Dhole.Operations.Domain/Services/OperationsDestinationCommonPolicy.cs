@@ -143,7 +143,8 @@ public static class OperationsDestinationCommonPolicy
     }
 
     public static bool IsApprovedDocument(OperationsDocument d) => d.AccessClass == OperationsDocumentPolicy.Operational && d.Status == "APPROVED";
-    public static bool DocumentMatches(Scope scope, string code, OperationsDocument d) => IsApprovedDocument(d) && (code switch
+    public static bool DocumentMatches(Scope scope, string code, OperationsDocument d) => d.AccessClass == OperationsDocumentPolicy.Operational &&
+        (code == "ARRIVAL_NOTICE" ? d.Status is "PENDING_REVIEW" or "APPROVED" : IsApprovedDocument(d)) && (code switch
     {
         "ARRIVAL_NOTICE" => (d.OwnerStageId == scope.NoticeStageId || d.OwnerStageId == scope.StageId) && d.DocumentTypeCode is "ARRIVAL_NOTICE" or "GENERATED_ARRIVAL_NOTICE",
         "CUSTOMS_RELEASE_PROOF" => d.OwnerStageId == scope.StageId && d.DocumentTypeCode == "CUSTOMS_RELEASE",
@@ -228,11 +229,25 @@ public static class OperationsDestinationCommonPolicy
         if (scope.Equipment) Add("DES-09","Confirmar devolución de equipo",allUnits && data.Units.All(u=>u.ActualReturn.HasValue && u.ReturnLocationId.HasValue &&
             docs.Any(d=>d.Id==u.ProofId && DocumentMatches(scope,"RETURN_PROOF",d))));
         var incident = Get("INCIDENT_STATUS");
-        Add("DES-10","Gestionar incidencias y sobrecostos",incident == "NONE" && !Has("SURCHARGES") ||
+        var overdue = scope.Equipment && data.Units.Any(u=>FreeDays(scope,u,docs,today).Alert is "EXPIRED" or "RETURNED_LATE");
+        Add("DES-10","Gestionar incidencias y sobrecostos",incident == "NONE" && !Has("SURCHARGES") && !overdue ||
             incident is "RESOLVED" or "ESCALATED" && Has("INCIDENT_DETAILS"));
         Add("DES-11","Mantener información actualizada",arrived && data.SavedAt != default && data.SavedAt >= scope.Arrival!.Value && data.SavedAt <= now);
         Add("DES-12","Validar gestiones locales y transferir resultados",data.Validated && result.All(r=>r.Complete));
         return result.ToArray();
+    }
+
+    public static Check[] StageChecks(OperationsCase operation, OperationsCaseStage stage,
+        IReadOnlyCollection<OperationsItineraryLeg> legs, IReadOnlyCollection<OperationsCaseServiceLine> services,
+        IReadOnlyCollection<OperationsCaseStage> stages, IReadOnlyCollection<OperationsDocument> docs,
+        IReadOnlyCollection<OperationsCaseTask> tasks, DateTimeOffset now)
+    {
+        var saved=Read(stage.DestinationCommonJson);
+        return Scopes(operation,stage,legs,services,stages)
+            .SelectMany(scope=>Evaluate(scope,saved.GetValueOrDefault(scope.Key)??Empty(),docs,stages,tasks,now))
+            .GroupBy(check=>check.Code,StringComparer.Ordinal)
+            .Select(group=>new Check(group.Key,group.First().Title,group.All(check=>check.Complete)))
+            .OrderBy(check=>check.Code,StringComparer.Ordinal).ToArray();
     }
 
     public static bool IsRule(string? code) => code is "DES-01" or "DES-02" or "DES-03" or "DES-04" or "DES-05" or "DES-06" or "DES-07" or "DES-08" or "DES-09" or "DES-10" or "DES-11" or "DES-12";

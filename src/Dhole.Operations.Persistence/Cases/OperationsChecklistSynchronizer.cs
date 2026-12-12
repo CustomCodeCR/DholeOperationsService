@@ -17,10 +17,11 @@ public static class OperationsChecklistSynchronizer
         await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0));",ct);
         var operation = await db.Cases.AsNoTracking().SingleOrDefaultAsync(c => c.Id == caseId && c.Status != "CANCELLED" && c.Status != "COMPLETED",ct);
         if (operation is null) return;
-        var stages = await db.CaseStages.AsNoTracking().Where(s => s.CaseId == caseId && s.TeamId != null && s.Status != "SKIPPED").ToArrayAsync(ct);
+        var allStages = await db.CaseStages.AsNoTracking().Where(s => s.CaseId == caseId && s.Status != "SKIPPED").ToArrayAsync(ct);
+        var stages = allStages.Where(s=>s.TeamId.HasValue).ToArray();
         var tasks = await db.CaseTasks.Where(t => t.CaseId == caseId && (t.CaseStageId != null || t.OwnerTeamId != null)).ToListAsync(ct);
-        var serviceRows = await db.CaseServiceLines.AsNoTracking().Where(s => s.CaseId == caseId)
-            .Select(s => new OperationsChecklistPolicy.Service(s.ServiceCode,s.ServiceName)).ToArrayAsync(ct);
+        var serviceEntities = await db.CaseServiceLines.AsNoTracking().Where(s => s.CaseId == caseId).ToArrayAsync(ct);
+        var serviceRows = serviceEntities.Select(s=>new OperationsChecklistPolicy.Service(s.ServiceCode,s.ServiceName)).ToArray();
         var evidence = await db.CaseAuditEntries.AsNoTracking().Where(a => a.CaseId == caseId && a.ActorUserId != null &&
             (a.ActionCode == "operations.origin.weight.confirmed" || a.ActionCode == "operations.origin.planning.updated" ||
              a.ActionCode == "operations.origin.status.changed" || a.ActionCode == "operations.origin.departure.confirmed" ||
@@ -50,7 +51,8 @@ public static class OperationsChecklistSynchronizer
         foreach (var stage in stages)
         {
             var rules = OperationsChecklistPolicy.Rules(stage.DepartmentCode,operation.ModalityCode,operation.DestinationCountryCode,operation.OpeningDataJson,serviceRows,operation.OriginCountryCode,itineraryTransports, stage.TeamId is Guid owner && teamNames.TryGetValue(owner, out var teamName) ? teamName : null);
-            rules = rules.Concat(OperationsDestinationChecklistPolicy.Rules(stage.Id, stage.DepartmentCode, itinerary)).ToArray();
+            var destinationChecks=OperationsDestinationCommonPolicy.StageChecks(operation,stage,itinerary,serviceEntities,allStages,documents,tasks,DateTimeOffset.UtcNow);
+            rules = rules.Concat(destinationChecks.Select(c=>new OperationsChecklistPolicy.Rule(c.Code,c.Code+" · "+c.Title))).ToArray();
             if (stage.Status != "COMPLETED")
             {
                 foreach (var rule in rules)
@@ -58,6 +60,11 @@ public static class OperationsChecklistSynchronizer
                     var existing = tasks.SingleOrDefault(t => t.CaseStageId == stage.Id && t.RuleCode == rule.Code);
                     if (existing is not null)
                     {
+                        if (existing.Status == "SKIPPED" && OperationsDestinationCommonPolicy.IsRule(existing.RuleCode) && existing.CreatedBy == Guid.Empty)
+                        {
+                            existing.Status="PENDING"; existing.CompletedAtUtc=null; existing.CompletedBy=null; existing.CompletionSource=null;
+                            existing.Version++; existing.UpdatedAtUtc=DateTimeOffset.UtcNow; changed=true;
+                        }
                         if (existing.Status == "SKIPPED" && stage.DepartmentCode == "COORDINACION_ORIGEN" && existing.CreatedBy == Guid.Empty || existing.Status is ("SKIPPED" or "CANCELLED") && existing.CompletedAtUtc is null)
                         {
                             existing.Status = existing.CompletedAtUtc.HasValue ? "COMPLETED" : "PENDING"; existing.Version++; existing.UpdatedAtUtc = DateTimeOffset.UtcNow; changed = true;
@@ -72,7 +79,8 @@ public static class OperationsChecklistSynchronizer
                 }
                 // If the underlying condition disappears, cancel only untouched generated activities.
                 // Do not silently remove completed work or a user-edited activity.
-                foreach (var task in tasks.Where(t => t.CaseStageId == stage.Id && t.RuleCode != null && (stage.DepartmentCode == "COORDINACION_ORIGEN" && t.CreatedBy == Guid.Empty && t.Status is ("PENDING" or "IN_PROGRESS" or "COMPLETED") || t.Status == "PENDING" && t.Version == 1) &&
+                foreach (var task in tasks.Where(t => t.CaseStageId == stage.Id && t.RuleCode != null && (stage.DepartmentCode == "COORDINACION_ORIGEN" && t.CreatedBy == Guid.Empty && t.Status is ("PENDING" or "IN_PROGRESS" or "COMPLETED") ||
+                    OperationsDestinationCommonPolicy.IsRule(t.RuleCode) && t.CreatedBy == Guid.Empty && t.Status is ("PENDING" or "IN_PROGRESS" or "COMPLETED") || t.Status == "PENDING" && t.Version == 1) &&
                     !rules.Any(r => r.Code == t.RuleCode)).ToArray())
                 {
                     task.Status = "SKIPPED"; task.Version++; task.UpdatedAtUtc = DateTimeOffset.UtcNow; changed = true;
@@ -83,26 +91,28 @@ public static class OperationsChecklistSynchronizer
             // Existing tasks are upgraded without recreating them or modifying manual completion.
             var stageLegs = itinerary.Where(l => l.TransitStageId == stage.Id && l.Status != "CANCELLED").ToArray();
             var stageDocuments = documents.Where(d => d.OwnerStageId == stage.Id).ToArray();
-            if (OperationsStageChecklistPolicy.IsActive(stage.Status) && rules.Any(r => r.Code == OperationsDestinationChecklistPolicy.Arrival))
+            if (OperationsStageChecklistPolicy.IsActive(stage.Status) && destinationChecks.Length>0)
             {
-                var now = DateTimeOffset.UtcNow;
-                var arrived = OperationsDestinationChecklistPolicy.ArrivalConfirmed(stage.Id, stage.DepartmentCode, itinerary, now);
-                foreach (var task in tasks.Where(t => t.CaseStageId == stage.Id && t.RuleCode == OperationsDestinationChecklistPolicy.Arrival &&
-                    (t.OwnerTeamId == null || t.OwnerTeamId == stage.TeamId)))
+                var now=DateTimeOffset.UtcNow;
+                foreach(var task in tasks.Where(t=>t.CaseStageId==stage.Id && (t.OwnerTeamId==null || t.OwnerTeamId==stage.TeamId)))
                 {
-                    if (arrived && task.Status is ("PENDING" or "IN_PROGRESS"))
+                    var fact=destinationChecks.SingleOrDefault(c=>c.Code==task.RuleCode ||
+                        c.Code=="DES-08" && task.RuleCode is "DELIVERY" or "DESTINATION_FTL_TER_12");
+                    if(fact is null) continue;
+                    if(fact.Complete && task.Status is ("PENDING" or "IN_PROGRESS"))
                     {
-                        task.Status = "COMPLETED"; task.CompletedBy = null; task.CompletedAtUtc = now; task.CompletionSource = "AUTOMATIC";
+                        task.Status="COMPLETED"; task.CompletedBy=null; task.CompletedAtUtc=now; task.CompletionSource="AUTOMATIC";
+                        if(task.RuleCode=="DESTINATION_FTL_TER_12") task.Details="Fecha real y comprobante de entrega registrados en Destino.";
                     }
-                    else if (!arrived && task.Status == "COMPLETED")
+                    else if(!fact.Complete && task.Status=="COMPLETED" && (OperationsDestinationCommonPolicy.IsRule(task.RuleCode) || task.CompletionSource=="AUTOMATIC"))
                     {
-                        task.Status = "PENDING"; task.CompletedBy = null; task.CompletedAtUtc = null; task.CompletionSource = null;
+                        task.Status="PENDING"; task.CompletedBy=null; task.CompletedAtUtc=null; task.CompletionSource=null;
                     }
                     else continue;
-                    task.UpdatedAtUtc = now; task.Version++; changed = true;
-                    OperationsAuditWriter.Case(db, caseId, stage.Id, Guid.Empty,
-                        arrived ? "operations.checklist.automatically-completed" : "operations.checklist.evidence.invalidated",
-                        null, new { task.Id, task.RuleCode, source = "DESTINATION_ACTUAL_ARRIVAL" });
+                    task.UpdatedAtUtc=now; task.Version++; changed=true;
+                    OperationsAuditWriter.Case(db,caseId,stage.Id,Guid.Empty,
+                        fact.Complete?"operations.checklist.automatically-completed":"operations.checklist.evidence.invalidated",null,
+                        new {task.Id,task.RuleCode,source="DESTINATION_CURRENT_FACTS"});
                 }
             }
             if (stage.DepartmentCode == "TRANSITO" && stage.Status is ("READY" or "IN_PROGRESS") &&

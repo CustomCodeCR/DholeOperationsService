@@ -61,6 +61,7 @@ public static class OperationsDestinationCommonEndpoints
     private static OperationsDestinationCatalog.Option[] DocOptions(Policy.Scope scope,string code,CaseData data)=>data.Documents
         .Where(d=>Policy.DocumentMatches(scope,code,d)).Select(d=>new OperationsDestinationCatalog.Option(d.Id.ToString("D"),
             d.Versions.OrderByDescending(v=>v.VersionNumber).FirstOrDefault()?.FileName??d.DocumentTypeCode)).ToArray();
+    public sealed record CompleteRequest(long ExpectedCaseVersion,long ExpectedStageVersion);
     private static readonly string[] DocumentCodes=["ARRIVAL_NOTICE","CUSTOMS_RELEASE_PROOF","DELIVERY_PROOF","RETURN_PROOF","FREE_DAYS_CONDITION"];
 
     public static IEndpointRouteBuilder MapOperationsDestinationCommonEndpoints(this IEndpointRouteBuilder app)
@@ -197,6 +198,40 @@ public static class OperationsDestinationCommonEndpoints
                 await OperationsChecklistSynchronizer.ReconcileAsync(db,id,ct);
                 await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
                 return Results.Ok(new {caseId=id,caseVersion=operation.Version,stageVersion=stage.Version});
+            }
+            catch(DbUpdateConcurrencyException) { return Results.Conflict(new {code="OPERATIONS_CASE_VERSION_CONFLICT"}); }
+            catch(PostgresException e) when(e.SqlState is "40001" or "40P01") { return Results.Conflict(new {code="OPERATIONS_CASE_VERSION_CONFLICT"}); }
+        });
+        api.MapPost("/{stageId:guid}/legacy/complete",async (Guid id,Guid stageId,CompleteRequest input,HttpContext http,
+            OperationsCaseAccess access,OperationsDbContext db,CancellationToken ct)=>
+        {
+            var actor=OperationsCaseAccess.UserId(http.User);
+            if(actor is null || !await access.CanReadAsync(id,http.User,ct)) return Results.Forbid();
+            try
+            {
+                await using var tx=await db.Database.BeginTransactionAsync(IsolationLevel.Serializable,ct);
+                await OperationsStageChecklistGate.LockAsync(db,id,ct);
+                var operation=await db.Cases.SingleOrDefaultAsync(c=>c.Id==id,ct);
+                var stages=await db.CaseStages.Where(s=>s.CaseId==id).ToListAsync(ct);
+                var stage=stages.SingleOrDefault(s=>s.Id==stageId);
+                if(operation is null || stage is null || !await CanRead(operation,stage,http,access,db,ct) || !await CanEdit(operation,stage,http,access,ct))
+                    return Results.Forbid();
+                if(operation.Version!=input.ExpectedCaseVersion || stage.Version!=input.ExpectedStageVersion)
+                    return Results.Conflict(new {code="OPERATIONS_CASE_VERSION_CONFLICT"});
+                var data=await ReadData(db,id,ct);
+                var scope=Policy.Scopes(operation,stage,data.Legs,data.Services,data.Stages).SingleOrDefault(s=>s.Key=="legacy");
+                var saved=Policy.Read(stage.DestinationCommonJson).GetValueOrDefault("legacy");
+                if(scope is null || saved is null || !OperationsTransportOwnership.TransitSatisfied(operation,stages) ||
+                    Policy.Evaluate(scope,saved,data.Documents,data.Stages,data.Tasks,DateTimeOffset.UtcNow).Any(c=>!c.Complete))
+                    return Results.Conflict(new {code="OPERATIONS_DESTINATION_CHECKLIST_INCOMPLETE"});
+                var blocked=await OperationsStageChecklistGate.CheckAsync(db,operation,stage,actor.Value,null,ct);
+                if(blocked is not null) return blocked;
+                await OperationsWorkflow2027Endpoints.Complete(db,stage,DateTimeOffset.UtcNow,ct);
+                OperationsAuditWriter.Case(db,id,stageId,actor.Value,"operations.destination.completed",null,new {scope="legacy",stage.Version});
+                OperationsWorkflow2027Endpoints.QueueFinanceIfReady(db,operation,stages,actor.Value);
+                await OperationsWorkflow2027Endpoints.Changed(db,operation,ct);
+                await tx.CommitAsync(ct);
+                return Results.Ok(new {caseId=id,caseVersion=operation.Version});
             }
             catch(DbUpdateConcurrencyException) { return Results.Conflict(new {code="OPERATIONS_CASE_VERSION_CONFLICT"}); }
             catch(PostgresException e) when(e.SqlState is "40001" or "40P01") { return Results.Conflict(new {code="OPERATIONS_CASE_VERSION_CONFLICT"}); }

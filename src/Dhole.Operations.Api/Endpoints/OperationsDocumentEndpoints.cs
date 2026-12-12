@@ -176,11 +176,8 @@ public static class OperationsDocumentEndpoints
             try
             {
                 await db.SaveChangesAsync(ct);
-                if (operation.ModalityCode == "FCL")
-                {
-                    await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);
-                    await db.SaveChangesAsync(ct);
-                }
+                await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);
+                await db.SaveChangesAsync(ct);
                 await tx.CommitAsync(ct);
             }
             catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" }); }
@@ -228,11 +225,8 @@ public static class OperationsDocumentEndpoints
             try
             {
                 await db.SaveChangesAsync(ct);
-                if (await db.Cases.AsNoTracking().AnyAsync(c => c.Id == id && c.ModalityCode == "FCL", ct))
-                {
-                    await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);
-                    await db.SaveChangesAsync(ct);
-                }
+                await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);
+                await db.SaveChangesAsync(ct);
                 await tx.CommitAsync(ct);
             }
             catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code = "OPERATIONS_DOCUMENT_VERSION_CONFLICT" }); }
