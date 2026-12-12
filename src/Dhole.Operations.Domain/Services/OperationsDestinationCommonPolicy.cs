@@ -15,7 +15,7 @@ public static class OperationsDestinationCommonPolicy
     public sealed record Scope(string Key, Guid StageId, Guid? LegId, string Country, string Kind, string Transport,
         Guid? TerminalId, string? TerminalLabel, DateTimeOffset? Eta, DateTimeOffset? Arrival,
         Guid? NoticeStageId, bool NoticeUnambiguous, bool Warehouse, bool Deconsolidation, bool Discharge, bool Customs, bool Delivery,
-        bool Equipment, bool ExplicitEquipmentAssociation, string[] EquipmentNumbers, int? QuotedDays, string[] Addresses, string[] ContactIds);
+        bool Equipment, bool ExplicitEquipmentAssociation, string[] EquipmentNumbers, int? QuotedDays, string[] Addresses, string[] ContactIds, int? ExpectedPackages = null);
     public sealed record DayStatus(int? Days, DateOnly? Expiry, int? Remaining, string Alert);
     public sealed record Check(string Code, string Title, bool Complete);
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
@@ -82,12 +82,13 @@ public static class OperationsDestinationCommonPolicy
                 (final || applicable.Any(s => Code(s,"INT_TRANSPORT","EQUIPMENT_RETURN","CONTAINER_RETURN","PORT_HANDLING","DELIVERY")));
             var explicitAssociation = container && active.Count(l => l.TransportCode == "MARITIME") > 1;
             var knownEquipment = container ? units : [];
+            var expectedPackages = country == "CR" && final && int.TryParse(Text(opening["packageCount"] ?? opening["packages"]), NumberStyles.None, CultureInfo.InvariantCulture, out var packageCount) && packageCount >= 0 ? packageCount : (int?)null;
             return new(leg?.Id.ToString("D") ?? "legacy", stage.Id, leg?.Id, country, final ? "FINAL" : "ENTRY_TRANSFER",
                 transport, terminal, label, eta, arrival, owner?.Id ?? leg?.TransitStageId,
                 leg is null || active.Count(l=>l.TransitStageId==leg.TransitStageId && l.DestinationKind!="NONE")==1,
-                warehouse || deconsolidation, deconsolidation, transport == "MARITIME" || warehouse,
+                warehouse || deconsolidation, deconsolidation, country == "CR" ? transport == "MARITIME" && (shipment == "FCL" || applicable.Any(s => Code(s,"PORT_HANDLING","CONTAINER_UNLOADING","DISCHARGE"))) : transport == "MARITIME" || warehouse,
                 customs, delivery, container, explicitAssociation, knownEquipment, container ? quotedDays : null,
-                final ? addresses : [], contacts);
+                final ? addresses : [], contacts, expectedPackages);
         }
         if (country == "CR" && CostaRicaExport(operation) && Read(stage.DestinationCommonJson).ContainsKey(LocalExportKey) && stage.Status != "WAITING_ARRIVAL" &&
             !active.Any(l => l.DestinationStageId == stage.Id))
@@ -297,8 +298,9 @@ public static class OperationsDestinationCommonPolicy
         {
             bool Done(string code) => result.Any(c => c.Code == code && c.Complete);
             if (scope.Warehouse) Add("CRC-01","Coordinar almacén fiscal o general",arrived &&
-                Has("WAREHOUSE","WAREHOUSE_TYPE","ACTUAL_WAREHOUSE_ENTRY","WAREHOUSE_ENTRY_REFERENCE","RECEIVED_PACKAGES","RECEIPT_DIFFERENCES") &&
-                int.TryParse(Get("RECEIVED_PACKAGES"), NumberStyles.None, CultureInfo.InvariantCulture, out var packages) && packages >= 0);
+                Has("WAREHOUSE","WAREHOUSE_TYPE","ACTUAL_WAREHOUSE_ENTRY","WAREHOUSE_ENTRY_REFERENCE","RECEIVED_PACKAGES") &&
+                int.TryParse(Get("RECEIVED_PACKAGES"), NumberStyles.None, CultureInfo.InvariantCulture, out var packages) && packages >= 0 &&
+                (scope.ExpectedPackages == packages || Has("RECEIPT_DIFFERENCES")));
             if (scope.Deconsolidation) Add("CRC-02","Confirmar desconsolidación",arrived &&
                 Has("ACTUAL_DECONSOLIDATION","DECONSOLIDATION_REFERENCE") && Doc("DECONSOLIDATION_PROOF"));
             if (scope.Customs) Add("CRC-03","Validar gestión aduanal y liberaciones",Done("DES-06"));
