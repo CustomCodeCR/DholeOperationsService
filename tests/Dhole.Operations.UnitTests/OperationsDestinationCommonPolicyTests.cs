@@ -1,0 +1,84 @@
+using Dhole.Operations.Domain.Models;
+using Dhole.Operations.Domain.Services;
+using Policy = Dhole.Operations.Domain.Services.OperationsDestinationCommonPolicy;
+
+namespace Dhole.Operations.UnitTests;
+
+[TestClass]
+public sealed class OperationsDestinationCommonPolicyTests
+{
+    private static Policy.Scope Scope(Guid stage,Guid notice) => new("leg",stage,Guid.NewGuid(),"CR","FINAL","MARITIME",
+        Guid.NewGuid(),"Terminal",new DateTimeOffset(2026,12,10,8,0,0,TimeSpan.Zero),new DateTimeOffset(2026,12,10,9,0,0,TimeSpan.Zero),
+        notice,true,true,true,true,true,true,true,false,["MSCU1234567"],5,["Bodega cliente"],[Guid.NewGuid().ToString("D")]);
+    private static OperationsDocument Doc(Guid stage,string type,string status="APPROVED")=>new()
+    {OwnerStageId=stage,AccessClass=OperationsDocumentPolicy.Operational,DocumentTypeCode=type,Status=status};
+    private static readonly DateTimeOffset Now=new(2026,12,12,12,0,0,TimeSpan.Zero);
+
+    [TestMethod]
+    public void FreeDaysRequireExplicitCountingAndApprovedOverride()
+    {
+        var stage=Guid.NewGuid();
+        var scope=Scope(stage,Guid.NewGuid());
+        var unit=new Policy.Unit("MSCU1234567",new DateOnly(2026,12,10),"CALENDAR_INCLUSIVE",null,null,null,null,null,null);
+        var status=Policy.FreeDays(scope,unit,[],new DateOnly(2026,12,12));
+        Assert.AreEqual(new DateOnly(2026,12,14),status.Expiry);
+        Assert.AreEqual(2,status.Remaining);
+        Assert.AreEqual(new DateOnly(2026,12,15),Policy.FreeDays(scope,unit with {Counting="CALENDAR_EXCLUSIVE"},[],new DateOnly(2026,12,12)).Expiry);
+        var evidence=Doc(stage,"FREE_DAYS_CONDITION");
+        var custom=unit with {AuthorizedDays=10,ConditionDocumentId=evidence.Id};
+        Assert.IsNull(Policy.FreeDays(scope,custom,[],new DateOnly(2026,12,12)).Expiry);
+        Assert.AreEqual(new DateOnly(2026,12,19),Policy.FreeDays(scope,custom,[evidence],new DateOnly(2026,12,12)).Expiry);
+        Assert.AreEqual("EXPIRED",Policy.FreeDays(scope,unit,[],new DateOnly(2026,12,16)).Alert);
+    }
+
+    [TestMethod]
+    public void CommonChecklistUsesEveryApplicableFactAndReopensIfEvidenceChanges()
+    {
+        var stage=Guid.NewGuid(); var notice=Guid.NewGuid(); var docsStage=Guid.NewGuid();
+        var scope=Scope(stage,notice);
+        var release=Doc(docsStage,"DOCUMENTARY_RELEASE");
+        var arrival=Doc(notice,"ARRIVAL_NOTICE","PENDING_REVIEW");
+        var customs=Doc(stage,"CUSTOMS_RELEASE");
+        var delivery=Doc(stage,"PROOF_OF_DELIVERY");
+        var equipment=Doc(stage,"EQUIPMENT_RETURN_PROOF");
+        var docs=new[]{release,arrival,customs,delivery,equipment};
+        var stages=new[]{new OperationsCaseStage{Id=docsStage,DepartmentCode="DOCUMENTACION",Status="IN_PROGRESS"}};
+        var tasks=new[]{new OperationsCaseTask{CaseStageId=docsStage,RuleCode="DOC_2027_RELEASE",Status="COMPLETED"}};
+        var fields=new Dictionary<string,string>{
+            ["DISCHARGE_DATE"]="2026-12-10",["WAREHOUSE"]=Guid.NewGuid().ToString(),["ACTUAL_WAREHOUSE_ENTRY"]="2026-12-10",["WAREHOUSE_ENTRY_REFERENCE"]="Ingreso",
+            ["ACTUAL_DECONSOLIDATION"]="2026-12-11",["DECONSOLIDATION_REFERENCE"]="Desconsolidado",["CUSTOMS_AGENCY"]=Guid.NewGuid().ToString(),
+            ["CUSTOMS_DECLARATION"]="D-1",["CUSTOMS_SUBMISSION_DATE"]="2026-12-10",["CUSTOMS_RELEASE_DATE"]="2026-12-11",["CUSTOMS_STATUS"]="RELEASED",
+            ["CUSTOMS_RELEASE_PROOF"]=customs.Id.ToString(),["LOCAL_CARRIER"]=Guid.NewGuid().ToString(),["PICKUP_LOCATION"]=Guid.NewGuid().ToString(),
+            ["DELIVERY_ADDRESS"]=scope.Addresses[0],["DELIVERY_CONTACT"]=scope.ContactIds[0],["PLANNED_PICKUP"]="2026-12-11",["PLANNED_DELIVERY"]="2026-12-12",
+            ["ACTUAL_PICKUP"]="2026-12-11",["ACTUAL_DELIVERY"]="2026-12-12",["DELIVERY_PROOF"]=delivery.Id.ToString(),["INCIDENT_STATUS"]="NONE"};
+        var unit=new Policy.Unit(scope.EquipmentNumbers[0],new DateOnly(2026,12,10),"CALENDAR_INCLUSIVE",null,null,new DateOnly(2026,12,12),new DateOnly(2026,12,12),Guid.NewGuid(),equipment.Id);
+        var progress=new Policy.Progress(fields,[unit],Now,true);
+        Assert.IsTrue(Policy.ValidInput(scope,fields,[unit],Now));
+        var checks=Policy.Evaluate(scope,progress,docs,stages,tasks,Now);
+        Assert.HasCount(12,checks);
+        Assert.IsTrue(checks.All(c=>c.Complete));
+        delivery.Status="REJECTED";
+        checks=Policy.Evaluate(scope,progress,docs,stages,tasks,Now);
+        Assert.IsFalse(checks.Single(c=>c.Code=="DES-08").Complete);
+        Assert.IsFalse(checks.Single(c=>c.Code=="DES-12").Complete);
+        fields["ACTUAL_DELIVERY"]="2026-12-09";
+        Assert.IsFalse(Policy.ValidInput(scope,fields,[unit],Now));
+    }
+
+    [TestMethod]
+    public void IntermediatePortWithoutContractNeverCreatesScopeAndDirectFinalIsSupported()
+    {
+        var operation=new OperationsCase{OriginCountryCode="GT",DestinationCountryCode="CR",ModalityCode="FTL",OpeningDataJson="{\"shipmentType\":\"FTL\",\"transportType\":\"ROAD\"}"};
+        var pa=new OperationsCaseStage{DepartmentCode="PANAMA",Status="READY"};
+        var cr=new OperationsCaseStage{DepartmentCode="COSTA_RICA",Status="READY"};
+        var origin=new OperationsCaseStage{DepartmentCode="COORDINACION_ORIGEN",Status="COMPLETED",TransitTrackingJson=System.Text.Json.JsonSerializer.Serialize(new TransitTracking([],Now.AddHours(-2),"Confirmed arrival evidence"))};
+        Assert.IsEmpty(Policy.Scopes(operation,pa,[],[],[pa,cr,origin]));
+        var direct=Policy.Scopes(operation,cr,[],[],[pa,cr,origin]);
+        Assert.HasCount(1,direct);
+        Assert.AreEqual("legacy",direct[0].Key);
+        Assert.IsNotNull(direct[0].Arrival);
+        var leg=new OperationsItineraryLeg{DestinationStageId=pa.Id,DestinationKind="ENTRY_TRANSFER",ToCountryCode="PA",TransportCode="MARITIME",Status="COMPLETED"};
+        Assert.IsEmpty(Policy.Scopes(operation,pa,[leg],[],[pa,cr,origin]));
+        Assert.IsEmpty(Policy.Scopes(operation,cr,[leg],[],[pa,cr,origin]));
+    }
+}

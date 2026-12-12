@@ -1,3 +1,9 @@
+## [0.85.0] - 2026-12-11 (staging candidate)
+
+- Add authorized stage/leg common Destination records, additive PostgreSQL persistence, versioned progressive saves, scoped catalog/document references, and existing approved profile fields.
+- Reconcile applicable DES-01–12 from current facts, verify documentary release and evidence, compute calendar free days per equipment, validate direct final stages and explicit-leg handoff, retain audit and existing realtime outbox.
+- Add regression coverage for scope, date and free-day calculations, rejected evidence, applicable checklist and direct operations. Authenticated staging pending; no production authorization.
+
 ## [0.84.2] - 2026-12-11 (staging candidate)
 
 - PATCH: keep authorized Transit history readable after the owning Origin or maritime Transit stage completes; preserve current case access, active team membership and existing write guards. Direct road/air ownership, real-arrival handoff, REST and realtime contracts unchanged.

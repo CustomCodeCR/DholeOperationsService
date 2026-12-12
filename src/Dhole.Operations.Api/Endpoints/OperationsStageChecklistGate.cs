@@ -20,17 +20,27 @@ internal static class OperationsStageChecklistGate
         OperationsCaseStage stage, string? transitionRule, CancellationToken ct)
     {
         if (stage.TeamId is null) return ["TEAM_NOT_ASSIGNED"];
-        var services = await db.CaseServiceLines.AsNoTracking().Where(s => s.CaseId == operation.Id)
-            .Select(s => new OperationsChecklistPolicy.Service(s.ServiceCode, s.ServiceName)).ToArrayAsync(ct);
-        var transports = await db.ItineraryLegs.AsNoTracking().Where(l => l.CaseId == operation.Id && l.Status != "CANCELLED")
-            .Select(l => l.TransportCode).ToArrayAsync(ct);
+        var serviceEntities = await db.CaseServiceLines.AsNoTracking().Where(s => s.CaseId == operation.Id).ToArrayAsync(ct);
+        var services = serviceEntities.Select(s=>new OperationsChecklistPolicy.Service(s.ServiceCode,s.ServiceName)).ToArray();
+        var legs = await db.ItineraryLegs.AsNoTracking().Where(l => l.CaseId == operation.Id && l.Status != "CANCELLED").ToArrayAsync(ct);
+        var transports = legs.Select(l => l.TransportCode).ToArray();
         var assignedTeam = await db.Teams.AsNoTracking().Where(t => t.Id == stage.TeamId && t.CompanyId == operation.CompanyId).Select(t => t.Name).SingleOrDefaultAsync(ct);
         var rules = OperationsChecklistPolicy.Rules(stage.DepartmentCode, operation.ModalityCode,
             operation.DestinationCountryCode, operation.OpeningDataJson, services, operation.OriginCountryCode, transports, assignedTeam);
+        OperationsDestinationCommonPolicy.Check[] destinationChecks=[];
+        if(OperationsItineraryPolicy.DestinationCountry(stage.DepartmentCode) is not null)
+        {
+            var stages=await db.CaseStages.AsNoTracking().Where(s=>s.CaseId==operation.Id).ToArrayAsync(ct);
+            var docs=await db.Documents.AsNoTracking().Where(d=>d.CaseId==operation.Id && d.AccessClass==OperationsDocumentPolicy.Operational).ToArrayAsync(ct);
+            var allTasks=await db.CaseTasks.AsNoTracking().Where(t=>t.CaseId==operation.Id).ToArrayAsync(ct);
+            destinationChecks=OperationsDestinationCommonPolicy.StageChecks(operation,stage,legs,serviceEntities,stages,docs,allTasks,DateTimeOffset.UtcNow);
+            rules=rules.Concat(destinationChecks.Select(c=>new OperationsChecklistPolicy.Rule(c.Code,c.Title))).ToArray();
+        }
         var tasks = await db.CaseTasks.AsNoTracking().Where(t => t.CaseId == operation.Id &&
             (t.CaseStageId == stage.Id && (t.OwnerTeamId == null || t.OwnerTeamId == stage.TeamId) ||
              t.CaseStageId == null && t.OwnerTeamId == stage.TeamId)).ToArrayAsync(ct);
         var pending = OperationsStageChecklistPolicy.Pending(rules, tasks, transitionRule);
+        pending=pending.Concat(destinationChecks.Where(c=>!c.Complete).Select(c=>c.Code)).Distinct(StringComparer.Ordinal).ToArray();
         var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
         if (stage.DepartmentCode == "COORDINACION_ORIGEN" && OperationsMaritimeChecklistPolicy.Applies(operation.ModalityCode, opening))
         {

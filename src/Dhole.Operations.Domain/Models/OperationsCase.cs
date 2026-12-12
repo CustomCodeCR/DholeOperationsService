@@ -41,6 +41,7 @@ public sealed class OperationsCaseStage
     public Guid CaseId { get; set; }
     public OperationsCase Case { get; set; } = null!;
     public string? TransitTrackingJson { get; set; }
+    public string? DestinationCommonJson { get; set; }
     public string DepartmentCode { get; set; } = "APERTURAS";
     public string Status { get; set; } = "PENDING";
     public Guid? TeamId { get; set; }
