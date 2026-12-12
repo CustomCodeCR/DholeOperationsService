@@ -348,7 +348,7 @@ public static class OperationsCollaborationEndpoints
             if (task.Version != input.ExpectedVersion || task.Status is not ("PENDING" or "IN_PROGRESS" or "COMPLETED")) return Results.Conflict();
             var operation = await db.Cases.AsNoTracking().SingleAsync(c => c.Id == id, ct);
             var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
-            if (task.RuleCode == "TRANSIT_2027_ORIGIN_REVIEW")
+            if (task.RuleCode == "TRANSIT_2027_ORIGIN_REVIEW" || OperationsDestinationChecklistPolicy.AutomaticOnly(task.RuleCode))
                 return Results.Conflict(new { code = "OPERATIONS_CHECKLIST_AUTOMATIC_EVIDENCE_REQUIRED" });
             var fclOrigin = OperationsMaritimeChecklistPolicy.Applies(operation.ModalityCode, opening) && await db.CaseStages.AsNoTracking().AnyAsync(s => s.Id == stage.Value && s.DepartmentCode == "COORDINACION_ORIGEN", ct);
             if (fclOrigin && OperationsMaritimeChecklistPolicy.FactAutomatic(task.RuleCode, operation.ModalityCode, opening))

@@ -50,6 +50,7 @@ public static class OperationsChecklistSynchronizer
         foreach (var stage in stages)
         {
             var rules = OperationsChecklistPolicy.Rules(stage.DepartmentCode,operation.ModalityCode,operation.DestinationCountryCode,operation.OpeningDataJson,serviceRows,operation.OriginCountryCode,itineraryTransports, stage.TeamId is Guid owner && teamNames.TryGetValue(owner, out var teamName) ? teamName : null);
+            rules = rules.Concat(OperationsDestinationChecklistPolicy.Rules(stage.Id, stage.DepartmentCode, itinerary)).ToArray();
             if (stage.Status != "COMPLETED")
             {
                 foreach (var rule in rules)
@@ -82,6 +83,28 @@ public static class OperationsChecklistSynchronizer
             // Existing tasks are upgraded without recreating them or modifying manual completion.
             var stageLegs = itinerary.Where(l => l.TransitStageId == stage.Id && l.Status != "CANCELLED").ToArray();
             var stageDocuments = documents.Where(d => d.OwnerStageId == stage.Id).ToArray();
+            if (OperationsStageChecklistPolicy.IsActive(stage.Status) && rules.Any(r => r.Code == OperationsDestinationChecklistPolicy.Arrival))
+            {
+                var now = DateTimeOffset.UtcNow;
+                var arrived = OperationsDestinationChecklistPolicy.ArrivalConfirmed(stage.Id, stage.DepartmentCode, itinerary, now);
+                foreach (var task in tasks.Where(t => t.CaseStageId == stage.Id && t.RuleCode == OperationsDestinationChecklistPolicy.Arrival &&
+                    (t.OwnerTeamId == null || t.OwnerTeamId == stage.TeamId)))
+                {
+                    if (arrived && task.Status is ("PENDING" or "IN_PROGRESS"))
+                    {
+                        task.Status = "COMPLETED"; task.CompletedBy = null; task.CompletedAtUtc = now; task.CompletionSource = "AUTOMATIC";
+                    }
+                    else if (!arrived && task.Status == "COMPLETED")
+                    {
+                        task.Status = "PENDING"; task.CompletedBy = null; task.CompletedAtUtc = null; task.CompletionSource = null;
+                    }
+                    else continue;
+                    task.UpdatedAtUtc = now; task.Version++; changed = true;
+                    OperationsAuditWriter.Case(db, caseId, stage.Id, Guid.Empty,
+                        arrived ? "operations.checklist.automatically-completed" : "operations.checklist.evidence.invalidated",
+                        null, new { task.Id, task.RuleCode, source = "DESTINATION_ACTUAL_ARRIVAL" });
+                }
+            }
             if (stage.DepartmentCode == "TRANSITO" && stage.Status is ("READY" or "IN_PROGRESS") &&
                 rules.Any(r => r.Code == "TRANSIT_2027_ORIGIN_REVIEW"))
             {

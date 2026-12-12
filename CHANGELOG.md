@@ -1,6 +1,7 @@
 ## [0.85.0] - 2026-12-11 (draft; not for integration)
 
 - Add versioned, country/stage-authorized partial saving of approved destination profile fields, without completing the stage; use existing case update outbox event and audit. Expose inherited ETA and actual arrival per authorized destination leg.
+- Validate known date fields on draft and completion; reconcile DES-02 from actual chronological arrival on explicitly assigned destination legs, with no manual bypass.
 - Pending: typed catalog and document references, legacy stages without itinerary, per-unit free-day calculations, DES-01–12 applicability and evidence reconciliation, centralized release manifest, CI and staging. Do not merge until complete.
 
 ## [0.84.2] - 2026-12-11 (staging candidate)

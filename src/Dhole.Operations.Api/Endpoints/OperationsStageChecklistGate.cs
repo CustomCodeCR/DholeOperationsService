@@ -22,15 +22,19 @@ internal static class OperationsStageChecklistGate
         if (stage.TeamId is null) return ["TEAM_NOT_ASSIGNED"];
         var services = await db.CaseServiceLines.AsNoTracking().Where(s => s.CaseId == operation.Id)
             .Select(s => new OperationsChecklistPolicy.Service(s.ServiceCode, s.ServiceName)).ToArrayAsync(ct);
-        var transports = await db.ItineraryLegs.AsNoTracking().Where(l => l.CaseId == operation.Id && l.Status != "CANCELLED")
-            .Select(l => l.TransportCode).ToArrayAsync(ct);
+        var legs = await db.ItineraryLegs.AsNoTracking().Where(l => l.CaseId == operation.Id && l.Status != "CANCELLED").ToArrayAsync(ct);
+        var transports = legs.Select(l => l.TransportCode).ToArray();
         var assignedTeam = await db.Teams.AsNoTracking().Where(t => t.Id == stage.TeamId && t.CompanyId == operation.CompanyId).Select(t => t.Name).SingleOrDefaultAsync(ct);
         var rules = OperationsChecklistPolicy.Rules(stage.DepartmentCode, operation.ModalityCode,
             operation.DestinationCountryCode, operation.OpeningDataJson, services, operation.OriginCountryCode, transports, assignedTeam);
+        rules = rules.Concat(OperationsDestinationChecklistPolicy.Rules(stage.Id, stage.DepartmentCode, legs)).ToArray();
         var tasks = await db.CaseTasks.AsNoTracking().Where(t => t.CaseId == operation.Id &&
             (t.CaseStageId == stage.Id && (t.OwnerTeamId == null || t.OwnerTeamId == stage.TeamId) ||
              t.CaseStageId == null && t.OwnerTeamId == stage.TeamId)).ToArrayAsync(ct);
         var pending = OperationsStageChecklistPolicy.Pending(rules, tasks, transitionRule);
+        if (rules.Any(r => r.Code == OperationsDestinationChecklistPolicy.Arrival) &&
+            !OperationsDestinationChecklistPolicy.ArrivalConfirmed(stage.Id, stage.DepartmentCode, legs, DateTimeOffset.UtcNow))
+            pending = pending.Append(OperationsDestinationChecklistPolicy.Arrival).Distinct(StringComparer.Ordinal).ToArray();
         var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
         if (stage.DepartmentCode == "COORDINACION_ORIGEN" && OperationsMaritimeChecklistPolicy.Applies(operation.ModalityCode, opening))
         {
