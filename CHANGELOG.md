@@ -2,6 +2,7 @@
 
 - Preserve a uniquely routed Documentation, Finance or Destination team even when its eligible operator is unavailable; keep active progress on recovery and preserve tenant boundaries and existing rules.
 - Recover pending/active workflow stages with a durable queue receipt and missing active assignment without receipt starvation. Add audited, idempotent supervisor alerts using the existing Outbox and realtime invalidations; reconcile receiving checklists transactionally.
+- Add server-authoritative organization classification and atomic, tenant-scoped membership batch across explicitly selected active responsibilities; validate Auth and retain existing roles/capacity, with durable permission invalidation.
 - Add the case-authorized, pre-pagination unassigned filter and department projection; exclude planned arrival and dual-validator opening stages.
 - Regression coverage for missing eligible members, retries, tenant isolation and recovery. Current-head CI and authenticated staging pending. No production authorization.
 
