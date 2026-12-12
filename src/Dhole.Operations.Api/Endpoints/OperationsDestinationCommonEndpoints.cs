@@ -199,7 +199,7 @@ public static class OperationsDestinationCommonEndpoints
                 if(input.Validate && checks.Any(c=>!c.Complete))
                     return Results.Conflict(new {code="OPERATIONS_DESTINATION_CHECKLIST_INCOMPLETE",pending=checks.Where(c=>!c.Complete).Select(c=>c.Code)});
                 // Observations remain linked to the exact authorized team and destination stage.
-                foreach(var key in new[]{"DELIVERY_NOTES","INCIDENT_DETAILS","LOCAL_COORDINATION_NOTE","CUSTOMS_INCIDENT_REFERENCE","RECEIPT_DIFFERENCES"})
+                foreach(var key in new[]{"DELIVERY_NOTES","INCIDENT_DETAILS","LOCAL_COORDINATION_NOTE","CUSTOMS_INCIDENT_REFERENCE","RECEIPT_DIFFERENCES","EXPORT_COORDINATION_NOTE","EXPORT_HANDOFF_REFERENCE"})
                     if(stage.TeamId.HasValue && fields.TryGetValue(key,out var note) && previous.Fields.GetValueOrDefault(key)!=note)
                         db.InternalNotes.Add(new OperationsInternalNote {CaseId=id,CaseStageId=stageId,OwnerTeamId=stage.TeamId,CreatedBy=actor.Value,Body="Destino · "+scopeKey+" · "+note});
                 saved[scopeKey]=progress;
@@ -233,15 +233,15 @@ public static class OperationsDestinationCommonEndpoints
                 if(operation.Version!=input.ExpectedCaseVersion || stage.Version!=input.ExpectedStageVersion)
                     return Results.Conflict(new {code="OPERATIONS_CASE_VERSION_CONFLICT"});
                 var data=await ReadData(db,id,ct);
-                var scope=Policy.Scopes(operation,stage,data.Legs,data.Services,data.Stages).SingleOrDefault(s=>s.Key=="legacy");
-                var saved=Policy.Read(stage.DestinationCommonJson).GetValueOrDefault("legacy");
-                if(scope is null || saved is null || !OperationsTransportOwnership.TransitSatisfied(operation,stages) ||
+                var scope=Policy.Scopes(operation,stage,data.Legs,data.Services,data.Stages).SingleOrDefault(s=>s.Key=="legacy" || s.Key==Policy.LocalExportKey);
+                var saved=scope is null ? null : Policy.Read(stage.DestinationCommonJson).GetValueOrDefault(scope.Key);
+                if(scope is null || saved is null || scope.Kind!=Policy.LocalExportKind && !OperationsTransportOwnership.TransitSatisfied(operation,stages) ||
                     Policy.Evaluate(scope,saved,data.Documents,data.Stages,data.Tasks,DateTimeOffset.UtcNow).Any(c=>!c.Complete))
                     return Results.Conflict(new {code="OPERATIONS_DESTINATION_CHECKLIST_INCOMPLETE"});
                 var blocked=await OperationsStageChecklistGate.CheckAsync(db,operation,stage,actor.Value,null,ct);
                 if(blocked is not null) return blocked;
                 await OperationsWorkflow2027Endpoints.Complete(db,stage,DateTimeOffset.UtcNow,ct);
-                OperationsAuditWriter.Case(db,id,stageId,actor.Value,"operations.destination.completed",null,new {scope="legacy",stage.Version});
+                OperationsAuditWriter.Case(db,id,stageId,actor.Value,"operations.destination.completed",null,new {scope=scope.Key,stage.Version});
                 OperationsWorkflow2027Endpoints.QueueFinanceIfReady(db,operation,stages,actor.Value);
                 await OperationsWorkflow2027Endpoints.Changed(db,operation,ct);
                 await tx.CommitAsync(ct);
