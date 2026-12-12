@@ -1,3 +1,8 @@
+## [0.88.0] - 2026-12-12 (draft; not ready for integration)
+
+- Add stage-scoped regional coordination, transport reservation, warehouse quantities and transfer references for GT, SV, HN, NI, CO and CW, with evidence-derived REG checks and existing versioned destination persistence.
+- Pending: service-scoped pickup/export and CR partial coverage, border crossings, financial tax reconciliation, multimodal linkage, independent inventory movements, full tests and staging. No production authorization.
+
 ## [0.87.0] - 2026-12-12 (staging candidate)
 
 - Add Panama stage-scoped port, local transfer reference and connection evidence, and applicable PAN-01/02/06/07/09/10/11 checks using current facts and existing versioned destination saves. Preserve Costa Rica and shared rules.
