@@ -1,3 +1,9 @@
+## [0.89.0] - 2026-12-12 (staging candidate)
+
+- Preserve a uniquely routed Documentation, Finance or Destination team even when its eligible operator is unavailable; keep active progress on recovery and preserve tenant boundaries and existing rules.
+- Recover pending/active workflow stages with a durable queue receipt and missing active assignment without receipt starvation. Add audited, idempotent supervisor alerts using the existing Outbox and realtime invalidations; reconcile receiving checklists transactionally.
+- Regression coverage for missing eligible members, retries, tenant isolation and recovery. Current-head CI and authenticated staging pending. No production authorization.
+
 ## [0.88.0] - 2026-12-12 (staging candidate)
 
 - Add dedicated Costa Rica regional partial stage, scoped membership and service applicability; retain local Costa Rica import/delivery/warehouse/tax ownership and Panama isolation. Verify the catalog and scope boundaries.
