@@ -90,6 +90,82 @@ public sealed class OperationsDestinationCommonPolicyTests
     }
 
     [TestMethod]
+    public void PanamaTransferDoesNotRequireFinalDeliveryAndNeedsCurrentEvidence()
+    {
+        var scope=Scope(Guid.NewGuid(),Guid.NewGuid()) with {
+            Country="PA",Kind="ENTRY_TRANSFER",Delivery=false,Customs=false,Equipment=false,
+            Warehouse=false,Deconsolidation=false,Discharge=false
+        };
+        var fields=new Dictionary<string,string> {
+            ["PA_CONNECTION_LOCATION"]=Guid.NewGuid().ToString("D"),
+            ["PA_CONNECTION_DATE"]="2026-12-11",
+            ["PA_CONNECTION_REFERENCE"]="Conexión coordinada",
+            ["INCIDENT_STATUS"]="NONE"
+        };
+        Assert.IsTrue(Policy.ValidInput(scope,fields,[],Now));
+        var checks=Policy.Evaluate(scope,new(fields,[],Now,false),[],[],[],Now);
+        Assert.IsTrue(checks.Single(c=>c.Code=="PAN-07").Complete);
+        Assert.IsTrue(checks.Single(c=>c.Code=="PAN-10").Complete);
+        Assert.IsFalse(checks.Any(c=>c.Code is "PAN-01" or "PAN-06" or "PAN-09" or "DES-08"));
+        fields.Remove("PA_CONNECTION_REFERENCE");
+        Assert.IsFalse(Policy.Evaluate(scope,new(fields,[],Now,false),[],[],[],Now).Single(c=>c.Code=="PAN-10").Complete);
+        fields["PA_CONNECTION_DATE"]="2026-12-13";
+        Assert.IsFalse(Policy.ValidInput(scope,fields,[],Now));
+        Assert.IsFalse(Policy.Fields(scope with {Country="CR"}).Any(f=>f.Code.StartsWith("PA_")));
+        Assert.IsFalse(Policy.Fields(scope with {Kind="FINAL"}).Any(f=>f.Code.StartsWith("PA_CONNECTION_")));
+    }
+
+    [TestMethod]
+    public void PanamaSpecificChecksRequireDocumentsAndScope()
+    {
+        var stage=Guid.NewGuid();
+        var scope=Scope(stage,Guid.NewGuid()) with {Country="PA",PanamaRequired=["TI","DMC","TRANSFER","ZLC"],
+            LocalServices=[new(Guid.NewGuid().ToString("D"),"Servicio local")]};
+        var ti=Doc(stage,"PA_INTERNAL_TRANSIT");
+        var dmc=Doc(stage,"PA_DMC_ENTRY");
+        var transfer=Doc(stage,"PA_TRANSFER_PROOF");
+        var support=Doc(stage,"PA_SETTLEMENT_SUPPORT");
+        var location=Guid.NewGuid().ToString("D");
+        var fields=new Dictionary<string,string>{
+            ["PA_ZLC_WAREHOUSE"]=location,["PA_ZLC_ENTRY"]="2026-12-10",["PA_ZLC_ENTRY_REF"]="Ingreso",["PA_ZLC_EXIT"]="2026-12-11",
+            ["PA_TI_NUMBER"]="TI-1",["PA_TI_REQUEST"]="2026-12-10",["PA_TI_APPROVAL"]="2026-12-10",["PA_TI_EXECUTION"]="2026-12-11",["PA_TI_STATUS"]="EXECUTED",["PA_TI_ORIGIN"]=location,["PA_TI_DESTINATION"]=location,["PA_TI_DOCUMENT"]=ti.Id.ToString("D"),["PA_TI_RESULT"]="Ejecutado",
+            ["PA_DMC_NUMBER"]="DMC-1",["PA_DMC_REGISTER"]="2026-12-10",["PA_DMC_STATUS"]="APPROVED",["PA_DMC_APPROVAL"]="2026-12-11",["PA_DMC_DOCUMENT"]=dmc.Id.ToString("D"),["PA_DMC_RESULT"]="Aprobado",
+            ["PA_TRANSFER_REFERENCE"]="T-1",["PA_TRANSFER_ORIGIN"]=location,["PA_TRANSFER_DESTINATION"]=location,["PA_TRANSFER_PROVIDER"]=location,["PA_TRANSFER_PLANNED"]="2026-12-10",["PA_TRANSFER_ACTUAL"]="2026-12-11",["PA_TRANSFER_DOCUMENT"]=transfer.Id.ToString("D"),["PA_TRANSFER_RESULT"]="Realizado",
+            ["PA_SETTLEMENT_SERVICES"]=scope.LocalServices![0].Value,["PA_SETTLEMENT_SUPPORTS"]=support.Id.ToString("D"),["PA_SETTLEMENT_DATE"]="2026-12-11",["PA_SETTLEMENT_RESULT"]="VALIDATED",["PA_SETTLEMENT_NOTE"]="Validación operativa"
+        };
+        Assert.IsTrue(Policy.ValidInput(scope,fields,[],Now));
+        var progress=new Policy.Progress(fields,[],Now,true);
+        var docs=new[]{ti,dmc,transfer,support};
+        var checks=Policy.Evaluate(scope,progress,docs,[],[],Now);
+        Assert.IsTrue(checks.Where(c=>c.Code is "PAN-03" or "PAN-04" or "PAN-05" or "PAN-08").All(c=>c.Complete));
+        fields["PA_SETTLEMENT_EXTRA"]=Guid.NewGuid().ToString("D");
+        Assert.IsFalse(Policy.Evaluate(scope,progress,docs,[],[],Now).Single(c=>c.Code=="PAN-08").Complete);
+        var authorization=Doc(stage,"PA_EXTRA_COST_AUTHORIZATION");
+        fields["PA_SETTLEMENT_EXTRA_PROOF"]=authorization.Id.ToString("D");
+        Assert.IsTrue(Policy.Evaluate(scope,progress,[..docs,authorization],[],[],Now).Single(c=>c.Code=="PAN-08").Complete);
+        ti.Status="REJECTED";
+        Assert.IsFalse(Policy.Evaluate(scope,progress,docs,[],[],Now).Single(c=>c.Code=="PAN-03").Complete);
+        fields["PA_TI_EXECUTION"]="2026-12-13";
+        Assert.IsFalse(Policy.ValidInput(scope,fields,[],Now));
+        fields["PA_TI_EXECUTION"]="2026-12-11";fields["PA_SETTLEMENT_SERVICES"]=Guid.NewGuid().ToString("D");
+        Assert.IsFalse(Policy.ValidInput(scope,fields,[],Now));
+    }
+
+    [TestMethod]
+    public void PanamaLocalExportIsExplicitAndSupportsRoad()
+    {
+        var operation=new OperationsCase{OriginCountryCode="PA",DestinationCountryCode="CR",ModalityCode="FTL",OpeningDataJson="{\"shipmentType\":\"FTL\",\"transportType\":\"ROAD\"}"};
+        var stage=new OperationsCaseStage{DepartmentCode="PANAMA",Status="READY"};
+        Assert.IsTrue(Policy.PanamaExport(operation));
+        Assert.IsEmpty(Policy.Scopes(operation,stage,[],[],[stage]));
+        stage.DestinationCommonJson=Policy.Serialize(new(){[Policy.LocalExportKey]=Policy.Empty()});
+        var scope=Policy.Scopes(operation,stage,[],[],[stage]).Single();
+        Assert.AreEqual("PA",scope.Country);
+        Assert.AreEqual(Policy.LocalExportKind,scope.Kind);
+        Assert.IsNull(scope.Arrival);
+    }
+
+    [TestMethod]
     public void CostaRicaLocalExportUsesExplicitStageWithoutInventingArrival()
     {
         var operation = new OperationsCase { OriginCountryCode="CR", DestinationCountryCode="US", ModalityCode="FCL", OpeningDataJson="{\"shipmentType\":\"FCL\",\"transportType\":\"MARITIME\"}" };

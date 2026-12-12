@@ -1,3 +1,8 @@
+## [0.87.0] - 2026-12-12 (staging candidate)
+
+- Add Panama stage-scoped port, local transfer reference and connection evidence, and applicable PAN-01/02/06/07/09/10/11 checks using current facts and existing versioned destination saves. Preserve Costa Rica and shared rules.
+- Add scoped TI, DMC, Zona Libre, traspasos and operational settlement, approved document references, catalog validation, explicit applicability when not derivable, and local export stage support. Financial approval remains independent. CI and authenticated staging pending.
+
 ## [0.86.0] - 2026-12-11 (staging candidate)
 
 - Add Costa Rica scoped warehouse receipt, deconsolidation evidence, DUA label, local coordination, and evidence-driven CRC-01–07. Preserve country authorization, existing DES rules and outbox. CRC-08 adds an explicitly prepared, permission-scoped local export stage without fabricated arrival.
