@@ -38,6 +38,20 @@ public static class OperationsDestinationCommonPolicy
     public static DateOnly LocalDate(DateTimeOffset now, string country) =>
         DateOnly.FromDateTime(now.ToOffset(TimeSpan.FromHours(country is "PA" or "CO" ? -5 : country == "CW" ? -4 : -6)).DateTime);
 
+    public const string LocalExportKind = "LOCAL_EXPORT";
+    public const string LocalExportKey = "local-export";
+
+    // Export handling is a local responsibility, not a fictitious arrival or destination leg.
+    public static bool CostaRicaExport(OperationsCase operation)
+    {
+        if (operation.OriginCountryCode != "CR" || string.IsNullOrWhiteSpace(operation.DestinationCountryCode) || operation.DestinationCountryCode == "CR") return false;
+        var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
+        var shipment = (Text(opening["shipmentType"]) ?? operation.ModalityCode).Trim().ToUpperInvariant();
+        var transport = OperationsTransportOwnership.Transport(operation);
+        return transport == "MARITIME" && shipment is ("FCL" or "LCL") ||
+            transport == "AIR" && shipment is ("AIR" or "AIRCONSOL" or "LCL");
+    }
+
     public static Scope[] Scopes(OperationsCase operation, OperationsCaseStage stage, IReadOnlyCollection<OperationsItineraryLeg> legs,
         IReadOnlyCollection<OperationsCaseServiceLine> services, IReadOnlyCollection<OperationsCaseStage> stages)
     {
@@ -75,6 +89,11 @@ public static class OperationsDestinationCommonPolicy
                 customs, delivery, container, explicitAssociation, knownEquipment, container ? quotedDays : null,
                 final ? addresses : [], contacts);
         }
+        if (country == "CR" && CostaRicaExport(operation) && stage.Status != "WAITING_ARRIVAL" &&
+            !active.Any(l => l.DestinationStageId == stage.Id))
+            return [new(LocalExportKey, stage.Id, null, "CR", LocalExportKind, OperationsTransportOwnership.Transport(operation),
+                null, null, null, null, null, false, false, false, false, false, false,
+                false, false, [], null, [], [])];
         if (active.Length > 0)
             return active.Where(l => l.DestinationStageId == stage.Id && l.ToCountryCode == country &&
                     (l.DestinationKind == "FINAL" && country == operation.DestinationCountryCode ||
@@ -100,6 +119,14 @@ public static class OperationsDestinationCommonPolicy
     {
         var fields = new List<Field>();
         void Add(string code, string label, string kind, int phase) => fields.Add(new(code,label,kind,phase));
+        if (scope.Kind == LocalExportKind)
+        {
+            Add("EXPORT_LOCAL_DATE","Fecha real de gestión local","date",8);
+            Add("EXPORT_COORDINATION_NOTE","Gestión local realizada","text",8);
+            Add("EXPORT_HANDOFF_DATE","Fecha real de transferencia","date",8);
+            Add("EXPORT_HANDOFF_REFERENCE","Referencia y resultado de transferencia al equipo del tramo","text",8);
+            return fields.ToArray();
+        }
         if (scope.Transport == "MARITIME") Add("ARRIVAL_NOTICE","Aviso de arribo recibido","document",1);
         if (!scope.TerminalId.HasValue) Add("TERMINAL","Terminal de llegada","location",1);
         if (scope.Discharge) Add("DISCHARGE_DATE","Fecha real de descarga","date",1);
@@ -179,7 +206,7 @@ public static class OperationsDestinationCommonPolicy
         {
             if (!definitions.TryGetValue(key,out var field) || value is null || value.Length > 2000) return false;
             if (string.IsNullOrWhiteSpace(value)) continue;
-            if (field.Kind == "date" && (Date(value) is not { } date || (key.StartsWith("ACTUAL_",StringComparison.Ordinal) || key is "DISCHARGE_DATE" or "CUSTOMS_RELEASE_DATE" or "CUSTOMS_SUBMISSION_DATE") && date > today)) return false;
+            if (field.Kind == "date" && (Date(value) is not { } date || (key.StartsWith("ACTUAL_",StringComparison.Ordinal) || key is "DISCHARGE_DATE" or "CUSTOMS_RELEASE_DATE" or "CUSTOMS_SUBMISSION_DATE" or "EXPORT_LOCAL_DATE" or "EXPORT_HANDOFF_DATE") && date > today)) return false;
             if (field.Kind=="date" && scope.Arrival.HasValue && (key.StartsWith("ACTUAL_",StringComparison.Ordinal)||key=="DISCHARGE_DATE") &&
                 Date(value) is { } eventDate && eventDate<LocalDate(scope.Arrival.Value,scope.Country)) return false;
             if ((field.Kind is "document" or "warehouse" or "customs" or "carrier" or "location" or "contact" or "cost") && Id(value) is null) return false;
@@ -194,7 +221,7 @@ public static class OperationsDestinationCommonPolicy
         string? Get(string code) => fields.TryGetValue(code,out var val) ? val : null;
         foreach (var (first,last) in new[] {("ACTUAL_PICKUP","ACTUAL_DELIVERY"),("CUSTOMS_SUBMISSION_DATE","CUSTOMS_RELEASE_DATE"),
             ("ACTUAL_WAREHOUSE_ENTRY","ACTUAL_DECONSOLIDATION"),("DISCHARGE_DATE","ACTUAL_WAREHOUSE_ENTRY"),
-            ("PLANNED_PICKUP","PLANNED_DELIVERY")})
+            ("PLANNED_PICKUP","PLANNED_DELIVERY"),("EXPORT_LOCAL_DATE","EXPORT_HANDOFF_DATE")})
             if (Date(Get(first)) is { } start && Date(Get(last)) is { } end && end < start) return false;
         if (!scope.Equipment && units.Length != 0 || units.Any(u => u is null || string.IsNullOrWhiteSpace(u.Number) || u.Number.Length > 50 ||
             !scope.EquipmentNumbers.Contains(u.Number,StringComparer.OrdinalIgnoreCase) ||
@@ -226,6 +253,16 @@ public static class OperationsDestinationCommonPolicy
         bool Has(params string[] codes) => codes.All(c=>!string.IsNullOrWhiteSpace(Get(c)));
         bool Doc(string code) => Guid.TryParse(Get(code),out var id) && docs.Any(d=>d.Id == id && DocumentMatches(scope,code,d));
         void Add(string code,string title,bool done) => result.Add(new(code,title,done));
+        if (scope.Kind == LocalExportKind)
+        {
+            var localDate = Date(Get("EXPORT_LOCAL_DATE"));
+            var handoffDate = Date(Get("EXPORT_HANDOFF_DATE"));
+            Add("CRC-08","Coordinar exportaciones marítimas y aéreas",
+                localDate.HasValue && handoffDate.HasValue && localDate.Value <= handoffDate.Value && handoffDate.Value <= today &&
+                Has("EXPORT_COORDINATION_NOTE","EXPORT_HANDOFF_REFERENCE"));
+            Add("DES-12","Validar gestiones locales y transferir resultados",data.Validated && result.All(r=>r.Complete));
+            return result.ToArray();
+        }
         if (scope.Transport == "MARITIME") Add("DES-01","Recibir aviso de arribo",scope.Eta.HasValue &&
             (Doc("ARRIVAL_NOTICE") || !Has("ARRIVAL_NOTICE") && scope.NoticeUnambiguous && docs.Count(d=>DocumentMatches(scope,"ARRIVAL_NOTICE",d))==1));
         var arrived = scope.Arrival.HasValue && scope.Arrival.Value <= now;
@@ -289,5 +326,5 @@ public static class OperationsDestinationCommonPolicy
             .OrderBy(check=>check.Code,StringComparer.Ordinal).ToArray();
     }
 
-    public static bool IsRule(string? code) => code is "DES-01" or "DES-02" or "DES-03" or "DES-04" or "DES-05" or "DES-06" or "DES-07" or "DES-08" or "DES-09" or "DES-10" or "DES-11" or "DES-12" or "CRC-01" or "CRC-02" or "CRC-03" or "CRC-04" or "CRC-05" or "CRC-06" or "CRC-07";
+    public static bool IsRule(string? code) => code is "DES-01" or "DES-02" or "DES-03" or "DES-04" or "DES-05" or "DES-06" or "DES-07" or "DES-08" or "DES-09" or "DES-10" or "DES-11" or "DES-12" or "CRC-01" or "CRC-02" or "CRC-03" or "CRC-04" or "CRC-05" or "CRC-06" or "CRC-07" or "CRC-08";
 }
