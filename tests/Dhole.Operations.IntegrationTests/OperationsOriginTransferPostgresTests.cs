@@ -402,4 +402,66 @@ public sealed class OperationsOriginTransferPostgresTests
         Assert.AreEqual(originTeam.Id, assigned.TeamId);
         Assert.AreEqual("IN_PROGRESS", (await verify.CaseStages.SingleAsync(s => s.Id == origin.Id)).Status);
     }
+    [TestMethod]
+    [DataRow("DOCUMENTACION")]
+    [DataRow("DESTINO_GT")]
+    public async Task WorkflowKeepsResponsibleTeamWhileUnstaffedAndRecoversWithoutDuplicateAssignments(string department)
+    {
+        await using var db = Db();
+        await db.Database.MigrateAsync();
+        var company = Guid.NewGuid(); var actor = Guid.NewGuid(); var operatorId = Guid.NewGuid(); var supervisorId = Guid.NewGuid();
+        var created = await new CreateManualCaseHandler(new OperationsCaseStore(db)).HandleAsync(
+            new CreateManualCaseCommand(company, Guid.NewGuid(), Guid.NewGuid(), "FTL", 1, 2m, actor, "CR", "GT"),
+            CancellationToken.None);
+        var operation = await db.Cases.SingleAsync(x => x.Id == created.Id);
+        operation.Status = "ACTIVE";
+        var stage = new OperationsCaseStage { CaseId = created.Id, DepartmentCode = department, Status = "PENDING" };
+        db.CaseStages.Add(stage);
+        var member = new OperationsTeamMember { UserId = operatorId, IsAvailable = false, CapacityPoints = 10m };
+        var team = new OperationsTeam { CompanyId = company, DepartmentCode = department, Name = "Responsible-" + Guid.NewGuid(),
+            IsActive = true, Members = [member, new OperationsTeamMember { UserId = supervisorId,
+                RoleCode = "OPERATIONS_HEAD", IsSupervisor = true, IsAvailable = false, CapacityPoints = 10m }] };
+        db.Teams.Add(team);
+        db.AssignmentRules.Add(new OperationsAssignmentRule { TeamId = team.Id, DepartmentCode = department, Priority = 100, IsActive = true });
+        // A staffed pool from a different company is never an acceptable fallback.
+        var outside = new OperationsTeam { CompanyId = Guid.NewGuid(), DepartmentCode = department, Name = "Outside",
+            IsActive = true, Members = [new OperationsTeamMember { UserId = Guid.NewGuid(), IsAvailable = true, CapacityPoints = 20m }] };
+        db.Teams.Add(outside);
+        db.AssignmentRules.Add(new OperationsAssignmentRule { TeamId = outside.Id, DepartmentCode = department, IsActive = true });
+        await db.SaveChangesAsync();
+
+        var command = new AssignStageCommand(created.Id, stage.Id, actor);
+        var store = new OperationsCaseStore(db, new EligibleUsers());
+        Assert.IsNull(await store.AssignStageAsync(command, CancellationToken.None));
+        Assert.IsNull(await store.AssignStageAsync(command, CancellationToken.None));
+        await db.Entry(stage).ReloadAsync();
+        Assert.AreEqual(team.Id, stage.TeamId);
+        Assert.AreEqual("PENDING", stage.Status);
+        Assert.AreEqual(0, await db.StageAssignments.CountAsync(a => a.CaseStageId == stage.Id && a.ReleasedAtUtc == null));
+        Assert.AreEqual(1, await db.CaseAuditEntries.CountAsync(a => a.CaseStageId == stage.Id &&
+            a.ActionCode == "operations.workflow.assignment.pending"));
+        Assert.AreEqual(1, await db.CaseAuditEntries.CountAsync(a => a.CaseStageId == stage.Id &&
+            a.ActionCode == "operations.workflow.assignment.pending.notified"));
+        var payloads = await db.OutboxMessages.AsNoTracking().Where(m => m.EventName == "notifications.notification.requested")
+            .Select(m => m.PayloadJson).ToArrayAsync();
+        var notices = payloads.Select(p => System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>(p))
+            .Where(p => p.GetProperty("entityId").GetString() == created.Id.ToString("D") &&
+                p.GetProperty("notificationType").GetString() == "operations.stage.assignment-pending").ToArray();
+        Assert.AreEqual(2, notices.Length);
+        Assert.IsTrue(notices.All(p => p.GetProperty("recipients")[0].GetProperty("userId").GetString() == supervisorId.ToString("D")));
+
+        member.IsAvailable = true;
+        // Simulate an existing active stage whose assignment record was missing.
+        stage.Status = "IN_PROGRESS";
+        await db.SaveChangesAsync();
+        var recovered = await store.AssignStageAsync(command, CancellationToken.None);
+        Assert.IsNotNull(recovered);
+        Assert.AreEqual(team.Id, recovered.TeamId);
+        Assert.AreEqual(operatorId, recovered.UserId);
+        Assert.IsNull(await store.AssignStageAsync(command, CancellationToken.None));
+        await db.Entry(stage).ReloadAsync();
+        Assert.AreEqual("IN_PROGRESS", stage.Status);
+        Assert.AreEqual(1, await db.StageAssignments.CountAsync(a => a.CaseStageId == stage.Id && a.ReleasedAtUtc == null));
+    }
+
 }
