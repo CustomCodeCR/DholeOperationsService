@@ -191,6 +191,8 @@ public static class OperationsItineraryEndpoints
                     if (leg.DestinationStageId.HasValue)
                     {
                         var country = locations[leg.ToLocationId].CountryCode;
+                        if (stages.Any(s => s.Id == leg.DestinationStageId && OperationsDestinationCommonPolicy.Read(s.DestinationCommonJson).ContainsKey(OperationsDestinationCommonPolicy.LocalExportKey)))
+                            return Results.Conflict(new { code = "OPERATIONS_DESTINATION_SCOPE_INVALID" });
                         if (!Has(http, "operations.destination.read") || !CountryGrant(http, country) ||
                             !stages.Any(s => s.Id == leg.DestinationStageId && s.DepartmentCode == OperationsItineraryPolicy.DestinationDepartment(country)) ||
                             !(await access.CanEditAssignedStageAsync(leg.DestinationStageId.Value, http.User, ct) ||
