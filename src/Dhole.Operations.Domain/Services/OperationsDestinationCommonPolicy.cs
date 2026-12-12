@@ -178,6 +178,19 @@ public static class OperationsDestinationCommonPolicy
         Add("INCIDENT_STATUS","Estado de incidencias y sobrecostos","incident-status",5);
         Add("INCIDENT_DETAILS","Gestión, resolución o escalamiento","text",5);
         Add("SURCHARGES","Referencia de costo de Pricing / Finanzas","cost",5);
+        if (scope.Country == "PA")
+        {
+            if (scope.Discharge && scope.Transport == "MARITIME")
+                Add("PA_OPERATION_PORT","Puerto de operación","location",1);
+            if (scope.Delivery)
+                Add("PA_LOCAL_TRANSFER_REFERENCE","Referencia de traslado","text",4);
+            if (scope.Kind == "ENTRY_TRANSFER")
+            {
+                Add("PA_CONNECTION_LOCATION","Lugar de conexión con el siguiente tramo","location",13);
+                Add("PA_CONNECTION_DATE","Fecha real de transferencia","date",13);
+                Add("PA_CONNECTION_REFERENCE","Referencia y resultado de la conexión","text",13);
+            }
+        }
         if (scope.Country == "CR")
         {
             Add("LOCAL_COORDINATION_STATUS","Pendientes con Documentación y Tránsito","coordination-status",5);
@@ -207,8 +220,8 @@ public static class OperationsDestinationCommonPolicy
         {
             if (!definitions.TryGetValue(key,out var field) || value is null || value.Length > 2000) return false;
             if (string.IsNullOrWhiteSpace(value)) continue;
-            if (field.Kind == "date" && (Date(value) is not { } date || (key.StartsWith("ACTUAL_",StringComparison.Ordinal) || key is "DISCHARGE_DATE" or "CUSTOMS_RELEASE_DATE" or "CUSTOMS_SUBMISSION_DATE" or "EXPORT_LOCAL_DATE" or "EXPORT_HANDOFF_DATE") && date > today)) return false;
-            if (field.Kind=="date" && scope.Arrival.HasValue && (key.StartsWith("ACTUAL_",StringComparison.Ordinal)||key=="DISCHARGE_DATE") &&
+            if (field.Kind == "date" && (Date(value) is not { } date || (key.StartsWith("ACTUAL_",StringComparison.Ordinal) || key is "DISCHARGE_DATE" or "CUSTOMS_RELEASE_DATE" or "CUSTOMS_SUBMISSION_DATE" or "EXPORT_LOCAL_DATE" or "EXPORT_HANDOFF_DATE" or "PA_CONNECTION_DATE") && date > today)) return false;
+            if (field.Kind=="date" && scope.Arrival.HasValue && (key.StartsWith("ACTUAL_",StringComparison.Ordinal)||key is "DISCHARGE_DATE" or "PA_CONNECTION_DATE") &&
                 Date(value) is { } eventDate && eventDate<LocalDate(scope.Arrival.Value,scope.Country)) return false;
             if ((field.Kind is "document" or "warehouse" or "customs" or "carrier" or "location" or "contact" or "cost") && Id(value) is null) return false;
             if (field.Kind == "address" && !scope.Addresses.Contains(value,StringComparer.Ordinal)) return false;
@@ -311,6 +324,29 @@ public static class OperationsDestinationCommonPolicy
                 Get("LOCAL_COORDINATION_STATUS") == "NONE" && release ||
                 Get("LOCAL_COORDINATION_STATUS") == "RECORDED" && Has("LOCAL_COORDINATION_NOTE"));
         }
+        if (scope.Country == "PA")
+        {
+            bool Done(string code) => result.Any(c => c.Code == code && c.Complete);
+            if (scope.Delivery)
+                Add("PAN-01","Coordinar recolección y transporte local",Done("DES-07") && Has("PA_LOCAL_TRANSFER_REFERENCE"));
+            if (scope.Discharge || scope.Warehouse || scope.Deconsolidation)
+                Add("PAN-02","Coordinar puerto y almacenes",Done("DES-03") &&
+                    (scope.Transport != "MARITIME" || !scope.Discharge || Has("PA_OPERATION_PORT")));
+            if (scope.Customs)
+                Add("PAN-06","Validar gestión aduanal",Done("DES-06"));
+            var connection = arrived && Has("PA_CONNECTION_LOCATION","PA_CONNECTION_DATE","PA_CONNECTION_REFERENCE") &&
+                Date(Get("PA_CONNECTION_DATE")) is { } connectionDate && connectionDate >= LocalDate(scope.Arrival!.Value,scope.Country) &&
+                connectionDate <= today;
+            if (scope.Kind == "ENTRY_TRANSFER")
+                Add("PAN-07","Confirmar transferencia local",connection && (!scope.Delivery || Done("DES-08")));
+            else if (scope.Delivery)
+                Add("PAN-07","Confirmar entrega efectiva",Done("DES-08"));
+            if (scope.Equipment)
+                Add("PAN-09","Controlar días libres y devolución",Done("DES-04") && Done("DES-09"));
+            if (scope.Kind == "ENTRY_TRANSFER")
+                Add("PAN-10","Coordinar conexión multimodal",connection);
+            Add("PAN-11","Gestionar incidencias y sobrecostos",Done("DES-10"));
+        }
         Add("DES-12","Validar gestiones locales y transferir resultados",data.Validated && result.All(r=>r.Complete));
         return result.ToArray();
     }
@@ -328,5 +364,5 @@ public static class OperationsDestinationCommonPolicy
             .OrderBy(check=>check.Code,StringComparer.Ordinal).ToArray();
     }
 
-    public static bool IsRule(string? code) => code is "DES-01" or "DES-02" or "DES-03" or "DES-04" or "DES-05" or "DES-06" or "DES-07" or "DES-08" or "DES-09" or "DES-10" or "DES-11" or "DES-12" or "CRC-01" or "CRC-02" or "CRC-03" or "CRC-04" or "CRC-05" or "CRC-06" or "CRC-07" or "CRC-08";
+    public static bool IsRule(string? code) => code is "DES-01" or "DES-02" or "DES-03" or "DES-04" or "DES-05" or "DES-06" or "DES-07" or "DES-08" or "DES-09" or "DES-10" or "DES-11" or "DES-12" or "CRC-01" or "CRC-02" or "CRC-03" or "CRC-04" or "CRC-05" or "CRC-06" or "CRC-07" or "CRC-08" or "PAN-01" or "PAN-02" or "PAN-06" or "PAN-07" or "PAN-09" or "PAN-10" or "PAN-11";
 }

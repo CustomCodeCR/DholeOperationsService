@@ -90,6 +90,32 @@ public sealed class OperationsDestinationCommonPolicyTests
     }
 
     [TestMethod]
+    public void PanamaTransferDoesNotRequireFinalDeliveryAndNeedsCurrentEvidence()
+    {
+        var scope=Scope(Guid.NewGuid(),Guid.NewGuid()) with {
+            Country="PA",Kind="ENTRY_TRANSFER",Delivery=false,Customs=false,Equipment=false,
+            Warehouse=false,Deconsolidation=false,Discharge=false
+        };
+        var fields=new Dictionary<string,string> {
+            ["PA_CONNECTION_LOCATION"]=Guid.NewGuid().ToString("D"),
+            ["PA_CONNECTION_DATE"]="2026-12-11",
+            ["PA_CONNECTION_REFERENCE"]="Conexión coordinada",
+            ["INCIDENT_STATUS"]="NONE"
+        };
+        Assert.IsTrue(Policy.ValidInput(scope,fields,[],Now));
+        var checks=Policy.Evaluate(scope,new(fields,[],Now,false),[],[],[],Now);
+        Assert.IsTrue(checks.Single(c=>c.Code=="PAN-07").Complete);
+        Assert.IsTrue(checks.Single(c=>c.Code=="PAN-10").Complete);
+        Assert.IsFalse(checks.Any(c=>c.Code is "PAN-01" or "PAN-06" or "PAN-09" or "DES-08"));
+        fields.Remove("PA_CONNECTION_REFERENCE");
+        Assert.IsFalse(Policy.Evaluate(scope,new(fields,[],Now,false),[],[],[],Now).Single(c=>c.Code=="PAN-10").Complete);
+        fields["PA_CONNECTION_DATE"]="2026-12-13";
+        Assert.IsFalse(Policy.ValidInput(scope,fields,[],Now));
+        Assert.IsFalse(Policy.Fields(scope with {Country="CR"}).Any(f=>f.Code.StartsWith("PA_")));
+        Assert.IsFalse(Policy.Fields(scope with {Kind="FINAL"}).Any(f=>f.Code.StartsWith("PA_CONNECTION_")));
+    }
+
+    [TestMethod]
     public void CostaRicaLocalExportUsesExplicitStageWithoutInventingArrival()
     {
         var operation = new OperationsCase { OriginCountryCode="CR", DestinationCountryCode="US", ModalityCode="FCL", OpeningDataJson="{\"shipmentType\":\"FCL\",\"transportType\":\"MARITIME\"}" };
