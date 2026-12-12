@@ -29,6 +29,8 @@ public sealed class OperationsDestinationCatalog(IHttpClientFactory factory, ICo
         var groups = kind switch
         {
             "location" => new[] {"pol","poe","pod","land-pol","land-poe"},
+            "currency" => new[] {"currencies"},
+            "agent" => new[] {"agents"},
             "warehouse" => new[] {"pricing-warehouses","warehouses","whs","fca-warehouses"},
             "customs" or "carrier" => new[] {"srm-suppliers"},
             _ => Array.Empty<string>()

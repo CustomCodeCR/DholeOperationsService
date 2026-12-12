@@ -66,6 +66,13 @@ public static class OperationsWorkflow2027Endpoints
                 var transfers = input.Transfers ?? [];
                 var exportCountry = operation.OriginCountryCode;
                 var localExport = exportCountry is not null && OperationsDestinationCommonPolicy.LocalExport(operation,exportCountry);
+                if(localExport && OperationsDestinationCommonPolicy.RegionalCountry(exportCountry))
+                {
+                    var serviceRows=await db.CaseServiceLines.AsNoTracking().Where(s=>s.CaseId==id&&!s.RequiresPricingReview).ToArrayAsync(ct);
+                    localExport=serviceRows.Any(OperationsDestinationCommonPolicy.RegionalExportService);
+                }
+                var regionalCr = OperationsDestinationCommonPolicy.RegionalCrRoute(operation) &&
+                    OperationsDestinationCommonPolicy.RegionalCrApplicable(operation,await db.CaseServiceLines.AsNoTracking().Where(s=>s.CaseId==id).ToArrayAsync(ct));
                 var exportDepartment = localExport ? OperationsItineraryPolicy.DestinationDepartment(exportCountry!) : null;
                 if (transfers.Any(x => x is null || !OperationsWorkflow2027Policy.SupportedDestination(x.CountryCode) ||
                     x.ServiceLineId == Guid.Empty || x.CountryCode == operation.DestinationCountryCode || localExport && x.CountryCode == exportCountry) ||
@@ -79,6 +86,7 @@ public static class OperationsWorkflow2027Endpoints
                 var departments = transfers.Select(x => OperationsItineraryPolicy.DestinationDepartment(x.CountryCode))
                     .Concat(OperationsWorkflow2027Policy.SupportedDestination(operation.DestinationCountryCode) ? new[] { OperationsItineraryPolicy.DestinationDepartment(operation.DestinationCountryCode!) } : Array.Empty<string>())
                     .Concat(localExport ? new[] { exportDepartment! } : Array.Empty<string>())
+                    .Concat(regionalCr ? new[] { OperationsDestinationCommonPolicy.RegionalCrDepartment } : Array.Empty<string>())
                     .Append("DOCUMENTACION").Distinct(StringComparer.Ordinal).ToArray();
                 if (departments.All(d => stages.Any(s => s.DepartmentCode == d)))
                     return Results.Ok(new { caseId = id, caseVersion = operation.Version, duplicate = true, stages = stages.Select(s => new { s.Id, s.DepartmentCode, s.Status }) });
@@ -86,9 +94,10 @@ public static class OperationsWorkflow2027Endpoints
                     return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" });
                 foreach (var department in departments.Where(d => stages.All(s => s.DepartmentCode != d)))
                 {
+                    var local = localExport && department == exportDepartment || regionalCr && department==OperationsDestinationCommonPolicy.RegionalCrDepartment;
                     var stage = new OperationsCaseStage { CaseId = id, DepartmentCode = department,
-                        Status = department == "DOCUMENTACION" || localExport && department == exportDepartment ? "PENDING" : "WAITING_ARRIVAL",
-                        DestinationCommonJson = localExport && department == exportDepartment ? OperationsDestinationCommonPolicy.Serialize(new()
+                        Status = department == "DOCUMENTACION" || local ? "PENDING" : "WAITING_ARRIVAL",
+                        DestinationCommonJson = local ? OperationsDestinationCommonPolicy.Serialize(new()
                         { [OperationsDestinationCommonPolicy.LocalExportKey] = OperationsDestinationCommonPolicy.Empty() }) : null };
                     db.CaseStages.Add(stage); stages.Add(stage);
                     OperationsAuditWriter.Case(db, id, stage.Id, actor.Value,

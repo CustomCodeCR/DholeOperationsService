@@ -22,8 +22,11 @@ public static class OperationsDestinationCommonEndpoints
         Dictionary<string,string> Fields,Policy.Unit[] Units,bool Validate);
     private static bool Has(HttpContext http,string scope)=>OperationsCaseAccess.HasScope(http.User,scope);
     private static bool Open(OperationsCase operation)=>operation.Status is "ACTIVE" or "OPEN" or "APERTURA_VALIDADA";
-    private static bool Permitted(HttpContext http,string country,bool write)
+    private static bool Permitted(HttpContext http,string country,bool write,string department)
     {
+        if(department==Policy.RegionalCrDepartment)
+            return Has(http,"operations.destination.read") && (!write || Has(http,"operations.destination.update")) &&
+                (Has(http,Policy.RegionalCrScope)||Has(http,"operations.destination.all"));
         var legacy=country=="CR"?"operations.costa-rica.manage":country=="PA"?"operations.panama.manage":null;
         return legacy is not null && Has(http,legacy) ||
             Has(http,"operations.destination.read") && (!write || Has(http,"operations.destination.update")) &&
@@ -32,13 +35,13 @@ public static class OperationsDestinationCommonEndpoints
     private static async Task<bool> CanRead(OperationsCase operation,OperationsCaseStage stage,HttpContext http,
         OperationsCaseAccess access,OperationsDbContext db,CancellationToken ct)
     {
-        if(OperationsItineraryPolicy.DestinationCountry(stage.DepartmentCode) is not { } country || !Permitted(http,country,false)) return false;
+        if(OperationsItineraryPolicy.DestinationCountry(stage.DepartmentCode) is not { } country || !Permitted(http,country,false,stage.DepartmentCode)) return false;
         var company=OperationsCaseAccess.IsSystemAdministrator(http.User)?null:await access.ResolveCompanyIdAsync(http.User,ct);
         return await access.FilterVisibleCases(db.Cases.AsNoTracking().Where(c=>c.Id==operation.Id),http.User,company,department:stage.DepartmentCode).AnyAsync(ct);
     }
     private static async Task<bool> CanEdit(OperationsCase operation,OperationsCaseStage stage,HttpContext http,OperationsCaseAccess access,CancellationToken ct)=>
         Open(operation) && stage.Status is ("READY" or "IN_PROGRESS") &&
-        OperationsItineraryPolicy.DestinationCountry(stage.DepartmentCode) is { } country && Permitted(http,country,true) &&
+        OperationsItineraryPolicy.DestinationCountry(stage.DepartmentCode) is { } country && Permitted(http,country,true,stage.DepartmentCode) &&
         await access.CanEditAssignedStageAsync(stage.Id,http.User,ct);
 
     private sealed record CaseData(OperationsCaseStage[] Stages,OperationsItineraryLeg[] Legs,OperationsCaseServiceLine[] Services,
@@ -62,7 +65,7 @@ public static class OperationsDestinationCommonEndpoints
         .Where(d=>Policy.DocumentMatches(scope,code,d)).Select(d=>new OperationsDestinationCatalog.Option(d.Id.ToString("D"),
             d.Versions.OrderByDescending(v=>v.VersionNumber).FirstOrDefault()?.FileName??d.DocumentTypeCode)).ToArray();
     public sealed record CompleteRequest(long ExpectedCaseVersion,long ExpectedStageVersion);
-    private static readonly string[] DocumentCodes=["ARRIVAL_NOTICE","CUSTOMS_RELEASE_PROOF","DELIVERY_PROOF","RETURN_PROOF","FREE_DAYS_CONDITION","DECONSOLIDATION_PROOF","PA_ZLC_PROOF","PA_TI_DOCUMENT","PA_DMC_DOCUMENT","PA_TRANSFER_DOCUMENT","PA_SETTLEMENT_INVOICES","PA_SETTLEMENT_SUPPORTS","PA_SETTLEMENT_EXTRA_PROOF","PA_EXPORT_CUSTOMS_PROOF"];
+    private static readonly string[] DocumentCodes=["ARRIVAL_NOTICE","CUSTOMS_RELEASE_PROOF","DELIVERY_PROOF","RETURN_PROOF","FREE_DAYS_CONDITION","DECONSOLIDATION_PROOF","PA_ZLC_PROOF","PA_TI_DOCUMENT","PA_DMC_DOCUMENT","PA_TRANSFER_DOCUMENT","PA_SETTLEMENT_INVOICES","PA_SETTLEMENT_SUPPORTS","PA_SETTLEMENT_EXTRA_PROOF","PA_EXPORT_CUSTOMS_PROOF","REG_BORDER_DOCUMENT","REG_PICKUP_PROOF","REG_TAX_RECEIPT"];
 
     public static IEndpointRouteBuilder MapOperationsDestinationCommonEndpoints(this IEndpointRouteBuilder app)
     {
@@ -114,7 +117,7 @@ public static class OperationsDestinationCommonEndpoints
             if(stage is null || !await CanRead(operation,stage,http,access,db,ct) || !await CanEdit(operation,stage,http,access,ct)) return Results.Forbid();
             var scope=Policy.Scopes(operation,stage,data.Legs,data.Services,data.Stages).SingleOrDefault(s=>s.Key==scopeKey);
             if(scope is null) return Results.NotFound();
-            var kinds=Policy.Fields(scope).Select(f=>f.Kind).Where(k=>k is "location" or "warehouse" or "customs" or "carrier")
+            var kinds=Policy.Fields(scope).Select(f=>f.Kind).Where(k=>k is "location" or "warehouse" or "customs" or "carrier" or "agent" or "currency")
                 .Concat(scope.Equipment?new[]{"location"}:Array.Empty<string>()).Distinct().ToArray();
             var options=new Dictionary<string,OperationsDestinationCatalog.Option[]>();
             var unavailable=new List<string>();
@@ -164,7 +167,7 @@ public static class OperationsDestinationCommonEndpoints
                 foreach(var field in Policy.Fields(scope).Where(f=>fields.ContainsKey(f.Code)))
                 {
                     var value=fields[field.Code];
-                    if((field.Kind is "location" or "warehouse" or "customs" or "carrier") && !await CatalogValid(field.Kind,value))
+                    if((field.Kind is "location" or "warehouse" or "customs" or "carrier" or "agent" or "currency") && !await CatalogValid(field.Kind,value))
                         return Results.Conflict(new {code="OPERATIONS_DESTINATION_CATALOG_UNVERIFIED",field=field.Code});
                     if(field.Kind=="document-list" && Policy.ReferenceIds(value).Any(id=>!DocOptions(scope,field.Code,data).Any(x=>string.Equals(x.Value,id,StringComparison.OrdinalIgnoreCase))))
                         return Results.Conflict(new {code="OPERATIONS_DESTINATION_DOCUMENT_UNVERIFIED",field=field.Code});
@@ -205,12 +208,14 @@ public static class OperationsDestinationCommonEndpoints
                     var label=options.GetValueOrDefault("location")?.FirstOrDefault(o=>string.Equals(o.Value,unit.ReturnLocationId!.Value.ToString("D"),StringComparison.OrdinalIgnoreCase))?.Label;
                     if(!string.IsNullOrWhiteSpace(label)) labels["unit:"+unit.Number+":location"]=label;
                 }
-                var progress=new Policy.Progress(fields,input.Units,now,input.Validate,labels);
+                var progress=new Policy.Progress(fields,input.Units,now,input.Validate,labels,previous.Tax);
+                if(previous.Tax is not null && !Policy.TaxMatches(progress))
+                    return Results.Conflict(new {code="OPERATIONS_REGIONAL_TAX_ALREADY_CONFIRMED"});
                 var checks=Policy.Evaluate(scope,progress,data.Documents,data.Stages,data.Tasks,now);
                 if(input.Validate && checks.Any(c=>!c.Complete))
                     return Results.Conflict(new {code="OPERATIONS_DESTINATION_CHECKLIST_INCOMPLETE",pending=checks.Where(c=>!c.Complete).Select(c=>c.Code)});
                 // Observations remain linked to the exact authorized team and destination stage.
-                foreach(var key in new[]{"DELIVERY_NOTES","INCIDENT_DETAILS","LOCAL_COORDINATION_NOTE","CUSTOMS_INCIDENT_REFERENCE","RECEIPT_DIFFERENCES","EXPORT_COORDINATION_NOTE","EXPORT_HANDOFF_REFERENCE","PA_INCIDENT_DETAILS","PA_CONNECTION_REFERENCE","PA_SETTLEMENT_NOTE","PA_TI_RESULT","PA_DMC_RESULT","PA_TRANSFER_RESULT"})
+                foreach(var key in new[]{"DELIVERY_NOTES","INCIDENT_DETAILS","LOCAL_COORDINATION_NOTE","CUSTOMS_INCIDENT_REFERENCE","RECEIPT_DIFFERENCES","EXPORT_COORDINATION_NOTE","EXPORT_HANDOFF_REFERENCE","PA_INCIDENT_DETAILS","PA_CONNECTION_REFERENCE","PA_SETTLEMENT_NOTE","PA_TI_RESULT","PA_DMC_RESULT","PA_TRANSFER_RESULT","REG_COORDINATION_REFERENCE","REG_CONNECTION_REFERENCE","REG_BORDER_INCIDENT"})
                     if(stage.TeamId.HasValue && fields.TryGetValue(key,out var note) && previous.Fields.GetValueOrDefault(key)!=note)
                         db.InternalNotes.Add(new OperationsInternalNote {CaseId=id,CaseStageId=stageId,OwnerTeamId=stage.TeamId,CreatedBy=actor.Value,Body="Destino · "+scopeKey+" · "+note});
                 saved[scopeKey]=progress;

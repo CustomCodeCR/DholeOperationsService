@@ -54,6 +54,8 @@ public sealed class OperationsRealtimeRelay(
                     foreach (var subscription in subscriptions.All())
                         await DeliverAsync(subscription, eventId, false, stoppingToken);
                 }
+                else if (projection.InventoryId is Guid inventoryId)
+                    company=await db.InventoryItems.AsNoTracking().Where(x=>x.Id==inventoryId).Select(x=>(Guid?)x.CompanyId).SingleOrDefaultAsync(stoppingToken);
                 else if (projection.ScheduleId is Guid scheduleId)
                 {
                     var schedule = await db.ConsolidationSchedules.AsNoTracking().Where(s => s.Id == scheduleId)

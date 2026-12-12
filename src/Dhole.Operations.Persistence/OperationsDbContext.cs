@@ -15,6 +15,9 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
     public DbSet<OperationsGcfAnnualSequence> GcfAnnualSequences => Set<OperationsGcfAnnualSequence>();
     public DbSet<OperationsGcfReference> GcfReferences => Set<OperationsGcfReference>();
     public DbSet<OperationsRoadDocumentDraft> RoadDocumentDrafts => Set<OperationsRoadDocumentDraft>();
+    public DbSet<OperationsInventoryItem> InventoryItems => Set<OperationsInventoryItem>();
+    public DbSet<OperationsInventoryMovement> InventoryMovements => Set<OperationsInventoryMovement>();
+    public DbSet<OperationsInventoryCount> InventoryCounts => Set<OperationsInventoryCount>();
     public DbSet<OperationsCase> Cases => Set<OperationsCase>();
     public DbSet<OperationsClosureApproval> ClosureApprovals => Set<OperationsClosureApproval>();
     public DbSet<OperationsManualOpeningDraft> ManualOpeningDrafts => Set<OperationsManualOpeningDraft>();
@@ -64,6 +67,29 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
         m.Entity<InboxMessage>().Property<string>("PayloadJson")
             .HasColumnName("payload_json").HasColumnType("text").IsRequired();
 
+        m.Entity<OperationsInventoryItem>(e =>
+        {
+            e.ToTable("operations_inventory_items"); e.HasKey(x=>x.Id);
+            e.Property(x=>x.Country).HasMaxLength(2); e.Property(x=>x.Reference).HasMaxLength(160);
+            e.Property(x=>x.WarehouseLabel).HasMaxLength(255); e.Property(x=>x.Version).IsConcurrencyToken();
+            e.HasIndex(x=>new {x.CompanyId,x.Country,x.AccountId,x.WarehouseId,x.Reference}).IsUnique();
+        });
+        m.Entity<OperationsInventoryMovement>(e =>
+        {
+            e.ToTable("operations_inventory_movements"); e.HasKey(x=>x.Id);
+            e.Property(x=>x.Delta).HasPrecision(18,3); e.Property(x=>x.Kind).HasMaxLength(12);
+            e.Property(x=>x.DocumentName).HasMaxLength(255); e.Property(x=>x.Reason).HasMaxLength(2000);
+            e.HasOne<OperationsInventoryItem>().WithMany().HasForeignKey(x=>x.ItemId).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x=>new {x.ItemId,x.RecordedAtUtc}); e.HasIndex(x=>x.DocumentId).IsUnique();
+        });
+        m.Entity<OperationsInventoryCount>(e =>
+        {
+            e.ToTable("operations_inventory_counts"); e.HasKey(x=>x.Id);
+            e.Property(x=>x.Registered).HasPrecision(18,3); e.Property(x=>x.Physical).HasPrecision(18,3);
+            e.Property(x=>x.DocumentName).HasMaxLength(255); e.Property(x=>x.Resolution).HasMaxLength(2000);
+            e.HasOne<OperationsInventoryItem>().WithMany().HasForeignKey(x=>x.ItemId).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x=>new {x.ItemId,x.CountedAtUtc}); e.HasIndex(x=>x.DocumentId).IsUnique();
+        });
         m.Entity<OperationsManualOpeningDraft>(e =>
         {
             e.ToTable("operations_manual_opening_drafts");

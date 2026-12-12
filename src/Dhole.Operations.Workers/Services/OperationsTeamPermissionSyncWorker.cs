@@ -75,6 +75,7 @@ public sealed class OperationsTeamPermissionSyncWorker(
              m.Team.DepartmentCode == "DESTINO_NI" || m.Team.DepartmentCode == "DESTINO_HN" ||
              m.Team.DepartmentCode == "DESTINO_SV" || m.Team.DepartmentCode == "DESTINO_GT" ||
              m.Team.DepartmentCode == "DESTINO_CO" || m.Team.DepartmentCode == "DESTINO_CW" ||
+             m.Team.DepartmentCode == "DESTINO_CR" || m.Team.DepartmentCode == "INVENTARIOS" ||
              m.Team.DepartmentCode == "FINANZAS"))
             .Select(m => new { m.UserId, m.Team.DepartmentCode, m.IsSupervisor, m.RoleCode, TeamName = m.Team.Name })
             .Distinct().ToArrayAsync(ct);

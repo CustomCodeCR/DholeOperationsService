@@ -51,7 +51,9 @@ public static class OperationsDocumentEndpoints
             l.DestinationKind == "ENTRY_TRANSFER" && l.DestinationStageId != null)
             .Select(l => l.ToCountryCode).ToListAsync(ct);
         if (pod is not null) countries.Add(pod);
+        var regionalCr=await db.CaseStages.AsNoTracking().AnyAsync(s=>s.CaseId==id&&s.DepartmentCode==OperationsDestinationCommonPolicy.RegionalCrDepartment,ct);
         return new[] { "APERTURAS", "DOCUMENTACION", "COORDINACION_ORIGEN", "TRANSITO" }
+            .Concat(regionalCr?new[]{OperationsDestinationCommonPolicy.RegionalCrDepartment}:Array.Empty<string>())
             .Concat(countries.Select(country => OperationsOriginRouting.Country(country, null)).OfType<string>()
                 .Select(OperationsItineraryPolicy.DestinationDepartment)).Distinct(StringComparer.Ordinal).ToArray();
     }
@@ -69,6 +71,8 @@ public static class OperationsDocumentEndpoints
             if (await db.InternalNotes.AsNoTracking().AnyAsync(n => n.Id == stageId, ct))
                 return await OperationsCollaborationEndpoints.CanAccessNoteAsync(stageId, null, true, http, access, db, ct)
                     ? Results.NoContent() : Results.StatusCode(403);
+            if(await db.InventoryItems.AsNoTracking().AnyAsync(x=>x.Id==stageId,ct))
+                return await OperationsInventoryEndpoints.CanAccessOwner(stageId,null,true,http,access,db,ct) ? Results.NoContent() : Results.StatusCode(403);
             return await CanUpload(stageId, http, access, db, ct) ? Results.NoContent() : Results.StatusCode(403);
         });
 
@@ -80,10 +84,12 @@ public static class OperationsDocumentEndpoints
             if (await db.InternalNotes.AsNoTracking().AnyAsync(n => n.Id == stageId, ct))
                 return await OperationsCollaborationEndpoints.CanAccessNoteAsync(stageId, fileId, false, http, access, db, ct)
                     ? Results.NoContent() : Results.StatusCode(403);
+            if(await db.InventoryItems.AsNoTracking().AnyAsync(x=>x.Id==stageId,ct))
+                return await OperationsInventoryEndpoints.CanAccessOwner(stageId,fileId,false,http,access,db,ct) ? Results.NoContent() : Results.StatusCode(403);
             var caseId = await db.CaseStages.AsNoTracking().Where(s => s.Id == stageId)
                 .Select(s => (Guid?)s.CaseId).SingleOrDefaultAsync(ct);
             if (!caseId.HasValue || !await access.CanReadAsync(caseId.Value, http.User, ct))
-                return Results.StatusCode(403);
+                return await OperationsRegionalTaxEndpoints.CanReadReceipt(stageId,fileId,http,access,db,ct) ? Results.NoContent() : Results.StatusCode(403);
             return await Transversal(db, caseId.Value).AnyAsync(d =>
                 d.OwnerStageId == stageId && d.Versions.Any(v => v.StorageFileId == fileId), ct)
                 ? Results.NoContent() : Results.StatusCode(403);
