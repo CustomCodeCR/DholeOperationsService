@@ -43,6 +43,7 @@ public static class OperationsConsolidationItineraryEndpoints
         api.MapGet("/",async (int? page,int? pageSize,string? search,string? modality,HttpContext http,
             OperationsCaseAccess access,OperationsDbContext db,CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.consolidation-itineraries.view")) return Results.Forbid();
             if (!CanRead(http)) return Results.Forbid();
             if (page is <1 or >100000 || pageSize is <1 or >100 || search?.Length>200) return Results.BadRequest();
             var admin=OperationsCaseAccess.IsSystemAdministrator(http.User);
@@ -74,6 +75,7 @@ public static class OperationsConsolidationItineraryEndpoints
         });
         api.MapPost("/",async (SaveSchedule input,HttpContext http,OperationsCaseAccess access,OperationsDbContext db,CancellationToken ct)=>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.consolidation-itineraries.create")) return Results.Forbid();
             var company=await access.ResolveCompanyIdAsync(http.User,ct);
             if (!company.HasValue || !await CanManage(http,db,company.Value,ct)) return Results.Forbid();
             if (!Valid(input)) return Results.BadRequest(new {code="OPERATIONS_CONSOLIDATION_SCHEDULE_INVALID"});
@@ -92,6 +94,7 @@ public static class OperationsConsolidationItineraryEndpoints
         });
         api.MapPut("/{id:guid}",async (Guid id,SaveSchedule input,HttpContext http,OperationsDbContext db,CancellationToken ct)=>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.consolidation-itineraries.edit")) return Results.Forbid();
             if (!CanRead(http) || !OperationsCaseAccess.HasScope(http.User,ManageScope)) return Results.Forbid();
             var row=await db.ConsolidationSchedules.SingleOrDefaultAsync(s=>s.Id==id && s.Source=="OPERATIONS" && s.Active,ct);
             if (row is null || !row.CompanyId.HasValue || !await CanManage(http,db,row.CompanyId.Value,ct)) return Results.NotFound();
@@ -113,6 +116,7 @@ public static class OperationsConsolidationItineraryEndpoints
         });
         api.MapPost("/{id:guid}/cases",async (Guid id,LinkCase input,HttpContext http,OperationsCaseAccess access,OperationsDbContext db,CancellationToken ct)=>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.consolidation-itineraries.link-case")) return Results.Forbid();
             if (!CanRead(http) || !OperationsCaseAccess.HasScope(http.User,ManageScope)) return Results.Forbid();
             var company=await access.ResolveCompanyIdAsync(http.User,ct);
             if (!company.HasValue || !await CanManage(http,db,company.Value,ct)) return Results.Forbid();
@@ -151,6 +155,7 @@ public static class OperationsConsolidationItineraryEndpoints
         api.MapGet("/{id:guid}/cases",async (Guid id,int? page,int? pageSize,string? countryCode,HttpContext http,
             OperationsCaseAccess access,OperationsDbContext db,CancellationToken ct)=>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.consolidation-itineraries.view-cases")) return Results.Forbid();
             if (!CanRead(http)) return Results.Forbid();
             if (id==Guid.Empty || page is <1 or >100000 || pageSize is <1 or >100) return Results.BadRequest();
             var company=await access.ResolveCompanyIdAsync(http.User,ct);

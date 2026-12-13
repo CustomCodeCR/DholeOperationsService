@@ -28,6 +28,7 @@ public static class OperationsRoadOcrEndpoints
             HttpContext http, OperationsCaseAccess access, OperationsDbContext db,
             IHttpClientFactory factory, IConfiguration config, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.road-documents.analyze")) return Results.Forbid();
             http.Response.Headers.CacheControl = "private, no-store";
             if (!bool.TryParse(config["OperationsDocuments:Enabled"], out var enabled) || !enabled ||
                 OperationsCaseAccess.UserId(http.User) is null ||

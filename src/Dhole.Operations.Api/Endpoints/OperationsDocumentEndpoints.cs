@@ -65,6 +65,8 @@ public static class OperationsDocumentEndpoints
             Guid stageId, HttpContext http, OperationsCaseAccess access, OperationsDbContext db,
             IConfiguration config, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.document-access.check-upload"))
+                return Results.StatusCode(403);
             if (!Enabled(config)) return Results.StatusCode(403);
             // Storage's protected owner locator is also used for private notes.
             // Always resolve a note before a stage; a note can never become transversal.
@@ -80,6 +82,8 @@ public static class OperationsDocumentEndpoints
             Guid stageId, Guid fileId, HttpContext http, OperationsCaseAccess access, OperationsDbContext db,
             IConfiguration config, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.document-access.check-read"))
+                return Results.StatusCode(403);
             if (!Enabled(config) || fileId == Guid.Empty) return Results.StatusCode(403);
             if (await db.InternalNotes.AsNoTracking().AnyAsync(n => n.Id == stageId, ct))
                 return await OperationsCollaborationEndpoints.CanAccessNoteAsync(stageId, fileId, false, http, access, db, ct)
@@ -99,6 +103,7 @@ public static class OperationsDocumentEndpoints
             Guid id, HttpContext http, OperationsCaseAccess access, OperationsDbContext db,
             IConfiguration config, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.documents.view")) return Results.Forbid();
             if (!await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
             if (!Enabled(config)) return Results.Ok(new { caseId = id, enabled = false, items = Array.Empty<object>(), uploadOwners = Array.Empty<object>(), documentTypes = Array.Empty<string>(), documentDepartments = Array.Empty<string>() });
             var items = await Transversal(db, id).OrderBy(d => d.CreatedAtUtc)
@@ -108,7 +113,7 @@ public static class OperationsDocumentEndpoints
                             v.UploadedAtUtc, v.ReviewStatus, v.Comment }).ToArray() }).ToArrayAsync(ct);
             // The selected UI tab never confers write access. Return only owners the server authorizes.
             var uploadOwners = new List<object>();
-            if (OperationsCaseAccess.HasScope(http.User, "operations.document.upload"))
+            if (OperationsCaseAccess.HasScope(http.User, "operations.document.upload") && OperationsCaseAccess.HasScope(http.User, "dhole.operations.documents.create"))
             {
                 var candidates = await db.CaseStages.AsNoTracking().Where(s => s.CaseId == id &&
                     (s.Status == "READY" || s.Status == "IN_PROGRESS"))
@@ -124,6 +129,7 @@ public static class OperationsDocumentEndpoints
             Guid id, RegisterRequest input, HttpContext http, OperationsCaseAccess access, OperationsDbContext db,
             IConfiguration config, IHttpClientFactory factory, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.documents.create")) return Results.Forbid();
             var actor = OperationsCaseAccess.UserId(http.User);
             if (!Enabled(config) || actor is null || !await access.CanReadAsync(id, http.User, ct) ||
                 !await CanUpload(input.OwnerStageId, http, access, db, ct)) return Results.Forbid();
@@ -194,6 +200,7 @@ public static class OperationsDocumentEndpoints
             Guid id, Guid documentId, ReviewRequest input, HttpContext http, OperationsCaseAccess access,
             OperationsDbContext db, IConfiguration config, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.documents.review")) return Results.Forbid();
             var actor = OperationsCaseAccess.UserId(http.User);
             if (!Enabled(config) || actor is null ||
                 !OperationsCaseAccess.HasScope(http.User, "operations.document.validate") ||

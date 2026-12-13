@@ -60,6 +60,7 @@ public static class OperationsApertureCompletenessEndpoints
             Guid id, HttpContext http, OperationsCaseAccess access,
             OperationsDbContext db, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.apertures.view-completeness")) return Results.Forbid();
             if (!await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
             var record = await db.Cases.AsNoTracking().Where(x => x.Id == id)
                 .Select(x => new { x.Id, x.Idtra, x.ApertureType, x.ModalityCode,
@@ -81,6 +82,7 @@ public static class OperationsApertureCompletenessEndpoints
             Guid id, HttpContext http, OperationsCaseAccess access,
             OperationsDbContext db, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.apertures.view-draft")) return Results.Forbid();
             if (!await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
             var record = await db.Cases.AsNoTracking().Where(x => x.Id == id)
                 .Select(x => new { x.Id, x.Status, x.Version, x.OpeningDataJson,

@@ -64,6 +64,7 @@ public static class OperationsItineraryEndpoints
         api.MapGet("/cases/{id:guid}/itinerary", async (Guid id, HttpContext http,
             OperationsCaseAccess access, OperationsDbContext db, IConfiguration config, OperationsItineraryCatalog catalog, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.itinerary.view")) return Results.Forbid();
             if (!await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
             var operation = await db.Cases.AsNoTracking().SingleOrDefaultAsync(c => c.Id == id, ct);
             if (operation is null) return Results.NotFound();
@@ -145,6 +146,7 @@ public static class OperationsItineraryEndpoints
         api.MapPost("/cases/{id:guid}/itinerary/draft", async (Guid id, CreateDraft input, HttpContext http,
             OperationsCaseAccess access, OperationsDbContext db, IConfiguration config, OperationsItineraryCatalog catalog, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.itinerary.save-draft")) return Results.Forbid();
             if (!Enabled(config)) return Results.Conflict(new { code = "OPERATIONS_ITINERARY_DISABLED" });
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null || !Has(http, "operations.itinerary.configure") ||
@@ -255,6 +257,7 @@ public static class OperationsItineraryEndpoints
             UpdateEstimates input, HttpContext http, OperationsCaseAccess access, OperationsDbContext db,
             IConfiguration config, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.itinerary.edit-estimates")) return Results.Forbid();
             if (!Enabled(config)) return Results.Conflict(new { code = "OPERATIONS_ITINERARY_DISABLED" });
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null || !Has(http, "operations.transit.read") || !Has(http, "operations.transit.update") ||

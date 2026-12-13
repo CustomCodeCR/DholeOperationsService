@@ -34,6 +34,7 @@ public static class OperationsRoadManifestPreparationEndpoints
             Guid id, HttpContext http, OperationsCaseAccess access, OperationsDbContext db,
             IConfiguration config, CancellationToken ct, string? previewNumber = null, string? snapshotToken = null, string? format = null) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.road-documents.view-manifest")) return Results.Forbid();
             if (!bool.TryParse(config["OperationsDocuments:Enabled"], out var enabled) || !enabled ||
                 OperationsCaseAccess.UserId(http.User) is null ||
                 !OperationsCaseAccess.HasScope(http.User, "operations.case.read") ||

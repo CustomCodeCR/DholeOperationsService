@@ -199,6 +199,7 @@ public static class OperationsRoadDocumentDraftEndpoints
         api.MapGet("/cases/{id:guid}/road-document-reference", async (Guid id, HttpContext http,
             OperationsCaseAccess access, OperationsDbContext db, IConfiguration config, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.road-documents.view-reference")) return Results.Forbid();
             if (!Enabled(config) || !OperationsCaseAccess.HasScope(http.User, "operations.case.read") ||
                 !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
             var operation = await db.Cases.AsNoTracking().SingleOrDefaultAsync(c => c.Id == id, ct);
@@ -215,6 +216,7 @@ public static class OperationsRoadDocumentDraftEndpoints
         api.MapGet("/cases/{id:guid}/road-document-draft", async (Guid id, HttpContext http,
             OperationsCaseAccess access, OperationsDbContext db, IConfiguration config, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.road-documents.view-draft")) return Results.Forbid();
             if (!Enabled(config) || !OperationsCaseAccess.HasScope(http.User, "operations.case.read") ||
                 !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
             var operation = await db.Cases.AsNoTracking().SingleOrDefaultAsync(c => c.Id == id, ct);
@@ -223,7 +225,7 @@ public static class OperationsRoadDocumentDraftEndpoints
             var stage = await OperationsRoadDocumentAccess.EditOwnerAsync(id, http.User, access, db, ct);
             var saved = await db.RoadDocumentDrafts.AsNoTracking().SingleOrDefaultAsync(d => d.CaseId == id, ct);
             http.Response.Headers.CacheControl = "private, no-store";
-            return Results.Ok(await Projection(id, operation, saved, stage is not null, http, db, ct));
+            return Results.Ok(await Projection(id, operation, saved, stage is not null && OperationsCaseAccess.HasScope(http.User, "dhole.operations.road-documents.edit-draft"), http, db, ct));
         });
 
         // Read-only rendering of a saved snapshot. No official number is allocated.
@@ -231,6 +233,7 @@ public static class OperationsRoadDocumentDraftEndpoints
             long caseVersion, long draftVersion, HttpContext http, OperationsCaseAccess access,
             OperationsDbContext db, IConfiguration config, CancellationToken ct, string? format = null) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.road-documents.view-preview")) return Results.Forbid();
             http.Response.Headers.CacheControl = "private, no-store";
             if (!Enabled(config) || !OperationsCaseAccess.HasScope(http.User, "operations.case.read") ||
                 !await OperationsRoadDocumentAccess.CanReadAsync(id, http.User, access, db, ct))
@@ -261,6 +264,7 @@ public static class OperationsRoadDocumentDraftEndpoints
         api.MapPut("/cases/{id:guid}/road-document-draft", async (Guid id, SaveRequest input, HttpContext http,
             OperationsCaseAccess access, OperationsDbContext db, IConfiguration config, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.road-documents.edit-draft")) return Results.Forbid();
             var actor = OperationsCaseAccess.UserId(http.User);
             if (!Enabled(config) || actor is null || !OperationsCaseAccess.HasScope(http.User, "operations.document.upload") ||
                 !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();

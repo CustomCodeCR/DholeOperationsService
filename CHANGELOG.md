@@ -1,3 +1,27 @@
+## [1.4.1] - 2026-12-13
+
+- Reconcile master production exact-image hosted build, checksum and retry verification, deployment SLO and host lease protections with current Operations granular scopes, later business workflows and staging verification. Preserve both histories; coordinated CI and staging pending.
+
+## [1.4.0] - 2026-12-13 (candidate batch 67)
+
+- Require independent scopes for delegated document upload/read authorization. Keep every resource-specific predicate for stage, private notes, inventory and finance receipts, feature flags, forwarded bearer and status semantics unchanged. Coordinated Storage/Auth rollout required.
+
+## [1.3.0] - 2026-12-13 (candidate batch 66)
+
+- Require 19 independent transit tracking, itinerary, consolidation and workflow scopes. Retain company, stage, team, country, checklist, optimistic concurrency and existing outbox rules. Coordinated Auth, UI and staging validation required.
+
+## [1.2.0] - 2026-12-13 (candidate batch 62)
+
+- Add 22 action-specific gates to collaboration, documents, terrestrial drafts/OCR, manifest and customer notification endpoints. Preserve case/company/team/stage ACL, idempotency, row versions, audit and outbox. Retain shared Storage owner access callbacks until coordinated consumer audit.
+
+## [1.1.0] - 2026-12-13 (candidate batch 56)
+
+- Require 20 independent endpoint scopes; retain case, department, company, owner and commercial restrictions.
+
+## [1.0.0] - 2026-12-12 (partial candidate; not deployable)
+
+- MAJOR, batch 37: require the dedicated Operations route inventory machine capability and exact source/target claims, rejecting legacy, wildcard-only, conflicting subject, session and impersonation credentials. Coordinate Gateway rollout; preserve business REST, case and stage ACLs, persistence and realtime contracts.
+
 ## [0.89.0] - 2026-12-12 (staging candidate)
 
 - Preserve a uniquely routed Documentation, Finance or Destination team even when its eligible operator is unavailable; keep active progress on recovery and preserve tenant boundaries and existing rules.

@@ -116,16 +116,18 @@ public static class OperationsCustomerNotificationEndpoints
         var api=app.MapGroup("/api/operations/cases/{id:guid}/customer-notifications").RequireAuthorization();
         api.MapGet("",async (Guid id,HttpContext http,OperationsCaseAccess access,OperationsDbContext db,IConfiguration config,CancellationToken ct)=>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.customer-notifications.view")) return Results.Forbid();
             if(!await access.CanReadAsync(id,http.User,ct)) return Results.Forbid();
             var rows=await db.CustomerNotifications.AsNoTracking().Where(n=>n.CaseId==id).OrderByDescending(n=>n.CreatedAtUtc).ToArrayAsync(ct);
             var state=await CurrentState(db,id,ct);
-            var canSend=config.GetValue<bool>("OperationsCustomerNotifications:Enabled") && state is not null &&
+            var canSend=OperationsCaseAccess.HasScope(http.User, "dhole.operations.customer-notifications.send") && config.GetValue<bool>("OperationsCustomerNotifications:Enabled") && state is not null &&
                 await OperationsCollaborationEndpoints.CanManageCustomerNotificationAsync(id,http,access,db,ct);
             return Results.Ok(new {caseId=id,canSend,state,items=rows.Select(n=>new {n.Id,n.NotificationId,n.StatusCode,n.StatusLabel,n.CreatedAtUtc,n.CreatedBy,
                 recipients=JsonSerializer.Deserialize<Recipient[]>(n.RecipientsJson,JsonOptions),attachments=JsonSerializer.Deserialize<FileSnapshot[]>(n.AttachmentsJson,JsonOptions)})});
         });
         api.MapPost("",async (Guid id,SendInput input,HttpContext http,OperationsCaseAccess access,OperationsDbContext db,IConfiguration config,IHttpClientFactory factory,CancellationToken ct)=>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.customer-notifications.send")) return Results.Forbid();
             var actor=OperationsCaseAccess.UserId(http.User);
             if(actor is null || !config.GetValue<bool>("OperationsCustomerNotifications:Enabled") ||
                 !await OperationsCollaborationEndpoints.CanManageCustomerNotificationAsync(id,http,access,db,ct)) return Results.Forbid();

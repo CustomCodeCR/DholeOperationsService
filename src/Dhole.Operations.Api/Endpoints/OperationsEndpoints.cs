@@ -109,6 +109,7 @@ public static class OperationsEndpoints
         api.MapGet("/apertures/create-context", async (
             HttpContext http, OperationsCaseAccess access, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.apertures.view-create-context")) return Results.Forbid();
             if (!OperationsCaseAccess.HasScope(http.User, "operations.case.create"))
                 return Results.Forbid();
             var company = await access.ResolveCompanyIdAsync(http.User, ct);
@@ -192,6 +193,7 @@ public static class OperationsEndpoints
             Guid id, HttpContext http, OperationsCaseAccess access, OperationsDbContext db,
             IHttpClientFactory factory, IConfiguration configuration, CancellationToken ct, bool? directory) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.cases.view-contacts")) return Results.Forbid();
             if (!OperationsCaseAccess.HasScope(http.User, "operations.case.read") ||
                 !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
             var record = await db.Cases.AsNoTracking().Where(x => x.Id == id)
@@ -249,6 +251,7 @@ public static class OperationsEndpoints
         api.MapGet("/cases/{id:guid}", async (
             Guid id, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.cases.view-detail")) return Results.Forbid();
             if (!await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
             var result = await db.Cases.AsNoTracking().Where(x => x.Id == id)
                 .Select(x => new
@@ -676,6 +679,7 @@ public static class OperationsEndpoints
             Guid id, NewDocumentRequest input, HttpContext http, OperationsCaseAccess access,
             RegisterDocumentHandler handler, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.documents.create-legacy")) return Results.Forbid();
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null || !OperationsCaseAccess.HasScope(http.User, "operations.document.manage") ||
                 !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
@@ -693,6 +697,7 @@ public static class OperationsEndpoints
             Guid id, Guid versionId, HttpContext http, OperationsCaseAccess access,
             QueueDocumentExtractionHandler handler, OperationsDbContext db, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.documents.create-extraction")) return Results.Forbid();
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null || !OperationsCaseAccess.HasScope(http.User, "operations.document.manage") ||
                 !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
@@ -713,6 +718,7 @@ public static class OperationsEndpoints
         api.MapGet("/cases/{id:guid}/extraction-jobs", async (
             Guid id, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.cases.view-extraction-jobs")) return Results.Forbid();
             if (!await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
             var jobs = await db.ExtractionJobs.AsNoTracking().Where(x => x.DocumentVersion.Document.CaseId == id)
                 .OrderByDescending(x => x.RequestedAtUtc)

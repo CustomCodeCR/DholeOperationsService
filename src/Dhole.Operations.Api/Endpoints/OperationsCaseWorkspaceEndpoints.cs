@@ -47,6 +47,7 @@ public static class OperationsCaseWorkspaceEndpoints
             Guid id, HttpContext http, OperationsCaseAccess access,
             OperationsDbContext db, IConfiguration configuration, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.cases.view-tabs")) return Results.Forbid();
             if (!await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null) return Results.Forbid();
@@ -112,6 +113,7 @@ public static class OperationsCaseWorkspaceEndpoints
             Guid id, HttpContext http, OperationsCaseAccess access,
             OperationsDbContext db, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.cases.view-tabs-v2")) return Results.Forbid();
             if (!await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null) return Results.Forbid();
@@ -223,6 +225,7 @@ public static class OperationsCaseWorkspaceEndpoints
             Guid id, HttpContext http, OperationsCaseAccess access,
             OperationsDbContext db, Dhole.Operations.Api.Integrations.OperationsAssignedUserLabels labels, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.cases.view-workspace")) return Results.Forbid();
             if (!await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
             var stages = await db.CaseStages.AsNoTracking()
                 .Where(s => s.CaseId == id).Select(s => new
@@ -301,6 +304,7 @@ public static class OperationsCaseWorkspaceEndpoints
             Guid id, HttpContext http, OperationsCaseAccess access,
             OperationsDbContext db, IConfiguration configuration, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.costs.view-origin")) return Results.Forbid();
             if (!OperationsCaseAccess.HasScope(http.User, "operations.cost.read") ||
                 !OperationsCaseAccess.HasScope(http.User, "operations.origin.read") ||
                 !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
@@ -347,6 +351,7 @@ public static class OperationsCaseWorkspaceEndpoints
             Guid id, HttpContext http, OperationsCaseAccess access,
             OperationsDbContext db, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.costs.view")) return Results.Forbid();
             if (!OperationsCaseAccess.HasScope(http.User, "operations.cost.read") ||
                 !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
             // Cost visibility does not imply permission to see customer sale values.
@@ -471,6 +476,7 @@ public static class OperationsCaseWorkspaceEndpoints
             Guid id, ConfirmOriginWeightRequest input, HttpContext http,
             OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.origin.confirm-weight")) return Results.Forbid();
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null || !OperationsCaseAccess.HasScope(http.User, "operations.origin.update") ||
                 !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
@@ -508,6 +514,7 @@ public static class OperationsCaseWorkspaceEndpoints
             Guid id, HttpContext http, OperationsCaseAccess access,
             OperationsDbContext db, IConfiguration configuration, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.origin.view-profile")) return Results.Forbid();
             if (!OperationsCaseAccess.HasScope(http.User, "operations.origin.read") ||
                 !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
             var admin = OperationsCaseAccess.IsSystemAdministrator(http.User);
@@ -542,6 +549,7 @@ public static class OperationsCaseWorkspaceEndpoints
             Guid id, UpdateOriginPlanningRequest input, HttpContext http,
             OperationsCaseAccess access, OperationsDbContext db, IConfiguration configuration, OperationsCrmAccountResolver crm, OperationsOpeningCatalogValidator catalog, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.origin.edit-planning")) return Results.Forbid();
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null || !OperationsCaseAccess.HasScope(http.User, "operations.origin.update") ||
                 !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
@@ -879,6 +887,7 @@ public static class OperationsCaseWorkspaceEndpoints
             Guid id, UpdateOriginStatusRequest input, HttpContext http,
             OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.origin.edit-progress")) return Results.Forbid();
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null ||
                 !OperationsCaseAccess.HasScope(http.User, "operations.origin.update") ||

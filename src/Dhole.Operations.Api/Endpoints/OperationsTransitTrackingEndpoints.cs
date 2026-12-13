@@ -74,6 +74,7 @@ internal static class OperationsTransitTrackingEndpoints
     {
         api.MapGet("/cases/{id:guid}/transit/tracking", async (Guid id, HttpContext h, OperationsDbContext db, OperationsCaseAccess access, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(h.User, "dhole.operations.transit.view-tracking")) return Results.Forbid();
             if (!await CanRead(db, access, h, id, ct)) return Results.Forbid();
             var stage = await Stage(db, id, ct);
             var c = await db.Cases.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct);
@@ -100,6 +101,7 @@ internal static class OperationsTransitTrackingEndpoints
         });
         api.MapPost("/cases/{id:guid}/transit/tracking", async (Guid id, ObservationRequest input, HttpContext h, OperationsDbContext db, OperationsCaseAccess access, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(h.User, "dhole.operations.transit.create-observation")) return Results.Forbid();
             var actor = OperationsCaseAccess.UserId(h.User);
             if (actor is null || !await CanRead(db, access, h, id, ct)) return Results.Forbid();
             try
@@ -150,6 +152,7 @@ internal static class OperationsTransitTrackingEndpoints
         });
         api.MapPost("/cases/{id:guid}/transit/origin-review", async (Guid id, OriginReviewRequest input, HttpContext h, OperationsDbContext db, OperationsCaseAccess access, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(h.User, "dhole.operations.transit.review-origin")) return Results.Forbid();
             var actor = OperationsCaseAccess.UserId(h.User);
             if (actor is null || !await CanRead(db, access, h, id, ct)) return Results.Forbid();
             try
@@ -184,6 +187,7 @@ internal static class OperationsTransitTrackingEndpoints
         });
         api.MapPost("/cases/{id:guid}/transit/arrival", async (Guid id, ArrivalRequest input, HttpContext h, OperationsDbContext db, OperationsCaseAccess access, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(h.User, "dhole.operations.transit.confirm-arrival")) return Results.Forbid();
             var actor = OperationsCaseAccess.UserId(h.User);
             if (actor is null || !await CanRead(db, access, h, id, ct)) return Results.Forbid();
             try
@@ -217,6 +221,7 @@ internal static class OperationsTransitTrackingEndpoints
         });
         api.MapPost("/cases/{id:guid}/transit/handoff", async (Guid id, HandoffRequest input, HttpContext h, OperationsDbContext db, OperationsCaseAccess access, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(h.User, "dhole.operations.transit.handoff")) return Results.Forbid();
             var actor = OperationsCaseAccess.UserId(h.User);
             if (actor is null || !await CanRead(db, access, h, id, ct)) return Results.Forbid();
             try
