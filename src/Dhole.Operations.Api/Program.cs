@@ -16,6 +16,12 @@ using Microsoft.IdentityModel.Tokens;
 using StackExchange.Redis;
 
 var builder = WebApplication.CreateBuilder(args);
+// Granular permission claims can exceed the 32 KiB default; keep a finite budget.
+builder.WebHost.ConfigureKestrel(options =>
+{
+    options.Limits.MaxRequestHeadersTotalSize = 128 * 1024;
+    options.Limits.Http2.MaxRequestHeaderFieldSize = 128 * 1024;
+});
 builder.Services.AddGrpc();
 builder.Services.AddHttpClient("crm-operations-contacts", client =>
     client.Timeout = TimeSpan.FromSeconds(10));

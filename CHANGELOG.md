@@ -1,3 +1,7 @@
+## [1.4.2] - 2026-12-13
+
+- Allow bounded 128 KiB total request headers for granular-scope JWTs in HTTP/1 and HTTP/2 without relaxing signature, scope, lifetime or rate-limit checks. CI and staging pending.
+
 ## [1.4.1] - 2026-12-13
 
 - Reconcile master production exact-image hosted build, checksum and retry verification, deployment SLO and host lease protections with current Operations granular scopes, later business workflows and staging verification. Preserve both histories; coordinated CI and staging pending.
