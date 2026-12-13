@@ -51,6 +51,7 @@ public static class OperationsTransitionEndpoints
             Guid id, TransferRequest input, HttpContext http, OperationsCaseAccess access, OperationsDbContext db,
             OperationsTransitionChecklist checklist, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.origin.transfer")) return Results.Forbid();
             if (!checklist.EnforcementEnabled) return Results.Conflict(new { code = "OPERATIONS_TRANSFER_DISABLED" });
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null || !OperationsCaseAccess.HasScope(http.User, "operations.workflow.transfer") ||

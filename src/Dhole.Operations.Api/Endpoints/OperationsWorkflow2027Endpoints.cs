@@ -48,6 +48,7 @@ public static class OperationsWorkflow2027Endpoints
         api.MapPost("/cases/{id:guid}/workflow/prepare", async (Guid id, PrepareRequest input, HttpContext http,
             OperationsDbContext db, OperationsCaseAccess access, IConfiguration config, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.workflow.prepare")) return Results.Forbid();
             if (!Enabled(config)) return Results.Conflict(new { code = "OPERATIONS_WORKFLOW_DISABLED" });
             if (input.ExpectedCaseVersion < 1 || input.Transfers?.Length > 10) return Results.BadRequest();
             var actor = OperationsCaseAccess.UserId(http.User);
@@ -117,6 +118,7 @@ public static class OperationsWorkflow2027Endpoints
         api.MapPost("/cases/{id:guid}/itinerary/{legId:guid}/actuals", async (Guid id, Guid legId, ActualRequest input, HttpContext http,
             OperationsDbContext db, OperationsCaseAccess access, IConfiguration config, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.itinerary.confirm-actuals")) return Results.Forbid();
             if (!Enabled(config)) return Results.Conflict(new { code = "OPERATIONS_WORKFLOW_DISABLED" });
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null || !Has(http, "operations.transit.read") || !Has(http, "operations.transit.update") ||
@@ -199,6 +201,7 @@ public static class OperationsWorkflow2027Endpoints
             DestinationDraftRequest input, HttpContext http, OperationsDbContext db, OperationsCaseAccess access,
             IConfiguration config, OperationsItineraryCatalog catalog, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.itinerary.save-destination-draft")) return Results.Forbid();
             if (!Enabled(config)) return Results.Conflict(new { code = "OPERATIONS_WORKFLOW_DISABLED" });
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null || !Has(http, "operations.destination.read") || !Has(http, "operations.destination.update") ||
@@ -249,6 +252,7 @@ public static class OperationsWorkflow2027Endpoints
             DestinationRequest input, HttpContext http, OperationsDbContext db, OperationsCaseAccess access,
             IConfiguration config, OperationsItineraryCatalog catalog, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.itinerary.complete-destination")) return Results.Forbid();
             if (!Enabled(config)) return Results.Conflict(new { code = "OPERATIONS_WORKFLOW_DISABLED" });
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null || !Has(http, "operations.destination.read") || !Has(http, "operations.destination.update") ||
@@ -311,6 +315,7 @@ public static class OperationsWorkflow2027Endpoints
         api.MapPost("/cases/{id:guid}/workflow/documentation/complete", async (Guid id, DocumentationRequest input,
             HttpContext http, OperationsDbContext db, OperationsCaseAccess access, IConfiguration config, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.workflow.complete-documentation")) return Results.Forbid();
             if (!Enabled(config)) return Results.Conflict(new { code = "OPERATIONS_WORKFLOW_DISABLED" });
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null || !Has(http, "operations.document.manage") || !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();

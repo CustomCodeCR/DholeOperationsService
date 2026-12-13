@@ -1,3 +1,7 @@
+## [1.3.0] - 2026-12-13 (candidate batch 66)
+
+- Require 19 independent transit tracking, itinerary, consolidation and workflow scopes. Retain company, stage, team, country, checklist, optimistic concurrency and existing outbox rules. Coordinated Auth, UI and staging validation required.
+
 ## [1.2.0] - 2026-12-13 (candidate batch 62)
 
 - Add 22 action-specific gates to collaboration, documents, terrestrial drafts/OCR, manifest and customer notification endpoints. Preserve case/company/team/stage ACL, idempotency, row versions, audit and outbox. Retain shared Storage owner access callbacks until coordinated consumer audit.
