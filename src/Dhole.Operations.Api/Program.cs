@@ -190,11 +190,7 @@ using (var scope = app.Services.CreateScope())
 // Dhole API Manager: authenticated runtime inventory, not a public proxy.
 app.MapGet("/api/internal/third-party-route-catalog", (HttpContext http) =>
 {
-    var allowed = http.User.Identity?.IsAuthenticated == true &&
-        http.User.Claims.Where(c => c.Type is "scope" or "scp" or "scopes")
-            .SelectMany(c => c.Value.Split([' ', ',', ';'], StringSplitOptions.RemoveEmptyEntries))
-            .Contains("integrations.thirdparty.manage", StringComparer.OrdinalIgnoreCase);
-    if (!allowed) return (IResult)Results.StatusCode(StatusCodes.Status403Forbidden);
+    if (!Dhole.Operations.Api.Authorization.RouteCatalogAuthorization.Allows(http)) return (IResult)Results.StatusCode(StatusCodes.Status403Forbidden);
     var routes = new List<object>();
     foreach (var source in ((Microsoft.AspNetCore.Routing.IEndpointRouteBuilder)app).DataSources)
         foreach (var endpoint in source.Endpoints.OfType<Microsoft.AspNetCore.Routing.RouteEndpoint>())

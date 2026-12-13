@@ -1,3 +1,7 @@
+## [1.0.0] - 2026-12-12 (partial candidate; not deployable)
+
+- MAJOR, batch 37: require the dedicated Operations route inventory machine capability and exact source/target claims, rejecting legacy, wildcard-only, conflicting subject, session and impersonation credentials. Coordinate Gateway rollout; preserve business REST, case and stage ACLs, persistence and realtime contracts.
+
 ## [0.89.0] - 2026-12-12 (staging candidate)
 
 - Preserve a uniquely routed Documentation, Finance or Destination team even when its eligible operator is unavailable; keep active progress on recovery and preserve tenant boundaries and existing rules.
