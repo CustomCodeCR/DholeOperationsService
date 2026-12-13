@@ -1,3 +1,7 @@
+## [1.4.0] - 2026-12-13 (candidate batch 67)
+
+- Require independent scopes for delegated document upload/read authorization. Keep every resource-specific predicate for stage, private notes, inventory and finance receipts, feature flags, forwarded bearer and status semantics unchanged. Coordinated Storage/Auth rollout required.
+
 ## [1.3.0] - 2026-12-13 (candidate batch 66)
 
 - Require 19 independent transit tracking, itinerary, consolidation and workflow scopes. Retain company, stage, team, country, checklist, optimistic concurrency and existing outbox rules. Coordinated Auth, UI and staging validation required.

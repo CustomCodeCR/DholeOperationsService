@@ -65,6 +65,8 @@ public static class OperationsDocumentEndpoints
             Guid stageId, HttpContext http, OperationsCaseAccess access, OperationsDbContext db,
             IConfiguration config, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.document-access.check-upload"))
+                return Results.StatusCode(403);
             if (!Enabled(config)) return Results.StatusCode(403);
             // Storage's protected owner locator is also used for private notes.
             // Always resolve a note before a stage; a note can never become transversal.
@@ -80,6 +82,8 @@ public static class OperationsDocumentEndpoints
             Guid stageId, Guid fileId, HttpContext http, OperationsCaseAccess access, OperationsDbContext db,
             IConfiguration config, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.document-access.check-read"))
+                return Results.StatusCode(403);
             if (!Enabled(config) || fileId == Guid.Empty) return Results.StatusCode(403);
             if (await db.InternalNotes.AsNoTracking().AnyAsync(n => n.Id == stageId, ct))
                 return await OperationsCollaborationEndpoints.CanAccessNoteAsync(stageId, fileId, false, http, access, db, ct)
