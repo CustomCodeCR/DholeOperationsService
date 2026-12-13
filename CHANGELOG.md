@@ -1,3 +1,7 @@
+## [1.4.1] - 2026-12-13
+
+- Reconcile master production exact-image hosted build, checksum and retry verification, deployment SLO and host lease protections with current Operations granular scopes, later business workflows and staging verification. Preserve both histories; coordinated CI and staging pending.
+
 ## [1.4.0] - 2026-12-13 (candidate batch 67)
 
 - Require independent scopes for delegated document upload/read authorization. Keep every resource-specific predicate for stage, private notes, inventory and finance receipts, feature flags, forwarded bearer and status semantics unchanged. Coordinated Storage/Auth rollout required.
