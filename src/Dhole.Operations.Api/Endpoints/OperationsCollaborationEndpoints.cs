@@ -83,6 +83,7 @@ public static class OperationsCollaborationEndpoints
         var api = app.MapGroup("/api/operations/cases/{id:guid}/collaboration").RequireAuthorization();
         api.MapGet("", async (Guid id, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, OperationsAssignedUserLabels labels, IConfiguration config, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.collaboration.view")) return Results.Forbid();
             if (!await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
             var permissions = await Permissions(id, http, access, db, ct);
             var noteTeams = permissions.Where(t => t.CanNote).Select(t => t.Id).ToArray();
@@ -213,6 +214,7 @@ public static class OperationsCollaborationEndpoints
         });
         api.MapPost("/notes", async (Guid id, NoteInput input, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.collaboration.create-note")) return Results.Forbid();
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null || !Valid(input.Body,10000) || input.RequestId == Guid.Empty) return Results.BadRequest();
             await using var tx = await db.Database.BeginTransactionAsync(ct); await Lock(db,id,ct);
@@ -230,6 +232,7 @@ public static class OperationsCollaborationEndpoints
         api.MapPost("/notes/{noteId:guid}/attachments", async (Guid id, Guid noteId, NoteAttachmentInput input, HttpContext http, OperationsCaseAccess access,
             OperationsDbContext db, IConfiguration config, IHttpClientFactory factory, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.collaboration.create-attachment")) return Results.Forbid();
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null || input.StorageFileId == Guid.Empty ||
                 !bool.TryParse(config["OperationsDocuments:Enabled"],out var enabled) || !enabled) return Results.Forbid();
@@ -250,6 +253,7 @@ public static class OperationsCollaborationEndpoints
         });
         api.MapPost("/instructions", async (Guid id, InstructionInput input, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.collaboration.create-instruction")) return Results.Forbid();
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null || input.RequestId == Guid.Empty || !Valid(input.Body,10000) || input.TeamIds is null || input.TeamIds.Length is < 1 or > 30) return Results.BadRequest();
             await using var tx = await db.Database.BeginTransactionAsync(ct); await Lock(db,id,ct);
@@ -264,6 +268,7 @@ public static class OperationsCollaborationEndpoints
         });
         api.MapPost("/instructions/{instructionId:guid}/followups", async (Guid id, Guid instructionId, FollowupInput input, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.collaboration.create-followup")) return Results.Forbid();
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null || input.RequestId == Guid.Empty || !Valid(input.Body,10000) || input.Status is not ("PENDING" or "IN_PROGRESS" or "COMPLETED")) return Results.BadRequest();
             await using var tx = await db.Database.BeginTransactionAsync(ct); await Lock(db,id,ct);
@@ -280,6 +285,7 @@ public static class OperationsCollaborationEndpoints
         });
         api.MapPost("/tasks", async (Guid id, TaskInput input, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.collaboration.create-task")) return Results.Forbid();
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null || input.RequestId == Guid.Empty || !Valid(input.Title,200) || input.Details?.Length > 10000 || !OperationsChecklistPolicy.SupportsTrigger(input.AutomaticTrigger)) return Results.BadRequest();
             await using var tx = await db.Database.BeginTransactionAsync(ct); await Lock(db,id,ct);
@@ -302,6 +308,7 @@ public static class OperationsCollaborationEndpoints
         });
         api.MapPut("/tasks/{taskId:guid}", async (Guid id, Guid taskId, TaskEdit input, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.collaboration.edit-task")) return Results.Forbid();
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null || !Valid(input.Title,200) || input.Details?.Length > 10000 || !OperationsChecklistPolicy.SupportsTrigger(input.AutomaticTrigger)) return Results.BadRequest();
             await using var tx = await db.Database.BeginTransactionAsync(ct); await Lock(db,id,ct);
@@ -319,6 +326,7 @@ public static class OperationsCollaborationEndpoints
         });
         api.MapDelete("/tasks/{taskId:guid}/{expectedVersion:long}", async (Guid id, Guid taskId, long expectedVersion, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.collaboration.delete-task")) return Results.Forbid();
             var actor = OperationsCaseAccess.UserId(http.User);
             await using var tx = await db.Database.BeginTransactionAsync(ct); await Lock(db,id,ct);
             var teams = await Permissions(id,http,access,db,ct);
@@ -333,6 +341,7 @@ public static class OperationsCollaborationEndpoints
         });
         api.MapPost("/tasks/{taskId:guid}/completion", async (Guid id, Guid taskId, TaskComplete input, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.collaboration.complete-task")) return Results.Forbid();
             var actor = OperationsCaseAccess.UserId(http.User);
             await using var tx = await db.Database.BeginTransactionAsync(ct); await Lock(db,id,ct);
             var teams = await Permissions(id,http,access,db,ct);

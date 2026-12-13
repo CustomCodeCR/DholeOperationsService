@@ -1,0 +1,161 @@
+{
+  "version": "1.2.0",
+  "status": "candidate-ci-staging-pending",
+  "routes": [
+    {
+      "file": "src/Dhole.Operations.Api/Endpoints/OperationsCollaborationEndpoints.cs",
+      "method": "GET",
+      "route": "/api/operations/cases/{id:guid}/collaboration",
+      "scope": "dhole.operations.collaboration.view",
+      "source": "operations.case.read"
+    },
+    {
+      "file": "src/Dhole.Operations.Api/Endpoints/OperationsCollaborationEndpoints.cs",
+      "method": "POST",
+      "route": "/api/operations/cases/{id:guid}/collaboration/notes",
+      "scope": "dhole.operations.collaboration.create-note",
+      "source": "operations.case.read"
+    },
+    {
+      "file": "src/Dhole.Operations.Api/Endpoints/OperationsCollaborationEndpoints.cs",
+      "method": "POST",
+      "route": "/api/operations/cases/{id:guid}/collaboration/notes/{noteId:guid}/attachments",
+      "scope": "dhole.operations.collaboration.create-attachment",
+      "source": "operations.case.read"
+    },
+    {
+      "file": "src/Dhole.Operations.Api/Endpoints/OperationsCollaborationEndpoints.cs",
+      "method": "POST",
+      "route": "/api/operations/cases/{id:guid}/collaboration/instructions",
+      "scope": "dhole.operations.collaboration.create-instruction",
+      "source": "operations.case.read"
+    },
+    {
+      "file": "src/Dhole.Operations.Api/Endpoints/OperationsCollaborationEndpoints.cs",
+      "method": "POST",
+      "route": "/api/operations/cases/{id:guid}/collaboration/instructions/{instructionId:guid}/followups",
+      "scope": "dhole.operations.collaboration.create-followup",
+      "source": "operations.case.read"
+    },
+    {
+      "file": "src/Dhole.Operations.Api/Endpoints/OperationsCollaborationEndpoints.cs",
+      "method": "POST",
+      "route": "/api/operations/cases/{id:guid}/collaboration/tasks",
+      "scope": "dhole.operations.collaboration.create-task",
+      "source": "operations.case.read"
+    },
+    {
+      "file": "src/Dhole.Operations.Api/Endpoints/OperationsCollaborationEndpoints.cs",
+      "method": "PUT",
+      "route": "/api/operations/cases/{id:guid}/collaboration/tasks/{taskId:guid}",
+      "scope": "dhole.operations.collaboration.edit-task",
+      "source": "operations.case.read"
+    },
+    {
+      "file": "src/Dhole.Operations.Api/Endpoints/OperationsCollaborationEndpoints.cs",
+      "method": "DELETE",
+      "route": "/api/operations/cases/{id:guid}/collaboration/tasks/{taskId:guid}/{expectedVersion:long}",
+      "scope": "dhole.operations.collaboration.delete-task",
+      "source": "operations.case.read"
+    },
+    {
+      "file": "src/Dhole.Operations.Api/Endpoints/OperationsCollaborationEndpoints.cs",
+      "method": "POST",
+      "route": "/api/operations/cases/{id:guid}/collaboration/tasks/{taskId:guid}/completion",
+      "scope": "dhole.operations.collaboration.complete-task",
+      "source": "operations.case.read"
+    },
+    {
+      "file": "src/Dhole.Operations.Api/Endpoints/OperationsDocumentEndpoints.cs",
+      "method": "GET",
+      "route": "/api/operations/cases/{id:guid}/documents/v2",
+      "scope": "dhole.operations.documents.view",
+      "source": "operations.case.read"
+    },
+    {
+      "file": "src/Dhole.Operations.Api/Endpoints/OperationsDocumentEndpoints.cs",
+      "method": "POST",
+      "route": "/api/operations/cases/{id:guid}/documents/v2",
+      "scope": "dhole.operations.documents.create",
+      "source": "operations.document.upload"
+    },
+    {
+      "file": "src/Dhole.Operations.Api/Endpoints/OperationsDocumentEndpoints.cs",
+      "method": "POST",
+      "route": "/api/operations/cases/{id:guid}/documents/v2/{documentId:guid}/review",
+      "scope": "dhole.operations.documents.review",
+      "source": "operations.document.validate"
+    },
+    {
+      "file": "src/Dhole.Operations.Api/Endpoints/OperationsRoadDocumentDraftEndpoints.cs",
+      "method": "GET",
+      "route": "/api/operations/cases/{id:guid}/road-document-reference",
+      "scope": "dhole.operations.road-documents.view-reference",
+      "source": "operations.case.read"
+    },
+    {
+      "file": "src/Dhole.Operations.Api/Endpoints/OperationsRoadDocumentDraftEndpoints.cs",
+      "method": "GET",
+      "route": "/api/operations/cases/{id:guid}/road-document-draft",
+      "scope": "dhole.operations.road-documents.view-draft",
+      "source": "operations.case.read"
+    },
+    {
+      "file": "src/Dhole.Operations.Api/Endpoints/OperationsRoadDocumentDraftEndpoints.cs",
+      "method": "GET",
+      "route": "/api/operations/cases/{id:guid}/road-document-preview/{kind}",
+      "scope": "dhole.operations.road-documents.view-preview",
+      "source": "operations.case.read"
+    },
+    {
+      "file": "src/Dhole.Operations.Api/Endpoints/OperationsRoadDocumentDraftEndpoints.cs",
+      "method": "PUT",
+      "route": "/api/operations/cases/{id:guid}/road-document-draft",
+      "scope": "dhole.operations.road-documents.edit-draft",
+      "source": "operations.document.upload"
+    },
+    {
+      "file": "src/Dhole.Operations.Api/Endpoints/OperationsRoadOcrEndpoints.cs",
+      "method": "POST",
+      "route": "/api/operations/cases/{id:guid}/road-document-ocr",
+      "scope": "dhole.operations.road-documents.analyze",
+      "source": "operations.document.upload"
+    },
+    {
+      "file": "src/Dhole.Operations.Api/Endpoints/OperationsRoadManifestPreparationEndpoints.cs",
+      "method": "GET",
+      "route": "/api/operations/consolidation-itineraries/{id:guid}/road-manifest-preparation",
+      "scope": "dhole.operations.road-documents.view-manifest",
+      "source": "operations.consolidation-itinerary.read"
+    },
+    {
+      "file": "src/Dhole.Operations.Api/Endpoints/OperationsEndpoints.cs",
+      "method": "POST",
+      "route": "/api/operations/cases/{id:guid}/documents",
+      "scope": "dhole.operations.documents.create-legacy",
+      "source": "operations.document.manage"
+    },
+    {
+      "file": "src/Dhole.Operations.Api/Endpoints/OperationsEndpoints.cs",
+      "method": "POST",
+      "route": "/api/operations/cases/{id:guid}/document-versions/{versionId:guid}/extractions",
+      "scope": "dhole.operations.documents.create-extraction",
+      "source": "operations.document.manage"
+    },
+    {
+      "file": "src/Dhole.Operations.Api/Endpoints/OperationsCustomerNotificationEndpoints.cs",
+      "method": "GET",
+      "route": "/api/operations/cases/{id:guid}/customer-notifications",
+      "scope": "dhole.operations.customer-notifications.view",
+      "source": "operations.case.read"
+    },
+    {
+      "file": "src/Dhole.Operations.Api/Endpoints/OperationsCustomerNotificationEndpoints.cs",
+      "method": "POST",
+      "route": "/api/operations/cases/{id:guid}/customer-notifications",
+      "scope": "dhole.operations.customer-notifications.send",
+      "source": "operations.case.read"
+    }
+  ],
+  "productionDeploymentAuthorized": false
+}

@@ -679,6 +679,7 @@ public static class OperationsEndpoints
             Guid id, NewDocumentRequest input, HttpContext http, OperationsCaseAccess access,
             RegisterDocumentHandler handler, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.documents.create-legacy")) return Results.Forbid();
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null || !OperationsCaseAccess.HasScope(http.User, "operations.document.manage") ||
                 !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
@@ -696,6 +697,7 @@ public static class OperationsEndpoints
             Guid id, Guid versionId, HttpContext http, OperationsCaseAccess access,
             QueueDocumentExtractionHandler handler, OperationsDbContext db, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.documents.create-extraction")) return Results.Forbid();
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null || !OperationsCaseAccess.HasScope(http.User, "operations.document.manage") ||
                 !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
