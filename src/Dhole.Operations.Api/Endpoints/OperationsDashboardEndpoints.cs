@@ -16,6 +16,7 @@ public static class OperationsDashboardEndpoints
             Guid? teamId, HttpContext http, OperationsCaseAccess access,
             OperationsDbContext db, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.dashboard.view")) return Results.Forbid();
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null || !OperationsCaseAccess.HasScope(http.User, "operations.case.read"))
                 return Results.Forbid();

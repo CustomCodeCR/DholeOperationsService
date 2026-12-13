@@ -24,6 +24,7 @@ public static class OperationsTransitionEndpoints
             Guid id, HttpContext http, OperationsCaseAccess access, OperationsDbContext db,
             OperationsTransitionChecklist checklist, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.origin.view-transition-checklist")) return Results.Forbid();
             if (!OperationsCaseAccess.HasScope(http.User, "operations.origin.read") ||
                 !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
             var company = OperationsCaseAccess.IsSystemAdministrator(http.User) ? null : await access.ResolveCompanyIdAsync(http.User, ct);

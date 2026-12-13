@@ -1,3 +1,7 @@
+## [1.1.0] - 2026-12-13 (candidate batch 56)
+
+- Require 20 independent endpoint scopes; retain case, department, company, owner and commercial restrictions.
+
 ## [1.0.0] - 2026-12-12 (partial candidate; not deployable)
 
 - MAJOR, batch 37: require the dedicated Operations route inventory machine capability and exact source/target claims, rejecting legacy, wildcard-only, conflicting subject, session and impersonation credentials. Coordinate Gateway rollout; preserve business REST, case and stage ACLs, persistence and realtime contracts.

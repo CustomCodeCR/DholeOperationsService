@@ -26,6 +26,7 @@ public static class OperationsManualOpeningDraftEndpoints
             HttpContext http, OperationsCaseAccess access, OperationsDbContext db,
             CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.aperture-drafts.view")) return Results.Forbid();
             var identity = await ResolveIdentityAsync(http, access, ct);
             if (identity is null) return Results.Forbid();
             var (companyId, userId) = identity.Value;
@@ -44,6 +45,7 @@ public static class OperationsManualOpeningDraftEndpoints
             SaveDraftRequest input, HttpContext http, OperationsCaseAccess access,
             OperationsDbContext db, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.aperture-drafts.save")) return Results.Forbid();
             var identity = await ResolveIdentityAsync(http, access, ct);
             if (identity is null) return Results.Forbid();
             if (input.ExpectedVersion < 0 ||
@@ -96,6 +98,7 @@ public static class OperationsManualOpeningDraftEndpoints
             HttpContext http, OperationsCaseAccess access, OperationsDbContext db,
             CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.aperture-drafts.delete")) return Results.Forbid();
             var identity = await ResolveIdentityAsync(http, access, ct);
             if (identity is null) return Results.Forbid();
             var (companyId, userId) = identity.Value;
