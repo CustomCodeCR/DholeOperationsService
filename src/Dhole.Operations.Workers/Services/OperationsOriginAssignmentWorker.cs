@@ -101,7 +101,11 @@ public sealed class OperationsOriginAssignmentWorker(
                         join stage in db.CaseStages.AsNoTracking() on leg.TransitStageId equals stage.Id
                         where leg.TransportCode == "MARITIME" && leg.ToCountryCode == "PA" &&
                             leg.DestinationKind == "ENTRY_TRANSFER" && leg.Status == "COMPLETED" && leg.ActualArrivalAtUtc != null &&
-                            stage.DepartmentCode == "TRANSITO" && (stage.Status == "PENDING" || stage.Status == "READY" || stage.Status == "IN_PROGRESS") &&
+                            stage.DepartmentCode == "TRANSITO" && (stage.Status == "PENDING" || stage.Status == "READY" || stage.Status == "IN_PROGRESS" ||
+                                (stage.Status == "COMPLETED" &&
+                                    (db.CaseStages.Any(receiver => receiver.Id == leg.DestinationStageId && receiver.Status == "WAITING_ARRIVAL") ||
+                                     db.CaseTasks.Any(task => task.CaseStageId == stage.Id && task.RuleCode == "TRANSIT_2027_DESTINATION_HANDOVER" &&
+                                        (task.Status == "PENDING" || task.Status == "IN_PROGRESS"))))) &&
                             stage.Case.Status != "COMPLETED" && stage.Case.Status != "CANCELLED"
                         select leg.CaseId).Distinct().ToArrayAsync(stoppingToken);
                     foreach (var id in panamaCases)
