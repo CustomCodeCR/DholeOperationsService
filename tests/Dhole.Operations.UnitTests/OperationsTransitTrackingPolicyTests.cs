@@ -16,6 +16,26 @@ public sealed class OperationsTransitTrackingPolicyTests
         Assert.AreEqual(OperationsOriginRouting.CentralAmericaTeam, OperationsTransportOwnership.ResponsibleOriginTeam(operation));
     }
     [TestMethod]
+    public void CaseLevelDatesAndTrackingRemainValidBeforeConnectionPlanning()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var operation = new Dhole.Operations.Domain.Models.OperationsCase {
+            ModalityCode = "FCL", OriginCountryCode = "CN", DestinationCountryCode = "CR",
+            OpeningDataJson = """{"transportType":"MARITIME","poeCatalogId":"A","podCatalogId":"B","etm":"2026-12-04","eta":"2027-01-02"}"""
+        };
+        var opening = OperationsCargoMeasurements.Parse(operation.OpeningDataJson);
+        var departure = now.AddDays(-1);
+        var tracking = new TransitTracking([new(Guid.NewGuid(),"IN_TRANSIT","",now,null,"TRACKING","",null,Guid.NewGuid())]);
+        bool Fact(string rule, TransitTracking data, Dhole.Operations.Domain.Models.OperationsItineraryLeg[] legs) =>
+            OperationsTransitTrackingPolicy.CurrentChecklistFact(rule,operation,opening,data,true,departure,legs,[],now);
+        Assert.IsFalse(OperationsTransitTrackingPolicy.IsDirectRoute(operation));
+        Assert.IsTrue(Fact("TRANSIT_2027_ESTIMATES", tracking, []));
+        Assert.IsTrue(Fact("TRANSIT_2027_ITINERARY", tracking, []));
+        Assert.IsFalse(Fact("TRANSIT_2027_ITINERARY", new TransitTracking([]), []));
+        Assert.IsFalse(Fact("TRANSIT_2027_ESTIMATES", tracking, [new()]));
+        Assert.IsFalse(Fact("TRANSIT_2027_DESTINATION_HANDOVER", tracking, []));
+    }
+    [TestMethod]
     public void OriginReceiptRequiresCompletedStageAndActualNonFutureDeparture()
     {
         var now = DateTimeOffset.UtcNow;

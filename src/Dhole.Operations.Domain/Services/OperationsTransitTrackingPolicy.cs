@@ -34,18 +34,19 @@ public static class OperationsTransitTrackingPolicy
         IReadOnlyCollection<OperationsDocument> documents, DateTimeOffset now)
     {
         var received = OriginReceived(originCompleted, departure, now);
-        var direct = legs.Count == 0 && IsDirectRoute(operation);
+        // Case-level planning and tracking are independent facts; arrival still requires verified topology.
+        // Once legs exist their estimates must be validated individually.
         return code switch
         {
             "TRANSIT_2027_HANDOVER" => received,
             "TRANSIT_2027_ESTIMATES" => legs.Count > 0
                 ? legs.All(l => l.EstimatedDepartureAtUtc.HasValue && l.EstimatedArrivalAtUtc.HasValue && l.EstimatedArrivalAtUtc.Value >= l.EstimatedDepartureAtUtc.Value)
-                : direct && (tracking.LegacyEta.HasValue
+                : (tracking.LegacyEta.HasValue
                     ? departure.HasValue && tracking.LegacyEta.Value >= departure.Value
                     : OperationsOriginTransitDuration.Calculate(opening["etm"]?.ToString(), opening["eta"]?.ToString()).State == "CALCULATED"),
             "TRANSIT_2027_ITINERARY" => legs.Count > 0
                 ? legs.OrderBy(l => l.Sequence).First().ActualDepartureAtUtc.HasValue
-                : direct && received && tracking.Observations.Any(o => !string.IsNullOrWhiteSpace(o.Status)),
+                : received && tracking.Observations.Any(o => !string.IsNullOrWhiteSpace(o.Status)),
             "TRANSIT_2027_ARRIVAL_NOTICE" => documents.Any(d => d.AccessClass == OperationsDocumentPolicy.Operational &&
                 d.DocumentDepartmentCode == "TRANSITO" && d.DocumentTypeCode is ("ARRIVAL_NOTICE" or "GENERATED_ARRIVAL_NOTICE") &&
                 d.Status is ("PENDING_REVIEW" or "APPROVED")),

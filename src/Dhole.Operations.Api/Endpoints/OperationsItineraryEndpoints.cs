@@ -158,8 +158,23 @@ public static class OperationsItineraryEndpoints
 
             var ids = input.Legs.SelectMany(x => new[] { x.FromLocationId, x.ToLocationId }).Distinct().ToArray();
             if (ids.Contains(Guid.Empty)) return Results.BadRequest(new { code = "OPERATIONS_LOCATION_INVALID" });
-            var locations = await catalog.ResolveAsync(ids, http.Request.Headers.Authorization.ToString(), ct);
+            // Resolve historical references from the persisted case, never from client-supplied labels.
+            var routeSnapshot = await db.Cases.AsNoTracking().SingleOrDefaultAsync(c => c.Id == id, ct);
+            if (routeSnapshot is null) return Results.NotFound();
+            var saved = OperationsCargoMeasurements.Parse(routeSnapshot.OpeningDataJson);
+            var anchors = new List<OperationsItineraryPolicy.RouteAnchor>();
+            foreach (var role in new[] { "pol", "poe", "pod" })
+            {
+                if (!Guid.TryParse(saved[role + "CatalogId"]?.ToString(), out var historic) || !ids.Contains(historic)) continue;
+                var label = saved[role]?.ToString();
+                if (string.IsNullOrWhiteSpace(label) || Guid.TryParse(label, out _)) label = saved[role + "Name"]?.ToString();
+                if (string.IsNullOrWhiteSpace(label) || Guid.TryParse(label, out _)) continue;
+                var country = role == "pol" ? routeSnapshot.OriginCountryCode : role == "pod" ? routeSnapshot.DestinationCountryCode : null;
+                if (anchors.All(a => a.Id != historic)) anchors.Add(new(historic, role, label, country));
+            }
+            var locations = await catalog.ResolveAsync(ids, http.Request.Headers.Authorization.ToString(), ct, anchors.ToArray());
             if (locations is null) return Results.Conflict(new { code = "OPERATIONS_LOCATION_UNVERIFIED" });
+            Guid Canonical(Guid locationId) => locations[locationId].CanonicalId ?? locationId;
 
             try
             {
@@ -170,7 +185,10 @@ public static class OperationsItineraryEndpoints
                 if (!await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
                 var operation = await db.Cases.SingleOrDefaultAsync(c => c.Id == id, ct);
                 if (operation is null || operation.Status is "COMPLETED" or "CANCELLED") return Results.Forbid();
+                if (operation.Version != routeSnapshot.Version) return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" });
                 var validation = OperationsItineraryPolicy.Validate(input.Legs, locations, operation.OriginCountryCode, operation.DestinationCountryCode);
+                if (input.Legs.Any(l => Canonical(l.FromLocationId) == Canonical(l.ToLocationId)))
+                    return Results.Conflict(new { code = "OPERATIONS_ITINERARY_ROUTE_CONFLICT" });
                 if (validation is not null) return Results.BadRequest(new { code = validation });
                 // Preserve explicit commercial route anchors. Missing legacy IDs
                 // are not inferred from labels and require an explicit draft.
@@ -217,7 +235,7 @@ public static class OperationsItineraryEndpoints
                     // replace legs referenced by later observations/documents.
                     var same = existing.Length == input.Legs.Length && existing.Zip(input.Legs).All(pair =>
                         pair.First.PlanRequestId == input.RequestId && pair.First.CreatedBy == actor.Value &&
-                        pair.First.FromLocationId == pair.Second.FromLocationId && pair.First.ToLocationId == pair.Second.ToLocationId &&
+                        pair.First.FromLocationId == Canonical(pair.Second.FromLocationId) && pair.First.ToLocationId == Canonical(pair.Second.ToLocationId) &&
                         pair.First.TransportCode == pair.Second.TransportCode && pair.First.TransitStageId == pair.Second.TransitStageId &&
                         pair.First.DestinationKind == pair.Second.DestinationKind && pair.First.DestinationStageId == pair.Second.DestinationStageId &&
                         pair.First.DestinationServiceLineId == pair.Second.DestinationServiceLineId);
@@ -228,7 +246,7 @@ public static class OperationsItineraryEndpoints
                 var now = DateTimeOffset.UtcNow;
                 var legs = input.Legs.Select((x, i) => new OperationsItineraryLeg {
                     CaseId = id, PlanRequestId = input.RequestId, Sequence = i + 1, TransportCode = x.TransportCode,
-                    FromLocationId = x.FromLocationId, ToLocationId = x.ToLocationId,
+                    FromLocationId = Canonical(x.FromLocationId), ToLocationId = Canonical(x.ToLocationId),
                     FromLabel = locations[x.FromLocationId].Label, ToLabel = locations[x.ToLocationId].Label,
                     FromCountryCode = locations[x.FromLocationId].CountryCode, ToCountryCode = locations[x.ToLocationId].CountryCode,
                     TransitStageId = x.TransitStageId, DestinationKind = x.DestinationKind,
@@ -237,7 +255,7 @@ public static class OperationsItineraryEndpoints
                 }).ToArray();
                 // A catalog-verified first leg may reuse the already confirmed Origin departure.
                 var first = legs[0];
-                if (Guid.TryParse(opening["polCatalogId"]?.ToString(), out var pol) && pol == first.FromLocationId &&
+                if (Guid.TryParse(opening["polCatalogId"]?.ToString(), out var pol) && pol == input.Legs[0].FromLocationId &&
                     first.TransportCode == OperationsTransportOwnership.Transport(operation) &&
                     stages.Any(s => s.Id == first.TransitStageId && s.Status is ("READY" or "IN_PROGRESS")))
                 {
@@ -256,7 +274,8 @@ public static class OperationsItineraryEndpoints
                 db.ItineraryLegs.AddRange(legs);
                 operation.Version++; operation.UpdatedAtUtc = now;
                 OperationsAuditWriter.Case(db, id, null, actor.Value, "operations.itinerary.draft.created", null,
-                    new { requestId = input.RequestId, legIds = legs.Select(x => x.Id), operation.Version });
+                    new { requestId = input.RequestId, legIds = legs.Select(x => x.Id), operation.Version,
+                        recoveredLocations = locations.Values.Where(l => l.CanonicalId.HasValue).Select(l => new { historicalId = l.Id, l.CanonicalId }) });
                 db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.itinerary.changed.v1",
                     JsonSerializer.Serialize(new { caseId = id, version = operation.Version })));
                 await db.SaveChangesAsync(ct);

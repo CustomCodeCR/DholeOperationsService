@@ -1,3 +1,7 @@
+## [1.4.8] - 2026-12-14
+
+- Validate persisted case-level ETD/ETA and tracking independently of connection planning; preserve leg-specific validation and arrival guards. Recover historical route identities through Config using persisted anchors and audit canonical substitutions without rewriting the commercial route.
+
 ## [1.4.7] - 2026-12-14
 
 - Restore worker workflow configuration parity with the API, enforce CI/runtime checks, and capture read-only staging acceptance evidence for the reported unassigned case. Preserve 1.4.6 transit checklist changes, existing feature opt-in, tenant isolation, permissions and outbox. Staging acceptance pending.
