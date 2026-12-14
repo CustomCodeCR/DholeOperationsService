@@ -44,7 +44,8 @@ services:
       Auth__OperationsPool__InternalServiceKey: ${INTERNAL_SERVICE_KEY}
       PricingAcceptance__CompanyId: ${OPERATIONS_ACCEPTANCE_COMPANY_ID:-}
       OperationsChecklist__Enabled: ${OPERATIONS_CHECKLIST_ENABLED:-false}
-      # Keep the worker's recovery gate aligned with the API in every environment.
+      # Panama handoff recovery requires both workflow and itinerary flags.
+      OperationsItinerary__Enabled: ${OPERATIONS_ITINERARY_ENABLED:-false}
       OperationsWorkflow2027__Enabled: ${OPERATIONS_WORKFLOW_2027_ENABLED:-false}
     networks: [dhole-runtime]
 networks:
