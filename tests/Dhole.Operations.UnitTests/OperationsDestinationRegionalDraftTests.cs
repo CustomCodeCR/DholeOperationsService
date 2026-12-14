@@ -51,6 +51,26 @@ public sealed class OperationsDestinationRegionalDraftTests
     }
 
     [TestMethod]
+    public void RegionalCoordinationCompletesFromSavedFactsWithoutFinalValidation()
+    {
+        var scope=Scope("GT") with {RegionalFromCountry="SV",Warehouse=false};
+        var progress=new Policy.Progress(new()
+        {
+            ["REG_AGENT"]=Guid.NewGuid().ToString(),
+            ["REG_COORDINATION_REFERENCE"]="Comunicación registrada",
+            ["REG_CARRIER"]=Guid.NewGuid().ToString(),
+            ["REG_BOOKING_REFERENCE"]="Reserva confirmada"
+        },[],Now,false);
+        var checks=Policy.Evaluate(scope,progress,[],[],[],Now);
+        Assert.IsTrue(checks.Single(c=>c.Code=="REG-02").Complete);
+        Assert.IsTrue(checks.Single(c=>c.Code=="REG-03").Complete);
+        Assert.IsFalse(checks.Single(c=>c.Code=="REG-BORDER").Complete);
+        Assert.IsFalse(checks.Single(c=>c.Code=="DES-12").Complete);
+        progress.Fields.Remove("REG_AGENT");
+        Assert.IsFalse(Policy.Evaluate(scope,progress,[],[],[],Now).Single(c=>c.Code=="REG-02").Complete);
+    }
+
+    [TestMethod]
     public void WarehouseCannotWithdrawMoreThanReceivedOrBeforeEntry()
     {
         var scope=Scope("GT");

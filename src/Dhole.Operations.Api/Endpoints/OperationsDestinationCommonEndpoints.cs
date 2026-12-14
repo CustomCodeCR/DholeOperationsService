@@ -19,7 +19,7 @@ namespace Dhole.Operations.Api.Endpoints;
 public static class OperationsDestinationCommonEndpoints
 {
     public sealed record SaveRequest(long ExpectedCaseVersion,long ExpectedStageVersion,
-        Dictionary<string,string> Fields,Policy.Unit[] Units,bool Validate);
+        Dictionary<string,string> Fields,Policy.Unit[] Units,bool Validate,bool SavePartialOnValidationFailure=false);
     private static bool Has(HttpContext http,string scope)=>OperationsCaseAccess.HasScope(http.User,scope);
     private static bool Open(OperationsCase operation)=>operation.Status is "ACTIVE" or "OPEN" or "APERTURA_VALIDADA";
     private static bool Permitted(HttpContext http,string country,bool write,string department)
@@ -98,7 +98,7 @@ public static class OperationsDestinationCommonEndpoints
                         fields=Policy.Fields(scope),progress=value,checks,
                         documents=DocumentCodes.ToDictionary(code=>code,code=>DocOptions(scope,code,data)),
                         freeDays=value.Units.Select(u=>new {u.Number,details=Policy.FreeDays(scope,u,data.Documents,Policy.LocalDate(now,scope.Country))}),
-                        documentaryRelease=new {confirmed=checks.Any(c=>c.Code=="DES-05"&&c.Complete),date=releaseTask?.CompletedAtUtc,evidence=releaseDocs},
+                        documentaryRelease=new {confirmed=checks.Any(c=>c.Code=="DES-05"&&c.Complete),date=checks.Any(c=>c.Code=="DES-05"&&c.Complete)?releaseTask?.CompletedAtUtc:null,evidence=releaseDocs},
                         today=Policy.LocalDate(now,scope.Country)});
                 }
             }
@@ -212,8 +212,14 @@ public static class OperationsDestinationCommonEndpoints
                 if(previous.Tax is not null && !Policy.TaxMatches(progress))
                     return Results.Conflict(new {code="OPERATIONS_REGIONAL_TAX_ALREADY_CONFIRMED"});
                 var checks=Policy.Evaluate(scope,progress,data.Documents,data.Stages,data.Tasks,now);
-                if(input.Validate && checks.Any(c=>!c.Complete))
-                    return Results.Conflict(new {code="OPERATIONS_DESTINATION_CHECKLIST_INCOMPLETE",pending=checks.Where(c=>!c.Complete).Select(c=>c.Code)});
+                var pending=checks.Where(c=>!c.Complete).ToArray();
+                if(input.Validate && pending.Length>0)
+                {
+                    if(!input.SavePartialOnValidationFailure)
+                        return Results.Conflict(new {code="OPERATIONS_DESTINATION_CHECKLIST_INCOMPLETE",pending=pending.Select(c=>c.Code)});
+                    // Preserve verified draft facts without claiming the blocked validation succeeded.
+                    progress=progress with {Validated=false};
+                }
                 // Observations remain linked to the exact authorized team and destination stage.
                 foreach(var key in new[]{"DELIVERY_NOTES","INCIDENT_DETAILS","LOCAL_COORDINATION_NOTE","CUSTOMS_INCIDENT_REFERENCE","RECEIPT_DIFFERENCES","EXPORT_COORDINATION_NOTE","EXPORT_HANDOFF_REFERENCE","PA_INCIDENT_DETAILS","PA_CONNECTION_REFERENCE","PA_SETTLEMENT_NOTE","PA_TI_RESULT","PA_DMC_RESULT","PA_TRANSFER_RESULT","REG_COORDINATION_REFERENCE","REG_CONNECTION_REFERENCE","REG_BORDER_INCIDENT"})
                     if(stage.TeamId.HasValue && fields.TryGetValue(key,out var note) && previous.Fields.GetValueOrDefault(key)!=note)
@@ -221,13 +227,13 @@ public static class OperationsDestinationCommonEndpoints
                 saved[scopeKey]=progress;
                 stage.DestinationCommonJson=Policy.Serialize(saved);
                 stage.Version++; operation.Version++; operation.UpdatedAtUtc=now;
-                OperationsAuditWriter.Case(db,id,stageId,actor.Value,input.Validate?"operations.destination.common.validated":"operations.destination.common.saved",null,
+                OperationsAuditWriter.Case(db,id,stageId,actor.Value,progress.Validated?"operations.destination.common.validated":"operations.destination.common.saved",null,
                     new {scopeKey,stage.Version,operationVersion=operation.Version,fieldCodes=fields.Keys,unitNumbers=input.Units.Select(u=>u.Number)});
                 db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",JsonSerializer.Serialize(new {caseId=id,stageId,version=operation.Version})));
                 await db.SaveChangesAsync(ct);
                 await OperationsChecklistSynchronizer.ReconcileAsync(db,id,ct);
                 await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
-                return Results.Ok(new {caseId=id,caseVersion=operation.Version,stageVersion=stage.Version});
+                return Results.Ok(new {caseId=id,caseVersion=operation.Version,stageVersion=stage.Version,validated=progress.Validated,pending=pending.Select(c=>new {c.Code,c.Title})});
             }
             catch(DbUpdateConcurrencyException) { return Results.Conflict(new {code="OPERATIONS_CASE_VERSION_CONFLICT"}); }
             catch(PostgresException e) when(e.SqlState is "40001" or "40P01") { return Results.Conflict(new {code="OPERATIONS_CASE_VERSION_CONFLICT"}); }
