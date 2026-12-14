@@ -77,10 +77,12 @@ public sealed class OperationsInboxConsumer(
                     }
                 }
                 failures = failed ? Math.Min(failures + 1, 5) : 0;
+                Dhole.WorkerHealth.WorkerReadiness.Record("redis-stream", !failed);
             }
             catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
             {
                 failures = Math.Min(failures + 1, 5);
+                Dhole.WorkerHealth.WorkerReadiness.Record("redis-stream", false);
                 Failures.Add(1);
                 logger.LogWarning("Operations realtime recovery cycle failed ({ErrorType})", ex.GetType().Name);
             }

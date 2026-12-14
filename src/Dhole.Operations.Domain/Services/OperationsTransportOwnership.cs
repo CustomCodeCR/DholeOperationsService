@@ -18,7 +18,7 @@ public static class OperationsTransportOwnership
     public static bool DirectNonMaritime(OperationsCase operation, IReadOnlyCollection<string> legs) =>
         DirectNonMaritime(Transport(operation), legs);
     public static string? ResponsibleOriginTeam(OperationsCase operation) =>
-        OperationsOriginRouting.TeamName2027(operation.ModalityCode == "AIRCONSOL" ? "AIR" : operation.ModalityCode,
+        OperationsOriginRouting.TeamName2027(OperationsOriginRouting.RoutingModality(operation.ModalityCode, OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson))["shipmentType"]?.ToString()),
             operation.OriginCountryCode, operation.DestinationCountryCode);
     public static bool TransitSatisfied(OperationsCase operation, IEnumerable<OperationsCaseStage> stages)
     {
