@@ -18,6 +18,19 @@ public sealed class OperationsWorkflow2027PolicyTests
     }
 
     [TestMethod]
+    public void DepartureBlockExplainsAuthoritativePrerequisites()
+    {
+        var now = DateTimeOffset.UtcNow;
+        Assert.AreEqual("OPERATIONS_ORIGIN_NOT_COMPLETED", OperationsWorkflow2027Policy.DepartureBlockCode("DRAFT", null, null, true, false, false, now, now));
+        Assert.AreEqual("OPERATIONS_ACTUAL_IN_FUTURE", OperationsWorkflow2027Policy.DepartureBlockCode("DRAFT", null, null, true, false, true, now.AddMinutes(1), now));
+        Assert.AreEqual("OPERATIONS_PREVIOUS_ARRIVAL_REQUIRED", OperationsWorkflow2027Policy.DepartureBlockCode("DRAFT", null, null, false, false, true, now, now));
+        Assert.AreEqual("OPERATIONS_ACTUAL_BEFORE_PREVIOUS_ARRIVAL", OperationsWorkflow2027Policy.DepartureBlockCode("DRAFT", null, now, false, true, true, now.AddMinutes(-1), now));
+        Assert.AreEqual("OPERATIONS_PREVIOUS_DESTINATION_REQUIRED", OperationsWorkflow2027Policy.DepartureBlockCode("DRAFT", null, now.AddMinutes(-1), false, false, true, now, now));
+        Assert.IsNull(OperationsWorkflow2027Policy.DepartureBlockCode("DRAFT", null, null, true, false, true, now, now));
+        Assert.IsNull(OperationsWorkflow2027Policy.DepartureBlockCode("DRAFT", null, now.AddMinutes(-1), false, true, true, now, now));
+    }
+
+    [TestMethod]
     public void DestinationDraftAllowsPartialApprovedFieldsWithoutCompletingProfile()
     {
         Assert.IsTrue(OperationsWorkflow2027Policy.ValidDraftFields(["A", "B"], new Dictionary<string,string> { ["A"]="confirmed" }));

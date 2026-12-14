@@ -1,3 +1,7 @@
+## [1.4.10] - 2026-12-14
+
+- Align actual leg confirmation capability with scope, assigned stage, origin completion and prior-leg prerequisites; return actionable codes for invalid chronology. Preserve audit, outbox, idempotency and version checks. Ecosystem 7.0.40; CI/staging pending.
+
 ## [1.4.9] - 2026-12-14
 
 - Read road document party addresses from the authorized CRM projection; preserve legacy rolling-deploy fallback and use legal names.

@@ -16,6 +16,21 @@ public static class OperationsWorkflow2027Policy
         DateTimeOffset actual, DateTimeOffset now) =>
         status == "IN_PROGRESS" && existingArrival is null && departure.HasValue && departure.Value <= actual && actual <= now;
 
+    // Shared by the read projection and the write command so the UI cannot
+    // offer a departure that the authoritative workflow would reject.
+    public static string? DepartureBlockCode(string status, DateTimeOffset? existingDeparture,
+        DateTimeOffset? previousArrival, bool first, bool previousDestinationComplete,
+        bool originCompleted, DateTimeOffset actual, DateTimeOffset now)
+    {
+        if (!originCompleted) return "OPERATIONS_ORIGIN_NOT_COMPLETED";
+        if (actual > now) return "OPERATIONS_ACTUAL_IN_FUTURE";
+        if (status != "DRAFT" || existingDeparture.HasValue) return "OPERATIONS_DEPARTURE_BLOCKED";
+        if (!first && !previousArrival.HasValue) return "OPERATIONS_PREVIOUS_ARRIVAL_REQUIRED";
+        if (!first && previousArrival!.Value > actual) return "OPERATIONS_ACTUAL_BEFORE_PREVIOUS_ARRIVAL";
+        if (!first && !previousDestinationComplete) return "OPERATIONS_PREVIOUS_DESTINATION_REQUIRED";
+        return null;
+    }
+
     private static readonly HashSet<string> DateFields = new(StringComparer.Ordinal)
     {
         "DISCHARGE_DATE", "PLANNED_WAREHOUSE_ENTRY", "ACTUAL_WAREHOUSE_ENTRY", "ESTIMATED_DECONSOLIDATION",
