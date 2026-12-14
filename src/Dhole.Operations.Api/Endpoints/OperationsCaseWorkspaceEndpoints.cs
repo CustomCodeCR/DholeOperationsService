@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Dhole.Operations.Api.Integrations;
 using Dhole.Operations.Domain.Services;
 using Dhole.Operations.Api.Security;
@@ -28,7 +29,37 @@ public static class OperationsCaseWorkspaceEndpoints
 
     public sealed record UpdateOriginStatusRequest(long ExpectedVersion, string StatusCode);
     public sealed record ConfirmOriginWeightRequest(long ExpectedVersion, decimal Value, string Unit);
-    public sealed record UpdateOriginPlanningRequest(long ExpectedVersion, string? Etd, string? Eta, string? ConsolidationReference, string? ClientPoReference = null, string? InvoiceReference = null, string? ConsolidationId = null, int? ConsolidationNumber = null, string? BookingNumber = null, string? BookingConfirmedDate = null, string? ShippingOrderDate = null, Dictionary<string, JsonElement>? OriginDetails = null, Dictionary<string, OperationsOpeningCatalogValidator.OriginRouteSelection>? Route = null, string? Incoterm = null, decimal? ActualWeightValue = null, string? ActualWeightUnit = null, string? ShipmentType = null, string? TransportType = null, Guid? CarrierId = null, Guid? AgentId = null, string? Airline = null, string? ItineraryId = null, string? GcfMode = null, string? GcfValue = null);
+    public sealed record UpdateOriginPlanningRequest(long ExpectedVersion, string? Etd, string? Eta, string? ConsolidationReference, string? ClientPoReference = null, string? InvoiceReference = null, string? ConsolidationId = null, int? ConsolidationNumber = null, string? BookingNumber = null, string? BookingConfirmedDate = null, string? ShippingOrderDate = null, Dictionary<string, JsonElement>? OriginDetails = null, Dictionary<string, OperationsOpeningCatalogValidator.OriginRouteSelection>? Route = null, string? Incoterm = null, decimal? ActualWeightValue = null, string? ActualWeightUnit = null, string? ShipmentType = null, string? TransportType = null, Guid? CarrierId = null, Guid? AgentId = null, string? Airline = null, string? ItineraryId = null, string? GcfMode = null, string? GcfValue = null, JsonElement? PickupLocations = null, Guid? PickupServiceId = null);
+
+    public static bool TryExwPickupLocations(JsonElement input, out JsonArray? points)
+    {
+        points = null;
+        if (input.ValueKind != JsonValueKind.Array || input.GetArrayLength() is < 1 or > 25) return false;
+        var result = new JsonArray();
+        foreach (var point in input.EnumerateArray())
+        {
+            if (point.ValueKind != JsonValueKind.Object ||
+                !point.TryGetProperty("address", out var address) || address.ValueKind != JsonValueKind.String ||
+                string.IsNullOrWhiteSpace(address.GetString()) || address.GetString()!.Trim().Length > 1000 ||
+                !point.TryGetProperty("cargoCondition", out var cargo) || cargo.ValueKind != JsonValueKind.String ||
+                cargo.GetString() is not ("FiscalCargo" or "NationalizedCargo")) return false;
+            bool Coordinate(string key, decimal min, decimal max, out decimal? value)
+            {
+                value = null;
+                if (!point.TryGetProperty(key, out var raw) || raw.ValueKind == JsonValueKind.Null) return true;
+                if (raw.ValueKind != JsonValueKind.Number || !raw.TryGetDecimal(out var number) || number < min || number > max) return false;
+                value = number;
+                return true;
+            }
+            if (!Coordinate("latitude", -90, 90, out var lat) || !Coordinate("longitude", -180, 180, out var lon) ||
+                lat.HasValue != lon.HasValue) return false;
+            result.Add(new JsonObject { ["address"] = address.GetString()!.Trim(), ["cargoCondition"] = cargo.GetString(),
+                ["latitude"] = lat.HasValue ? JsonValue.Create(lat.Value) : null,
+                ["longitude"] = lon.HasValue ? JsonValue.Create(lon.Value) : null });
+        }
+        points = result;
+        return true;
+    }
 
     private static readonly string[] DepartmentTabs =
     [
@@ -693,6 +724,77 @@ public static class OperationsCaseWorkspaceEndpoints
                 OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.origin.route.updated",
                     new { pol = beforeRoute["pol"], poe = beforeRoute["poe"], pod = beforeRoute["pod"], incoterm = beforeRoute["incoterm"] },
                     new { pol = data["pol"], poe = data["poe"], pod = data["pod"], incoterm = data["incoterm"] });
+            }
+            // EXW must include a physical collection point and a real catalog
+            // service. Preserve an existing explicit pickup if the term changes away.
+            var exw = string.Equals(data["incotermName"]?.ToString() ?? data["incoterm"]?.ToString(), "EXW", StringComparison.OrdinalIgnoreCase);
+            if (input.PickupLocations.HasValue || input.PickupServiceId.HasValue || (exw && input.Incoterm is not null))
+            {
+                if (!exw) return Results.BadRequest(new { code = "OPERATIONS_EXW_PICKUP_NOT_APPLICABLE" });
+                var beforePickup = new { address = data["pickupAddress"]?.DeepClone(), locations = data["pickupLocations"]?.DeepClone(), required = data["requiresPickup"]?.DeepClone() };
+                if (input.PickupLocations.HasValue)
+                {
+                    if (!TryExwPickupLocations(input.PickupLocations.Value, out var points))
+                        return Results.BadRequest(new { code = "OPERATIONS_EXW_PICKUP_POINT_REQUIRED" });
+                    data["pickupLocations"] = points;
+                    data["pickupAddress"] = points![0]!["address"]!.ToString();
+                }
+                else if (data["pickupLocations"] is not JsonArray savedPoints || savedPoints.Count == 0 ||
+                    savedPoints.Any(p => p is not JsonObject point || string.IsNullOrWhiteSpace(point["address"]?.ToString()) ||
+                        point["cargoCondition"]?.ToString() is not ("FiscalCargo" or "NationalizedCargo")))
+                    return Results.BadRequest(new { code = "OPERATIONS_EXW_PICKUP_POINT_REQUIRED" });
+                else data["pickupAddress"] = savedPoints[0]!["address"]!.ToString();
+
+                var services = await db.CaseServiceLines.Where(x => x.CaseId == id).ToArrayAsync(ct);
+                var pickupService = services.FirstOrDefault(x => OperationsOpeningDraftPolicy.IsPickupService(x.ServiceCode, x.ServiceName));
+                if (pickupService is null)
+                {
+                    if (input.PickupServiceId is not Guid pickupId || pickupId == Guid.Empty)
+                        return Results.BadRequest(new { code = "OPERATIONS_EXW_PICKUP_SERVICE_REQUIRED" });
+                    var verified = await catalog.ValidateOriginReferenceAsync("service", pickupId,
+                        http.Request.Headers.Authorization.ToString(), ct);
+                    if (verified.ErrorCode is not null)
+                        return Results.Json(new { code = verified.ErrorCode, field = "pickupService" }, statusCode: verified.StatusCode);
+                    if (string.IsNullOrWhiteSpace(verified.Code) || verified.Code.Length > 60 ||
+                        !verified.Code.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-' or '.') ||
+                        string.IsNullOrWhiteSpace(verified.Label) || verified.Label.Length > 200 ||
+                        !OperationsOpeningDraftPolicy.IsPickupService(verified.Code, verified.Label))
+                        return Results.BadRequest(new { code = "OPERATIONS_EXW_PICKUP_SERVICE_INVALID" });
+                    var service = new OperationsCaseServiceLine
+                    {
+                        CaseId = id, IdempotencyKey = Guid.NewGuid(), PricingServiceId = pickupId,
+                        ServiceCode = verified.Code.Trim().ToUpperInvariant(), ServiceName = verified.Label.Trim(),
+                        CreatedBy = actor.Value, Source = "OPERATIONS_ADDED", RequiresPricingReview = true, ReviewStatus = "PENDING_PRICING"
+                    };
+                    var alert = new OperationsCommercialAlert
+                    {
+                        CaseId = id, ServiceLineId = service.Id, Code = "UNQUOTED_SERVICE", Severity = "YELLOW",
+                        Status = "PENDING_PRICING", CreatedBy = actor.Value
+                    };
+                    var review = new OperationsPricingReviewRequest
+                    {
+                        CaseId = id, ServiceLineId = service.Id, QuoteId = operation.SourceQuoteId,
+                        AcceptedOptionId = operation.SourceQuoteOptionId,
+                        Reason = "Servicio de recolección requerido por cambio operativo a EXW.", RequestedBy = actor.Value
+                    };
+                    db.CaseServiceLines.Add(service);
+                    db.CommercialAlerts.Add(alert);
+                    db.PricingReviewRequests.Add(review);
+                    OperationsCommercialReviewEndpoints.AppendOpeningService(data, pickupId, service.ServiceCode, service.ServiceName);
+                    OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.pricing-review.requested", null,
+                        new { serviceId = service.Id, alertId = alert.Id, reviewId = review.Id, service.ServiceCode });
+                    db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.pricing-review.requested.v1",
+                        JsonSerializer.Serialize(new { caseId = id, operation.Idtra, operation.CompanyId, reviewRequestId = review.Id,
+                            serviceId = service.Id, service.ServiceCode, review.Reason, requestedBy = actor.Value,
+                            requestedAtUtc = review.RequestedAtUtc, quoteId = operation.SourceQuoteId, acceptedOptionId = operation.SourceQuoteOptionId })));
+                    db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.discrepancy.detected.v1",
+                        JsonSerializer.Serialize(new { caseId = id, alertId = alert.Id, reviewRequestId = review.Id, severity = "YELLOW", version = operation.Version + 1 })));
+                }
+                else if (pickupService.PricingServiceId is Guid existingPickupId)
+                    OperationsCommercialReviewEndpoints.AppendOpeningService(data, existingPickupId, pickupService.ServiceCode, pickupService.ServiceName);
+                data["requiresPickup"] = true;
+                OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.origin.pickup.updated", beforePickup,
+                    new { address = data["pickupAddress"], locations = data["pickupLocations"], required = true });
             }
             if (input.ActualWeightValue.HasValue || input.ActualWeightUnit is not null)
             {
