@@ -327,7 +327,7 @@ public static class OperationsEndpoints
                 ordered = query.OrderByDescending(c => exactGcf.Contains(c.Id))
                     .ThenByDescending(c => c.SequenceNumber).ThenByDescending(c => c.CreatedAtUtc).ThenBy(c => c.Id);
             }
-            var items = await ordered
+            var rawItems = await ordered
                 .Skip((currentPage - 1) * size).Take(size).Select(c => new
                 {
                     c.Id, c.Idtra, c.AccountId, c.ExecutiveUserId, c.ModalityCode,
@@ -345,33 +345,35 @@ public static class OperationsEndpoints
                     PendingValidatorIds = db.ApertureValidations.Where(v => v.CaseStage.CaseId == c.Id &&
                         v.Status == "PENDING" && v.CaseStage.Status == "PENDING_VALIDATION" &&
                         c.Status == "PENDING_VALIDATION").OrderBy(v => v.Slot).Take(1).Select(v => v.UserId).ToArray(),
-                    DepartmentCode = c.Stages.OrderByDescending(s => s.Status == "IN_PROGRESS")
-                        .ThenByDescending(s => s.Status == "READY")
-                        .ThenByDescending(s => s.StartedAtUtc)
-                        .Select(s => s.DepartmentCode).FirstOrDefault(),
-                    DepartmentStatus = c.Stages.OrderByDescending(s => s.Status == "IN_PROGRESS")
-                        .ThenByDescending(s => s.Status == "READY")
-                        .ThenByDescending(s => s.StartedAtUtc)
-                        .Select(s => s.Status).FirstOrDefault(),
-                    TeamName = c.Stages.OrderByDescending(s => s.Status == "IN_PROGRESS")
-                        .ThenByDescending(s => s.Status == "READY")
-                        .ThenByDescending(s => s.StartedAtUtc)
-                        .Select(s => db.Teams.Where(t => t.Id == s.TeamId)
-                            .Select(t => t.Name).FirstOrDefault()).FirstOrDefault(),
-                    AssignedUserId = c.Stages.OrderByDescending(s => s.Status == "IN_PROGRESS")
-                        .ThenByDescending(s => s.Status == "READY")
-                        .ThenByDescending(s => s.StartedAtUtc)
-                        .Select(s => db.StageAssignments.Where(a =>
-                            a.CaseStageId == s.Id && a.ReleasedAtUtc == null)
-                            .Select(a => (Guid?)a.UserId).FirstOrDefault()).FirstOrDefault() ??
-                        db.ApertureValidations.Where(v =>
-                            v.CaseStage.CaseId == c.Id && v.Status == "PENDING")
-                            .OrderBy(v => v.Slot).Select(v => (Guid?)v.UserId).FirstOrDefault(),
+                    Stages = c.Stages.Select(s => new
+                    {
+                        s.Id, s.DepartmentCode, s.Status, s.StartedAtUtc,
+                        TeamName = db.Teams.Where(t => t.Id == s.TeamId).Select(t => t.Name).FirstOrDefault(),
+                        AssignedUserId = db.StageAssignments.Where(a => a.CaseStageId == s.Id && a.ReleasedAtUtc == null)
+                            .Select(a => (Guid?)a.UserId).FirstOrDefault()
+                    }).ToArray(),
                     OriginStatusCode = db.OriginProgress.Where(p =>
                             p.CaseStage.CaseId == c.Id &&
                             p.CaseStage.DepartmentCode == "COORDINACION_ORIGEN")
                         .Select(p => p.StatusCode).FirstOrDefault()
                 }).ToArrayAsync(ct);
+            var items = rawItems.Select(c =>
+            {
+                var currentStageId = OperationsResponsibilityPolicy.Select(c.Stages.Select(s =>
+                    new OperationsResponsibilityPolicy.Stage(s.Id, s.DepartmentCode, s.Status, s.StartedAtUtc)));
+                var stage = c.Stages.FirstOrDefault(s => s.Id == currentStageId);
+                return new
+                {
+                    c.Id, c.Idtra, c.AccountId, c.ExecutiveUserId, c.ModalityCode,
+                    c.OriginCountryCode, c.DestinationCountryCode, c.ApertureType, c.SourceQuoteId,
+                    c.SourceQuoteOptionId, c.QuoteNumber, c.Status, c.Priority, c.CreatedAtUtc, c.UpdatedAtUtc,
+                    c.UnassignedDepartments, c.PendingValidatorIds, CurrentStageId = currentStageId,
+                    DepartmentCode = stage?.DepartmentCode, DepartmentStatus = stage?.Status, TeamName = stage?.TeamName,
+                    AssignedUserId = stage?.AssignedUserId ?? (stage?.DepartmentCode == "APERTURAS"
+                        ? c.PendingValidatorIds.Select(x => (Guid?)x).FirstOrDefault() : null),
+                    c.OriginStatusCode
+                };
+            }).ToArray();
             // The page is already case-authorized. Return only customer labels, never raw commercial JSON.
             var caseIds = items.Select(x => x.Id).ToArray();
             var savedNames = await db.AcceptedQuoteSnapshots.AsNoTracking()
