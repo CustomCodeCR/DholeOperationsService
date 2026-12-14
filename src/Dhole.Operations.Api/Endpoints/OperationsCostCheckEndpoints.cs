@@ -47,8 +47,12 @@ public static class OperationsCostCheckEndpoints
         foreach (var stage in stages)
         {
             var area = stage.DepartmentCode == "COORDINACION_ORIGEN" ? "ORIGIN" :
+                stage.DepartmentCode == "TRANSITO" && stage.Status is ("READY" or "IN_PROGRESS") ? "TRANSIT" :
                 destination is not null && stage.DepartmentCode == destination ? "DESTINATION" : null;
             if (area is null) continue;
+            if (area == "TRANSIT" && !admin &&
+                !(OperationsCaseAccess.HasScope(http.User, "operations.transit.read") &&
+                  OperationsCaseAccess.HasScope(http.User, "operations.transit.update"))) continue;
             if (area == "DESTINATION" && !admin &&
                 !(OperationsCaseAccess.HasScope(http.User, "operations.destination.read") &&
                   (OperationsCaseAccess.HasScope(http.User, "operations.destination.all") ||
@@ -60,6 +64,17 @@ public static class OperationsCostCheckEndpoints
                 result[area] = stage.Id;
         }
         return result;
+    }
+
+    private static bool TryLineStage(OperationsCommercialSnapshotReader.SnapshotCost row, string? area,
+        Dictionary<string, Guid> areas, out Guid stageId)
+    {
+        stageId = Guid.Empty;
+        if (area is not null && areas.TryGetValue(area, out stageId)) return true;
+        // Only freight may be revalidated in Transit. Origin agent/pickup costs
+        // and destination services retain their existing ownership.
+        return row.CostDetailType?.Trim().ToUpperInvariant() is ("FREIGHT" or "FLETE") &&
+            areas.TryGetValue("TRANSIT", out stageId);
     }
 
     private static bool ValidLine(OperationsCommercialSnapshotReader.SnapshotCost row) =>
@@ -87,7 +102,7 @@ public static class OperationsCostCheckEndpoints
             {
                 checks.TryGetValue(row.Id, out var check);
                 var area = OperationsCostRevisionReference.IsPickup(row) ? "ORIGIN" : OperationsCostOwnership.Area(row.CostDetailType);
-                return new { lineId = row.Id, area, canValidate = ValidLine(row) && (allCosts || (area is not null && areas.ContainsKey(area))),
+                return new { lineId = row.Id, area, canValidate = ValidLine(row) && (allCosts || TryLineStage(row, area, areas, out _)),
                     status = check?.Status ?? "PENDING", actualAmount = check?.ActualAmount,
                     difference = check?.Difference, reason = check?.Reason, checkedAtUtc = check?.CheckedAtUtc };
             }).ToArray();
@@ -96,7 +111,7 @@ public static class OperationsCostCheckEndpoints
                 OperationsCostRevisionReference.RequiresPickup(operation) && !lines.Any(OperationsCostRevisionReference.IsPickup) &&
                 (allCosts || areas.ContainsKey("ORIGIN"));
             var additionalAreas = eligible && HasWrite(http) && operation.Status is not ("CANCELLED" or "COMPLETED")
-                ? (allCosts ? new[] { "ORIGIN", "DESTINATION" } : areas.Keys.OrderBy(x => x).ToArray()) : Array.Empty<string>();
+                ? (allCosts ? new[] { "ORIGIN", "TRANSIT", "DESTINATION" } : areas.Keys.OrderBy(x => x).ToArray()) : Array.Empty<string>();
             var additionalCosts = checks.Values.Where(x => x.Status == "ADDITIONAL" && x.ExtraDescription != null)
                 .OrderBy(x => x.CheckedAtUtc).Select(x => new { lineId = x.LineId, description = x.ExtraDescription,
                     supplierName = x.ExtraSupplierName, area = x.ExtraArea, chargeBasis = x.ExtraChargeBasis,
@@ -185,7 +200,7 @@ public static class OperationsCostCheckEndpoints
             if (!allCosts)
             {
                 var areas = await EditableAreas(db, operation, http, access, ct);
-                if (area is null || !areas.TryGetValue(area, out var assignedStageId)) return Results.Forbid();
+                if (!TryLineStage(row, area, areas, out var assignedStageId)) return Results.Forbid();
                 stageId = assignedStageId;
             }
             if (input.Status is not ("MATCH" or "CHANGED")) return Results.BadRequest(new { code = "OPERATIONS_COST_STATUS_INVALID" });
@@ -240,7 +255,7 @@ public static class OperationsCostCheckEndpoints
         var reason = input.Reason?.Trim();
         if (string.IsNullOrWhiteSpace(description) || description.Length > 200 ||
             string.IsNullOrWhiteSpace(supplier) || supplier.Length > 200 ||
-            area is not ("ORIGIN" or "DESTINATION") ||
+            area is not ("ORIGIN" or "TRANSIT" or "DESTINATION") ||
             basis is not ("PerShipment" or "PerContainer" or "PerDocument" or "PerDay" or "PerHour" or "PerUnit" or "PerPackage" or "PerKg" or "PerCbm" or "PerTruck" or "PerTrip") ||
             currency is not { Length: 3 } || !currency.All(c => c is >= 'A' and <= 'Z') ||
             extra.Quantity <= 0 || extra.Quantity > 1000000000m || extra.UnitCost <= 0 || extra.UnitCost > 1000000000m ||
