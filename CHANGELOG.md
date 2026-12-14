@@ -1,3 +1,7 @@
+## [1.4.6] - 2026-12-14
+
+- Bind OperationsWorkflow2027 to the background worker as well as the API, restoring processing of durable assignment receipts in enabled environments. Enforce configuration parity in CI and verify the real running containers during deployment. Add read-only aggregate staging assignment diagnostics; preserve existing workflow authorization, opt-in feature flags and data. CI and authenticated staging acceptance pending.
+
 ## [1.4.5] - 2026-12-14
 
 - Recover standard Documentation, Finance and Destination pools when older tenants have a unique active catalog team but no department assignment rule. Preserve all existing rules, company isolation, assigned-team constraints, recipient authorization, durable retries and realtime events. Add PostgreSQL regressions. CI and authenticated staging pending.
