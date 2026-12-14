@@ -21,6 +21,8 @@ public sealed class OperationsCostCheck
     public string? ExtraChargeBasis { get; set; }
     public decimal? ExtraQuantity { get; set; }
     public decimal? ExtraUnitCost { get; set; }
+    public Guid? ExtraSourceCostId { get; set; }
+    public string? ExtraCostDetailType { get; set; }
     public Guid CheckedBy { get; set; }
     public DateTimeOffset CheckedAtUtc { get; set; }
 }

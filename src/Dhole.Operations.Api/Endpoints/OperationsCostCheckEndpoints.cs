@@ -12,7 +12,7 @@ namespace Dhole.Operations.Api.Endpoints;
 public static class OperationsCostCheckEndpoints
 {
     public sealed record AdditionalCostInput(string Description, string SupplierName, string Area,
-        string ChargeBasis, decimal Quantity, decimal UnitCost, string CurrencyCode);
+        string ChargeBasis, decimal Quantity, decimal UnitCost, string CurrencyCode, Guid? SourceCostId = null, string? CostDetailType = null);
     public sealed record CheckInput(long ExpectedVersion, Guid SnapshotId, int CommercialRevision,
         string Status, decimal? ActualAmount, string? Reason, AdditionalCostInput? Additional = null);
 
@@ -116,6 +116,7 @@ public static class OperationsCostCheckEndpoints
                 .OrderBy(x => x.CheckedAtUtc).Select(x => new { lineId = x.LineId, description = x.ExtraDescription,
                     supplierName = x.ExtraSupplierName, area = x.ExtraArea, chargeBasis = x.ExtraChargeBasis,
                     quantity = x.ExtraQuantity, unitCost = x.ExtraUnitCost, amount = x.ActualAmount, x.CurrencyCode,
+                    sourceCostId = x.ExtraSourceCostId, costDetailType = x.ExtraCostDetailType,
                     x.Reason, x.CheckedAtUtc, canEdit = x.ExtraArea != null && additionalAreas.Contains(x.ExtraArea) }).ToArray();
             return Results.Ok(new { caseId = id, snapshotId = snapshot.Id, snapshot.CommercialRevision,
                 state = eligible ? "AVAILABLE" : "ALLOCATION_REVIEW_REQUIRED", items, canAddPickup, additionalAreas, additionalCosts,
@@ -256,7 +257,9 @@ public static class OperationsCostCheckEndpoints
         if (string.IsNullOrWhiteSpace(description) || description.Length > 200 ||
             string.IsNullOrWhiteSpace(supplier) || supplier.Length > 200 ||
             area is not ("ORIGIN" or "TRANSIT" or "DESTINATION") ||
-            basis is not ("PerShipment" or "PerContainer" or "PerDocument" or "PerDay" or "PerHour" or "PerUnit" or "PerPackage" or "PerKg" or "PerCbm" or "PerTruck" or "PerTrip") ||
+            basis is not ("PerShipment" or "PerContainer" or "PerDocument" or "PerDay" or "PerHour" or "PerUnit" or "PerPackage" or "PerKg" or "PerCbm" or "PerTruck" or "PerTrip" or "PerService" or "PerTeu" or "PerPickup" or "PerChargeableCbm" or "PerCft" or "PerChargeableCft" or "PerLb" or "Per100Kg" or "PerTon" or "PerPallet") ||
+            extra.SourceCostId == Guid.Empty ||
+            (extra.CostDetailType is not null && extra.CostDetailType is not ("Freight" or "AgentCharge" or "OriginCharge" or "DestinationCharge" or "PortCharge" or "CustomsCharge" or "InlandTransport" or "Documentation" or "Insurance" or "Other")) ||
             currency is not { Length: 3 } || !currency.All(c => c is >= 'A' and <= 'Z') ||
             extra.Quantity <= 0 || extra.Quantity > 1000000000m || extra.UnitCost <= 0 || extra.UnitCost > 1000000000m ||
             string.IsNullOrWhiteSpace(reason) || reason.Length > 300)
@@ -280,6 +283,8 @@ public static class OperationsCostCheckEndpoints
             x.SnapshotId == snapshot.Id && x.CommercialRevision == snapshot.CommercialRevision && x.LineId == key, ct);
         if (check is not null && (check.Status != "ADDITIONAL" || check.ExtraDescription is null || check.ExtraArea != area))
             return Results.Conflict(new { code = "OPERATIONS_ADDITIONAL_COST_ID_COLLISION" });
+        if (check is not null && (check.ExtraSourceCostId != extra.SourceCostId || check.ExtraCostDetailType != extra.CostDetailType))
+            return Results.Conflict(new { code = "OPERATIONS_ADDITIONAL_COST_CATALOG_IMMUTABLE" });
         if (check is not null && check.ExtraDescription == description && check.ExtraSupplierName == supplier &&
             check.ExtraChargeBasis == basis && check.ExtraQuantity == extra.Quantity && check.ExtraUnitCost == extra.UnitCost &&
             check.CurrencyCode == currency && check.Reason == reason)
@@ -298,11 +303,13 @@ public static class OperationsCostCheckEndpoints
         check.QuotedAmount = 0; check.ActualAmount = total; check.Difference = total;
         check.ExtraDescription = description; check.ExtraSupplierName = supplier; check.ExtraArea = area;
         check.ExtraChargeBasis = basis; check.ExtraQuantity = extra.Quantity; check.ExtraUnitCost = extra.UnitCost;
+        check.ExtraSourceCostId = extra.SourceCostId; check.ExtraCostDetailType = extra.CostDetailType;
         check.Reason = reason; check.CheckedBy = actor; check.CheckedAtUtc = DateTimeOffset.UtcNow;
         operation.Version++; operation.UpdatedAtUtc = check.CheckedAtUtc;
         OperationsAuditWriter.Case(db, caseId, stageId, actor, "operations.additional-cost.recorded", before,
             new { snapshotId = snapshot.Id, snapshot.CommercialRevision, check.LineId, check.ExtraDescription, check.ExtraSupplierName,
                 check.ExtraArea, check.ExtraChargeBasis, check.ExtraQuantity, check.ExtraUnitCost, check.CurrencyCode,
+                check.ExtraSourceCostId, check.ExtraCostDetailType,
                 check.ActualAmount, check.Reason });
         db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
             JsonSerializer.Serialize(new { caseId, version = operation.Version })));
