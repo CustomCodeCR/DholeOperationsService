@@ -135,10 +135,12 @@ public sealed class OperationsOutboxPublisher(
                     }
                 }
                 failures = failed ? Math.Min(failures + 1, 4) : 0;
+                Dhole.WorkerHealth.WorkerReadiness.Record("outbox", !failed);
             }
             catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
             {
                 failures = Math.Min(failures + 1, 4);
+                Dhole.WorkerHealth.WorkerReadiness.Record("outbox", false);
                 Failed.Add(1);
                 logger.LogWarning("Operations Outbox cycle failed ({ErrorType})", ex.GetType().Name);
             }

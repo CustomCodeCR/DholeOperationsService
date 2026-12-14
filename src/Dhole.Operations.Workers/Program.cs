@@ -23,4 +23,7 @@ builder.Services.AddHostedService<OperationsArrivalNoticeWorker>();
 builder.Services.AddHostedService<OperationsPricingAcceptanceInboxWorker>();
 builder.Services.AddHostedService<OperationsConsolidationScheduleWorker>();
 builder.Services.AddHostedService<OperationsPricingReviewResolutionInboxWorker>();
+Dhole.WorkerHealth.WorkerReadiness.Install(builder.Services, "operations-workers");
+Dhole.WorkerHealth.WorkerReadiness.Require("outbox", 180);
+Dhole.WorkerHealth.WorkerReadiness.Require("redis-stream", 180);
 await builder.Build().RunAsync();
