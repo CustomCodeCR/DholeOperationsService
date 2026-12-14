@@ -44,7 +44,7 @@ public sealed class OperationsItineraryCatalog(IHttpClientFactory factory, IConf
     }
 
     public async Task<IReadOnlyDictionary<Guid, OperationsItineraryPolicy.Location>?> ResolveAsync(
-        Guid[] ids, string authorization, CancellationToken ct)
+        Guid[] ids, string authorization, CancellationToken ct, OperationsItineraryPolicy.RouteAnchor[]? anchors = null)
     {
         if (!Uri.TryCreate(configuration["Config:ApiBaseUrl"], UriKind.Absolute, out var baseUri) ||
             baseUri.Scheme is not ("http" or "https") || !string.IsNullOrEmpty(baseUri.UserInfo) ||
@@ -55,7 +55,7 @@ public sealed class OperationsItineraryCatalog(IHttpClientFactory factory, IConf
         using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(new Uri(baseUri.AbsoluteUri.TrimEnd('/') + "/"),
             "api/config/operations/route-locations/resolve"));
         request.Headers.Authorization = bearer;
-        request.Content = JsonContent.Create(new { ids });
+        request.Content = JsonContent.Create(new { ids, anchors });
         try
         {
             using var response = await factory.CreateClient("config-operations-opening").SendAsync(request, ct);
@@ -64,7 +64,8 @@ public sealed class OperationsItineraryCatalog(IHttpClientFactory factory, IConf
             if (rows is null || rows.Length != ids.Length || rows.Any(r => r is null ||
                 !ids.Contains(r.Id) || !OperationsItineraryPolicy.Country(r.CountryCode) ||
                 string.IsNullOrWhiteSpace(r.Label) || r.Label.Length > 250 ||
-                r.TerminalType is not ("CY" or "APT" or "SD")) || rows.Select(r => r.Id).Distinct().Count() != ids.Length) return null;
+                r.TerminalType is not ("CY" or "APT" or "SD") || r.CanonicalId == Guid.Empty ||
+                r.CanonicalId.HasValue && !(anchors ?? []).Any(a => a.Id == r.Id)) || rows.Select(r => r.Id).Distinct().Count() != ids.Length) return null;
             return rows.ToDictionary(r => r.Id);
         }
         catch (HttpRequestException) { return null; }
