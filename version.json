@@ -4,7 +4,7 @@
   "component": "DholeOperationsService",
   "version": "1.4.12",
   "ecosystemVersion": "7.0.44",
-  "releaseId": "DH-20261214-MULTIMODAL-TRANSIT-744",
+  "releaseId": "DH-20261212-GRANULAR-SCOPES-4000",
   "releaseStatus": "candidate-ci-staging-pending",
   "businessReleaseId": "DH-20261212-GRANULAR-SCOPES-4000"
 }
