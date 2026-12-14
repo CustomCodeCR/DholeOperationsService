@@ -113,6 +113,15 @@ public static class OperationsOriginDetails
             if (key == "equipment" && (normalized is not JsonArray units ||
                 ExpectedEquipmentCount(opening) is not int expected || units.Count != expected))
             { invalidField = key; return false; }
+            if (key == "equipment" && normalized is JsonArray nextUnits && details["equipmentUnits"] is JsonArray previousUnits)
+            {
+                // Compatibility with older clients that send identifiers only.
+                for (var i = 0; i < Math.Min(nextUnits.Count, previousUnits.Count); i++)
+                    if (nextUnits[i] is JsonObject next && previousUnits[i] is JsonObject previous &&
+                        string.Equals(next["containerNumber"]?.ToString(), previous["containerNumber"]?.ToString(), StringComparison.OrdinalIgnoreCase))
+                        foreach (var field in new[] { "weightValue", "weightUnit", "volumeValue", "volumeUnit" })
+                            if (!next.ContainsKey(field) && previous.ContainsKey(field)) next[field] = previous[field]?.DeepClone();
+            }
             var canonical = Canonical(key);
             if (key is "whs" or "carrier" && !JsonNode.DeepEquals(details[canonical], normalized))
             {
@@ -127,6 +136,24 @@ public static class OperationsOriginDetails
             { invalidField = pair.Item2; return false; }
         }
         if (patch.ContainsKey("volumeValue") || patch.ContainsKey("volumeUnit")) NormalizeSharedVolume(details);
+        if (profile.Code is "FCL" or "FTL" && details["equipmentUnits"] is JsonArray equipment)
+        {
+            var weight = EquipmentTotal(equipment, "weightValue", "weightUnit", "KG", "LB", 0.45359237m);
+            var volume = EquipmentTotal(equipment, "volumeValue", "volumeUnit", "CBM", "CFT", 0.028316846592m);
+            var previous = ReadShared(opening)["equipmentUnits"] as JsonArray;
+            if (weight is > 0m)
+                OperationsCargoMeasurements.ConfirmWeight(details, weight.Value, "KG");
+            else if (patch.ContainsKey("equipment") && EquipmentTotal(previous, "weightValue", "weightUnit", "KG", "LB", 0.45359237m) is > 0m)
+                foreach (var field in new[] { "actualWeightValue", "actualWeightUnit", "actualWeightKg" }) details[field] = null;
+            if (volume is > 0m)
+            {
+                details["volumeValue"] = volume.Value;
+                details["volumeUnit"] = "CBM";
+                details["volumeCbm"] = volume.Value;
+            }
+            else if (patch.ContainsKey("equipment") && EquipmentTotal(previous, "volumeValue", "volumeUnit", "CBM", "CFT", 0.028316846592m) is > 0m)
+                foreach (var field in new[] { "volumeValue", "volumeUnit", "volumeCbm" }) details[field] = null;
+        }
         // Only commit the complete validated patch; rejected patches leave the case untouched.
         opening.Clear();
         foreach (var (key, value) in details) opening[key] = value?.DeepClone();
@@ -226,6 +253,22 @@ public static class OperationsOriginDetails
         return total;
     }
 
+    private static decimal? EquipmentTotal(JsonArray? units, string valueKey, string unitKey, string baseUnit, string alternativeUnit, decimal factor)
+    {
+        if (units is null || units.Count == 0) return null;
+        decimal total = 0;
+        foreach (var item in units)
+        {
+            if (item is not JsonObject row || OperationsCargoMeasurements.Positive(row[valueKey]) is not decimal value) return null;
+            var unit = row[unitKey]?.ToString();
+            if (unit == baseUnit) total += value;
+            else if (unit == alternativeUnit) total += value * factor;
+            else return null;
+        }
+        var rounded = decimal.Round(total, 6);
+        return rounded > 0 && total <= 1_000_000_000_000m ? rounded : null;
+    }
+
     private static bool TryEquipment(JsonElement value, bool road, out JsonNode? node)
     {
         node = null;
@@ -239,12 +282,13 @@ public static class OperationsOriginDetails
             foreach (var property in row.EnumerateObject())
             {
                 var common = property.Name is "containerNumber" or "sealNumber" or "equipmentLoadedDate";
-                var roadField = road && property.Name is ("vehiclePlate" or "weightValue" or "weightUnit" or "volumeValue" or "volumeUnit" or "packageCount" or "cargoDescription" or "dangerousGoods" or "overweight");
-                if ((!common && !roadField) || property.Value.ValueKind != JsonValueKind.String) return false;
+                var measurement = property.Name is "weightValue" or "weightUnit" or "volumeValue" or "volumeUnit";
+                var roadField = road && property.Name is ("vehiclePlate" or "packageCount" or "cargoDescription" or "dangerousGoods" or "overweight");
+                if ((!common && !measurement && !roadField) || property.Value.ValueKind != JsonValueKind.String) return false;
                 var text = property.Value.GetString()!.Trim();
                 if (text.Length > (property.Name == "cargoDescription" ? 4000 : 100) ||
                     (property.Name == "equipmentLoadedDate" && text.Length > 0 && !IsDate(text))) return false;
-                if (text.Length > 0 && roadField)
+                if (text.Length > 0 && (roadField || measurement))
                 {
                     if (property.Name is "weightValue" or "volumeValue" or "packageCount")
                     {
@@ -259,7 +303,7 @@ public static class OperationsOriginDetails
                 }
                 result[property.Name] = text;
             }
-            if (road && new[] { ("weightValue", "weightUnit"), ("volumeValue", "volumeUnit") }.Any(pair =>
+            if (new[] { ("weightValue", "weightUnit"), ("volumeValue", "volumeUnit") }.Any(pair =>
                 !string.IsNullOrWhiteSpace(result[pair.Item1]?.ToString()) && string.IsNullOrWhiteSpace(result[pair.Item2]?.ToString()))) return false;
             var number = result["containerNumber"]?.ToString() ?? "";
             if (number.Length > 0 && !numbers.Add(number)) return false;
