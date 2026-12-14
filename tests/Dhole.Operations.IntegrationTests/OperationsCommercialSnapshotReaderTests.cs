@@ -7,6 +7,18 @@ namespace Dhole.Operations.IntegrationTests;
 public sealed class OperationsCommercialSnapshotReaderTests
 {
     [TestMethod]
+    public void SummaryPreservesCatalogIdentity()
+    {
+        var id = Guid.NewGuid();
+        var json = JsonSerializer.Serialize(new { route = new { polId = id, poeId = id, podId = id },
+            providers = new { carrierId = id, agentId = id }, equipment = new[] { new { equipmentId = id, quantity = 2 } } });
+        using var doc = JsonDocument.Parse(JsonSerializer.Serialize(OperationsCommercialSnapshotReader.Summary(json)));
+        foreach (var key in new[] { "polId", "poeId", "podId", "carrierId", "agentId" })
+            Assert.AreEqual(id, doc.RootElement.GetProperty(key).GetGuid());
+        Assert.AreEqual(id, doc.RootElement.GetProperty("equipment")[0].GetProperty("equipmentId").GetGuid());
+    }
+
+    [TestMethod]
     public void SnapshotRetainsAllRowsAndFinancialScope()
     {
         const string json = """
