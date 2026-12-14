@@ -1,3 +1,7 @@
+## [1.4.7] - 2026-12-14
+
+- Restore worker workflow configuration parity with the API, enforce CI/runtime checks, and capture read-only staging acceptance evidence for the reported unassigned case. Preserve 1.4.6 transit checklist changes, existing feature opt-in, tenant isolation, permissions and outbox. Staging acceptance pending.
+
 ## [1.4.6] - 2026-12-14
 
 - Reconcile transit checklist against persisted Origin departure, verified itinerary estimates and arrival notice; reserve destination handoff completion for the actual transaction. Inherit actual first-leg departure from completed Origin when catalog anchors match. Preserve realtime outbox and granular authorization. CI and staging pending.
