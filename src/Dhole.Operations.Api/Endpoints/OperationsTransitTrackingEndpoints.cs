@@ -42,50 +42,77 @@ internal static class OperationsTransitTrackingEndpoints
             JsonSerializer.Serialize(new { caseId = c.Id, stageId = s.Id, version = c.Version, status = c.Status })));
         await db.SaveChangesAsync(ct);
     }
-    private static async Task<OperationsCaseStage?> Stage(OperationsDbContext db, Guid id, CancellationToken ct, bool readOnly = false)
+    private static bool PanamaTracking(HttpContext http) =>
+        string.Equals(http.Request.Query["owner"].ToString(), "PANAMA", StringComparison.Ordinal);
+    private static async Task<OperationsCaseStage?> Stage(OperationsDbContext db, Guid id, CancellationToken ct, bool readOnly = false, bool panama = false)
     {
         var operation = await db.Cases.AsNoTracking().SingleOrDefaultAsync(c => c.Id == id, ct);
         if (operation is null) return null;
-        var modes = await db.ItineraryLegs.AsNoTracking().Where(l => l.CaseId == id && l.Status != "CANCELLED")
-            .Select(l => l.TransportCode).ToArrayAsync(ct);
-        var department = OperationsTransportOwnership.DirectNonMaritime(operation, modes) ? "COORDINACION_ORIGEN" : "TRANSITO";
+        var legs = await db.ItineraryLegs.AsNoTracking().Where(l => l.CaseId == id && l.Status != "CANCELLED").ToArrayAsync(ct);
         var stages = readOnly ? db.CaseStages.AsNoTracking() : db.CaseStages.AsQueryable();
+        if (panama)
+        {
+            var route = OperationsPanamaHandoffPolicy.Route(legs);
+            if (route is null || !OperationsPanamaHandoffPolicy.Arrived(route.Entry, DateTimeOffset.UtcNow) ||
+                route.Road.ToCountryCode != operation.DestinationCountryCode ||
+                !await db.CaseServiceLines.AnyAsync(s => s.Id == route.Entry.DestinationServiceLineId && s.CaseId == id && !s.RequiresPricingReview, ct))
+                return null;
+            return await stages.SingleOrDefaultAsync(x => x.CaseId == id && x.Id == route.Entry.DestinationStageId &&
+                x.DepartmentCode == "PANAMA" && x.Status != "SKIPPED", ct);
+        }
+        var modes = legs.Select(l => l.TransportCode).ToArray();
+        var department = OperationsTransportOwnership.DirectNonMaritime(operation, modes) ? "COORDINACION_ORIGEN" : "TRANSITO";
         return await stages.SingleOrDefaultAsync(x => x.CaseId == id && x.DepartmentCode == department && x.Status != "SKIPPED", ct);
     }
-    private static async Task<bool> CanRead(OperationsDbContext db, OperationsCaseAccess access, HttpContext h, Guid id, CancellationToken ct)
+    private static async Task<bool> CanRead(OperationsDbContext db, OperationsCaseAccess access, HttpContext h, Guid id, CancellationToken ct, bool panama = false)
     {
         if (!await access.CanReadAsync(id, h.User, ct)) return false;
-        var stage = await Stage(db, id, ct, readOnly: true);
-        if (stage is null || !ReadScope(h, stage.DepartmentCode)) return false;
+        var stage = await Stage(db, id, ct, readOnly: true, panama: panama);
+        if (stage is null) return false;
+        if (panama)
+        {
+            if (!OperationsWorkflow2027Endpoints.HasPanamaRoadAccess(h)) return false;
+            var company = OperationsCaseAccess.IsSystemAdministrator(h.User) ? null : await access.ResolveCompanyIdAsync(h.User, ct);
+            return await access.FilterVisibleCases(db.Cases.AsNoTracking().Where(c => c.Id == id), h.User, company, department: "PANAMA").AnyAsync(ct);
+        }
+        if (!ReadScope(h, stage.DepartmentCode)) return false;
         return await access.CanReadTrackingStageAsync(id, stage.DepartmentCode, h.User, ct);
     }
     private static async Task<bool> CanWrite(OperationsCaseAccess access, HttpContext h, OperationsCaseStage? stage, CancellationToken ct) =>
-        stage is not null && Active(stage) && WriteScope(h, stage.DepartmentCode) && await access.CanEditAssignedStageAsync(stage.Id, h.User, ct);
+        stage is not null && Active(stage) && (stage.DepartmentCode == "PANAMA"
+            ? OperationsWorkflow2027Endpoints.HasPanamaRoadAccess(h) : WriteScope(h, stage.DepartmentCode)) &&
+        await access.CanEditAssignedStageAsync(stage.Id, h.User, ct);
     public static void Map(RouteGroupBuilder api)
     {
         api.MapGet("/cases/{id:guid}/transit/tracking", async (Guid id, HttpContext h, OperationsDbContext db, OperationsCaseAccess access, CancellationToken ct) =>
         {
             if (!OperationsCaseAccess.HasScope(h.User, "dhole.operations.transit.view-tracking")) return Results.Forbid();
-            if (!await CanRead(db, access, h, id, ct)) return Results.Forbid();
-            var stage = await Stage(db, id, ct);
+            var panama = PanamaTracking(h);
+            if (!await CanRead(db, access, h, id, ct, panama)) return Results.Forbid();
+            var stage = await Stage(db, id, ct, panama: panama);
             var c = await db.Cases.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct);
             if (stage is null || c is null || stage.Status == "SKIPPED") return Results.NotFound();
             var data = TransitTracking.Read(stage.TransitTrackingJson);
             var legs = await db.ItineraryLegs.AsNoTracking().Where(x => x.CaseId == id && x.Status != "CANCELLED").OrderBy(x => x.Sequence).ToArrayAsync(ct);
-            var departure = await Departure(db, id, ct);
-            var editable = await CanWrite(access, h, stage, ct) && (stage.DepartmentCode == "TRANSITO" || departure.HasValue);
-            var arrived = legs.Length > 0 ? (legs.All(x => x.ActualArrivalAtUtc.HasValue && x.Status == "COMPLETED") ? legs.Last().ActualArrivalAtUtc : null) : data.LegacyArrivalAt;
+            var route = OperationsPanamaHandoffPolicy.Route(legs);
+            var road = panama ? route?.Road : null;
+            var transferred = !panama && route != null && OperationsPanamaHandoffPolicy.Arrived(route.Entry, DateTimeOffset.UtcNow) &&
+                stage.DepartmentCode == "TRANSITO";
+            var departure = panama ? road?.ActualDepartureAtUtc : await Departure(db, id, ct);
+            var editable = await CanWrite(access, h, stage, ct) && !transferred && (panama || stage.DepartmentCode == "TRANSITO" || departure.HasValue);
+            var arrived = panama ? road?.ActualArrivalAtUtc : transferred ? route!.Entry.ActualArrivalAtUtc :
+                legs.Length > 0 ? (legs.All(x => x.ActualArrivalAtUtc.HasValue && x.Status == "COMPLETED") ? legs.Last().ActualArrivalAtUtc : null) : data.LegacyArrivalAt;
             var finalLeg = legs.LastOrDefault();
             var finalReady = finalLeg is not null && finalLeg.DestinationKind == "FINAL" &&
                 finalLeg.ToCountryCode == c.DestinationCountryCode && finalLeg.DestinationStageId.HasValue &&
                 legs.All(x => x.TransitStageId == stage.Id && x.Status == "COMPLETED" && x.ActualArrivalAtUtc.HasValue);
             h.Response.Headers.CacheControl = "private, no-store";
-            return Results.Ok(new { caseId = id, caseVersion = c.Version, stageId = stage.Id, ownerDepartment = stage.DepartmentCode, transport = Mode(c), canEdit = editable,
+            return Results.Ok(new { caseId = id, caseVersion = c.Version, stageId = stage.Id, ownerDepartment = stage.DepartmentCode, transport = panama ? "ROAD" : Mode(c), canEdit = editable,
                 hasLegs = legs.Length > 0, departureAt = departure, arrivalAt = arrived, legacyEta = data.LegacyEta,
                 canConfirmArrival = editable && OperationsCaseAccess.HasScope(h.User, "dhole.operations.transit.confirm-arrival") && Direct(c) && legs.Length == 0 && departure.HasValue && arrived is null,
                 canHandoff = stage.DepartmentCode == "TRANSITO" && editable && OperationsCaseAccess.HasScope(h.User, "dhole.operations.transit.handoff") && arrived.HasValue && OperationsWorkflow2027Policy.SupportedDestination(c.DestinationCountryCode) &&
                     (legs.Length == 0 ? Direct(c) : finalReady),
-                canReviewOrigin = editable && (Mode(c) == "MARITIME" || legs.Any(x => x.TransportCode == "MARITIME")),
+                canReviewOrigin = !panama && editable && (Mode(c) == "MARITIME" || legs.Any(x => x.TransportCode == "MARITIME")),
                 originReview = new { isCurrent = OperationsTransitTrackingPolicy.ReviewIsCurrent(data.OriginReview, OperationsCargoMeasurements.Parse(c.OpeningDataJson)),
                     reviewedAt = data.OriginReview?.ReviewedAt, reviewerId = data.OriginReview?.ReviewerId, reason = data.OriginReview?.Reason },
                 observations = data.Observations });
@@ -94,12 +121,13 @@ internal static class OperationsTransitTrackingEndpoints
         {
             if (!OperationsCaseAccess.HasScope(h.User, "dhole.operations.transit.create-observation")) return Results.Forbid();
             var actor = OperationsCaseAccess.UserId(h.User);
-            if (actor is null || !await CanRead(db, access, h, id, ct)) return Results.Forbid();
+            var panama = PanamaTracking(h);
+            if (actor is null || !await CanRead(db, access, h, id, ct, panama)) return Results.Forbid();
             try
             {
                 await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
                 await OperationsStageChecklistGate.LockAsync(db, id, ct);
-                var stage = await Stage(db, id, ct);
+                var stage = await Stage(db, id, ct, panama: panama);
                 var c = await db.Cases.SingleOrDefaultAsync(x => x.Id == id, ct);
                 if (stage is null || c is null || !await CanWrite(access, h, stage, ct)) return Results.Forbid();
                 var data = TransitTracking.Read(stage.TransitTrackingJson);
@@ -112,11 +140,16 @@ internal static class OperationsTransitTrackingEndpoints
                 if (c.Version != input.ExpectedCaseVersion) return Conflict();
                 var now = DateTimeOffset.UtcNow;
                 if (input.RequestId == Guid.Empty || data.Observations.Length >= 1000 ||
-                    !OperationsTransitTrackingPolicy.Valid(Mode(c), input.Status, input.Kind, input.Location, input.Detail, input.Reference, input.OccurredAt, input.NextUpdateAt, now))
+                    !OperationsTransitTrackingPolicy.Valid(panama ? "ROAD" : Mode(c), input.Status, input.Kind, input.Location, input.Detail, input.Reference, input.OccurredAt, input.NextUpdateAt, now))
                     return Results.BadRequest(new { code = "OPERATIONS_TRANSIT_TRACKING_INVALID" });
                 var hasLegs = await db.ItineraryLegs.AnyAsync(x => x.CaseId == id && x.Status != "CANCELLED", ct);
                 if (input.LegacyEta.HasValue && hasLegs) return Conflict("OPERATIONS_TRANSIT_USE_LEG_ESTIMATES");
-                var departure = await Departure(db, id, ct);
+                var route = OperationsPanamaHandoffPolicy.Route(await db.ItineraryLegs.AsNoTracking().Where(l => l.CaseId == id).ToArrayAsync(ct));
+                if (!panama && stage.DepartmentCode == "TRANSITO" && route != null && OperationsPanamaHandoffPolicy.Arrived(route.Entry, now))
+                    return Conflict("OPERATIONS_TRANSIT_TRANSFERRED_TO_PANAMA");
+                if (panama && (route is null || input.OccurredAt < route.Entry.ActualArrivalAtUtc!.Value || OperationsPanamaHandoffPolicy.Arrived(route.Road, now)))
+                    return Conflict("OPERATIONS_PANAMA_TRACKING_NOT_ACTIVE");
+                var departure = panama ? route?.Road.ActualDepartureAtUtc : await Departure(db, id, ct);
                 if (stage.DepartmentCode == "COORDINACION_ORIGEN" && !departure.HasValue) return Conflict("OPERATIONS_DEPARTURE_REQUIRED");
                 if (input.LegacyEta.HasValue && departure.HasValue && input.LegacyEta.Value < departure.Value)
                     return Results.BadRequest(new { code = "OPERATIONS_TRANSIT_ESTIMATE_INVALID" });

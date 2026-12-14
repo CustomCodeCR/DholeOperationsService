@@ -111,6 +111,8 @@ public static class OperationsPanamaHandoff
         var targetLeg = OperationsPanamaHandoffPolicy.Arrived(route.Road, now) ? route.Road.Id : route.Entry.Id;
         var receipt = confirmed.FirstOrDefault(a => MatchesArrival(a.AfterJson, targetLeg));
         if (receipt?.ActorUserId is not Guid actor) return false;
+        await OperationsChecklistSynchronizer.ReconcileAsync(db, caseId, ct);
+        await db.SaveChangesAsync(ct);
         if (!await ApplyAsync(db, operation, route, stages, actor, now, ct)) return false;
         operation.Version++; operation.UpdatedAtUtc = now;
         db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
