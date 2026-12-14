@@ -19,7 +19,7 @@ namespace Dhole.Operations.Api.Endpoints;
 public static class OperationsDestinationCommonEndpoints
 {
     public sealed record SaveRequest(long ExpectedCaseVersion,long ExpectedStageVersion,
-        Dictionary<string,string> Fields,Policy.Unit[] Units,bool Validate,bool SavePartialOnValidationFailure=false);
+        Dictionary<string,string> Fields,Policy.Unit[] Units,bool Validate,bool SavePartialOnValidationFailure=false,bool StartOnly=false);
     private static bool Has(HttpContext http,string scope)=>OperationsCaseAccess.HasScope(http.User,scope);
     private static bool Open(OperationsCase operation)=>operation.Status is "ACTIVE" or "OPEN" or "APERTURA_VALIDADA";
     private static bool Permitted(HttpContext http,string country,bool write,string department)
@@ -149,6 +149,21 @@ public static class OperationsDestinationCommonEndpoints
                 var scope=Policy.Scopes(operation,stage,data.Legs,data.Services,data.Stages).SingleOrDefault(s=>s.Key==scopeKey);
                 if(scope is null || scope.LegId.HasValue && data.Legs.Any(l=>l.Id==scope.LegId&&l.DestinationExecutionJson!=null)) return Results.Forbid();
                 var now=DateTimeOffset.UtcNow;
+                // Explicit start uses the same authorized scope and optimistic lock as draft saves.
+                // It never rewrites destination facts or bypasses completion gates.
+                if(input.StartOnly)
+                {
+                    if(input.Validate || input.Fields is null || input.Units is null || input.Fields.Count!=0 || input.Units.Length!=0)
+                        return Results.BadRequest(new {code="OPERATIONS_DESTINATION_DATA_INVALID"});
+                    if(stage.Status=="READY")
+                    {
+                        stage.Status="IN_PROGRESS"; stage.StartedAtUtc??=now; stage.Version++;
+                        OperationsAuditWriter.Case(db,id,stageId,actor.Value,"operations.destination.started",null,new {scopeKey,stage.Version});
+                        await OperationsWorkflow2027Endpoints.Changed(db,operation,ct);
+                    }
+                    await tx.CommitAsync(ct);
+                    return Results.Ok(new {caseId=id,caseVersion=operation.Version,stageVersion=stage.Version});
+                }
                 if(!Policy.ValidInput(scope,input.Fields,input.Units,now))
                     return Results.BadRequest(new {code="OPERATIONS_DESTINATION_DATA_INVALID"});
                 var fields=input.Fields.Where(x=>!string.IsNullOrWhiteSpace(x.Value)).ToDictionary(x=>x.Key,x=>x.Value.Trim(),StringComparer.Ordinal);
@@ -226,6 +241,11 @@ public static class OperationsDestinationCommonEndpoints
                         db.InternalNotes.Add(new OperationsInternalNote {CaseId=id,CaseStageId=stageId,OwnerTeamId=stage.TeamId,CreatedBy=actor.Value,Body="Destino · "+scopeKey+" · "+note});
                 saved[scopeKey]=progress;
                 stage.DestinationCommonJson=Policy.Serialize(saved);
+                if(stage.Status=="READY")
+                {
+                    stage.Status="IN_PROGRESS"; stage.StartedAtUtc??=now;
+                    OperationsAuditWriter.Case(db,id,stageId,actor.Value,"operations.destination.started",null,new {scopeKey});
+                }
                 stage.Version++; operation.Version++; operation.UpdatedAtUtc=now;
                 OperationsAuditWriter.Case(db,id,stageId,actor.Value,progress.Validated?"operations.destination.common.validated":"operations.destination.common.saved",null,
                     new {scopeKey,stage.Version,operationVersion=operation.Version,fieldCodes=fields.Keys,unitNumbers=input.Units.Select(u=>u.Number)});
