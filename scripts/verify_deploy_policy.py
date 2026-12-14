@@ -54,3 +54,10 @@ assert api.count(binding) == 1, "Operations API workflow gate binding missing or
 assert worker.count(binding) == 1, "Operations worker workflow gate binding missing or duplicated"
 assert "OPERATIONS_WORKFLOW_2027_ENABLED: 'true'" in staging, "Staging must exercise workflow recovery"
 print("PASS: Operations API and worker use the same workflow feature flag")
+
+# Panama handoff reconciliation requires both flags, not just Workflow2027.
+itinerary_binding = "      OperationsItinerary__Enabled: ${OPERATIONS_ITINERARY_ENABLED:-false}"
+assert api.count(itinerary_binding) == 1, "Operations API itinerary gate binding missing or duplicated"
+assert worker.count(itinerary_binding) == 1, "Operations worker itinerary gate binding missing or duplicated"
+assert "OPERATIONS_ITINERARY_ENABLED: 'true'" in staging, "Staging must exercise itinerary recovery"
+print("PASS: Operations API and worker use the same itinerary feature flag")

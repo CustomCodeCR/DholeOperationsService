@@ -1,3 +1,7 @@
+## [1.7.2] - 2026-12-14
+
+- Configure the itinerary feature flag on the Operations worker as well as the API. Panama historical handoff recovery requires both flags; validate both in CI and on running containers. Preserve the reported-case staging acceptance gate, audit, idempotency and existing production feature settings. Ecosystem 7.4.2; CI and staging pending.
+
 ## [1.7.1] - 2026-12-14
 
 - Distinguish verified Panama arrival from actual Transit closure and receiver state; recover incomplete historical handoffs transactionally, preserve authorized assignments and checklist facts, add PostgreSQL regressions and staging acceptance for the reported case. Preserve 1.7.0 additional catalog cost changes. Ecosystem 7.4.1; CI and staging pending.

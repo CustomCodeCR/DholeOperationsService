@@ -62,15 +62,25 @@ if [[ "$COMPOSE_PROJECT" == "dhole-staging" && "$expected_workflow" != "true" ]]
   echo "Operations workflow recovery must be enabled in staging" >&2
   exit 1
 fi
+expected_itinerary="${OPERATIONS_ITINERARY_ENABLED:-$(read_key OPERATIONS_ITINERARY_ENABLED)}"
+expected_itinerary="${expected_itinerary:-false}"
+case "$expected_itinerary" in true|false) ;; *) echo "Invalid Operations itinerary feature flag" >&2; exit 1;; esac
+if [[ "$COMPOSE_PROJECT" == "dhole-staging" && "$expected_itinerary" != "true" ]]; then
+  echo "Operations itinerary recovery must be enabled in staging" >&2
+  exit 1
+fi
 for service in operations-api operations-workers; do
   mapfile -t ids < <(docker ps -q --filter "label=com.docker.compose.project=$COMPOSE_PROJECT" --filter "label=com.docker.compose.service=$service")
   (( ${#ids[@]} > 0 )) || { echo "Missing running $service ($COMPOSE_PROJECT)" >&2; exit 1; }
   for id in "${ids[@]}"; do
     actual="$(docker exec "$id" sh -c 'printf "%s" "${OperationsWorkflow2027__Enabled:-}"')"
     [[ "$actual" == "$expected_workflow" ]] || { echo "$service workflow flag mismatch ($COMPOSE_PROJECT)" >&2; exit 1; }
+    actual_itinerary="$(docker exec "$id" sh -c 'printf "%s" "${OperationsItinerary__Enabled:-}"')"
+    [[ "$actual_itinerary" == "$expected_itinerary" ]] || { echo "$service itinerary flag mismatch ($COMPOSE_PROJECT)" >&2; exit 1; }
   done
 done
 echo "Operations workflow flag verified on API and all workers: $expected_workflow ($COMPOSE_PROJECT)"
+echo "Operations itinerary flag verified on API and all workers: $expected_itinerary ($COMPOSE_PROJECT)"
 
 # Read-only aggregate evidence for assignment recovery. This is diagnostics,
 # not a business mutation or proof that every configured pool is eligible.
