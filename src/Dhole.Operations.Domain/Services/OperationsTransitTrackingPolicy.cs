@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Security.Cryptography;
 using System.Text;
+using Dhole.Operations.Domain.Models;
 namespace Dhole.Operations.Domain.Services;
 
 public sealed record TransitObservation(Guid RequestId, string Status, string Location, DateTimeOffset OccurredAt,
@@ -15,6 +16,44 @@ public sealed record TransitTracking(TransitObservation[] Observations, DateTime
 }
 public static class OperationsTransitTrackingPolicy
 {
+    public static bool IsDirectRoute(OperationsCase c)
+    {
+        var data = OperationsCargoMeasurements.Parse(c.OpeningDataJson);
+        var entry = data["poeCatalogId"]?.ToString();
+        var destination = data["podCatalogId"]?.ToString();
+        if (OperationsTransportOwnership.Transport(c) is ("ROAD" or "AIR"))
+            return OperationsItineraryPolicy.Country(c.OriginCountryCode) && OperationsItineraryPolicy.Country(c.DestinationCountryCode);
+        return OperationsTransportOwnership.Transport(c) == "MARITIME" &&
+            (string.IsNullOrWhiteSpace(entry) || string.IsNullOrWhiteSpace(destination) || entry == destination);
+    }
+    public static bool FactManaged(string? code) => code is "TRANSIT_2027_HANDOVER" or "TRANSIT_2027_ESTIMATES" or "TRANSIT_2027_ITINERARY" or "TRANSIT_2027_ARRIVAL_NOTICE" or "TRANSIT_2027_DESTINATION_HANDOVER";
+    public static bool OriginReceived(bool completed, DateTimeOffset? departure, DateTimeOffset now) =>
+        completed && departure.HasValue && departure.Value <= now;
+    public static bool CurrentChecklistFact(string? code, OperationsCase operation, JsonObject opening, TransitTracking tracking,
+        bool originCompleted, DateTimeOffset? departure, IReadOnlyCollection<OperationsItineraryLeg> legs,
+        IReadOnlyCollection<OperationsDocument> documents, DateTimeOffset now)
+    {
+        var received = OriginReceived(originCompleted, departure, now);
+        var direct = legs.Count == 0 && IsDirectRoute(operation);
+        return code switch
+        {
+            "TRANSIT_2027_HANDOVER" => received,
+            "TRANSIT_2027_ESTIMATES" => legs.Count > 0
+                ? legs.All(l => l.EstimatedDepartureAtUtc.HasValue && l.EstimatedArrivalAtUtc.HasValue && l.EstimatedArrivalAtUtc.Value >= l.EstimatedDepartureAtUtc.Value)
+                : direct && (tracking.LegacyEta.HasValue
+                    ? departure.HasValue && tracking.LegacyEta.Value >= departure.Value
+                    : OperationsOriginTransitDuration.Calculate(opening["etm"]?.ToString(), opening["eta"]?.ToString()).State == "CALCULATED"),
+            "TRANSIT_2027_ITINERARY" => legs.Count > 0
+                ? legs.OrderBy(l => l.Sequence).First().ActualDepartureAtUtc.HasValue
+                : direct && received && tracking.Observations.Any(o => !string.IsNullOrWhiteSpace(o.Status)),
+            "TRANSIT_2027_ARRIVAL_NOTICE" => documents.Any(d => d.AccessClass == OperationsDocumentPolicy.Operational &&
+                d.DocumentDepartmentCode == "TRANSITO" && d.DocumentTypeCode is ("ARRIVAL_NOTICE" or "GENERATED_ARRIVAL_NOTICE") &&
+                d.Status is ("PENDING_REVIEW" or "APPROVED")),
+            // Only the actual transfer command completes this task.
+            _ => false
+        };
+    }
+
     // Review the canonical operational facts, not a second editable copy.
     // Schedule estimates and routine status changes intentionally do not invalidate this review.
     public static string OriginFingerprint(JsonObject opening)
