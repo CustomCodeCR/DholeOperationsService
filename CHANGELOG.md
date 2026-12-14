@@ -1,3 +1,7 @@
+## [1.7.2] - 2026-12-14
+
+- Preserve accepted quote route, provider and equipment catalog identities in the non-financial Operations workspace projection. Ecosystem 7.4.2; CI and staging pending.
+
 ## [1.7.1] - 2026-12-14
 
 - Distinguish verified Panama arrival from actual Transit closure and receiver state; recover incomplete historical handoffs transactionally, preserve authorized assignments and checklist facts, add PostgreSQL regressions and staging acceptance for the reported case. Preserve 1.7.0 additional catalog cost changes. Ecosystem 7.4.1; CI and staging pending.
