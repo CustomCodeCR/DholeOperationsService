@@ -1,3 +1,7 @@
+## [1.5.2] - 2026-12-14
+
+- Distinguish confirmed Panama arrival from persisted administrative transfer. Permit an authorized retry of the existing transactional Panama handoff when real arrival is already recorded, preserving route verification, assignment, version guards, audit and outbox. Add policy regression; ecosystem 7.1.2, CI and staging pending.
+
 ## [1.5.1] - 2026-12-14
 
 - Close maritime Transit automatically at verified Panama entry arrival; keep the assigned Panama stage active for the final road leg, allow its scoped tracking and estimates, queue final destination on actual arrival, recover historical cases transactionally, and preserve unrelated checklist evidence. Ecosystem 7.1.1; CI and staging pending.
