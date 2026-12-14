@@ -124,7 +124,7 @@ public static class OperationsWorkflow2027Endpoints
             if (actor is null || !Has(http, "operations.transit.read") || !Has(http, "operations.transit.update") ||
                 !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
             if (input.ExpectedCaseVersion < 1 || input.ExpectedLegVersion < 1 || input.Kind is not ("DEPARTURE" or "ARRIVAL") ||
-                input.ActualAt == default || !Evidence(input.Evidence)) return Results.BadRequest();
+                input.ActualAt == default || !Evidence(input.Evidence)) return Results.BadRequest(new { code = "OPERATIONS_ACTUAL_INPUT_INVALID" });
             try
             {
                 await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
@@ -149,15 +149,18 @@ public static class OperationsWorkflow2027Endpoints
                 if (input.Kind == "DEPARTURE")
                 {
                     var previous = legs.LastOrDefault(x => x.Sequence < leg.Sequence);
-                    if (!stages.Any(s => s.DepartmentCode == "COORDINACION_ORIGEN" && s.Status == "COMPLETED") ||
-                        !OperationsWorkflow2027Policy.CanDepart(leg.Status, leg.ActualDepartureAtUtc,
-                            previous?.ActualArrivalAtUtc, leg.Sequence == 1, previous?.DestinationKind == "NONE" || previous?.DestinationExecutionJson != null,
-                            actual, now)) return Results.Conflict(new { code = "OPERATIONS_DEPARTURE_BLOCKED" });
+                    var departureBlock = OperationsWorkflow2027Policy.DepartureBlockCode(leg.Status, leg.ActualDepartureAtUtc,
+                        previous?.ActualArrivalAtUtc, leg.Sequence == 1, previous?.DestinationKind == "NONE" || previous?.DestinationExecutionJson != null,
+                        stages.Any(s => s.DepartmentCode == "COORDINACION_ORIGEN" && s.Status == "COMPLETED"), actual, now);
+                    if (departureBlock is not null) return Results.Conflict(new { code = departureBlock });
                     leg.ActualDepartureAtUtc = actual; leg.Status = "IN_PROGRESS";
                     transit.Status = "IN_PROGRESS"; transit.StartedAtUtc ??= actual; transit.Version++;
                 }
                 else
                 {
+                    if (actual > now) return Results.Conflict(new { code = "OPERATIONS_ACTUAL_IN_FUTURE" });
+                    if (leg.ActualDepartureAtUtc.HasValue && actual < leg.ActualDepartureAtUtc.Value)
+                        return Results.Conflict(new { code = "OPERATIONS_ARRIVAL_BEFORE_DEPARTURE" });
                     if (!OperationsWorkflow2027Policy.CanArrive(leg.Status, leg.ActualDepartureAtUtc, leg.ActualArrivalAtUtc, actual, now))
                         return Results.Conflict(new { code = "OPERATIONS_ARRIVAL_BLOCKED" });
                     // Final arrival is a physical fact, not the administrative handoff.

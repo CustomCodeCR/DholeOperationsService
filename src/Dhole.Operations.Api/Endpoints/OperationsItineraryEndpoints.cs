@@ -96,6 +96,22 @@ public static class OperationsItineraryEndpoints
                     (s.Status is "READY" or "IN_PROGRESS")))
                     if (await access.CanEditAssignedStageAsync(stage.Id, http.User, ct)) editableTransit.Add(stage.Id);
             var legs = await db.ItineraryLegs.AsNoTracking().Where(x => x.CaseId == id).OrderBy(x => x.Sequence).ToArrayAsync(ct);
+            var actualScope = Has(http, "dhole.operations.itinerary.confirm-actuals");
+            var originCompleted = stages.Any(s => s.DepartmentCode == "COORDINACION_ORIGEN" && s.Status == "COMPLETED");
+            var now = DateTimeOffset.UtcNow;
+            string? ActualBlock(OperationsItineraryLeg leg)
+            {
+                if (!workflowEnabled) return "OPERATIONS_WORKFLOW_DISABLED";
+                if (!actualScope || !editableTransit.Contains(leg.TransitStageId) ||
+                    operation.Status is not ("ACTIVE" or "OPEN" or "APERTURA_VALIDADA")) return "OPERATIONS_ACTUAL_NOT_AUTHORIZED";
+                if (leg.ActualDepartureAtUtc.HasValue)
+                    return OperationsWorkflow2027Policy.CanArrive(leg.Status, leg.ActualDepartureAtUtc, leg.ActualArrivalAtUtc, now, now)
+                        ? null : "OPERATIONS_ARRIVAL_BLOCKED";
+                var previous = legs.LastOrDefault(x => x.Sequence < leg.Sequence);
+                return OperationsWorkflow2027Policy.DepartureBlockCode(leg.Status, leg.ActualDepartureAtUtc,
+                    previous?.ActualArrivalAtUtc, leg.Sequence == 1, previous?.DestinationKind == "NONE" || previous?.DestinationExecutionJson != null,
+                    originCompleted, now, now);
+            }
             var transit = (Has(http, "operations.transit.read") || Has(http, "operations.transit.manage"))
                 ? legs.Where(x => authorized.Contains(x.TransitStageId) &&
                     stages.Any(s => s.Id == x.TransitStageId && s.DepartmentCode == "TRANSITO")).Select(x => new {
@@ -106,7 +122,8 @@ public static class OperationsItineraryEndpoints
                     x.EstimatedDepartureOffsetMinutes, x.EstimatedArrivalOffsetMinutes, x.EstimatedDepartureSource, x.EstimatedArrivalSource,
                     x.TransitStageId,
                     checklistHandoffRequired = x.DestinationKind != "FINAL" && legs.Where(l => l.TransitStageId == x.TransitStageId && l.Id != x.Id).All(l => l.Status == "COMPLETED"),
-                    canConfirmActuals = workflowEnabled && editableTransit.Contains(x.TransitStageId) && x.Status is ("DRAFT" or "IN_PROGRESS"),
+                    canConfirmActuals = ActualBlock(x) is null,
+                    actualConfirmationBlockCode = x.Status is ("DRAFT" or "IN_PROGRESS") ? ActualBlock(x) : null,
                     canEditEstimates = editableTransit.Contains(x.TransitStageId) && x.Status is not ("COMPLETED" or "CANCELLED") &&
                         operation.Status is not ("COMPLETED" or "CANCELLED"),
                     estimatedTransit = OperationsOriginTransitDuration.Calculate(x.EstimatedDepartureAtUtc?.ToString("O"), x.EstimatedArrivalAtUtc?.ToString("O")),
