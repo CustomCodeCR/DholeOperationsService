@@ -71,6 +71,9 @@ public static class OperationsCommercialSnapshotReader
             incoterm = Text(e, "incoterm"), incotermName = Text(e, "incotermName"),
             provenance = Text(e, "operationType"), shipmentType = Text(e, "shipmentMode"),
             pol = Text(route, "polName"), poe = Text(route, "poeName"), pod = Text(route, "podName"),
+            polId = Text(route, "polId"), poeId = Text(route, "poeId"), podId = Text(route, "podId"),
+            carrierId = Text(providers, "carrierId"), agentId = Text(providers, "agentId"),
+            carrierCode = Text(providers, "carrierCode"), agentCode = Text(providers, "agentCode"),
             polCode = Text(route, "polCode"), poeCode = Text(route, "poeCode"), podCode = Text(route, "podCode"),
             pickupAddress = pickup.Length > 0 ? string.Join(" · ", pickup) : Text(e, "pickupAddress"),
             destinationAddress = delivery.Length > 0 ? string.Join(" · ", delivery) : null,
@@ -93,7 +96,7 @@ public static class OperationsCommercialSnapshotReader
             services = Get(e, "services").ValueKind == JsonValueKind.Array ? Get(e, "services").EnumerateArray()
                 .Select(x => Text(x, "serviceName")).Where(x => !string.IsNullOrWhiteSpace(x)).ToArray() : [],
             equipment = Get(e, "equipment").ValueKind == JsonValueKind.Array ? Get(e, "equipment").EnumerateArray()
-                .Select(x => new { equipmentType = Text(x, "equipmentCode"), equipmentName = Text(x, "equipmentName"), quantity = Number(x, "quantity") }).ToArray() : []
+                .Select(x => new { equipmentId = Text(x, "equipmentId"), equipmentType = Text(x, "equipmentCode"), equipmentName = Text(x, "equipmentName"), quantity = Number(x, "quantity") }).ToArray() : []
         };
     }
     private static IReadOnlyList<object> DocumentReferences(JsonElement e)

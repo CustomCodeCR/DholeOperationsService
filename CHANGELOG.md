@@ -1,3 +1,7 @@
+## [1.7.3] - 2026-12-14
+
+- Preserve accepted snapshot catalog identifiers in operational summaries.
+
 ## [1.7.2] - 2026-12-14
 
 - Configure the itinerary feature flag on the Operations worker as well as the API. Panama historical handoff recovery requires both flags; validate both in CI and on running containers. Preserve the reported-case staging acceptance gate, audit, idempotency and existing production feature settings. Ecosystem 7.4.2; CI and staging pending.
