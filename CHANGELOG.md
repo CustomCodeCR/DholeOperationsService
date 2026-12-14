@@ -1,3 +1,7 @@
+## [1.7.4] - 2026-12-14
+
+- Use a canonical operational responsibility projection for case list, dashboard and workspace; parallel Documentation no longer supersedes active or queued cargo handoffs. Preserve workflow and assignment state. CI and staging pending.
+
 ## [1.7.3] - 2026-12-14
 
 - Preserve accepted snapshot catalog identifiers in operational summaries.
