@@ -20,6 +20,8 @@ env:
   OPERATIONS_WORKFLOW_2027_ENABLED: 'true'
   # Staging-only acceptance probe for the explicitly reported regression; no case data is changed.
   OPERATIONS_WORKFLOW_QA_CASE_ID: '5b6fa443-214e-4cd3-9115-d694ff5dff0e'
+  # Read-only acceptance of the separately reported Panama transfer regression.
+  OPERATIONS_TRANSIT_HANDOFF_QA_CASE_ID: '5e5258a6-a5a1-4b64-8eee-397c72ad10bd'
   DHOLE_NETWORK: dhole-staging
   COMPOSE_PROJECT: dhole-staging
 jobs:

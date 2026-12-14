@@ -101,7 +101,8 @@ public static class OperationsItineraryEndpoints
             var now = DateTimeOffset.UtcNow;
             var panamaRoute = OperationsPanamaHandoffPolicy.Route(legs);
             var panamaHandoff = OperationsPanamaHandoffPolicy.TransferRecorded(panamaRoute,
-                stages.SingleOrDefault(s => s.Id == panamaRoute?.Entry.TransitStageId)?.Status, now);
+                stages.SingleOrDefault(s => s.Id == panamaRoute?.Entry.TransitStageId)?.Status,
+                stages.SingleOrDefault(s => s.Id == panamaRoute?.Entry.DestinationStageId && s.DepartmentCode == "PANAMA")?.Status, now);
             bool IsPanamaLeg(OperationsItineraryLeg leg) => OperationsPanamaHandoffPolicy.PanamaOwns(leg, panamaRoute, now);
             Guid OwnerId(OperationsItineraryLeg leg) => OperationsPanamaHandoffPolicy.OwnerStageId(leg, panamaRoute, now);
             bool CanEditLeg(OperationsItineraryLeg leg) => IsPanamaLeg(leg)

@@ -51,18 +51,20 @@ public static class OperationsPanamaHandoff
         if (transit.Status != "COMPLETED")
         {
             await CloseAsync(db, transit, now, ct);
-            // Only the actual automatic transfer completes this specific checklist fact.
-            // Other historical tasks retain their real completion or pending state.
-            foreach (var task in await db.CaseTasks.Where(t => t.CaseStageId == transit.Id &&
-                t.RuleCode == "TRANSIT_2027_DESTINATION_HANDOVER" && (t.Status == "PENDING" || t.Status == "IN_PROGRESS")).ToArrayAsync(ct))
-            {
-                task.Status = "COMPLETED"; task.CompletedBy = actor; task.CompletedAtUtc = now;
-                task.CompletionSource = "AUTOMATIC"; task.UpdatedAtUtc = now; task.Version++;
-                OperationsAuditWriter.Case(db, operation.Id, transit.Id, actor, "operations.checklist.automatically-completed", null,
-                    new { task.Id, task.RuleCode, source = "PANAMA_ACTUAL_ARRIVAL" });
-            }
             OperationsAuditWriter.Case(db, operation.Id, transit.Id, actor, "operations.transit.destination.transferred", null,
                 new { destinationStageId = panama.Id, department = "PANAMA", legId = route.Entry.Id, automatic = true });
+            changed = true;
+        }
+        // Reconcile only the transfer fact even for historical already-closed Transit.
+        // A confirmed arrival and validated receiver are required before this mutation.
+        foreach (var task in await db.CaseTasks.Where(t => t.CaseId == operation.Id && t.CaseStageId == transit.Id &&
+            t.RuleCode == "TRANSIT_2027_DESTINATION_HANDOVER" && (t.OwnerTeamId == null || t.OwnerTeamId == transit.TeamId) &&
+            (t.Status == "PENDING" || t.Status == "IN_PROGRESS")).ToArrayAsync(ct))
+        {
+            task.Status = "COMPLETED"; task.CompletedBy = actor; task.CompletedAtUtc = now;
+            task.CompletionSource = "AUTOMATIC"; task.UpdatedAtUtc = now; task.Version++;
+            OperationsAuditWriter.Case(db, operation.Id, transit.Id, actor, "operations.checklist.automatically-completed", null,
+                new { task.Id, task.RuleCode, source = "PANAMA_ACTUAL_ARRIVAL" });
             changed = true;
         }
         if (!roadArrived)
@@ -104,16 +106,17 @@ public static class OperationsPanamaHandoff
         if (route is null || !OperationsPanamaHandoffPolicy.Arrived(route.Entry, now)) return false;
         var stages = await db.CaseStages.Where(s => s.CaseId == caseId).ToArrayAsync(ct);
         var transit = stages.SingleOrDefault(s => s.Id == route.Entry.TransitStageId);
-        if (transit is null || !Active(transit.Status)) return false;
+        if (transit is null || (!Active(transit.Status) && transit.Status != "COMPLETED")) return false;
         var confirmed = await db.CaseAuditEntries.AsNoTracking().Where(a => a.CaseId == caseId &&
-            a.CaseStageId == transit.Id && a.ActionCode == "operations.itinerary.actual.confirmed" &&
+            (a.CaseStageId == transit.Id || a.CaseStageId == route.Entry.DestinationStageId) && a.ActionCode == "operations.itinerary.actual.confirmed" &&
             a.ActorUserId != null && a.ActorUserId != Guid.Empty).OrderByDescending(a => a.OccurredAtUtc).ToArrayAsync(ct);
         var targetLeg = OperationsPanamaHandoffPolicy.Arrived(route.Road, now) ? route.Road.Id : route.Entry.Id;
         var receipt = confirmed.FirstOrDefault(a => MatchesArrival(a.AfterJson, targetLeg));
         if (receipt?.ActorUserId is not Guid actor) return false;
-        await OperationsChecklistSynchronizer.ReconcileAsync(db, caseId, ct);
-        await db.SaveChangesAsync(ct);
+        // Do not detach historical pending transition tasks before resolving the actual handoff.
         if (!await ApplyAsync(db, operation, route, stages, actor, now, ct)) return false;
+        await db.SaveChangesAsync(ct);
+        await OperationsChecklistSynchronizer.ReconcileAsync(db, caseId, ct);
         operation.Version++; operation.UpdatedAtUtc = now;
         db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
             JsonSerializer.Serialize(new { caseId, version = operation.Version, status = operation.Status })));

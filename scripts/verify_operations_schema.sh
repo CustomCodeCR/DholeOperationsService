@@ -148,3 +148,41 @@ if [[ "$COMPOSE_PROJECT" == "dhole-staging" && -n "${OPERATIONS_WORKFLOW_QA_CASE
     echo "::warning::Staging workflow assignment acceptance: NOT RESOLVED for the configured QA case"
   fi
 fi
+
+# The reported Panama arrival must not be accepted as a completed transfer merely
+# because the maritime itinerary leg has arrived. This probe never changes data.
+if [[ "$COMPOSE_PROJECT" == "dhole-staging" && -n "${OPERATIONS_TRANSIT_HANDOFF_QA_CASE_ID:-}" ]]; then
+  handoff_case="$OPERATIONS_TRANSIT_HANDOFF_QA_CASE_ID"
+  [[ "$handoff_case" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] || { echo "Invalid Transit QA case identifier" >&2; exit 1; }
+  handoff_sql="
+    SELECT s.department_code, s.status, s.team_id IS NOT NULL,
+      (SELECT count(*) FROM operations.operations_stage_assignments x WHERE x.case_stage_id=s.id AND x.released_at_utc IS NULL),
+      (SELECT count(*) FROM operations.operations_case_tasks t WHERE t.case_stage_id=s.id AND t.rule_code='TRANSIT_2027_DESTINATION_HANDOVER' AND t.status='COMPLETED'),
+      (SELECT count(*) FROM operations.operations_case_tasks t WHERE t.case_stage_id=s.id AND t.rule_code='TRANSIT_2027_DESTINATION_HANDOVER' AND t.status IN ('PENDING','IN_PROGRESS'))
+    FROM operations.operations_case_stages s
+    WHERE s.case_id='$handoff_case'::uuid ORDER BY s.department_code;"
+  leg_sql="
+    SELECT l.sequence, l.transport_code, l.destination_kind, l.to_country_code,
+      l.status, l.actual_departure_at_utc IS NOT NULL, l.actual_arrival_at_utc IS NOT NULL,
+      EXISTS (SELECT 1 FROM operations.operations_case_service_lines x WHERE x.id=l.destination_service_line_id AND x.case_id=l.case_id AND NOT x.requires_pricing_review)
+    FROM operations.operations_itinerary_legs l WHERE l.case_id='$handoff_case'::uuid ORDER BY l.sequence;"
+  read_qa() { docker exec -e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=5000' "$container" psql -X -A -t -F '|' -v ON_ERROR_STOP=1 -U "$user" -d "$db" -c "$1"; }
+  handoff_ready=false
+  for attempt in 1 2 3 4; do
+    handoff_result="$(read_qa "$handoff_sql")"
+    if printf '%s\n' "$handoff_result" | awk -F '|' '$1=="TRANSITO" && $2=="COMPLETED" && $4==0 && $5>0 && $6==0 { transit=1 } $1=="PANAMA" && (($2=="READY" || $2=="IN_PROGRESS") && $3=="t" && $4>0 || $2=="COMPLETED") { receiver=1 } END { exit !(transit && receiver) }'; then
+      handoff_ready=true
+      break
+    fi
+    [[ "$attempt" == "4" ]] || sleep 10
+  done
+  echo "Transit acceptance (department|stage_status|has_team|active_assignments|completed_handoff_checks|pending_handoff_checks):"
+  printf '%s\n' "$handoff_result"
+  echo "Transit acceptance (leg_sequence|transport|destination_kind|country|leg_status|has_actual_departure|has_actual_arrival|verified_service):"
+  read_qa "$leg_sql"
+  if [[ "$handoff_ready" != "true" ]]; then
+    echo "::error::Reported Panama handoff remains unresolved; Transit closure, checklist and receiving assignment must agree."
+    exit 1
+  fi
+  echo "Reported Panama handoff acceptance: PASS"
+fi
