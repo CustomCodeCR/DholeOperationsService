@@ -1,3 +1,7 @@
+## [1.4.11] - 2026-12-14
+
+- Opt-in atomic preservation of valid destination progress when checklist validation is blocked; authoritative pending checks, reconciliation and existing outbox. Hide unconfirmed documentary release timestamp. Preserve concurrently integrated actual-confirmation fixes; ecosystem 7.0.42, CI and staging pending.
+
 ## [1.4.10] - 2026-12-14
 
 - Align actual leg confirmation capability with scope, assigned stage, origin completion and prior-leg prerequisites; return actionable codes for invalid chronology. Preserve audit, outbox, idempotency and version checks. Ecosystem 7.0.40; CI/staging pending.
