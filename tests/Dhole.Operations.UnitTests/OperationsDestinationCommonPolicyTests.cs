@@ -15,6 +15,23 @@ public sealed class OperationsDestinationCommonPolicyTests
     private static readonly DateTimeOffset Now=new(2026,12,12,12,0,0,TimeSpan.Zero);
 
     [TestMethod]
+    public void ConfirmedHistoricalArrivalDoesNotRequireInventingAnEtaForArrivalNotice()
+    {
+        var notice = Guid.NewGuid();
+        var scope = Scope(Guid.NewGuid(), notice) with { Country = "PA", Kind = "ENTRY_TRANSFER", Eta = null };
+        var document = Doc(notice, "ARRIVAL_NOTICE", "PENDING_REVIEW");
+        var data = Policy.Empty();
+        bool NoticeReady(Policy.Scope current, OperationsDocument[] documents) =>
+            Policy.Evaluate(current, data, documents, [], [], Now).Single(c => c.Code == "DES-01").Complete;
+        Assert.IsTrue(NoticeReady(scope, [document]));
+        Assert.IsFalse(NoticeReady(scope, []));
+        Assert.IsFalse(NoticeReady(scope with { Arrival = null }, [document]));
+        Assert.IsFalse(NoticeReady(scope with { Arrival = Now.AddDays(1) }, [document]));
+        document.Status = "REJECTED";
+        Assert.IsFalse(NoticeReady(scope, [document]));
+    }
+
+    [TestMethod]
     public void FreeDaysRequireExplicitCountingAndApprovedOverride()
     {
         var stage=Guid.NewGuid();

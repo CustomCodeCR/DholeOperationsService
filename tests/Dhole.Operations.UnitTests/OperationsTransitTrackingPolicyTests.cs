@@ -36,6 +36,33 @@ public sealed class OperationsTransitTrackingPolicyTests
         Assert.IsFalse(Fact("TRANSIT_2027_DESTINATION_HANDOVER", tracking, []));
     }
     [TestMethod]
+    public void MultimodalEstimatesAcceptVerifiedCompletedLegWithoutHistoricalEstimates()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var operation = new Dhole.Operations.Domain.Models.OperationsCase();
+        var first = new Dhole.Operations.Domain.Models.OperationsItineraryLeg {
+            Status = "COMPLETED", Sequence = 1, ActualDepartureAtUtc = now.AddDays(-10), ActualArrivalAtUtc = now.AddDays(-7)
+        };
+        var second = new Dhole.Operations.Domain.Models.OperationsItineraryLeg {
+            Status = "DRAFT", Sequence = 2, EstimatedDepartureAtUtc = now.AddDays(1), EstimatedArrivalAtUtc = now.AddDays(2)
+        };
+        bool Valid() => OperationsTransitTrackingPolicy.CurrentChecklistFact("TRANSIT_2027_ESTIMATES", operation,
+            new System.Text.Json.Nodes.JsonObject(), new TransitTracking([]), true, first.ActualDepartureAtUtc, [first, second], [], now);
+        Assert.IsTrue(Valid());
+        Assert.IsNull(first.EstimatedDepartureAtUtc);
+        Assert.IsNull(first.EstimatedArrivalAtUtc);
+        second.EstimatedArrivalAtUtc = null;
+        Assert.IsFalse(Valid());
+        second.Status = "CANCELLED";
+        Assert.IsTrue(Valid());
+        first.ActualArrivalAtUtc = now.AddDays(1);
+        Assert.IsFalse(Valid());
+        first.ActualArrivalAtUtc = now.AddDays(-11);
+        Assert.IsFalse(Valid());
+        first.ActualArrivalAtUtc = null;
+        Assert.IsFalse(Valid());
+    }
+    [TestMethod]
     public void OriginReceiptRequiresCompletedStageAndActualNonFutureDeparture()
     {
         var now = DateTimeOffset.UtcNow;

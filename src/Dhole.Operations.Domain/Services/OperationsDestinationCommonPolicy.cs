@@ -560,7 +560,7 @@ public static class OperationsDestinationCommonPolicy
             Add("DES-12","Validar gestiones locales y transferir resultados",data.Validated && result.All(r=>r.Complete));
             return result.ToArray();
         }
-        if (scope.Transport == "MARITIME") Add("DES-01","Recibir aviso de arribo",scope.Eta.HasValue &&
+        if (scope.Transport == "MARITIME") Add("DES-01","Recibir aviso de arribo",(scope.Eta.HasValue || (scope.Arrival.HasValue && scope.Arrival.Value <= now)) &&
             (Doc("ARRIVAL_NOTICE") || !Has("ARRIVAL_NOTICE") && scope.NoticeUnambiguous && docs.Count(d=>DocumentMatches(scope,"ARRIVAL_NOTICE",d))==1));
         var arrived = scope.Arrival.HasValue && scope.Arrival.Value <= now;
         Add("DES-02","Confirmar arribo efectivo",arrived);

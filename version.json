@@ -5,6 +5,6 @@
   "version": "1.5.0",
   "ecosystemVersion": "7.1.0",
   "releaseId": "DH-20261212-GRANULAR-SCOPES-4000",
-  "releaseStatus": "candidate-partial-ci-staging-pending",
+  "releaseStatus": "candidate-ci-staging-pending",
   "businessReleaseId": "DH-20261212-GRANULAR-SCOPES-4000"
 }
