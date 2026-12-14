@@ -1,3 +1,7 @@
+## [1.6.2] - 2026-12-14
+
+- Report the authoritative Transit stage and receiving stage in the tracking contract, distinguish arrival from actual transfer, reconcile historical incomplete Panama handoffs and preserve transactional checklist, audit, authorization and outbox. Ecosystem 7.3.2; CI and staging pending.
+
 ## [1.6.1] - 2026-12-14
 
 - Distinguish persisted administrative handoff from physical Panama arrival. Allow authorized retry of the existing transactional handoff on verified arrival; preserve concurrent commercial workflow, scopes, audit, outbox and assignments. Add policy regression. Ecosystem 7.3.1; CI and staging pending.

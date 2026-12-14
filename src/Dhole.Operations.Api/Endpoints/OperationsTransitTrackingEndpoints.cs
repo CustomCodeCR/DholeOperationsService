@@ -99,7 +99,10 @@ internal static class OperationsTransitTrackingEndpoints
             var now = DateTimeOffset.UtcNow;
             var panamaEntryArrived = !panama && route != null && OperationsPanamaHandoffPolicy.Arrived(route.Entry, now) &&
                 stage.DepartmentCode == "TRANSITO";
-            var transferred = panamaEntryArrived && OperationsPanamaHandoffPolicy.TransferRecorded(route, stage.Status, now);
+            var receiverStatus = panamaEntryArrived ? await db.CaseStages.AsNoTracking()
+                .Where(s => s.CaseId == id && s.Id == route!.Entry.DestinationStageId && s.DepartmentCode == "PANAMA")
+                .Select(s => s.Status).SingleOrDefaultAsync(ct) : null;
+            var transferred = panamaEntryArrived && OperationsPanamaHandoffPolicy.TransferRecorded(route, stage.Status, receiverStatus, now);
             var panamaHandoffPending = panamaEntryArrived && !transferred && Active(stage);
             var departure = panama ? road?.ActualDepartureAtUtc : await Departure(db, id, ct);
             var canWrite = await CanWrite(access, h, stage, ct);
@@ -113,6 +116,9 @@ internal static class OperationsTransitTrackingEndpoints
             h.Response.Headers.CacheControl = "private, no-store";
             return Results.Ok(new { caseId = id, caseVersion = c.Version, stageId = stage.Id, ownerDepartment = stage.DepartmentCode, transport = panama ? "ROAD" : Mode(c), canEdit = editable,
                 hasLegs = legs.Length > 0, departureAt = departure, arrivalAt = arrived, legacyEta = data.LegacyEta,
+                stageStatus = stage.Status, handoffTarget = panamaEntryArrived ? "PANAMA" : stage.DepartmentCode == "TRANSITO" && OperationsWorkflow2027Policy.SupportedDestination(c.DestinationCountryCode) ? OperationsItineraryPolicy.DestinationDepartment(c.DestinationCountryCode!) : null,
+                handoffCompleted = panamaEntryArrived ? transferred : stage.DepartmentCode == "TRANSITO" && stage.Status == "COMPLETED" && arrived.HasValue,
+                receiverStatus,
                 canConfirmArrival = editable && OperationsCaseAccess.HasScope(h.User, "dhole.operations.transit.confirm-arrival") && Direct(c) && legs.Length == 0 && departure.HasValue && arrived is null,
                 panamaHandoffPending,
                 canHandoff = stage.DepartmentCode == "TRANSITO" && canWrite && OperationsCaseAccess.HasScope(h.User, "dhole.operations.transit.handoff") && arrived.HasValue && OperationsWorkflow2027Policy.SupportedDestination(c.DestinationCountryCode) &&
@@ -279,6 +285,8 @@ internal static class OperationsTransitTrackingEndpoints
                         JsonSerializer.Serialize(new { caseId = id, version = c.Version, status = c.Status })));
                     db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.collaboration.changed.v1",
                         JsonSerializer.Serialize(new { caseId = id })));
+                    await db.SaveChangesAsync(ct);
+                    await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);
                     await db.SaveChangesAsync(ct);
                     await tx.CommitAsync(ct);
                     return Results.Ok(new { caseId = id, caseVersion = c.Version });
