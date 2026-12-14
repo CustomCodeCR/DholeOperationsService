@@ -245,7 +245,7 @@ public static class OperationsQuoteComparison
         {
             if (extra.Status != "ADDITIONAL" || !Guid.TryParse(extra.LineId, out var extraId) || extraId == Guid.Empty ||
                 acceptedIds.Contains(extra.LineId) || string.IsNullOrWhiteSpace(extra.ExtraDescription) ||
-                string.IsNullOrWhiteSpace(extra.ExtraSupplierName) || extra.ExtraArea is not ("ORIGIN" or "DESTINATION") ||
+                string.IsNullOrWhiteSpace(extra.ExtraSupplierName) || extra.ExtraArea is not ("ORIGIN" or "TRANSIT" or "DESTINATION") ||
                 string.IsNullOrWhiteSpace(extra.ExtraChargeBasis) || extra.ExtraQuantity is not > 0 ||
                 extra.ExtraUnitCost is not > 0 || extra.QuotedAmount != 0 || extra.ActualAmount <= 0 ||
                 extra.Difference != extra.ActualAmount || extra.ExtraQuantity * extra.ExtraUnitCost != extra.ActualAmount ||
@@ -254,7 +254,7 @@ public static class OperationsQuoteComparison
             rows.Add(new("cost:" + extra.LineId, "Cargo adicional · " + extra.ExtraDescription, null,
                 extra.CurrencyCode + " " + amount + " (diferencia +" + amount + "; motivo: " + extra.Reason + ")", "CHANGED",
                 AdditionalCost: new(extra.ExtraDescription, extra.ExtraSupplierName, extra.ExtraArea, extra.CurrencyCode,
-                    extra.ExtraArea == "ORIGIN" ? "OriginCharge" : "DestinationCharge", extra.ExtraChargeBasis,
+                    extra.ExtraArea == "ORIGIN" ? "OriginCharge" : extra.ExtraArea == "TRANSIT" ? "Freight" : "DestinationCharge", extra.ExtraChargeBasis,
                     extra.ExtraQuantity.Value, extra.ExtraUnitCost.Value)));
         }
         return BuildResult(snapshot, rows);
