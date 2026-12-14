@@ -835,6 +835,36 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             pools = pools.Where(pool => pool.Team.Id == stage.TeamId.Value).ToList();
         var workflowStage = stage.DepartmentCode is "DOCUMENTACION" or "FINANZAS" ||
             OperationsItineraryPolicy.DestinationCountry(stage.DepartmentCode) is not null;
+        // Standard workflow teams have an unrestricted department rule in the catalog.
+        // Older tenants can have the team and membership but no rule at all. Recover only
+        // a unique standard team, never an ambiguous/custom pool, and never override any
+        // existing rule (including disabled or nonmatching rules).
+        var standardWorkflowTeam = stage.DepartmentCode switch
+        {
+            "DOCUMENTACION" => "Documentación",
+            "FINANZAS" => "Finanzas",
+            "PANAMA" => "Operaciones Panamá",
+            "COSTA_RICA" => "Operaciones Costa Rica",
+            "DESTINO_NI" => "Operaciones Nicaragua",
+            "DESTINO_HN" => "Operaciones Honduras",
+            "DESTINO_SV" => "Operaciones El Salvador",
+            "DESTINO_GT" => "Operaciones Guatemala",
+            "DESTINO_CO" => "Operaciones Colombia",
+            "DESTINO_CW" => "Operaciones Curazao",
+            OperationsDestinationCommonPolicy.RegionalCrDepartment => "Regional · Costa Rica parcial",
+            _ => null
+        };
+        if (workflowStage && pools.Count == 0 && standardWorkflowTeam is not null &&
+            !await db.AssignmentRules.AnyAsync(r => r.Team.CompanyId == operation.CompanyId &&
+                r.DepartmentCode == stage.DepartmentCode, ct))
+        {
+            var teams = await db.Teams.AsNoTracking().Include(t => t.Members)
+                .Where(t => t.CompanyId == operation.CompanyId && t.DepartmentCode == stage.DepartmentCode && t.IsActive)
+                .ToListAsync(ct);
+            if (teams.Count == 1 && teams[0].Name == standardWorkflowTeam &&
+                (!stage.TeamId.HasValue || stage.TeamId.Value == teams[0].Id))
+                pools.Add((teams[0], 100));
+        }
         // A previously designated workflow owner is not silently replaced by another pool.
         if (workflowStage && stage.TeamId.HasValue)
             pools = pools.Where(pool => pool.Team.Id == stage.TeamId.Value).ToList();

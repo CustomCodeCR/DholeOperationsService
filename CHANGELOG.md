@@ -1,3 +1,7 @@
+## [1.4.5] - 2026-12-14
+
+- Recover standard Documentation, Finance and Destination pools when older tenants have a unique active catalog team but no department assignment rule. Preserve all existing rules, company isolation, assigned-team constraints, recipient authorization, durable retries and realtime events. Add PostgreSQL regressions. CI and authenticated staging pending.
+
 ## [1.4.4] - 2026-12-14
 
 - Resolve Origin assignment using effective shipment modality for multimodal and consolidated air cases. Preserve company isolation and authorized pool selection. Staging validation pending.
