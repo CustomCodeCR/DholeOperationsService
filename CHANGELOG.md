@@ -1,3 +1,6 @@
+## [1.4.12] - 2026-12-14
+- Validate completed transit legs using ordered actual dates, ignore cancelled legs and retain estimate requirements for unfinished legs; accept recorded arrival as the historical date basis for destination arrival notice.
+
 ## [1.4.11] - 2026-12-14
 
 - Opt-in atomic preservation of valid destination progress when checklist validation is blocked; authoritative pending checks, reconciliation and existing outbox. Hide unconfirmed documentary release timestamp. Preserve concurrently integrated actual-confirmation fixes; ecosystem 7.0.42, CI and staging pending.
