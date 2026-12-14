@@ -1,6 +1,7 @@
 ## [1.7.6] - 2026-12-14
 
 - Start authorized destination stages explicitly or on successful progress save. Preserve assigned-stage ACL, optimistic versions, checklist completion gates, audit and outbox. CI and staging pending.
+- Restore optional Costa Rica DUA anticipado/redestino and local customs references; Panama outbound DMC, DUCA-T/F and reexport certificate references with approved stage-owned documents and verified outbound road applicability. No new mandatory customs gates.
 
 ## [1.7.5] - 2026-12-14
 
