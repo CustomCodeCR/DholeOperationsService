@@ -1,3 +1,7 @@
+## [1.7.1] - 2026-12-14
+
+- Preserve accepted quote route, provider and equipment catalog identities in the non-financial Operations workspace projection. Ecosystem 7.4.1; CI and staging pending.
+
 ## [1.7.0] - 2026-12-14
 
 - Preserve catalog identity and charge category on additional operational charges; retain historical compatibility. Ecosystem 7.4.0; CI and staging pending.

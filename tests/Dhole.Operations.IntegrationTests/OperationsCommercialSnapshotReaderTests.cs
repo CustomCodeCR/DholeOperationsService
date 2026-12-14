@@ -22,6 +22,32 @@ public sealed class OperationsCommercialSnapshotReaderTests
         Assert.AreEqual((decimal?)60m, OperationsCommercialSnapshotReader.Costs(json, true)[0].SaleAmount);
     }
     [TestMethod]
+    public void SummaryPreservesQuotedCatalogIdentitiesWithoutCommercialAmounts()
+    {
+        var pol = Guid.NewGuid();
+        var poe = Guid.NewGuid();
+        var pod = Guid.NewGuid();
+        var carrier = Guid.NewGuid();
+        var agent = Guid.NewGuid();
+        var equipment = Guid.NewGuid();
+        var snapshot = JsonSerializer.Serialize(new {
+            route = new { polId = pol, polCode = "POL-01", polName = "Puerto origen", poeId = poe, podId = pod },
+            providers = new { carrierId = carrier, agentId = agent },
+            equipment = new[] { new { equipmentId = equipment, equipmentCode = "40NOR", quantity = 2 } },
+            costLines = new[] { new { unitCost = 100, unitSale = 200 } }
+        });
+        using var result = JsonDocument.Parse(JsonSerializer.Serialize(OperationsCommercialSnapshotReader.Summary(snapshot)));
+        var context = result.RootElement.GetProperty("quotedCatalogContext");
+        Assert.AreEqual(pol, context.GetProperty("pol").GetProperty("id").GetGuid());
+        Assert.AreEqual(poe, context.GetProperty("poe").GetProperty("id").GetGuid());
+        Assert.AreEqual(pod, context.GetProperty("pod").GetProperty("id").GetGuid());
+        Assert.AreEqual(carrier, context.GetProperty("carrier").GetProperty("id").GetGuid());
+        Assert.AreEqual(agent, context.GetProperty("agent").GetProperty("id").GetGuid());
+        Assert.AreEqual(equipment, context.GetProperty("equipment")[0].GetProperty("id").GetGuid());
+        Assert.IsFalse(result.RootElement.TryGetProperty("costLines", out _));
+    }
+
+    [TestMethod]
     public void CanonicalAmountsAndMetadataRespectFinancialScope()
     {
         const string json = """

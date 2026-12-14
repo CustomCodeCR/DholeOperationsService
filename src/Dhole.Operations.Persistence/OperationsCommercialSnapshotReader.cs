@@ -69,6 +69,17 @@ public static class OperationsCommercialSnapshotReader
         var delivery = InlandAddresses(inland, "deliveries", "delivery");
         return new {
             incoterm = Text(e, "incoterm"), incotermName = Text(e, "incotermName"),
+            // Preserve immutable catalog identity separately from the mutable opening data.
+            // The client may reuse it only when the current operational identity still matches.
+            quotedCatalogContext = new {
+                pol = new { id = Text(route, "polId"), code = Text(route, "polCode"), name = Text(route, "polName") },
+                poe = new { id = Text(route, "poeId"), code = Text(route, "poeCode"), name = Text(route, "poeName") },
+                pod = new { id = Text(route, "podId"), code = Text(route, "podCode"), name = Text(route, "podName") },
+                carrier = new { id = Text(providers, "carrierId"), code = Text(providers, "carrierCode"), name = Text(providers, "carrierName") },
+                agent = new { id = Text(providers, "agentId"), code = Text(providers, "agentCode"), name = Text(providers, "agentName") },
+                equipment = Get(e, "equipment").ValueKind == JsonValueKind.Array ? Get(e, "equipment").EnumerateArray()
+                    .Select(x => new { id = Text(x, "equipmentId"), code = Text(x, "equipmentCode"), name = Text(x, "equipmentName") }).ToArray() : []
+            },
             provenance = Text(e, "operationType"), shipmentType = Text(e, "shipmentMode"),
             pol = Text(route, "polName"), poe = Text(route, "poeName"), pod = Text(route, "podName"),
             polCode = Text(route, "polCode"), poeCode = Text(route, "poeCode"), podCode = Text(route, "podCode"),
