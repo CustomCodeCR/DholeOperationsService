@@ -11,9 +11,13 @@ namespace Dhole.Operations.Persistence;
 /// Never fill missing operational fields from the quote before comparing.</summary>
 public static class OperationsQuoteComparison
 {
+    public sealed record AdditionalCostEvidence(string Description, string SupplierName, string Area, string CurrencyCode,
+        string CostDetailType, string ChargeBasis, decimal Quantity, decimal UnitCost);
     public sealed record Row(string Field, string Label, string? Quoted, string? Current, string Status,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-        string? ReferenceFingerprint = null);
+        string? ReferenceFingerprint = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        AdditionalCostEvidence? AdditionalCost = null);
     public sealed record Result(bool HasSnapshot, string Fingerprint, IReadOnlyList<Row> Rows)
     {
         public IEnumerable<Row> Differences => Rows.Where(x => x.Status == "CHANGED");
@@ -235,6 +239,23 @@ public static class OperationsQuoteComparison
             var amount = pickup.ActualAmount.ToString("0.####", CultureInfo.InvariantCulture);
             rows.Add(new("cost:" + OperationsCostRevisionReference.UnquotedPickupLine, "Costo · Recolecta",
                 null, pickup.CurrencyCode + " " + amount + " (diferencia +" + amount + "; motivo: " + pickup.Reason + ")", "CHANGED"));
+        }
+        var acceptedIds = OperationsCommercialSnapshotReader.Costs(snapshot.SnapshotJson, false).Select(x => x.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var extra in byId.Values.OrderBy(x => x.LineId, StringComparer.Ordinal))
+        {
+            if (extra.Status != "ADDITIONAL" || !Guid.TryParse(extra.LineId, out var extraId) || extraId == Guid.Empty ||
+                acceptedIds.Contains(extra.LineId) || string.IsNullOrWhiteSpace(extra.ExtraDescription) ||
+                string.IsNullOrWhiteSpace(extra.ExtraSupplierName) || extra.ExtraArea is not ("ORIGIN" or "DESTINATION") ||
+                string.IsNullOrWhiteSpace(extra.ExtraChargeBasis) || extra.ExtraQuantity is not > 0 ||
+                extra.ExtraUnitCost is not > 0 || extra.QuotedAmount != 0 || extra.ActualAmount <= 0 ||
+                extra.Difference != extra.ActualAmount || extra.ExtraQuantity * extra.ExtraUnitCost != extra.ActualAmount ||
+                string.IsNullOrWhiteSpace(extra.CurrencyCode) || string.IsNullOrWhiteSpace(extra.Reason)) continue;
+            var amount = extra.ActualAmount.ToString("0.####", CultureInfo.InvariantCulture);
+            rows.Add(new("cost:" + extra.LineId, "Cargo adicional · " + extra.ExtraDescription, null,
+                extra.CurrencyCode + " " + amount + " (diferencia +" + amount + "; motivo: " + extra.Reason + ")", "CHANGED",
+                AdditionalCost: new(extra.ExtraDescription, extra.ExtraSupplierName, extra.ExtraArea, extra.CurrencyCode,
+                    extra.ExtraArea == "ORIGIN" ? "OriginCharge" : "DestinationCharge", extra.ExtraChargeBasis,
+                    extra.ExtraQuantity.Value, extra.ExtraUnitCost.Value)));
         }
         return BuildResult(snapshot, rows);
     }

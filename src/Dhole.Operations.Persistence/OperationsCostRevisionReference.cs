@@ -227,6 +227,7 @@ public static class OperationsCostRevisionReference
                 .Where(x => x.Count() == 1).ToDictionary(x => x.Key, x => x.Single(), StringComparer.OrdinalIgnoreCase);
             bool ValidSaved(SavedCost cost) => cost.LineId != Guid.Empty && cost.Quantity > 0 &&
                 cost.UnitCost >= 0 && cost.CostAmount >= 0 && cost.UnitCost * cost.Quantity == cost.CostAmount;
+            var matchedAdditions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var change in differences.Where(x => x.Field.StartsWith("cost:", StringComparison.Ordinal)))
             {
                 var id = change.Field[5..];
@@ -245,6 +246,28 @@ public static class OperationsCostRevisionReference
                     foreach (var key in new[] { "unitSale", "commercialUnitSale", "commercialSaleSubtotal", "commercialSaleTotal", "commercialTaxAmount", "destinationTaxRate", "applyDestinationTax" })
                         added.Remove(key);
                     if (VerifiedIso(pickup) is { } pickupIso) { added["currencyCode"] = pickupIso; added["currencyName"] = pickupIso; }
+                    if (!matchedAdditions.Add(candidates[0].Id)) return false;
+                    lines.Add(added);
+                    continue;
+                }
+                if (change.AdditionalCost is { } extra)
+                {
+                    if (check.Status != "ADDITIONAL" || check.QuotedAmount != 0 || check.ActualAmount <= 0) return false;
+                    var candidates = savedRows.Where(x => !originalCosts.Any(o => SameCode(o.Id, x.Id)) &&
+                        SameCode(x.Description, extra.Description) && SameCode(x.SupplierName, extra.SupplierName) &&
+                        SameCode(x.CostDetailType, extra.CostDetailType) && SameCode(x.ChargeBasis, extra.ChargeBasis) &&
+                        x.Quantity == extra.Quantity && x.UnitCost == extra.UnitCost && x.CostAmount == check.ActualAmount &&
+                        proposed.TryGetValue(x.Id, out var candidate) && ValidSaved(candidate) &&
+                        SameCurrency(extra.CurrencyCode, candidate) && candidate.CostAmount == check.ActualAmount &&
+                        candidate.Quantity == extra.Quantity && candidate.UnitCost == extra.UnitCost &&
+                        SameCode(candidate.ChargeBasis, extra.ChargeBasis) && SameCode(candidate.CostDetailType, extra.CostDetailType)).ToArray();
+                    if (candidates.Length != 1 || !matchedAdditions.Add(candidates[0].Id)) return false;
+                    var newLine = proposedLines.OfType<JsonObject>().SingleOrDefault(x => SameCode(x["rateDetailId"]?.ToString(), candidates[0].Id));
+                    if (newLine is null) return false;
+                    var added = newLine.DeepClone().AsObject();
+                    foreach (var key in new[] { "unitSale", "commercialUnitSale", "commercialSaleSubtotal", "commercialSaleTotal", "commercialTaxAmount", "destinationTaxRate", "applyDestinationTax" })
+                        added.Remove(key);
+                    if (VerifiedIso(proposed[candidates[0].Id]) is { } extraIso) { added["currencyCode"] = extraIso; added["currencyName"] = extraIso; }
                     lines.Add(added);
                     continue;
                 }

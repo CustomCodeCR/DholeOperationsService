@@ -11,8 +11,10 @@ namespace Dhole.Operations.Api.Endpoints;
 
 public static class OperationsCostCheckEndpoints
 {
+    public sealed record AdditionalCostInput(string Description, string SupplierName, string Area,
+        string ChargeBasis, decimal Quantity, decimal UnitCost, string CurrencyCode);
     public sealed record CheckInput(long ExpectedVersion, Guid SnapshotId, int CommercialRevision,
-        string Status, decimal? ActualAmount, string? Reason);
+        string Status, decimal? ActualAmount, string? Reason, AdditionalCostInput? Additional = null);
 
     public sealed record PickupCostInput(long ExpectedVersion, Guid SnapshotId, int CommercialRevision,
         decimal Amount, string CurrencyCode, string Reason);
@@ -93,8 +95,15 @@ public static class OperationsCostCheckEndpoints
             var canAddPickup = eligible && HasWrite(http) && operation.Status is not ("CANCELLED" or "COMPLETED") &&
                 OperationsCostRevisionReference.RequiresPickup(operation) && !lines.Any(OperationsCostRevisionReference.IsPickup) &&
                 (allCosts || areas.ContainsKey("ORIGIN"));
+            var additionalAreas = eligible && HasWrite(http) && operation.Status is not ("CANCELLED" or "COMPLETED")
+                ? (allCosts ? new[] { "ORIGIN", "DESTINATION" } : areas.Keys.OrderBy(x => x).ToArray()) : Array.Empty<string>();
+            var additionalCosts = checks.Values.Where(x => x.Status == "ADDITIONAL" && x.ExtraDescription != null)
+                .OrderBy(x => x.CheckedAtUtc).Select(x => new { lineId = x.LineId, description = x.ExtraDescription,
+                    supplierName = x.ExtraSupplierName, area = x.ExtraArea, chargeBasis = x.ExtraChargeBasis,
+                    quantity = x.ExtraQuantity, unitCost = x.ExtraUnitCost, amount = x.ActualAmount, x.CurrencyCode,
+                    x.Reason, x.CheckedAtUtc, canEdit = x.ExtraArea != null && additionalAreas.Contains(x.ExtraArea) }).ToArray();
             return Results.Ok(new { caseId = id, snapshotId = snapshot.Id, snapshot.CommercialRevision,
-                state = eligible ? "AVAILABLE" : "ALLOCATION_REVIEW_REQUIRED", items, canAddPickup,
+                state = eligible ? "AVAILABLE" : "ALLOCATION_REVIEW_REQUIRED", items, canAddPickup, additionalAreas, additionalCosts,
                 pickup = pickup is null ? null : new { amount = pickup.ActualAmount, pickup.CurrencyCode, pickup.Reason } });
         });
 
@@ -163,6 +172,9 @@ public static class OperationsCostCheckEndpoints
             if (snapshot is null || snapshot.Id != input.SnapshotId || snapshot.CommercialRevision != input.CommercialRevision ||
                 !await Unambiguous(db, operation, snapshot, ct))
                 return Results.Conflict(new { code = "OPERATIONS_COST_SNAPSHOT_OR_ALLOCATION_INVALID" });
+            if (input.Status == "ADDITIONAL")
+                return await SaveAdditional(id, lineId, input, operation, snapshot, actor.Value, http, access, db, ct);
+            if (input.Additional is not null) return Results.BadRequest(new { code = "OPERATIONS_COST_STATUS_INVALID" });
             var lines = OperationsCommercialSnapshotReader.Costs(snapshot.SnapshotJson, false)
                 .Where(row => Guid.TryParse(row.Id, out var parsed) && parsed == lineId).ToArray();
             if (lines.Length != 1 || !ValidLine(lines[0])) return Results.BadRequest(new { code = "OPERATIONS_COST_LINE_INVALID" });
@@ -209,5 +221,78 @@ public static class OperationsCostCheckEndpoints
             catch (DbUpdateException) { return Results.Conflict(new { code = "OPERATIONS_COST_CONCURRENT_UPDATE" }); }
             return Results.Ok(new { operation.Version, duplicate = false });
         });
+    }
+
+    // An additional line is an independent, idempotent cost-validation command.
+    private static async Task<IResult> SaveAdditional(Guid caseId, Guid lineId, CheckInput input,
+        OperationsCase operation, OperationsAcceptedQuoteSnapshot snapshot, Guid actor, HttpContext http,
+        OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct)
+    {
+        var extra = input.Additional;
+        if (extra is null || lineId == Guid.Empty || input.ActualAmount is not null ||
+            operation.Status is "CANCELLED" or "COMPLETED")
+            return Results.BadRequest(new { code = "OPERATIONS_ADDITIONAL_COST_INVALID" });
+        var description = extra.Description?.Trim();
+        var supplier = extra.SupplierName?.Trim();
+        var area = extra.Area?.Trim().ToUpperInvariant();
+        var basis = extra.ChargeBasis?.Trim();
+        var currency = extra.CurrencyCode?.Trim().ToUpperInvariant();
+        var reason = input.Reason?.Trim();
+        if (string.IsNullOrWhiteSpace(description) || description.Length > 200 ||
+            string.IsNullOrWhiteSpace(supplier) || supplier.Length > 200 ||
+            area is not ("ORIGIN" or "DESTINATION") ||
+            basis is not ("PerShipment" or "PerContainer" or "PerDocument" or "PerDay" or "PerHour" or "PerUnit" or "PerPackage" or "PerKg" or "PerCbm" or "PerTruck" or "PerTrip") ||
+            currency is not { Length: 3 } || !currency.All(c => c is >= 'A' and <= 'Z') ||
+            extra.Quantity <= 0 || extra.Quantity > 1000000000m || extra.UnitCost <= 0 || extra.UnitCost > 1000000000m ||
+            string.IsNullOrWhiteSpace(reason) || reason.Length > 300)
+            return Results.BadRequest(new { code = "OPERATIONS_ADDITIONAL_COST_INVALID" });
+        var total = extra.Quantity * extra.UnitCost;
+        if (total > 1000000000m || decimal.Round(total, 4) != total)
+            return Results.BadRequest(new { code = "OPERATIONS_ADDITIONAL_COST_INVALID" });
+        if (OperationsCommercialSnapshotReader.Costs(snapshot.SnapshotJson, false)
+            .Any(x => Guid.TryParse(x.Id, out var acceptedId) && acceptedId == lineId))
+            return Results.Conflict(new { code = "OPERATIONS_ADDITIONAL_COST_ID_COLLISION" });
+        var allCosts = await access.CanValidateAllCostsAsync(caseId, http.User, ct);
+        Guid? stageId = null;
+        if (!allCosts)
+        {
+            var areas = await EditableAreas(db, operation, http, access, ct);
+            if (!areas.TryGetValue(area, out var assignedStage)) return Results.Forbid();
+            stageId = assignedStage;
+        }
+        var key = lineId.ToString("D");
+        var check = await db.Set<OperationsCostCheck>().SingleOrDefaultAsync(x => x.CaseId == caseId &&
+            x.SnapshotId == snapshot.Id && x.CommercialRevision == snapshot.CommercialRevision && x.LineId == key, ct);
+        if (check is not null && (check.Status != "ADDITIONAL" || check.ExtraDescription is null || check.ExtraArea != area))
+            return Results.Conflict(new { code = "OPERATIONS_ADDITIONAL_COST_ID_COLLISION" });
+        if (check is not null && check.ExtraDescription == description && check.ExtraSupplierName == supplier &&
+            check.ExtraChargeBasis == basis && check.ExtraQuantity == extra.Quantity && check.ExtraUnitCost == extra.UnitCost &&
+            check.CurrencyCode == currency && check.Reason == reason)
+            return Results.Ok(new { operation.Version, duplicate = true });
+        if (operation.Version != input.ExpectedVersion)
+            return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" });
+        var before = check is null ? null : new { check.ExtraDescription, check.ExtraSupplierName, check.ExtraArea,
+            check.ExtraChargeBasis, check.ExtraQuantity, check.ExtraUnitCost, check.CurrencyCode, check.ActualAmount, check.Reason };
+        if (check is null)
+        {
+            check = new OperationsCostCheck { CaseId = caseId, SnapshotId = snapshot.Id,
+                CommercialRevision = snapshot.CommercialRevision, LineId = key };
+            db.Set<OperationsCostCheck>().Add(check);
+        }
+        check.StageId = stageId; check.Status = "ADDITIONAL"; check.CurrencyCode = currency;
+        check.QuotedAmount = 0; check.ActualAmount = total; check.Difference = total;
+        check.ExtraDescription = description; check.ExtraSupplierName = supplier; check.ExtraArea = area;
+        check.ExtraChargeBasis = basis; check.ExtraQuantity = extra.Quantity; check.ExtraUnitCost = extra.UnitCost;
+        check.Reason = reason; check.CheckedBy = actor; check.CheckedAtUtc = DateTimeOffset.UtcNow;
+        operation.Version++; operation.UpdatedAtUtc = check.CheckedAtUtc;
+        OperationsAuditWriter.Case(db, caseId, stageId, actor, "operations.additional-cost.recorded", before,
+            new { snapshotId = snapshot.Id, snapshot.CommercialRevision, check.LineId, check.ExtraDescription, check.ExtraSupplierName,
+                check.ExtraArea, check.ExtraChargeBasis, check.ExtraQuantity, check.ExtraUnitCost, check.CurrencyCode,
+                check.ActualAmount, check.Reason });
+        db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
+            JsonSerializer.Serialize(new { caseId, version = operation.Version })));
+        try { await db.SaveChangesAsync(ct); }
+        catch (DbUpdateException) { return Results.Conflict(new { code = "OPERATIONS_COST_CONCURRENT_UPDATE" }); }
+        return Results.Ok(new { operation.Version, duplicate = false });
     }
 }

@@ -582,6 +582,12 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
             e.Property(x => x.Status).HasMaxLength(20).IsRequired();
             e.Property(x => x.CurrencyCode).HasMaxLength(60).IsRequired();
             e.Property(x => x.Reason).HasMaxLength(2000);
+            e.Property(x => x.ExtraDescription).HasMaxLength(200);
+            e.Property(x => x.ExtraSupplierName).HasMaxLength(200);
+            e.Property(x => x.ExtraArea).HasMaxLength(20);
+            e.Property(x => x.ExtraChargeBasis).HasMaxLength(40);
+            e.Property(x => x.ExtraQuantity).HasColumnType("numeric");
+            e.Property(x => x.ExtraUnitCost).HasColumnType("numeric");
             e.Property(x => x.QuotedAmount).HasColumnType("numeric");
             e.Property(x => x.ActualAmount).HasColumnType("numeric");
             e.Property(x => x.Difference).HasColumnType("numeric");
