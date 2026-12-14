@@ -44,3 +44,13 @@ for step in ("Ensure Operations PostgreSQL database (idempotent)", "Verify Opera
     block = production.split(f"      - name: {step}\n", 1)[1].split("      - name:", 1)[0]
     assert "Deployment lease lost" in block, f"production: missing lease guard for {step}"
 print("PASS: Operations production database and schema steps require the host lease")
+
+# The API activates workflow stages, but the worker consumes their durable
+# queue receipts. A missing worker binding silently leaves stages unassigned.
+compose = (root / "deploy/docker-compose.operations.yml").read_text(encoding="utf-8")
+api, worker = compose.split("  operations-workers:\n", 1)
+binding = "      OperationsWorkflow2027__Enabled: ${OPERATIONS_WORKFLOW_2027_ENABLED:-false}"
+assert api.count(binding) == 1, "Operations API workflow gate binding missing or duplicated"
+assert worker.count(binding) == 1, "Operations worker workflow gate binding missing or duplicated"
+assert "OPERATIONS_WORKFLOW_2027_ENABLED: 'true'" in staging, "Staging must exercise workflow recovery"
+print("PASS: Operations API and worker use the same workflow feature flag")
