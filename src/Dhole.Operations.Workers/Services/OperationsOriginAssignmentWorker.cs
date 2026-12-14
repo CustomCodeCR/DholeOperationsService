@@ -93,6 +93,29 @@ public sealed class OperationsOriginAssignmentWorker(
                     }
                 }
 
+                // Recover confirmed Panama arrivals that were left under Transit by the old workflow.
+                if (configuration.GetValue<bool>("OperationsWorkflow2027:Enabled") &&
+                    configuration.GetValue<bool>("OperationsItinerary:Enabled"))
+                {
+                    var panamaCases = await (from leg in db.ItineraryLegs.AsNoTracking()
+                        join stage in db.CaseStages.AsNoTracking() on leg.TransitStageId equals stage.Id
+                        where leg.TransportCode == "MARITIME" && leg.ToCountryCode == "PA" &&
+                            leg.DestinationKind == "ENTRY_TRANSFER" && leg.Status == "COMPLETED" && leg.ActualArrivalAtUtc != null &&
+                            stage.DepartmentCode == "TRANSITO" && (stage.Status == "PENDING" || stage.Status == "READY" || stage.Status == "IN_PROGRESS") &&
+                            stage.Case.Status != "COMPLETED" && stage.Case.Status != "CANCELLED"
+                        select leg.CaseId).Distinct().ToArrayAsync(stoppingToken);
+                    foreach (var id in panamaCases)
+                    {
+                        try
+                        {
+                            using var repairScope = scopeFactory.CreateScope();
+                            await OperationsPanamaHandoff.RepairAsync(repairScope.ServiceProvider.GetRequiredService<OperationsDbContext>(), id, stoppingToken);
+                        }
+                        catch (Exception error) when (error is not OperationCanceledException)
+                        { logger.LogWarning(error, "Unable to reconcile Panama handoff for {CaseId}", id); }
+                    }
+                }
+
                 // Repair already assigned direct land/air cases before the maritime pool runs.
                 var historical = await db.CaseStages.AsNoTracking()
                     .Where(s => s.DepartmentCode == "TRANSITO" && (s.Status == "PENDING" || s.Status == "READY" || s.Status == "IN_PROGRESS") &&

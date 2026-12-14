@@ -43,6 +43,7 @@ public static class OperationsChecklistSynchronizer
         }
         var itinerary = await db.ItineraryLegs.AsNoTracking().Where(l => l.CaseId == caseId)
             .OrderBy(l => l.Sequence).ToArrayAsync(ct);
+        var panamaRoute = OperationsPanamaHandoffPolicy.Route(itinerary);
         var itineraryTransports = itinerary.Where(l => l.Status != "CANCELLED").Select(l => l.TransportCode).ToArray();
         var directNonMaritime = OperationsTransportOwnership.DirectNonMaritime(operation, itineraryTransports);
         var teamNames = await db.Teams.AsNoTracking().Where(t => t.CompanyId == operation.CompanyId).ToDictionaryAsync(t => t.Id, t => t.Name, ct);
@@ -89,7 +90,7 @@ public static class OperationsChecklistSynchronizer
             }
             // Generated rules are separate from user-defined automatic triggers.
             // Existing tasks are upgraded without recreating them or modifying manual completion.
-            var stageLegs = itinerary.Where(l => l.TransitStageId == stage.Id && l.Status != "CANCELLED").ToArray();
+            var stageLegs = itinerary.Where(l => OperationsPanamaHandoffPolicy.OwnerStageId(l, panamaRoute, DateTimeOffset.UtcNow) == stage.Id && l.Status != "CANCELLED").ToArray();
             var stageDocuments = documents.Where(d => d.OwnerStageId == stage.Id).ToArray();
             if (OperationsStageChecklistPolicy.IsActive(stage.Status) && destinationChecks.Length>0)
             {

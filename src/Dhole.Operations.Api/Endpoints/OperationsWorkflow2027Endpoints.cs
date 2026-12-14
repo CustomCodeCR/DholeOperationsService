@@ -30,6 +30,9 @@ public static class OperationsWorkflow2027Endpoints
     private static bool Evidence(string? value) => value?.Trim().Length is >= 10 and <= 2000;
     private static bool CountryGrant(HttpContext http, string country) =>
         Has(http, "operations.destination.all") || Has(http, "operations.destination." + country.ToLowerInvariant());
+    internal static bool HasPanamaRoadAccess(HttpContext http) =>
+        Has(http, "operations.panama.manage") && Has(http, "operations.destination.read") &&
+        Has(http, "operations.destination.update") && CountryGrant(http, "PA");
     private static bool Open(OperationsCase c) => c.Status is "ACTIVE" or "OPEN" or "APERTURA_VALIDADA";
     public static async Task<bool> CanPlanAsync(HttpContext http, OperationsDbContext db, OperationsCase operation, CancellationToken ct)
     {
@@ -121,8 +124,7 @@ public static class OperationsWorkflow2027Endpoints
             if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.itinerary.confirm-actuals")) return Results.Forbid();
             if (!Enabled(config)) return Results.Conflict(new { code = "OPERATIONS_WORKFLOW_DISABLED" });
             var actor = OperationsCaseAccess.UserId(http.User);
-            if (actor is null || !Has(http, "operations.transit.read") || !Has(http, "operations.transit.update") ||
-                !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
+            if (actor is null || !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
             if (input.ExpectedCaseVersion < 1 || input.ExpectedLegVersion < 1 || input.Kind is not ("DEPARTURE" or "ARRIVAL") ||
                 input.ActualAt == default || !Evidence(input.Evidence)) return Results.BadRequest(new { code = "OPERATIONS_ACTUAL_INPUT_INVALID" });
             try
@@ -133,19 +135,24 @@ public static class OperationsWorkflow2027Endpoints
                 var operation = await db.Cases.SingleOrDefaultAsync(c => c.Id == id, ct);
                 var legs = await db.ItineraryLegs.Where(l => l.CaseId == id).OrderBy(l => l.Sequence).ToListAsync(ct);
                 var leg = legs.SingleOrDefault(l => l.Id == legId);
-                if (operation is null || leg is null || !Open(operation) ||
-                    !await access.CanEditAssignedStageAsync(leg.TransitStageId, http.User, ct)) return Results.Forbid();
+                if (operation is null || leg is null || !Open(operation)) return Results.Forbid();
                 var stages = await db.CaseStages.Where(s => s.CaseId == id).ToListAsync(ct);
-                var transit = stages.SingleOrDefault(s => s.Id == leg.TransitStageId && s.DepartmentCode == "TRANSITO");
+                var route = OperationsPanamaHandoffPolicy.Route(legs);
+                var now = DateTimeOffset.UtcNow;
+                var panamaOwns = OperationsPanamaHandoffPolicy.PanamaOwns(leg, route, now);
+                var ownerId = OperationsPanamaHandoffPolicy.OwnerStageId(leg, route, now);
+                var transit = stages.SingleOrDefault(s => s.Id == ownerId && s.DepartmentCode == (panamaOwns ? "PANAMA" : "TRANSITO"));
+                if (!(panamaOwns ? HasPanamaRoadAccess(http) : Has(http, "operations.transit.read") && Has(http, "operations.transit.update")) ||
+                    !await access.CanEditAssignedStageAsync(ownerId, http.User, ct)) return Results.Forbid();
                 if (transit is null || transit.Status is not ("READY" or "IN_PROGRESS"))
                     return Results.Conflict(new { code = "OPERATIONS_TRANSIT_NOT_ASSIGNED" });
+                var panamaHandoff = route != null && (route.Entry.Id == leg.Id || panamaOwns);
                 var actual = input.ActualAt.ToUniversalTime();
                 var existing = input.Kind == "DEPARTURE" ? leg.ActualDepartureAtUtc : leg.ActualArrivalAtUtc;
                 if (existing.HasValue)
                     return existing.Value == actual ? Results.Ok(new { caseId = id, caseVersion = operation.Version, legVersion = leg.Version, duplicate = true })
                         : Results.Conflict(new { code = "OPERATIONS_ACTUAL_ALREADY_RECORDED" });
                 if (operation.Version != input.ExpectedCaseVersion || leg.Version != input.ExpectedLegVersion) return Conflict();
-                var now = DateTimeOffset.UtcNow;
                 if (input.Kind == "DEPARTURE")
                 {
                     var previous = legs.LastOrDefault(x => x.Sequence < leg.Sequence);
@@ -166,7 +173,7 @@ public static class OperationsWorkflow2027Endpoints
                     // Final arrival is a physical fact, not the administrative handoff.
                     // The independent handoff command verifies the checklist and queues Destination.
                     var finalArrival = leg.DestinationKind == "FINAL" && legs.Where(x => x.TransitStageId == transit.Id && x.Id != leg.Id).All(x => x.Status == "COMPLETED");
-                    if (!finalArrival && legs.Where(x => x.TransitStageId == transit.Id && x.Id != leg.Id).All(x => x.Status == "COMPLETED"))
+                    if (!panamaHandoff && !finalArrival && legs.Where(x => x.TransitStageId == transit.Id && x.Id != leg.Id).All(x => x.Status == "COMPLETED"))
                     {
                         var checklistBlocked = await OperationsStageChecklistGate.CheckAsync(db, operation, transit, actor.Value, null, ct);
                         if (checklistBlocked is not null) return checklistBlocked;
@@ -180,16 +187,26 @@ public static class OperationsWorkflow2027Endpoints
                             (leg.DestinationKind == "ENTRY_TRANSFER" && (!leg.DestinationServiceLineId.HasValue ||
                                 !await db.CaseServiceLines.AnyAsync(x => x.Id == leg.DestinationServiceLineId && x.CaseId == id && !x.RequiresPricingReview, ct))))
                             return Results.Conflict(new { code = "OPERATIONS_DESTINATION_UNVERIFIED" });
-                        if (!finalArrival && destination.Status == "WAITING_ARRIVAL")
+                        if (!panamaHandoff && !finalArrival && destination.Status == "WAITING_ARRIVAL")
                             Queue(db, operation, destination, actor.Value, leg.Id);
                     }
                     leg.ActualArrivalAtUtc = actual; leg.Status = "COMPLETED";
-                    if (!finalArrival && legs.Where(x => x.TransitStageId == transit.Id).All(x => x.Status == "COMPLETED"))
+                    if (!panamaHandoff && !finalArrival && legs.Where(x => x.TransitStageId == transit.Id).All(x => x.Status == "COMPLETED"))
                         await Complete(db, transit, now, ct);
                 }
                 leg.Version++;
                 OperationsAuditWriter.Case(db, id, transit.Id, actor.Value, "operations.itinerary.actual.confirmed", null,
                     new { legId, input.Kind, actual, evidence = input.Evidence.Trim(), leg.Version });
+                if (panamaHandoff && input.Kind == "ARRIVAL")
+                {
+                    // The actual event and transfer are one transaction. Reconcile real
+                    // checklist facts first; do not require future road dates or mark unrelated tasks complete.
+                    await db.SaveChangesAsync(ct);
+                    await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);
+                    await db.SaveChangesAsync(ct);
+                    if (!await OperationsPanamaHandoff.ApplyAsync(db, operation, route!, stages, actor.Value, now, ct))
+                        return Results.Conflict(new { code = "OPERATIONS_DESTINATION_UNVERIFIED" });
+                }
                 await Changed(db, operation, ct);
                 await OperationsChecklistSynchronizer.ReconcileAsync(db,id,ct);
                 await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
@@ -303,8 +320,15 @@ public static class OperationsWorkflow2027Endpoints
                 leg.DestinationExecutionJson = JsonSerializer.Serialize(new { input.ProfileId, input.ProfileVersion,
                     fields = input.Fields.ToDictionary(x => x.Key, x => x.Value.Trim()), evidence = input.Evidence.Trim(), completedBy = actor.Value, completedAtUtc = now });
                 leg.Version++;
-                if (legs.Where(l => l.DestinationStageId == stage.Id && l.Status != "CANCELLED").All(l => l.DestinationExecutionJson != null))
+                var panamaRoute = OperationsPanamaHandoffPolicy.Route(legs);
+                var keepsRoadResponsibility = panamaRoute != null && panamaRoute.Entry.Id == leg.Id &&
+                    !OperationsPanamaHandoffPolicy.Arrived(panamaRoute.Road, now);
+                if (!keepsRoadResponsibility && legs.Where(l => l.DestinationStageId == stage.Id && l.Status != "CANCELLED").All(l => l.DestinationExecutionJson != null))
                     await Complete(db, stage, now, ct);
+                else if (keepsRoadResponsibility && stage.Status == "READY")
+                {
+                    stage.Status = "IN_PROGRESS"; stage.StartedAtUtc ??= now; stage.Version++;
+                }
                 OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.destination.completed", null,
                     new { legId, input.ProfileId, input.ProfileVersion, leg.Version });
                 QueueFinanceIfReady(db, operation, stages, actor.Value);
