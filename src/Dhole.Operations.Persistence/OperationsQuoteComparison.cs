@@ -254,7 +254,7 @@ public static class OperationsQuoteComparison
             rows.Add(new("cost:" + extra.LineId, "Cargo adicional · " + extra.ExtraDescription, null,
                 extra.CurrencyCode + " " + amount + " (diferencia +" + amount + "; motivo: " + extra.Reason + ")", "CHANGED",
                 AdditionalCost: new(extra.ExtraDescription, extra.ExtraSupplierName, extra.ExtraArea, extra.CurrencyCode,
-                    extra.ExtraArea == "ORIGIN" ? "OriginCharge" : extra.ExtraArea == "TRANSIT" ? "Freight" : "DestinationCharge", extra.ExtraChargeBasis,
+                    extra.ExtraCostDetailType ?? (extra.ExtraArea == "ORIGIN" ? "OriginCharge" : extra.ExtraArea == "TRANSIT" ? "Freight" : "DestinationCharge"), extra.ExtraChargeBasis,
                     extra.ExtraQuantity.Value, extra.ExtraUnitCost.Value)));
         }
         return BuildResult(snapshot, rows);

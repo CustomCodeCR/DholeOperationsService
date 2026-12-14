@@ -1,3 +1,7 @@
+## [1.7.0] - 2026-12-14
+
+- Preserve catalog identity and charge category on additional operational charges; retain historical compatibility. Ecosystem 7.4.0; CI and staging pending.
+
 ## [1.6.1] - 2026-12-14
 
 - Distinguish persisted administrative handoff from physical Panama arrival. Allow authorized retry of the existing transactional handoff on verified arrival; preserve concurrent commercial workflow, scopes, audit, outbox and assignments. Add policy regression. Ecosystem 7.3.1; CI and staging pending.
