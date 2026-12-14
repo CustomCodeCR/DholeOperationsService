@@ -1,3 +1,7 @@
+## [1.4.10] - 2026-12-14
+
+- Opt-in atomic preservation of valid destination draft facts when final checklist validation is blocked; return authoritative pending checks, retain legacy conflict behavior, reconcile tasks and publish existing outbox event. Hide unconfirmed documentary release timestamp. Add regional fact regression. Ecosystem 7.0.40; CI and staging pending.
+
 ## [1.4.9] - 2026-12-14
 
 - Read road document party addresses from the authorized CRM projection; preserve legacy rolling-deploy fallback and use legal names.
