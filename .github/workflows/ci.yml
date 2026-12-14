@@ -10,7 +10,8 @@ permissions:
   packages: read
 jobs:
   build-test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
     services:
       postgres:
         image: postgres:16
@@ -45,10 +46,32 @@ jobs:
         env:
           DHOLE_ROAD_RENDER_QA_DIR: ${{ runner.temp }}/road-render-qa
         run: dotnet test DholeOperationsService.slnx -c Release --no-build --logger trx
-      - name: Render both original layouts and populated synthetic forms
+      - name: Prepare road document rendering dependencies
+        timeout-minutes: 3
+        shell: bash
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libreoffice-writer fonts-liberation fonts-crosextra-carlito fonts-crosextra-caladea fontconfig poppler-utils
+          set -euo pipefail
+          packages=(libreoffice-writer fonts-liberation fonts-crosextra-carlito fonts-crosextra-caladea fontconfig poppler-utils)
+          missing=()
+          for package in "${packages[@]}"; do
+            if ! dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -qx 'install ok installed'; then
+              missing+=("$package")
+            fi
+          done
+          if (( ${#missing[@]} )); then
+            apt_opts=(-o Acquire::Retries=1 -o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10 -o DPkg::Lock::Timeout=15)
+            sudo timeout --kill-after=5s 60s apt-get "${apt_opts[@]}" -o APT::Update::Error-Mode=any update
+            sudo timeout --kill-after=5s 95s apt-get "${apt_opts[@]}" install -y --no-install-recommends "${missing[@]}"
+          fi
+          command -v libreoffice
+          command -v pdfinfo
+          command -v pdftoppm
+          command -v pdftotext
+          command -v pdffonts
+      - name: Render both original layouts and populated synthetic forms
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
           fc-match -f '%{family}\n' Calibri | grep -Eiq '^(Calibri|Carlito)(,|$)'
           fc-match -f '%{family}\n' Cambria | grep -Eiq '^(Cambria|Caladea)(,|$)'
           work="$RUNNER_TEMP/road-render-qa"

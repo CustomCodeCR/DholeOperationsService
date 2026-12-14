@@ -1,3 +1,7 @@
+## [1.4.13] - 2026-12-14
+
+- Bound document QA dependency installation and rendering; use Ubuntu 24.04 LTS and skip installation of existing packages. Preserve all original PDF assertions, artifacts, .NET and database tests. Ecosystem 7.0.45; CI/staging pending. Version 1.4.12 reserved by parallel multimodal candidate.
+
 ## [1.4.11] - 2026-12-14
 
 - Opt-in atomic preservation of valid destination progress when checklist validation is blocked; authoritative pending checks, reconciliation and existing outbox. Hide unconfirmed documentary release timestamp. Preserve concurrently integrated actual-confirmation fixes; ecosystem 7.0.42, CI and staging pending.
