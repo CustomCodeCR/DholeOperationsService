@@ -721,7 +721,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                 var lastStop = StringProperty(data, "pod");
                 destination = OperationsOriginRouting.Country(destination,
                     string.IsNullOrWhiteSpace(lastStop) ? StringProperty(data, "poe") : lastStop);
-                expectedTeamName = OperationsOriginRouting.ManualTeamName(operation.ModalityCode, origin,
+                expectedTeamName = OperationsOriginRouting.ManualTeamName(OperationsOriginRouting.RoutingModality(operation.ModalityCode, StringProperty(data, "shipmentType")), origin,
                     destination, StringProperty(data, "operationDirection"));
             }
         }
@@ -737,7 +737,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                 (operation.ApertureType == "AUTOMATIC" && !string.IsNullOrWhiteSpace(StringProperty(data, "source")) && StringProperty(data, "source") == "PRICING")))
             {
                 manualRouting = true;
-                expectedTeamName = OperationsOriginRouting.TeamName2027(operation.ModalityCode, origin, destination);
+                expectedTeamName = OperationsOriginRouting.TeamName2027(OperationsOriginRouting.RoutingModality(operation.ModalityCode, StringProperty(data, "shipmentType")), origin, destination);
             }
         }
         if (recoveredOrigin)

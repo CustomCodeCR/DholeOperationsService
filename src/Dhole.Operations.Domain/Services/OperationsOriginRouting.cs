@@ -39,6 +39,13 @@ public static class OperationsOriginRouting
         return matches.Length == 1 ? matches[0] : null;
     }
 
+    public static string RoutingModality(string modality, string? shipment = null)
+    {
+        var mode = modality.Trim().ToUpperInvariant();
+        if (mode == "MULTIMODAL") mode = shipment?.Trim().ToUpperInvariant() ?? mode;
+        return mode == "AIRCONSOL" ? "AIR" : mode;
+    }
+
     public static bool IsSpecialized(string modality) => modality is "FCL" or "LCL" or "AIR";
 
     public const string UnitedStatesTeam = "Origen · Estados Unidos";
@@ -73,7 +80,7 @@ public static class OperationsOriginRouting
     /// No user names or assumptions about an intermediate port are used.</summary>
     public static string? TeamName2027(string modality, string? origin, string? destination)
     {
-        var mode = modality.Trim().ToUpperInvariant();
+        var mode = RoutingModality(modality);
         origin = Country(origin, null);
         destination = Country(destination, null);
         if (origin is null || destination is null ||
@@ -101,7 +108,7 @@ public static class OperationsOriginRouting
     /// <summary>Legacy manual intake routing, retained for historical clients.</summary>
     public static string? ManualTeamName(string modality, string? origin, string? destination, string? direction)
     {
-        var mode = modality.Trim().ToUpperInvariant();
+        var mode = RoutingModality(modality);
         origin = Country(origin, null);
         destination = Country(destination, null);
         direction = direction?.Trim().ToUpperInvariant();

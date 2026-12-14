@@ -1,3 +1,7 @@
+## [1.4.4] - 2026-12-14
+
+- Resolve Origin assignment using effective shipment modality for multimodal and consolidated air cases. Preserve company isolation and authorized pool selection. Staging validation pending.
+
 ## [1.4.3] - 2026-12-14
 
 - Report functional readiness from the existing durable Operations Outbox and Redis Inbox cycles, including retained retries, failed entries and successful idle scans. Preserve transaction, recovery and acknowledgement semantics. CI/staging pending.

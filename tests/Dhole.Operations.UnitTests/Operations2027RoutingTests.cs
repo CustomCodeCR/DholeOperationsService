@@ -86,4 +86,13 @@ public sealed class Operations2027RoutingTests
             if(department!="INVENTARIOS") Assert.IsEmpty(OperationsTeamCatalogEndpoints.OperatorScopes(department));
         }
     }
+
+    [DataRow("AIRCONSOL", "AIRCONSOL", "DE", "CR", OperationsOriginRouting.LclAirTeam)]
+    [DataRow("MULTIMODAL", "FCL", "CN", "CR", OperationsOriginRouting.FclTeam)]
+    [DataRow("MULTIMODAL", "LTL", "PA", "CR", OperationsOriginRouting.PanamaOriginTeam)]
+    [DataRow("MULTIMODAL", "FTL", "MX", "CR", OperationsOriginRouting.FclTeam)]
+    [DataRow("MULTIMODAL", "", "CN", "CR", null)]
+    [TestMethod]
+    public void RoutingUsesEffectiveShipment(string modality, string shipment, string origin, string destination, string? expected)
+        => Assert.AreEqual(expected, OperationsOriginRouting.TeamName2027(OperationsOriginRouting.RoutingModality(modality, shipment), origin, destination));
 }
