@@ -1,3 +1,8 @@
+## [1.4.9] - 2026-12-14
+
+- Read road document party addresses from the authorized CRM projection; preserve legacy rolling-deploy fallback and use legal names.
+- Coordinated ecosystem 7.0.37; CI and staging pending; no production authorization.
+
 ## [1.4.8] - 2026-12-14
 
 - Validate persisted case-level ETD/ETA and tracking independently of connection planning; preserve leg-specific validation and arrival guards. Recover historical route identities through Config using persisted anchors and audit canonical substitutions without rewriting the commercial route.
