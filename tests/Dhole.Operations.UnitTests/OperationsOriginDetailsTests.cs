@@ -147,4 +147,40 @@ public sealed class OperationsOriginDetailsTests
         Assert.IsFalse(OperationsOriginDetails.TryApply(OperationsCargoMeasurements.Parse("{}"), maritime,
             Patch("""{"driver":"No aplica"}"""), out _));
     }
+
+    [TestMethod]
+    public void FullEquipmentMeasurementsAreNormalizedAndLegacyClientsRetainThem()
+    {
+        foreach (var (mode, transport) in new[] { ("FCL","SEA"), ("FTL","ROAD") })
+        {
+            var opening = OperationsCargoMeasurements.Parse("""{"equipment":[{"equipmentType":"40HC","quantity":2}]}""");
+            var profile = OperationsOriginProfile.Resolve(mode, transport, false, false);
+            Assert.IsTrue(OperationsOriginDetails.TryApply(opening, profile,
+                Patch("""{"equipment":[{"containerNumber":"A","weightValue":"1000","weightUnit":"KG","volumeValue":"10","volumeUnit":"CBM"},{"containerNumber":"B","weightValue":"1000","weightUnit":"LB","volumeValue":"100","volumeUnit":"CFT"}]}"""), out _));
+            Assert.AreEqual(1453.592370m, opening["actualWeightKg"]!.GetValue<decimal>());
+            Assert.AreEqual(12.831685m, opening["volumeCbm"]!.GetValue<decimal>());
+            Assert.IsTrue(OperationsOriginDetails.TryApply(opening, profile,
+                Patch("""{"equipment":[{"containerNumber":"A","sealNumber":"S1"},{"containerNumber":"B","sealNumber":"S2"}]}"""), out _));
+            Assert.AreEqual(1453.592370m, opening["actualWeightKg"]!.GetValue<decimal>());
+            Assert.IsFalse(OperationsOriginDetails.TryApply(opening, profile,
+                Patch("""{"equipment":[{"containerNumber":"A","weightValue":"20","weightUnit":"TON"},{"containerNumber":"B"}]}"""), out _));
+            Assert.IsTrue(OperationsOriginDetails.TryApply(opening, profile,
+                Patch("""{"equipment":[{"containerNumber":"A","weightValue":"","weightUnit":"KG"},{"containerNumber":"B"}]}"""), out _));
+            Assert.IsNull(opening["actualWeightKg"]);
+            Assert.AreEqual(12.831685m, opening["volumeCbm"]!.GetValue<decimal>());
+        }
+    }
+
+    [TestMethod]
+    public void ExwCollectionRequiresAddressConditionAndValidCoordinatePair()
+    {
+        static bool Valid(string json) => Dhole.Operations.Api.Endpoints.OperationsCaseWorkspaceEndpoints.TryExwPickupLocations(
+            JsonDocument.Parse(json).RootElement, out _);
+        Assert.IsTrue(Valid("""[{"address":"Fabrica A","cargoCondition":"FiscalCargo","latitude":9.9,"longitude":-84.1}]"""));
+        Assert.IsTrue(Valid("""[{"address":"Fabrica A","cargoCondition":"NationalizedCargo"}]"""));
+        Assert.IsFalse(Valid("[]"));
+        Assert.IsFalse(Valid("""[{"address":"Fabrica A"}]"""));
+        Assert.IsFalse(Valid("""[{"address":"Fabrica A","cargoCondition":"FiscalCargo","latitude":9.9}]"""));
+        Assert.IsFalse(Valid("""[{"address":"Fabrica A","cargoCondition":"FiscalCargo","latitude":91,"longitude":-84}]"""));
+    }
 }
