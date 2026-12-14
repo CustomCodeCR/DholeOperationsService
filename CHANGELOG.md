@@ -1,3 +1,7 @@
+## [1.5.0] - 2026-12-14
+
+- Register independent additional cost lines against the exact operational cost reference, with stage and scope guards, versioned audit/outbox, idempotent identity, structured Pricing evidence and fail-closed saved-revision reconciliation. Preserve existing pickup and accepted quotation. Ecosystem 7.1.0; CI and authenticated staging pending.
+
 ## [1.4.12] - 2026-12-14
 - Validate completed transit legs using ordered actual dates, ignore cancelled legs and retain estimate requirements for unfinished legs; accept recorded arrival as the historical date basis for destination arrival notice.
 

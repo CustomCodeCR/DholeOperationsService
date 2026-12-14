@@ -367,4 +367,30 @@ public sealed class OperationsQuoteComparisonTests
         Assert.AreEqual(100m, line.CostAmount);
         Assert.IsNull(line.SaleAmount);
     }
+
+    [TestMethod]
+    public void AdditionalCostsAreDistinctVersionedEvidenceAndNeverChangeAcceptedSnapshot()
+    {
+        var operation = new OperationsCase { ModalityCode = "FCL" };
+        var snapshot = new OperationsAcceptedQuoteSnapshot { Id = Guid.NewGuid(), CaseId = operation.Id,
+            CommercialRevision = 2, SnapshotJson = """{"costLines":[]}""" };
+        OperationsCostCheck Make(string name) => new() { CaseId = operation.Id, SnapshotId = snapshot.Id,
+            CommercialRevision = 2, LineId = Guid.NewGuid().ToString("D"), Status = "ADDITIONAL", CurrencyCode = "USD",
+            ExtraDescription = name, ExtraSupplierName = "Proveedor A", ExtraArea = "DESTINATION",
+            ExtraChargeBasis = "PerDay", ExtraQuantity = 2, ExtraUnitCost = 50, ActualAmount = 100,
+            Difference = 100, QuotedAmount = 0, Reason = "Cargo documentado" };
+        var a = Make("Demoras"); var b = Make("Almacenaje"); var wrong = Make("Otra revisión"); wrong.CommercialRevision++;
+        var original = OperationsQuoteComparison.Compare(operation, snapshot);
+        var result = OperationsQuoteComparison.WithCostChecks(original, snapshot, new[] { a, b, wrong });
+        Assert.AreEqual(2, result.Differences.Count(x => x.AdditionalCost != null));
+        var row = result.Differences.Single(x => x.Field == "cost:" + a.LineId);
+        Assert.IsNull(row.Quoted);
+        Assert.AreEqual("USD", row.AdditionalCost!.CurrencyCode);
+        Assert.AreEqual(2m, row.AdditionalCost.Quantity);
+        Assert.AreEqual("Proveedor A", row.AdditionalCost.SupplierName);
+        Assert.AreNotEqual(original.Fingerprint, result.Fingerprint);
+        a.ExtraSupplierName = "Proveedor B";
+        Assert.AreNotEqual(result.Fingerprint, OperationsQuoteComparison.WithCostChecks(original, snapshot, new[] { a, b }).Fingerprint);
+        Assert.AreEqual("""{"costLines":[]}""", snapshot.SnapshotJson);
+    }
 }

@@ -15,6 +15,12 @@ public sealed class OperationsCostCheck
     public decimal ActualAmount { get; set; }
     public decimal Difference { get; set; }
     public string? Reason { get; set; }
+    public string? ExtraDescription { get; set; }
+    public string? ExtraSupplierName { get; set; }
+    public string? ExtraArea { get; set; }
+    public string? ExtraChargeBasis { get; set; }
+    public decimal? ExtraQuantity { get; set; }
+    public decimal? ExtraUnitCost { get; set; }
     public Guid CheckedBy { get; set; }
     public DateTimeOffset CheckedAtUtc { get; set; }
 }
