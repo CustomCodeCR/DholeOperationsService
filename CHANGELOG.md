@@ -1,3 +1,7 @@
+## [1.7.6] - 2026-12-14
+
+- Start authorized destination stages explicitly or on successful progress save. Preserve assigned-stage ACL, optimistic versions, checklist completion gates, audit and outbox. CI and staging pending.
+
 ## [1.7.5] - 2026-12-14
 
 - Pin the previously validated Ubuntu 24.04 runner for road PDF QA, reuse APT package downloads, and bound preparation, rendering and total CI duration. Retain every PDF layout, font and decimal assertion; no runtime or authorization change. CI and staging pending.
