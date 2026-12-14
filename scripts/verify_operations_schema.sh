@@ -91,3 +91,60 @@ if [[ "$COMPOSE_PROJECT" == "dhole-staging" ]]; then
       AND NOT EXISTS (SELECT 1 FROM operations.operations_stage_assignments x WHERE x.case_stage_id=s.id AND x.released_at_utc IS NULL)
     GROUP BY s.department_code,s.status ORDER BY s.department_code,s.status;"
 fi
+
+# Optional, staging-only, read-only acceptance evidence for a reported regression.
+# Report status and counts only; do not print client, user, or document data.
+if [[ "$COMPOSE_PROJECT" == "dhole-staging" && -n "${OPERATIONS_WORKFLOW_QA_CASE_ID:-}" ]]; then
+  qa_case="$OPERATIONS_WORKFLOW_QA_CASE_ID"
+  [[ "$qa_case" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] || { echo "Invalid workflow QA case identifier" >&2; exit 1; }
+  qa_sql="
+    WITH target AS (
+      SELECT id, company_id, status, version, modality_code, origin_country_code, destination_country_code
+      FROM operations.operations_cases WHERE id='$qa_case'::uuid
+    ), departments AS (
+      SELECT c.id AS case_id, 'DOCUMENTACION' AS department FROM target c
+      UNION ALL
+      SELECT c.id, CASE c.destination_country_code WHEN 'CR' THEN 'COSTA_RICA'
+        WHEN 'PA' THEN 'PANAMA' ELSE 'DESTINO_' || c.destination_country_code END FROM target c
+      WHERE c.destination_country_code IS NOT NULL
+    )
+    SELECT d.department, coalesce(s.status,'ABSENT'), s.team_id IS NOT NULL,
+      (SELECT count(*) FROM operations.operations_stage_assignments x
+        WHERE x.case_stage_id=s.id AND x.released_at_utc IS NULL),
+      EXISTS (SELECT 1 FROM operations.operations_case_audit_entries a
+        WHERE a.case_stage_id=s.id AND a.action_code='operations.workflow.stage.queued'
+          AND a.actor_user_id IS NOT NULL AND a.actor_user_id <> '00000000-0000-0000-0000-000000000000'),
+      coalesce((SELECT a.after_json->>'reason' FROM operations.operations_case_audit_entries a
+        WHERE a.case_stage_id=s.id AND a.action_code='operations.workflow.assignment.pending'
+        ORDER BY a.occurred_at_utc DESC LIMIT 1),'-'),
+      (SELECT count(*) FROM operations.operations_assignment_rules r
+        JOIN operations.operations_teams t ON t.id=r.team_id
+        WHERE t.company_id=c.company_id AND t.department_code=d.department AND t.is_active
+          AND r.department_code=d.department AND r.is_active
+          AND (r.modality_code IS NULL OR r.modality_code=c.modality_code)
+          AND (r.origin_country_code IS NULL OR r.origin_country_code=c.origin_country_code)
+          AND (r.destination_country_code IS NULL OR r.destination_country_code=CASE WHEN d.department='DOCUMENTACION' THEN c.destination_country_code
+            WHEN d.department='COSTA_RICA' THEN 'CR' WHEN d.department='PANAMA' THEN 'PA' ELSE substring(d.department from 9) END)),
+      (SELECT count(*) FROM operations.operations_team_members m JOIN operations.operations_teams t ON t.id=m.team_id
+        WHERE t.company_id=c.company_id AND t.department_code=d.department AND t.is_active
+          AND m.is_available AND m.capacity_points>0), c.status, c.version
+    FROM departments d JOIN target c ON c.id=d.case_id
+    LEFT JOIN operations.operations_case_stages s ON s.case_id=c.id AND s.department_code=d.department
+    ORDER BY d.department;"
+  qa_ready=false
+  for attempt in 1 2 3 4; do
+    qa_result="$(docker exec -e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=5000' "$container" psql -X -A -t -F '|' -v ON_ERROR_STOP=1 -U "$user" -d "$db" -c "$qa_sql")"
+    if printf '%s\n' "$qa_result" | awk -F '|' '$3=="t" && ($4>0 || $2=="COMPLETED") { ready++ } END { exit !(NR==2 && ready==2) }'; then
+      qa_ready=true
+      break
+    fi
+    [[ "$attempt" == "4" ]] || sleep 10
+  done
+  echo "Staging workflow acceptance (department|stage_status|has_team|active_assignments|queue_receipt|historical_pending_reason|matching_rules|available_department_members|case_status|case_version):"
+  printf '%s\n' "$qa_result"
+  if [[ "$qa_ready" == "true" ]]; then
+    echo "Staging workflow assignment acceptance: PASS"
+  else
+    echo "::warning::Staging workflow assignment acceptance: NOT RESOLVED for the configured QA case"
+  fi
+fi
