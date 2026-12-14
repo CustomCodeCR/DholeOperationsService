@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "1.7.4",
-  "ecosystemVersion": "7.5.1",
-  "releaseId": "DH-20261214-OPERATIONS-PRIMARY-RESPONSIBILITY-751",
+  "version": "1.7.5",
+  "ecosystemVersion": "7.5.2",
+  "releaseId": "DH-20261214-OPERATIONS-ROAD-CI-752",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261214-OPERATIONS-PRIMARY-RESPONSIBILITY-751"
+  "businessReleaseId": "DH-20261214-OPERATIONS-ROAD-CI-752"
 }

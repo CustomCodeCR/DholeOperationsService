@@ -1,3 +1,7 @@
+## [1.7.5] - 2026-12-14
+
+- Pin the previously validated Ubuntu 24.04 runner for road PDF QA, reuse APT package downloads, and bound preparation, rendering and total CI duration. Retain every PDF layout, font and decimal assertion; no runtime or authorization change. CI and staging pending.
+
 ## [1.7.4] - 2026-12-14
 
 - Use a canonical operational responsibility projection for case list, dashboard and workspace; parallel Documentation no longer supersedes active or queued cargo handoffs. Preserve workflow and assignment state. CI and staging pending.
