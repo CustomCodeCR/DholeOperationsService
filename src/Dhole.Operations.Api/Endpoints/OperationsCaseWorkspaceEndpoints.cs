@@ -326,7 +326,9 @@ public static class OperationsCaseWorkspaceEndpoints
                 http.User, company)
                 .OrderBy(c => c.Idtra).Select(c => new { c.Id, c.Idtra, c.Status, c.ModalityCode })
                 .ToArrayAsync(ct);
-            return Results.Ok(new { caseId = id, stages, validators, quotes, milestones, tasks, commercialData, quoteDocumentStorageIds, people, relatedCases });
+            var currentStageId = OperationsResponsibilityPolicy.Select(stages.Select(s =>
+                new OperationsResponsibilityPolicy.Stage(s.Id, s.DepartmentCode, s.Status, s.StartedAtUtc)));
+            return Results.Ok(new { caseId = id, currentStageId, stages, validators, quotes, milestones, tasks, commercialData, quoteDocumentStorageIds, people, relatedCases });
         });
 
         // Provisional read-only Origin cost contract. The legacy contract remains

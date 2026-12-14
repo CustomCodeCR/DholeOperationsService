@@ -1,3 +1,4 @@
+using Dhole.Operations.Domain.Services;
 using Dhole.Operations.Api.Security;
 using Dhole.Operations.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -64,7 +65,7 @@ public static class OperationsDashboardEndpoints
                 db.ApertureValidations.Count(v =>
                     v.CaseStage.CaseId == c.Id && v.Status == "APPROVED") >= 1, ct);
 
-            var items = await query
+            var rawItems = await query
                 .OrderByDescending(c => c.CreatedAtUtc).ThenBy(c => c.Id)
                 .Take(30)
                 .Select(c => new
@@ -72,14 +73,7 @@ public static class OperationsDashboardEndpoints
                     c.Id, c.Idtra, c.ModalityCode, c.Status, c.Priority,
                     c.ApertureType, c.SourceQuoteId,
                     c.CreatedAtUtc,
-                    TeamId = c.Stages.Where(s => s.Status != "COMPLETED" && s.Status != "SKIPPED")
-                        .OrderByDescending(s => s.Status == "IN_PROGRESS")
-                        .ThenByDescending(s => s.Status == "READY")
-                        .Select(s => s.TeamId).FirstOrDefault(),
-                    DepartmentCode = c.Stages.Where(s => s.Status != "COMPLETED" && s.Status != "SKIPPED")
-                        .OrderByDescending(s => s.Status == "IN_PROGRESS")
-                        .ThenByDescending(s => s.Status == "READY")
-                        .Select(s => s.DepartmentCode).FirstOrDefault(),
+                    Stages = c.Stages.Select(s => new { s.Id, s.DepartmentCode, s.Status, s.StartedAtUtc, s.TeamId }).ToArray(),
                     CanReview = canReview && c.ApertureType == "AUTOMATIC" && db.ApertureValidations.Any(v =>
                         v.CaseStage.CaseId == c.Id && v.UserId == actor.Value &&
                         v.Status == "PENDING" && v.CaseStage.Status == "PENDING_VALIDATION" &&
@@ -89,6 +83,16 @@ public static class OperationsDashboardEndpoints
                     PendingReviews = db.ApertureValidations.Count(v =>
                         v.CaseStage.CaseId == c.Id && v.Status == "PENDING")
                 }).ToArrayAsync(ct);
+
+            var items = rawItems.Select(c =>
+            {
+                var currentStageId = OperationsResponsibilityPolicy.Select(c.Stages.Select(s =>
+                    new OperationsResponsibilityPolicy.Stage(s.Id, s.DepartmentCode, s.Status, s.StartedAtUtc)));
+                var stage = c.Stages.FirstOrDefault(s => s.Id == currentStageId);
+                return new { c.Id, c.Idtra, c.ModalityCode, c.Status, c.Priority, c.ApertureType, c.SourceQuoteId,
+                    c.CreatedAtUtc, CurrentStageId = currentStageId, TeamId = stage?.TeamId,
+                    DepartmentCode = stage?.DepartmentCode, c.CanReview, c.ApprovedReviews, c.PendingReviews };
+            }).ToArray();
 
             return Results.Ok(new
             {
