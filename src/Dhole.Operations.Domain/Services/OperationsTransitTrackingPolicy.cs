@@ -35,12 +35,17 @@ public static class OperationsTransitTrackingPolicy
     {
         var received = OriginReceived(originCompleted, departure, now);
         // Case-level planning and tracking are independent facts; arrival still requires verified topology.
-        // Once legs exist their estimates must be validated individually.
+        // Completed legs use confirmed actuals without inventing historical estimates.
+        var activeLegs = legs.Where(l => l.Status != "CANCELLED").ToArray();
         return code switch
         {
             "TRANSIT_2027_HANDOVER" => received,
-            "TRANSIT_2027_ESTIMATES" => legs.Count > 0
-                ? legs.All(l => l.EstimatedDepartureAtUtc.HasValue && l.EstimatedArrivalAtUtc.HasValue && l.EstimatedArrivalAtUtc.Value >= l.EstimatedDepartureAtUtc.Value)
+            "TRANSIT_2027_ESTIMATES" => activeLegs.Length > 0
+                ? activeLegs.All(l => l.Status == "COMPLETED"
+                    ? l.ActualDepartureAtUtc.HasValue && l.ActualArrivalAtUtc.HasValue &&
+                      l.ActualArrivalAtUtc.Value >= l.ActualDepartureAtUtc.Value && l.ActualArrivalAtUtc.Value <= now
+                    : l.EstimatedDepartureAtUtc.HasValue && l.EstimatedArrivalAtUtc.HasValue &&
+                      l.EstimatedArrivalAtUtc.Value >= l.EstimatedDepartureAtUtc.Value)
                 : (tracking.LegacyEta.HasValue
                     ? departure.HasValue && tracking.LegacyEta.Value >= departure.Value
                     : OperationsOriginTransitDuration.Calculate(opening["etm"]?.ToString(), opening["eta"]?.ToString()).State == "CALCULATED"),
