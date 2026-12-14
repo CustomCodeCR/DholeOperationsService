@@ -2,6 +2,10 @@
 
 - Persist FCL/FTL unit weights and volumes and derive complete totals; validate EXW collection locations and catalog service inside origin planning, with audited service review and outbox. Permit stage-authorized transit freight checks and additional costs, preserving cost allocation and the original accepted quote. CI and authenticated staging pending; ecosystem 7.3.0. No production authorization.
 
+## [1.5.1] - 2026-12-14
+
+- Close maritime Transit automatically at verified Panama entry arrival; keep the assigned Panama stage active for the final road leg, allow its scoped tracking and estimates, queue final destination on actual arrival, recover historical cases transactionally, and preserve unrelated checklist evidence. Ecosystem 7.1.1; CI and staging pending.
+
 ## [1.5.0] - 2026-12-14
 
 - Register independent additional cost lines against the exact operational cost reference, with stage and scope guards, versioned audit/outbox, idempotent identity, structured Pricing evidence and fail-closed saved-revision reconciliation. Preserve existing pickup and accepted quotation. Ecosystem 7.1.0; CI and authenticated staging pending.
