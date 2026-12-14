@@ -32,7 +32,6 @@ internal static class RoadDocumentPartyProjection
             uri.Scheme is "http" or "https" && string.IsNullOrEmpty(uri.UserInfo);
         AuthenticationHeaderValue.TryParse(http.Request.Headers.Authorization.ToString(), out var bearer);
         var authorized = valid && bearer is not null && bearer.Scheme.Equals("Bearer", StringComparison.OrdinalIgnoreCase);
-        var addressCache = new Dictionary<Guid, string>();
         async Task<JsonDocument?> Get(string relative)
         {
             if (!authorized) return null;
@@ -61,38 +60,43 @@ internal static class RoadDocumentPartyProjection
             fields[tax] = new("", "CRM");
             fields[address] = new("", "CRM");
             var selected = Uri.EscapeDataString(string.Join(",", ids.Select(id => id.ToString("D"))));
-            using var result = await Get($"api/crm/pricing-client-options?mode=operations&originPartyRole={role}&selectedPartyIds={selected}&pageSize=25");
+            using var result = await Get($"api/crm/pricing-client-options?mode=operations&originPartyRole={role}&selectedPartyIds={selected}&pageSize=25&includeRoadDocumentAddress=true");
             if (result is null || Read(result.RootElement, "originPartyRole") != role ||
                 !result.RootElement.TryGetProperty("items", out var items) || items.ValueKind != JsonValueKind.Array) continue;
-            var matches = new Dictionary<Guid, (string Name, string Tax)>();
+            var matches = new Dictionary<Guid, (string Name, string Tax, string Address, bool AddressProjected)>();
             var invalid = false;
             foreach (var item in items.EnumerateArray())
             {
                 if (Read(item, "kind") != "account" || !Guid.TryParse(Read(item, "id"), out var id) ||
-                    !ids.Contains(id) || !matches.TryAdd(id, (Read(item, "displayName"), Read(item, "taxId"))))
+                    !ids.Contains(id) || !matches.TryAdd(id, (
+                        Read(item, "legalName") is { Length: > 0 } legal ? legal : Read(item, "displayName"),
+                        Read(item, "taxId"), Read(item, "roadDocumentAddress"),
+                        item.TryGetProperty("roadDocumentAddress", out var projected) && projected.ValueKind == JsonValueKind.String)))
                 { invalid = true; break; }
             }
             if (invalid || matches.Count != ids.Length || matches.Values.Any(x => string.IsNullOrWhiteSpace(x.Name))) continue;
             fields[name] = new(string.Join(" · ", ids.Select(id => matches[id].Name)), "CRM");
             if (matches.Values.All(x => !string.IsNullOrWhiteSpace(x.Tax)))
                 fields[tax] = new(string.Join(" · ", ids.Select(id => matches[id].Tax)), "CRM");
+            // CRM resolves addresses under the same authorized party selection as name and tax ID.
+            // During rolling deployment, the older endpoint can still return no projected field.
+            if (matches.Values.All(x => x.AddressProjected))
+            {
+                if (matches.Values.All(x => x.Address.Length > 0))
+                    fields[address] = new(string.Join(" · ", ids.Select(id => matches[id].Address)), "CRM");
+                continue;
+            }
             if (ids.Length != 1) continue;
             var accountId = ids[0];
-            if (!addressCache.TryGetValue(accountId, out var resolvedAddress))
+            using var addresses = await Get($"api/crm/accounts/{accountId:D}/addresses");
+            if (addresses is not null && addresses.RootElement.ValueKind == JsonValueKind.Array)
             {
-                using var addresses = await Get($"api/crm/accounts/{accountId:D}/addresses");
-                resolvedAddress = "";
-                if (addresses is not null && addresses.RootElement.ValueKind == JsonValueKind.Array)
-                {
-                    var candidates = addresses.RootElement.EnumerateArray().Where(row =>
-                        Guid.TryParse(Read(row, "accountId"), out var id) && id == accountId &&
-                        string.IsNullOrWhiteSpace(Read(row, "contactId")))
-                        .Select(row => Read(row, "addressText")).Where(x => x.Length > 0).Distinct().ToArray();
-                    if (candidates.Length == 1) resolvedAddress = candidates[0];
-                }
-                addressCache[accountId] = resolvedAddress;
+                var candidates = addresses.RootElement.EnumerateArray().Where(row =>
+                    Guid.TryParse(Read(row, "accountId"), out var id) && id == accountId &&
+                    string.IsNullOrWhiteSpace(Read(row, "contactId")))
+                    .Select(row => Read(row, "addressText")).Where(x => x.Length > 0).Distinct().ToArray();
+                if (candidates.Length == 1) fields[address] = new(candidates[0], "CRM");
             }
-            fields[address] = new(resolvedAddress, "CRM");
         }
         return fields;
     }
