@@ -393,4 +393,22 @@ public sealed class OperationsQuoteComparisonTests
         Assert.AreNotEqual(result.Fingerprint, OperationsQuoteComparison.WithCostChecks(original, snapshot, new[] { a, b }).Fingerprint);
         Assert.AreEqual("""{"costLines":[]}""", snapshot.SnapshotJson);
     }
+
+    [TestMethod]
+    public void TransitExtraCostUsesFreightEvidenceAndPreservesOriginalQuote()
+    {
+        var operation = new OperationsCase { ModalityCode = "FCL" };
+        var snapshot = new OperationsAcceptedQuoteSnapshot { Id = Guid.NewGuid(), CaseId = operation.Id,
+            CommercialRevision = 2, SnapshotJson = """{"costLines":[]}""" };
+        var check = new OperationsCostCheck { CaseId = operation.Id, SnapshotId = snapshot.Id,
+            CommercialRevision = 2, LineId = Guid.NewGuid().ToString("D"), Status = "ADDITIONAL", CurrencyCode = "USD",
+            ExtraDescription = "Recargo en transito", ExtraSupplierName = "Naviera", ExtraArea = "TRANSIT",
+            ExtraChargeBasis = "PerShipment", ExtraQuantity = 1, ExtraUnitCost = 150, ActualAmount = 150,
+            Difference = 150, QuotedAmount = 0, Reason = "Recargo informado" };
+        var result = OperationsQuoteComparison.WithCostChecks(OperationsQuoteComparison.Compare(operation, snapshot), snapshot, new[] { check });
+        var row = result.Differences.Single(x => x.Field == "cost:" + check.LineId);
+        Assert.AreEqual("TRANSIT", row.AdditionalCost!.Area);
+        Assert.AreEqual("Freight", row.AdditionalCost.CostDetailType);
+        Assert.AreEqual("""{"costLines":[]}""", snapshot.SnapshotJson);
+    }
 }
