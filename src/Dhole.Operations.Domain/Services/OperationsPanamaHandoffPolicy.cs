@@ -32,6 +32,10 @@ public static class OperationsPanamaHandoffPolicy
         leg.ActualArrivalAtUtc.HasValue && leg.ActualArrivalAtUtc.Value >= leg.ActualDepartureAtUtc.Value &&
         leg.ActualArrivalAtUtc.Value <= now;
 
+    // Arrival and the administrative transfer are separate persisted facts.
+    public static bool TransferRecorded(Connection? route, string? transitStatus, DateTimeOffset now) =>
+        route != null && transitStatus == "COMPLETED" && Arrived(route.Entry, now);
+
     public static Guid OwnerStageId(OperationsItineraryLeg leg, Connection? route, DateTimeOffset now) =>
         route != null && route.Road.Id == leg.Id && Arrived(route.Entry, now)
             ? route.Entry.DestinationStageId!.Value : leg.TransitStageId;

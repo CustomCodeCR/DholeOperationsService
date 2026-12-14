@@ -1,3 +1,7 @@
+## [1.6.1] - 2026-12-14
+
+- Distinguish persisted administrative handoff from physical Panama arrival. Allow authorized retry of the existing transactional handoff on verified arrival; preserve concurrent commercial workflow, scopes, audit, outbox and assignments. Add policy regression. Ecosystem 7.3.1; CI and staging pending.
+
 ## [1.6.0] - 2026-12-14
 
 - Persist FCL/FTL unit weights and volumes and derive complete totals; validate EXW collection locations and catalog service inside origin planning, with audited service review and outbox. Permit stage-authorized transit freight checks and additional costs, preserving cost allocation and the original accepted quote. CI and authenticated staging pending; ecosystem 7.3.0. No production authorization.

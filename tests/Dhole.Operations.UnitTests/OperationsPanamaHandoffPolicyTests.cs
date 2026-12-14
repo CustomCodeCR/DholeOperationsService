@@ -41,6 +41,20 @@ public sealed class OperationsPanamaHandoffPolicyTests
     }
 
     [TestMethod]
+    public void ArrivalDoesNotClaimTransferBeforeTransitActuallyCloses()
+    {
+        var (entry, road) = Connection(); var now = DateTimeOffset.UtcNow;
+        var route = OperationsPanamaHandoffPolicy.Route([entry, road]);
+        Assert.IsFalse(OperationsPanamaHandoffPolicy.TransferRecorded(route, "COMPLETED", now));
+        entry.Status = "COMPLETED";
+        entry.ActualDepartureAtUtc = now.AddDays(-2);
+        entry.ActualArrivalAtUtc = now.AddDays(-1);
+        Assert.IsFalse(OperationsPanamaHandoffPolicy.TransferRecorded(route, "IN_PROGRESS", now));
+        Assert.IsFalse(OperationsPanamaHandoffPolicy.TransferRecorded(route, null, now));
+        Assert.IsTrue(OperationsPanamaHandoffPolicy.TransferRecorded(route, "COMPLETED", now));
+    }
+
+    [TestMethod]
     public void PortCallsAndUnverifiedConnectionsDoNotTransferResponsibility()
     {
         var (entry, road) = Connection();
