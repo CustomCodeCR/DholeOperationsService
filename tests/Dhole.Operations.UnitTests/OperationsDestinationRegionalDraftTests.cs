@@ -1,4 +1,6 @@
 using Dhole.Operations.Domain.Services;
+using Dhole.Operations.Domain.Models;
+using Dhole.Operations.Api.Endpoints;
 using Policy = Dhole.Operations.Domain.Services.OperationsDestinationCommonPolicy;
 
 namespace Dhole.Operations.UnitTests;
@@ -9,6 +11,28 @@ public sealed class OperationsDestinationRegionalDraftTests
     private static readonly DateTimeOffset Now=new(2026,12,12,12,0,0,TimeSpan.Zero);
     private static Policy.Scope Scope(string country) => new("legacy",Guid.NewGuid(),null,country,"FINAL","ROAD",
         null,null,null,Now.AddDays(-1),null,false,true,false,false,false,false,false,false,[],null,[],[]);
+
+    [TestMethod]
+    public void StartingDestinationOnlyMovesReadyStagesAndPreservesFacts()
+    {
+        foreach(var department in new[]{"COSTA_RICA","PANAMA","DESTINO_GT"})
+        {
+            var stage=new OperationsCaseStage {CaseId=Guid.NewGuid(),DepartmentCode=department,Status="READY",DestinationCommonJson="{}"};
+            Assert.IsTrue(OperationsDestinationCommonEndpoints.StartReadyStage(stage,Now));
+            Assert.AreEqual("IN_PROGRESS",stage.Status);
+            Assert.AreEqual((DateTimeOffset?)Now,stage.StartedAtUtc);
+            Assert.AreEqual("{}",stage.DestinationCommonJson);
+            Assert.IsFalse(OperationsDestinationCommonEndpoints.StartReadyStage(stage,Now.AddHours(1)));
+            Assert.AreEqual((DateTimeOffset?)Now,stage.StartedAtUtc);
+        }
+        foreach(var status in new[]{"PENDING","WAITING_ARRIVAL","COMPLETED","SKIPPED","CANCELLED"})
+        {
+            var stage=new OperationsCaseStage {CaseId=Guid.NewGuid(),DepartmentCode="COSTA_RICA",Status=status};
+            Assert.IsFalse(OperationsDestinationCommonEndpoints.StartReadyStage(stage,Now));
+            Assert.AreEqual(status,stage.Status);
+            Assert.IsNull(stage.StartedAtUtc);
+        }
+    }
 
     [TestMethod]
     public void RegionalFieldsAndRulesDoNotApplyToPanamaOrCostaRica()
