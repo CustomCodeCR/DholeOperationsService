@@ -163,7 +163,7 @@ public static class OperationsWorkflow2027Endpoints
                     // Final arrival is a physical fact, not the administrative handoff.
                     // The independent handoff command verifies the checklist and queues Destination.
                     var finalArrival = leg.DestinationKind == "FINAL" && legs.Where(x => x.TransitStageId == transit.Id && x.Id != leg.Id).All(x => x.Status == "COMPLETED");
-                    if (!finalArrival && (leg.DestinationKind != "NONE" || legs.Where(x => x.TransitStageId == transit.Id && x.Id != leg.Id).All(x => x.Status == "COMPLETED")))
+                    if (!finalArrival && legs.Where(x => x.TransitStageId == transit.Id && x.Id != leg.Id).All(x => x.Status == "COMPLETED"))
                     {
                         var checklistBlocked = await OperationsStageChecklistGate.CheckAsync(db, operation, transit, actor.Value, null, ct);
                         if (checklistBlocked is not null) return checklistBlocked;
