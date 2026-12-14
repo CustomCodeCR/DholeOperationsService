@@ -1,3 +1,7 @@
+## [1.4.6] - 2026-12-14
+
+- Reconcile transit checklist against persisted Origin departure, verified itinerary estimates and arrival notice; reserve destination handoff completion for the actual transaction. Inherit actual first-leg departure from completed Origin when catalog anchors match. Preserve realtime outbox and granular authorization. CI and staging pending.
+
 ## [1.4.5] - 2026-12-14
 
 - Recover standard Documentation, Finance and Destination pools when older tenants have a unique active catalog team but no department assignment rule. Preserve all existing rules, company isolation, assigned-team constraints, recipient authorization, durable retries and realtime events. Add PostgreSQL regressions. CI and authenticated staging pending.

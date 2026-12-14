@@ -6,6 +6,7 @@ using Dhole.Operations.Domain.Models;
 using Dhole.Operations.Domain.Services;
 using Dhole.Operations.Persistence;
 using Dhole.Operations.Persistence.Audit;
+using Dhole.Operations.Persistence.Cases;
 using Dhole.Operations.Persistence.Messaging;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
@@ -104,8 +105,7 @@ public static class OperationsItineraryEndpoints
                     x.ActualDepartureAtUtc, x.ActualArrivalAtUtc,
                     x.EstimatedDepartureOffsetMinutes, x.EstimatedArrivalOffsetMinutes, x.EstimatedDepartureSource, x.EstimatedArrivalSource,
                     x.TransitStageId,
-                    checklistHandoffRequired = !(x.DestinationKind == "FINAL" && legs.Where(l => l.TransitStageId == x.TransitStageId && l.Id != x.Id).All(l => l.Status == "COMPLETED")) &&
-                        (x.DestinationKind != "NONE" || legs.Where(l => l.TransitStageId == x.TransitStageId && l.Id != x.Id).All(l => l.Status == "COMPLETED")),
+                    checklistHandoffRequired = x.DestinationKind != "FINAL" && legs.Where(l => l.TransitStageId == x.TransitStageId && l.Id != x.Id).All(l => l.Status == "COMPLETED"),
                     canConfirmActuals = workflowEnabled && editableTransit.Contains(x.TransitStageId) && x.Status is ("DRAFT" or "IN_PROGRESS"),
                     canEditEstimates = editableTransit.Contains(x.TransitStageId) && x.Status is not ("COMPLETED" or "CANCELLED") &&
                         operation.Status is not ("COMPLETED" or "CANCELLED"),
@@ -164,6 +164,7 @@ public static class OperationsItineraryEndpoints
             try
             {
                 await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+                await OperationsStageChecklistGate.LockAsync(db, id, ct);
                 var key = "itinerary-draft:" + id.ToString("N");
                 await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0));", ct);
                 if (!await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
@@ -234,12 +235,32 @@ public static class OperationsItineraryEndpoints
                     DestinationStageId = x.DestinationStageId, DestinationServiceLineId = x.DestinationServiceLineId,
                     CreatedBy = actor.Value, CreatedAtUtc = now
                 }).ToArray();
+                // A catalog-verified first leg may reuse the already confirmed Origin departure.
+                var first = legs[0];
+                if (Guid.TryParse(opening["polCatalogId"]?.ToString(), out var pol) && pol == first.FromLocationId &&
+                    first.TransportCode == OperationsTransportOwnership.Transport(operation) &&
+                    stages.Any(s => s.Id == first.TransitStageId && s.Status is ("READY" or "IN_PROGRESS")))
+                {
+                    var departure = await (from p in db.OriginProgress.AsNoTracking()
+                        join s in db.CaseStages.AsNoTracking() on p.CaseStageId equals s.Id
+                        where s.CaseId == id && s.DepartmentCode == "COORDINACION_ORIGEN" && s.Status == "COMPLETED"
+                        select p.ActualDepartureAtUtc).SingleOrDefaultAsync(ct);
+                    if (departure.HasValue && departure.Value <= now)
+                    {
+                        first.ActualDepartureAtUtc = departure;
+                        first.Status = "IN_PROGRESS";
+                        OperationsAuditWriter.Case(db, id, first.TransitStageId, actor.Value, "operations.itinerary.actual.inherited", null,
+                            new { legId = first.Id, actual = departure, source = "CONFIRMED_ORIGIN" });
+                    }
+                }
                 db.ItineraryLegs.AddRange(legs);
                 operation.Version++; operation.UpdatedAtUtc = now;
                 OperationsAuditWriter.Case(db, id, null, actor.Value, "operations.itinerary.draft.created", null,
                     new { requestId = input.RequestId, legIds = legs.Select(x => x.Id), operation.Version });
                 db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.itinerary.changed.v1",
                     JsonSerializer.Serialize(new { caseId = id, version = operation.Version })));
+                await db.SaveChangesAsync(ct);
+                await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);
                 await db.SaveChangesAsync(ct);
                 await tx.CommitAsync(ct);
                 return Results.Created($"/api/operations/cases/{id}/itinerary", new { caseId = id, caseVersion = operation.Version,

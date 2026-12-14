@@ -115,6 +115,33 @@ public static class OperationsChecklistSynchronizer
                         new {task.Id,task.RuleCode,source="DESTINATION_CURRENT_FACTS"});
                 }
             }
+            if (stage.DepartmentCode == "TRANSITO" && stage.Status is ("READY" or "IN_PROGRESS"))
+            {
+                var originStage = allStages.SingleOrDefault(s => s.DepartmentCode == "COORDINACION_ORIGEN" && s.Status == "COMPLETED");
+                var departure = originStage is null ? null : await db.OriginProgress.AsNoTracking()
+                    .Where(p => p.CaseStageId == originStage.Id).Select(p => p.ActualDepartureAtUtc).SingleOrDefaultAsync(ct);
+                var tracking = TransitTracking.Read(stage.TransitTrackingJson);
+                var now = DateTimeOffset.UtcNow;
+                foreach (var task in tasks.Where(t => t.CaseStageId == stage.Id && (t.OwnerTeamId == null || t.OwnerTeamId == stage.TeamId) &&
+                    OperationsTransitTrackingPolicy.FactManaged(t.RuleCode) && rules.Any(r => r.Code == t.RuleCode)))
+                {
+                    var valid = OperationsTransitTrackingPolicy.CurrentChecklistFact(task.RuleCode, operation, opening, tracking,
+                        originStage is not null, departure, stageLegs, stageDocuments, now);
+                    if (valid && task.Status is ("PENDING" or "IN_PROGRESS"))
+                    {
+                        task.Status = "COMPLETED"; task.CompletedBy = null; task.CompletedAtUtc = now; task.CompletionSource = "AUTOMATIC";
+                    }
+                    else if (!valid && task.Status == "COMPLETED")
+                    {
+                        task.Status = "PENDING"; task.CompletedBy = null; task.CompletedAtUtc = null; task.CompletionSource = null;
+                    }
+                    else continue;
+                    task.Version++; task.UpdatedAtUtc = now; changed = true;
+                    OperationsAuditWriter.Case(db, caseId, stage.Id, Guid.Empty,
+                        valid ? "operations.checklist.automatically-completed" : "operations.checklist.evidence.invalidated",
+                        null, new { task.Id, task.RuleCode, source = "TRANSIT_CURRENT_FACTS" });
+                }
+            }
             if (stage.DepartmentCode == "TRANSITO" && stage.Status is ("READY" or "IN_PROGRESS") &&
                 rules.Any(r => r.Code == "TRANSIT_2027_ORIGIN_REVIEW"))
             {
@@ -388,6 +415,7 @@ public static class OperationsChecklistSynchronizer
                 (t.OwnerTeamId == null || t.OwnerTeamId == stage.TeamId) &&
                 (t.Status is "PENDING" or "IN_PROGRESS") &&
                 OperationsGeneratedChecklistEvidence.Supports(t.RuleCode) &&
+                !(stage.DepartmentCode == "TRANSITO" && OperationsTransitTrackingPolicy.FactManaged(t.RuleCode)) &&
                 !(stage.DepartmentCode == "COORDINACION_ORIGEN" && OperationsMaritimeChecklistPolicy.Applies(operation.ModalityCode, opening) && OperationsMaritimeChecklistPolicy.FactAutomatic(t.RuleCode, operation.ModalityCode, opening)) &&
                 rules.Any(r => r.Code == t.RuleCode)))
             {

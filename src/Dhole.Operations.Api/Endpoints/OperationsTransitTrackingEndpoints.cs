@@ -28,16 +28,7 @@ internal static class OperationsTransitTrackingEndpoints
     private static bool Active(OperationsCaseStage s) => s.Status is "READY" or "IN_PROGRESS";
     private static IResult Conflict(string code = "OPERATIONS_CASE_VERSION_CONFLICT") => Results.Conflict(new { code });
     private static string Mode(OperationsCase c) => OperationsTransportOwnership.Transport(c);
-    private static bool Direct(OperationsCase c)
-    {
-        var data = OperationsCargoMeasurements.Parse(c.OpeningDataJson);
-        var entry = data["poeCatalogId"]?.ToString();
-        var destination = data["podCatalogId"]?.ToString();
-        if (Mode(c) is ("ROAD" or "AIR"))
-            return OperationsItineraryPolicy.Country(c.OriginCountryCode) && OperationsItineraryPolicy.Country(c.DestinationCountryCode);
-        return Mode(c) == "MARITIME" &&
-            (string.IsNullOrWhiteSpace(entry) || string.IsNullOrWhiteSpace(destination) || entry == destination);
-    }
+    private static bool Direct(OperationsCase c) => OperationsTransitTrackingPolicy.IsDirectRoute(c);
     private static Task<DateTimeOffset?> Departure(OperationsDbContext db, Guid id, CancellationToken ct) =>
         (from p in db.OriginProgress.AsNoTracking()
          join s in db.CaseStages.AsNoTracking() on p.CaseStageId equals s.Id
@@ -91,8 +82,8 @@ internal static class OperationsTransitTrackingEndpoints
             h.Response.Headers.CacheControl = "private, no-store";
             return Results.Ok(new { caseId = id, caseVersion = c.Version, stageId = stage.Id, ownerDepartment = stage.DepartmentCode, transport = Mode(c), canEdit = editable,
                 hasLegs = legs.Length > 0, departureAt = departure, arrivalAt = arrived, legacyEta = data.LegacyEta,
-                canConfirmArrival = editable && Direct(c) && legs.Length == 0 && departure.HasValue && arrived is null,
-                canHandoff = stage.DepartmentCode == "TRANSITO" && editable && arrived.HasValue && OperationsWorkflow2027Policy.SupportedDestination(c.DestinationCountryCode) &&
+                canConfirmArrival = editable && OperationsCaseAccess.HasScope(h.User, "dhole.operations.transit.confirm-arrival") && Direct(c) && legs.Length == 0 && departure.HasValue && arrived is null,
+                canHandoff = stage.DepartmentCode == "TRANSITO" && editable && OperationsCaseAccess.HasScope(h.User, "dhole.operations.transit.handoff") && arrived.HasValue && OperationsWorkflow2027Policy.SupportedDestination(c.DestinationCountryCode) &&
                     (legs.Length == 0 ? Direct(c) : finalReady),
                 canReviewOrigin = editable && (Mode(c) == "MARITIME" || legs.Any(x => x.TransportCode == "MARITIME")),
                 originReview = new { isCurrent = OperationsTransitTrackingPolicy.ReviewIsCurrent(data.OriginReview, OperationsCargoMeasurements.Parse(c.OpeningDataJson)),

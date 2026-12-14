@@ -16,6 +16,17 @@ public sealed class OperationsTransitTrackingPolicyTests
         Assert.AreEqual(OperationsOriginRouting.CentralAmericaTeam, OperationsTransportOwnership.ResponsibleOriginTeam(operation));
     }
     [TestMethod]
+    public void OriginReceiptRequiresCompletedStageAndActualNonFutureDeparture()
+    {
+        var now = DateTimeOffset.UtcNow;
+        Assert.IsTrue(OperationsTransitTrackingPolicy.OriginReceived(true, now.AddDays(-1), now));
+        Assert.IsFalse(OperationsTransitTrackingPolicy.OriginReceived(false, now.AddDays(-1), now));
+        Assert.IsFalse(OperationsTransitTrackingPolicy.OriginReceived(true, null, now));
+        Assert.IsFalse(OperationsTransitTrackingPolicy.OriginReceived(true, now.AddDays(1), now));
+        Assert.IsTrue(OperationsTransitTrackingPolicy.FactManaged("TRANSIT_2027_DESTINATION_HANDOVER"));
+        Assert.IsFalse(OperationsTransitTrackingPolicy.FactManaged("TRANSIT_TRACKING"));
+    }
+    [TestMethod]
     public void DirectArrivalRequiresRealDepartureAndNoLegs()
     {
         var now = DateTimeOffset.UtcNow;
