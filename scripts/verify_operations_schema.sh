@@ -52,3 +52,42 @@ echo "Operations schema verified: base tables, road document draft and migration
 
 transit_column="$(docker exec "$container" psql -X -A -t -v ON_ERROR_STOP=1 -U "$user" -d "$db" -c "SELECT count(*) FROM information_schema.columns WHERE table_schema='operations' AND table_name='operations_case_stages' AND column_name='transit_tracking_json' AND data_type='jsonb';" | tr -d '\r')"
 test "$transit_column" = "1" || { echo "Transit tracking migration missing" >&2; exit 1; }
+
+# Verify the actual running containers, not just the rendered Compose file.
+# Never print credentials or the container environment.
+expected_workflow="${OPERATIONS_WORKFLOW_2027_ENABLED:-$(read_key OPERATIONS_WORKFLOW_2027_ENABLED)}"
+expected_workflow="${expected_workflow:-false}"
+case "$expected_workflow" in true|false) ;; *) echo "Invalid Operations workflow feature flag" >&2; exit 1;; esac
+if [[ "$COMPOSE_PROJECT" == "dhole-staging" && "$expected_workflow" != "true" ]]; then
+  echo "Operations workflow recovery must be enabled in staging" >&2
+  exit 1
+fi
+for service in operations-api operations-workers; do
+  mapfile -t ids < <(docker ps -q --filter "label=com.docker.compose.project=$COMPOSE_PROJECT" --filter "label=com.docker.compose.service=$service")
+  (( ${#ids[@]} > 0 )) || { echo "Missing running $service ($COMPOSE_PROJECT)" >&2; exit 1; }
+  for id in "${ids[@]}"; do
+    actual="$(docker exec "$id" sh -c 'printf "%s" "${OperationsWorkflow2027__Enabled:-}"')"
+    [[ "$actual" == "$expected_workflow" ]] || { echo "$service workflow flag mismatch ($COMPOSE_PROJECT)" >&2; exit 1; }
+  done
+done
+echo "Operations workflow flag verified on API and all workers: $expected_workflow ($COMPOSE_PROJECT)"
+
+# Read-only aggregate evidence for assignment recovery. This is diagnostics,
+# not a business mutation or proof that every configured pool is eligible.
+if [[ "$COMPOSE_PROJECT" == "dhole-staging" ]]; then
+  docker exec "$container" psql -X -v ON_ERROR_STOP=1 -U "$user" -d "$db" -c "
+    SELECT s.department_code, s.status, count(*) AS unassigned,
+      count(*) FILTER (WHERE s.team_id IS NULL) AS without_team,
+      count(*) FILTER (WHERE EXISTS (
+        SELECT 1 FROM operations.operations_case_audit_entries a
+        WHERE a.case_stage_id=s.id AND a.action_code='operations.workflow.stage.queued'
+          AND a.actor_user_id IS NOT NULL AND a.actor_user_id <> '00000000-0000-0000-0000-000000000000'
+      )) AS queued_for_recovery
+    FROM operations.operations_case_stages s
+    JOIN operations.operations_cases c ON c.id=s.case_id
+    WHERE c.status IN ('ACTIVE','OPEN','APERTURA_VALIDADA')
+      AND s.status IN ('PENDING','READY','IN_PROGRESS')
+      AND (s.department_code IN ('DOCUMENTACION','FINANZAS','PANAMA','COSTA_RICA') OR s.department_code LIKE 'DESTINO_%')
+      AND NOT EXISTS (SELECT 1 FROM operations.operations_stage_assignments x WHERE x.case_stage_id=s.id AND x.released_at_utc IS NULL)
+    GROUP BY s.department_code,s.status ORDER BY s.department_code,s.status;"
+fi
