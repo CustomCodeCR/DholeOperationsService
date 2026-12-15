@@ -1,3 +1,7 @@
+## [1.9.1] - 2026-12-15
+
+- Publish the derived preferred Pricing step for cost-only and mixed commercial requests, retaining immutable evidence and idempotent replay. Coordinated candidate; CI and authenticated staging pending.
+
 ## [1.9.0] - 2026-12-15
 
 - Register multiple catalog service proposals atomically using the existing QUO endpoint. Preserve the single-service contract, stable per-service retry keys, consolidated commercial review and one realtime update per transaction.
