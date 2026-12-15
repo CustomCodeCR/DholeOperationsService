@@ -1,3 +1,7 @@
+## [1.8.1] - 2026-12-15
+
+- Fix PostgreSQL service source constraint rejecting QUOTE_PROPOSAL. Preserve accepted QUO and legacy service types, enforce proposal retry identity with a dedicated unique index, and exercise real migrated PostgreSQL persistence, duplicate rejection and invalid source rejection.
+
 ## [1.8.0] - 2026-12-15
 
 - Persist catalog service proposals independently of the accepted QUO; include them in consolidated review fingerprints and verify exact service identity against the accepted revision before reconciliation. Retry canonical review events by stable correlation ID instead of JSON substring searches. Coordinated CI and staging validation required.
