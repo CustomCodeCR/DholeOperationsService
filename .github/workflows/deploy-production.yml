@@ -25,13 +25,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build Operations images
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          SHA_TAG="${GITHUB_SHA::12}"
-          docker build --pull --build-arg GITHUB_ACTOR="$GITHUB_ACTOR" --secret id=github_token,env=GITHUB_TOKEN -f src/Dhole.Operations.Api/Dockerfile -t dhole/operations-api:latest -t "dhole/operations-api:latest-$SHA_TAG" .
-          docker build --pull --build-arg GITHUB_ACTOR="$GITHUB_ACTOR" --secret id=github_token,env=GITHUB_TOKEN -f src/Dhole.Operations.Workers/Dockerfile -t dhole/operations-workers:latest -t "dhole/operations-workers:latest-$SHA_TAG" .
+        uses: ./.github/actions/build-operations-images
+        with:
+          image-tag: latest
+          github-token: ${{ secrets.GITHUB_TOKEN }}
       - name: Export exact production images
         run: |
           set -euo pipefail
