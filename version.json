@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "1.10.3",
-  "ecosystemVersion": "7.8.7",
-  "releaseId": "DH-20261215-COMMERCIAL-REVIEW-HISTORY-787",
+  "version": "1.10.4",
+  "ecosystemVersion": "7.8.8",
+  "releaseId": "DH-20261215-COMMERCIAL-HANDOFF-DATA-788",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261215-COMMERCIAL-REVIEW-HISTORY-787"
+  "businessReleaseId": "DH-20261215-COMMERCIAL-HANDOFF-DATA-788"
 }

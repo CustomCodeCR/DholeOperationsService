@@ -1,3 +1,7 @@
+## [1.10.4] - 2026-12-15
+
+- Compare legacy pickup addresses from the accepted inland-service snapshot rather than misclassifying an unchanged address as a new one when recovering EXW requests. Preserve exact historical identity and existing guards.
+
 ## [1.10.3] - 2026-12-15
 
 - Recover original persisted historical operational discrepancy evidence and exact accepted revision through existing messaging; preserve identity and verified EXW pickup. Full request lifecycle parity remains outside this patch.
