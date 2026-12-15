@@ -1,9 +1,9 @@
-## [1.10.3] - 2026-12-15
+## [1.10.4] - 2026-12-15
 
-## 1.10.4 — 2026-12-15 (ecosystem 7.8.8)
 - Fix FCL per-container package counts and goods descriptions, retaining legacy unallocated totals until confirmed.
 - Format HBL numbers with decimal comma and grouped thousands; use accepted QUO freight sale subtotals in a single verified currency.
 
+## [1.10.3] - 2026-12-15
 
 - Recover original persisted historical operational discrepancy evidence and exact accepted revision through existing messaging; preserve identity and verified EXW pickup. Full request lifecycle parity remains outside this patch.
 
