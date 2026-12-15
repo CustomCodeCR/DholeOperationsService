@@ -20,7 +20,7 @@ public static class OperationsCommercialReviewEndpoints
 {
     public sealed record AddServiceRequest(
         Guid IdempotencyKey, string ServiceCode, string ServiceName, string Reason,
-        Guid? CatalogServiceId = null, long? ExpectedVersion = null);
+        Guid? CatalogServiceId = null, long? ExpectedVersion = null, bool QuoteProposal = false);
 
     public sealed record LinkQuoteRequest(Guid RateId, long ExpectedVersion);
 
@@ -251,8 +251,10 @@ public static class OperationsCommercialReviewEndpoints
             if (review is null) return Results.NotFound();
             if (review.Status != "PENDING_PRICING") return Results.Conflict(new { code = "OPERATIONS_REVIEW_NOT_PENDING" });
             var reviewKey = review.Id.ToString("D");
+            // Canonical review events carry the stable business UUID as correlation ID.
+            // Avoid substring searches on serialized payloads (including jsonb formatting).
             var events = db.OutboxMessages.Where(x => x.EventName == "operations.pricing-review.requested.v1" &&
-                x.PayloadJson.Contains(reviewKey) && x.PayloadJson.Contains("\"serviceCode\":\"QUOTE_DISCREPANCY\""));
+                x.CorrelationId == reviewKey);
             var cutoff = DateTime.UtcNow.AddMinutes(-1);
             if (await events.AnyAsync(x => x.Status == CustomCodeFramework.Messaging.Outbox.OutboxMessageStatus.Pending ||
                 x.CreatedAtUtc >= cutoff, ct))
@@ -305,6 +307,8 @@ public static class OperationsCommercialReviewEndpoints
         {
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null) return Results.Forbid();
+            if (input.QuoteProposal)
+                return await AddQuoteServiceProposalAsync(caseId, input, actor.Value, http, access, db, catalog, ct);
             if (input.CatalogServiceId.HasValue)
             {
                 if (!await OperationsCaseWorkspaceEndpoints.CanEditApertureAsync(caseId, actor.Value, http, access, db, ct))
@@ -440,6 +444,67 @@ public static class OperationsCommercialReviewEndpoints
         return app;
     }
 
+    // A service proposal belongs to the existing consolidated QUO review, not
+    // to the legacy per-service decision flow. The accepted snapshot is untouched.
+    private static async Task<IResult> AddQuoteServiceProposalAsync(Guid caseId, AddServiceRequest input, Guid actor,
+        HttpContext http, OperationsCaseAccess access, OperationsDbContext db,
+        OperationsOpeningCatalogValidator catalog, CancellationToken ct)
+    {
+        if (input.CatalogServiceId is not Guid serviceId || serviceId == Guid.Empty ||
+            input.IdempotencyKey == Guid.Empty || !input.ExpectedVersion.HasValue ||
+            string.IsNullOrWhiteSpace(input.Reason) || input.Reason.Trim().Length is < 10 or > 300)
+            return Results.BadRequest(new { code = "OPERATIONS_ADDED_SERVICE_INVALID" });
+        if (!await access.CanReadAsync(caseId, http.User, ct) ||
+            !OperationsCaseAccess.HasScope(http.User, "operations.cost.read")) return Results.Forbid();
+        var verified = await catalog.ValidateOriginReferenceAsync("service", serviceId,
+            http.Request.Headers.Authorization.ToString(), ct);
+        if (verified.ErrorCode is not null)
+            return Results.Json(new { code = verified.ErrorCode }, statusCode: verified.StatusCode);
+        if (string.IsNullOrWhiteSpace(verified.Code) || verified.Code.Length > 60 ||
+            string.IsNullOrWhiteSpace(verified.Label) || verified.Label.Length > 200)
+            return Results.BadRequest(new { code = "OPERATIONS_ADDED_SERVICE_INVALID" });
+
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+        var key = "operations-quote-discrepancy:" + caseId.ToString("N");
+        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0));", ct);
+        var operation = await db.Cases.SingleOrDefaultAsync(x => x.Id == caseId, ct);
+        if (operation is null) return Results.NotFound();
+        if (!await CanRequestDiscrepancyAsync(operation, http, access, db, ct)) return Results.Forbid();
+        var snapshot = await OperationsCostRevisionReference.LoadAsync(db, caseId, ct);
+        if (snapshot is null || !await OperationsCostRevisionReference.HasUnambiguousAllocationAsync(db, operation, snapshot, ct) ||
+            !OperationsQuoteComparison.TryReadQuotedServiceIds(snapshot.SnapshotJson, out var quotedIds))
+            return Results.Conflict(new { code = "OPERATIONS_SERVICE_REFERENCE_UNVERIFIED" });
+        var duplicate = await db.CaseServiceLines.AsNoTracking().FirstOrDefaultAsync(x => x.CaseId == caseId &&
+            x.Source == OperationsQuoteComparison.QuoteProposalSource && x.IdempotencyKey == input.IdempotencyKey, ct);
+        if (duplicate is not null)
+            return duplicate.PricingServiceId == serviceId
+                ? Results.Ok(new { serviceId = duplicate.Id, version = operation.Version, duplicate = true })
+                : Results.Conflict(new { code = "OPERATIONS_SERVICE_ALREADY_REGISTERED" });
+        if (operation.Version != input.ExpectedVersion)
+            return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT", currentVersion = operation.Version });
+        var code = verified.Code.Trim().ToUpperInvariant();
+        if (quotedIds.Contains(serviceId) || await db.CaseServiceLines.AnyAsync(x => x.CaseId == caseId &&
+            (x.PricingServiceId == serviceId || x.ServiceCode.ToUpper() == code), ct))
+            return Results.Conflict(new { code = "OPERATIONS_SERVICE_ALREADY_REGISTERED" });
+        var proposal = new OperationsCaseServiceLine {
+            CaseId = caseId, PricingServiceId = serviceId, IdempotencyKey = input.IdempotencyKey,
+            ServiceCode = code, ServiceName = verified.Label.Trim(), CreatedBy = actor,
+            Source = OperationsQuoteComparison.QuoteProposalSource, RequiresPricingReview = true,
+            ReviewStatus = "PENDING_QUOTE"
+        };
+        db.CaseServiceLines.Add(proposal);
+        operation.Version++;
+        operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
+        OperationsAuditWriter.Case(db, caseId, null, actor, "operations.pricing-review.service-proposed", null,
+            new { proposalId = proposal.Id, catalogServiceId = serviceId, proposal.ServiceCode, reason = input.Reason.Trim() });
+        db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
+            JsonSerializer.Serialize(new { caseId, version = operation.Version })));
+        try { await db.SaveChangesAsync(ct); }
+        catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" }); }
+        await tx.CommitAsync(ct);
+        return Results.Ok(new { serviceId = proposal.Id, version = operation.Version, duplicate = false });
+    }
+
     public static void AppendOpeningService(JsonObject opening, Guid id, string code, string label)
     {
         var services = opening["services"] as JsonArray;
@@ -501,7 +566,9 @@ public static class OperationsCommercialReviewEndpoints
     private static async Task<OperationsQuoteComparison.Result> CompareAuthorizedAsync(OperationsCase operation,
         OperationsAcceptedQuoteSnapshot? snapshot, HttpContext http, OperationsDbContext db, CancellationToken ct)
     {
-        var comparison = OperationsQuoteComparison.Compare(operation, snapshot);
+        var proposals = await db.CaseServiceLines.AsNoTracking().Where(x => x.CaseId == operation.Id &&
+            x.Source == OperationsQuoteComparison.QuoteProposalSource).ToArrayAsync(ct);
+        var comparison = OperationsQuoteComparison.Compare(operation, snapshot, proposals);
         if (snapshot is null || !OperationsCaseAccess.HasScope(http.User, "operations.cost.read") ||
             !await OperationsCostCheckEndpoints.Unambiguous(db, operation, snapshot, ct)) return comparison;
         var checks = await db.Set<OperationsCostCheck>().AsNoTracking().Where(x => x.CaseId == operation.Id &&
