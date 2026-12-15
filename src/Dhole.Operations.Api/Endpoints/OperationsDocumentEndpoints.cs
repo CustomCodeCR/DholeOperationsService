@@ -131,13 +131,27 @@ public static class OperationsDocumentEndpoints
                         var freight = OperationsCommercialSnapshotReader.Costs(commercial.SnapshotJson, true)
                             .Where(x => x.CostDetailType == "Freight").ToArray();
                         if (freight.Length == 1 && freight[0].CurrencyCode is { Length: 3 } iso &&
-                            iso.All(c => c is >= 'A' and <= 'Z') && freight[0].SaleAmount is >= 0 and <= 1000000000m)
+                            iso.All(c => c is >= 'A' and <= 'Z') && freight[0].SaleAmount is decimal amount &&
+                            amount is >= 0 and <= 1000000000m && decimal.Round(amount, 2) == amount)
                             draft = draft with { Currency = iso, InternationalFreight = freight[0].SaleAmount };
                     }
                 }
                 var saved = await db.HouseBillDrafts.AsNoTracking().SingleOrDefaultAsync(d => d.CaseId == id, ct);
                 var inputs = HouseBillDocumentDraftEndpoints.Read(saved);
                 draft = inputs.Apply(draft);
+                var format = http.Request.Query["format"].ToString();
+                if (format.Length > 0)
+                {
+                    if (format is not ("docx" or "pdf"))
+                        return Results.BadRequest(new { code = "OPERATIONS_HBL_FORMAT_INVALID" });
+                    if (!long.TryParse(http.Request.Query["caseVersion"].ToString(), out var caseVersion) ||
+                        !long.TryParse(http.Request.Query["draftVersion"].ToString(), out var draftVersion) ||
+                        saved is null || caseVersion != operation.Version || draftVersion != saved.Version)
+                        return Results.Conflict(new { code = "OPERATIONS_HBL_DRAFT_VERSION_CONFLICT" });
+                    await transaction.CommitAsync(ct);
+                    http.Response.Headers.CacheControl = "private, no-store";
+                    return await HouseBillDocumentDraftEndpoints.RenderAsync(draft, operation.Idtra, saved.Version, format, ct);
+                }
                 await transaction.CommitAsync(ct);
                 http.Response.Headers.CacheControl = "private, no-store";
                 return Results.Ok(new { caseId = id, caseVersion = operation.Version, draftVersion = saved?.Version ?? 0,
