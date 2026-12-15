@@ -377,4 +377,45 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         var delayed = await store.CreateAcceptedQuoteAsync(input with { SourceEventId = Guid.NewGuid() }, ct);
         Assert.AreEqual(created.Id, delayed.Id);
     }
+
+    [TestMethod]
+    public async Task QuoteServiceProposalPersistsOnMigratedPostgresAndRejectsDuplicateRetry()
+    {
+        await using var db = Db();
+        await db.Database.MigrateAsync();
+        var ct = CancellationToken.None;
+        var actor = Guid.NewGuid();
+        var input = Quote(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+            actor, Guid.NewGuid(), Guid.NewGuid(), [Guid.NewGuid()]);
+        var created = await new OperationsCaseStore(db).CreateAcceptedQuoteAsync(input, ct);
+        var original = await db.AcceptedQuoteSnapshots.AsNoTracking().SingleAsync(x => x.CaseId == created.Id, ct);
+        var catalogId = Guid.NewGuid();
+        var idempotencyKey = Guid.NewGuid();
+        Dhole.Operations.Domain.Models.OperationsCaseServiceLine Proposal(string source) => new()
+        {
+            CaseId = created.Id, PricingServiceId = catalogId, IdempotencyKey = idempotencyKey,
+            ServiceCode = "INSURANCE", ServiceName = "Seguro", Source = source,
+            RequiresPricingReview = true, ReviewStatus = "PENDING_QUOTE", CreatedBy = actor
+        };
+        db.CaseServiceLines.Add(Proposal(OperationsQuoteComparison.QuoteProposalSource));
+        await db.SaveChangesAsync(ct);
+        db.ChangeTracker.Clear();
+        var saved = await db.CaseServiceLines.AsNoTracking().SingleAsync(x =>
+            x.CaseId == created.Id && x.Source == OperationsQuoteComparison.QuoteProposalSource, ct);
+        Assert.AreEqual<Guid?>(catalogId, saved.PricingServiceId);
+        Assert.AreEqual("PENDING_QUOTE", saved.ReviewStatus);
+        Assert.IsTrue(saved.RequiresPricingReview);
+        Assert.AreEqual(1, await db.CaseServiceLines.CountAsync(x => x.CaseId == created.Id && x.Source == "QUOTED", ct));
+        var after = await db.AcceptedQuoteSnapshots.AsNoTracking().SingleAsync(x => x.CaseId == created.Id, ct);
+        Assert.AreEqual(original.SnapshotJson, after.SnapshotJson);
+
+        db.CaseServiceLines.Add(Proposal(OperationsQuoteComparison.QuoteProposalSource));
+        var duplicate = await Assert.ThrowsAsync<DbUpdateException>(async () => { await db.SaveChangesAsync(ct); });
+        Assert.AreEqual(Npgsql.PostgresErrorCodes.UniqueViolation, (duplicate.InnerException as Npgsql.PostgresException)?.SqlState);
+        db.ChangeTracker.Clear();
+
+        db.CaseServiceLines.Add(Proposal("UNRECOGNIZED_SOURCE"));
+        var invalid = await Assert.ThrowsAsync<DbUpdateException>(async () => { await db.SaveChangesAsync(ct); });
+        Assert.AreEqual(Npgsql.PostgresErrorCodes.CheckViolation, (invalid.InnerException as Npgsql.PostgresException)?.SqlState);
+    }
 }

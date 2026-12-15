@@ -316,7 +316,8 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
         });
         m.Entity<OperationsCaseServiceLine>(e =>
         {
-            e.ToTable("operations_case_service_lines");
+            e.ToTable("operations_case_service_lines", table => table.HasCheckConstraint(
+                "ck_operations_case_service_lines_source", "source IN ('QUOTED','OPERATIONS_ADDED','QUOTE_PROPOSAL')"));
             e.HasKey(x => x.Id);
             e.HasOne(x => x.Case).WithMany().HasForeignKey(x => x.CaseId)
                 .OnDelete(DeleteBehavior.Cascade);
@@ -327,6 +328,9 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
             e.HasIndex(x => x.CaseId);
             e.HasIndex(x => new { x.CaseId, x.IdempotencyKey }).IsUnique()
                 .HasFilter("source = 'OPERATIONS_ADDED' AND idempotency_key IS NOT NULL");
+            e.HasIndex(x => new { x.CaseId, x.IdempotencyKey }, "QuoteProposalIdempotency").IsUnique()
+                .HasDatabaseName("ux_operations_quote_proposal_idempotency")
+                .HasFilter("source = 'QUOTE_PROPOSAL' AND idempotency_key IS NOT NULL");
         });
         m.Entity<OperationsCaseEquipmentLine>(e =>
         {
