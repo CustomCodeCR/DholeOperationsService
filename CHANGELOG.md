@@ -1,3 +1,7 @@
+## [1.10.2] - 2026-12-15
+
+- Replay missing Pricing comparison evidence from the original persisted Operations discrepancy and exact accepted revision via the existing transactional outbox, retaining the request ID. Reject absent or ambiguous evidence. Partial candidate; coordinated CI and authenticated staging pending.
+
 ## [1.10.1] - 2026-12-15
 
 - Validate the exact accepted quotation identity for modification requests submitted through the shared Pricing endpoint, under the existing case authorization, snapshot, fingerprint, transactional outbox and amendment checks. Compare explicit single-line LCL/LTL dimensions and existing single delivery address against accepted snapshot. Coordinated CI and staging pending.
