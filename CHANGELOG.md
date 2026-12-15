@@ -1,3 +1,7 @@
+## [1.9.2] - 2026-12-15
+
+- Cache public LibreOffice/font runtime layer across hosted builds, refresh weekly and verify exact image tags plus PDF renderer in PR CI. Preserve verified staging/production image artifacts and deploy gates. CI/staging pending.
+
 ## [1.9.1] - 2026-12-15
 
 - Publish the derived preferred Pricing step for cost-only and mixed commercial requests, retaining immutable evidence and idempotent replay. Coordinated candidate; CI and authenticated staging pending.

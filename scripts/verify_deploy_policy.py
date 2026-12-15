@@ -31,12 +31,22 @@ print("PASS: Operations automatic branch deploy policy and guarded production ar
 
 staging = (root / ".github/workflows/deploy-staging.yml").read_text(encoding="utf-8")
 hosted, local = staging.split("  deploy:\n", 1)
-assert "runs-on: ubuntu-latest" in hosted and "docker build --pull" in hosted
+assert "runs-on: ubuntu-latest" in hosted and "uses: ./.github/actions/build-operations-images" in hosted
 assert "actions/upload-artifact@v4" in hosted and "needs: build" in local
 assert "actions/download-artifact@v4" in local and "sha256sum -c SHA256SUMS" in local
 assert "docker load" in local and "--pull never" in local
 assert "docker build" not in local and "docker pull" not in local
-assert "--secret id=github_token,env=GITHUB_TOKEN" in hosted
+action = (root / ".github/actions/build-operations-images/action.yml").read_text(encoding="utf-8")
+assert "github-token: ${{ secrets.GITHUB_TOKEN }}" in hosted
+assert action.count("github_token=${{ inputs.github-token }}") == 2
+assert action.count("load: true") == 2 and action.count("pull: true") == 3
+assert "target: renderer" in action and "scope=operations-public-renderer-v1" in action
+assert action.count("cache-to:") == 1 and "mode=min" in action
+renderer = (root / "src/Dhole.Operations.Api/Dockerfile").read_text(encoding="utf-8").split(" AS renderer\n", 1)[1].split("FROM renderer AS final", 1)[0]
+assert "libreoffice-writer" in renderer and "RENDERER_CACHE_EPOCH" in renderer
+assert "COPY" not in renderer and "github_token" not in renderer
+assert "uses: ./.github/actions/build-operations-images" in (root / ".github/workflows/deploy-production.yml").read_text(encoding="utf-8")
+print("PASS: public renderer cache is isolated from private application layers and exact tags are retained")
 print("PASS: Operations staging transfers verified hosted images without local registry builds")
 
 production = (root / ".github/workflows/deploy-production.yml").read_text(encoding="utf-8")
