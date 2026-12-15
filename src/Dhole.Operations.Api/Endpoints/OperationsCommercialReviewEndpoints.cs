@@ -154,8 +154,7 @@ public static class OperationsCommercialReviewEndpoints
             // Validate here, after case access, against the authoritative snapshot.
             // Existing Operations clients can omit ExpectedRateId during rollout.
             if (input.ExpectedRateId is Guid expectedRateId &&
-                (expectedRateId == Guid.Empty || snapshot is null ||
-                 snapshot.AcceptedOptionId != expectedRateId || operation.SourceQuoteOptionId != expectedRateId))
+                !MatchesModificationQuote(expectedRateId, operation.SourceQuoteOptionId, snapshot?.AcceptedOptionId))
                 return Results.Conflict(new { code = "OPERATIONS_REVIEW_QUOTE_MISMATCH" });
             var comparison = await CompareAuthorizedAsync(operation, snapshot, http, db, ct);
             if (input.CostOnly)
@@ -609,6 +608,9 @@ public static class OperationsCommercialReviewEndpoints
             null, new { reviewId = review.Id, review.CommercialRevision, review.Fingerprint });
         return true;
     }
+
+    public static bool MatchesModificationQuote(Guid expectedRateId, Guid? linkedRateId, Guid? acceptedRateId) =>
+        expectedRateId != Guid.Empty && linkedRateId == expectedRateId && acceptedRateId == expectedRateId;
 
     private static int CostThreshold(IConfiguration configuration) =>
         int.TryParse(configuration["Operations:CommercialReview:ChangedCostThreshold"], out var value) && value > 0 ? value : 6;
