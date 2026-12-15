@@ -8,6 +8,19 @@ namespace Dhole.Operations.Api.Endpoints;
 // case access, active document scope and the selected maritime leg.
 internal static class HouseBillOperationalProjection
 {
+    internal static bool SupportsDirectMaritime(string modality, string? openingJson)
+    {
+        if (modality is not ("FCL" or "LCL")) return false;
+        try
+        {
+            using var document = JsonDocument.Parse(string.IsNullOrWhiteSpace(openingJson) ? "{}" : openingJson);
+            var transport = Display(Get(document.RootElement, "transportType"))?.ToUpperInvariant();
+            // Multimodal or unknown transport requires a validated leg selection.
+            return transport is "MARITIME" or "SEA" or "OCEAN";
+        }
+        catch (JsonException) { return false; }
+    }
+
     internal static async Task<HouseBillDraft> ReadAsync(string openingJson,
         string? origin, string? destination, string modality, bool directMaritime,
         HttpContext http, CancellationToken ct)
