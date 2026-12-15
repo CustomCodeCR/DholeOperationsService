@@ -119,8 +119,12 @@ public static class OperationsDocumentEndpoints
                 var operation = await db.Cases.AsNoTracking().SingleOrDefaultAsync(c => c.Id == id, ct);
                 if (operation is null || !HouseBillOperationalProjection.SupportsDirectMaritime(operation.ModalityCode, operation.OpeningDataJson))
                     return Results.NotFound();
+                var gcfOwner = $"case:{id:D}";
+                var gcf = await db.GcfReferences.AsNoTracking()
+                    .Where(r => r.OwnerKey == gcfOwner && r.RetiredAtUtc == null)
+                    .Select(r => r.Code).SingleOrDefaultAsync(ct);
                 var draft = await HouseBillOperationalProjection.ReadAsync(operation.OpeningDataJson, operation.OriginCountryCode,
-                    operation.DestinationCountryCode, operation.ModalityCode, true, http, ct);
+                    operation.DestinationCountryCode, operation.ModalityCode, true, operation.Idtra, gcf, http, ct);
                 // Same approved commercial revision and permissions as the terrestrial document suggestion.
                 if (OperationsCaseAccess.HasScope(http.User, "operations.cost.read") &&
                     OperationsCaseAccess.HasScope(http.User, "operations.finance.manage"))
@@ -138,7 +142,7 @@ public static class OperationsDocumentEndpoints
                 }
                 var saved = await db.HouseBillDrafts.AsNoTracking().SingleOrDefaultAsync(d => d.CaseId == id, ct);
                 var inputs = HouseBillDocumentDraftEndpoints.Read(saved);
-                draft = inputs.Apply(draft);
+                // Legacy editable inputs are retained for API compatibility, but cannot override case-owned HBL fields.
                 var format = http.Request.Query["format"].ToString();
                 if (format.Length > 0)
                 {
