@@ -50,6 +50,26 @@ public sealed class OperationsQuoteReviewDeliveryTests
     }
 
     [TestMethod]
+    public void CostOnlySubmissionIgnoresUnrelatedOperationalDiscrepancies()
+    {
+        var snapshot = new OperationsAcceptedQuoteSnapshot { CaseId = Guid.NewGuid(), QuoteId = Guid.NewGuid(),
+            AcceptedOptionId = Guid.NewGuid(), CommercialRevision = 2, SnapshotJson = "{}" };
+        var confirmed = Guid.NewGuid().ToString("D");
+        var term = new Dhole.Operations.Persistence.OperationsQuoteComparison.Row("incoterm", "Incoterm", "FOB", "EXW", "CHANGED", ConfirmedCostIds: [confirmed]);
+        var cost = new Dhole.Operations.Persistence.OperationsQuoteComparison.Row("cost:freight", "Flete", "USD 100", "USD 150", "CHANGED");
+        var mixed = new Dhole.Operations.Persistence.OperationsQuoteComparison.Result(true, "full", [term, cost]);
+        var scoped = Dhole.Operations.Persistence.OperationsQuoteComparison.CostsOnly(mixed, snapshot);
+        Assert.AreEqual(1, scoped.Differences.Count());
+        Assert.AreEqual("cost:freight", scoped.Differences.Single().Field);
+        CollectionAssert.AreEqual(new[] { confirmed }, scoped.Differences.Single().ConfirmedCostIds);
+        var differentTerm = mixed with { Rows = [term with { Current = "FCA" }, cost] };
+        Assert.AreEqual(scoped.Fingerprint, Dhole.Operations.Persistence.OperationsQuoteComparison.CostsOnly(differentTerm, snapshot).Fingerprint);
+        Assert.AreNotEqual(scoped.Fingerprint, Dhole.Operations.Persistence.OperationsQuoteComparison.CostsOnly(mixed with { Rows = [term, cost with { Current = "USD 175" }] }, snapshot).Fingerprint);
+        Assert.IsTrue(Dhole.Operations.Persistence.OperationsQuoteComparison.IsCostOnlyDifferences(JsonSerializer.Serialize(scoped.Differences)));
+        Assert.IsFalse(Dhole.Operations.Persistence.OperationsQuoteComparison.IsCostOnlyDifferences(JsonSerializer.Serialize(mixed.Differences)));
+    }
+
+    [TestMethod]
     public void HistoricalReplayEnrichesOriginalRowsWithoutChangingTheBusinessRequest()
     {
         var operation = new OperationsCase { Idtra = "IDTRA123", CompanyId = Guid.NewGuid() };

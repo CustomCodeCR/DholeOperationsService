@@ -27,7 +27,7 @@ public static class OperationsCommercialReviewEndpoints
 
     public sealed record LinkQuoteRequest(Guid RateId, long ExpectedVersion);
 
-    public sealed record RequestDiscrepancyReview(long ExpectedVersion, string Fingerprint, string? Comment, Guid? ReviewId = null);
+    public sealed record RequestDiscrepancyReview(long ExpectedVersion, string Fingerprint, string? Comment, Guid? ReviewId = null, bool CostOnly = false);
 
     public static IEndpointRouteBuilder MapOperationsCommercialReviewEndpoints(
         this IEndpointRouteBuilder app)
@@ -86,13 +86,16 @@ public static class OperationsCommercialReviewEndpoints
         });
 
         api.MapGet("/cases/{caseId:guid}/commercial/comparison", async (
-            Guid caseId, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, IConfiguration configuration, CancellationToken ct) =>
+            Guid caseId, bool? costOnly, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, IConfiguration configuration, CancellationToken ct) =>
         {
             if (!await access.CanReadAsync(caseId, http.User, ct)) return Results.Forbid();
+            if (costOnly == true && !OperationsCaseAccess.HasScope(http.User, "operations.cost.read")) return Results.Forbid();
             var operation = await db.Cases.AsNoTracking().SingleOrDefaultAsync(x => x.Id == caseId, ct);
             if (operation is null) return Results.NotFound();
             var snapshot = await OperationsCostRevisionReference.LoadAsync(db, caseId, ct);
-            var comparison = await CompareAuthorizedAsync(operation, snapshot, http, db, ct);
+            var fullComparison = await CompareAuthorizedAsync(operation, snapshot, http, db, ct);
+            var costComparison = OperationsQuoteComparison.CostsOnly(fullComparison, snapshot);
+            var comparison = costOnly == true ? costComparison : fullComparison;
             var history = await db.QuoteDiscrepancyReviews.AsNoTracking().Where(x => x.CaseId == caseId)
                 .OrderByDescending(x => x.RequestedAtUtc).Take(50)
                 .Select(x => new { x.Id, x.Fingerprint, x.Status, x.Reason, x.RequestedAtUtc, x.ResolvedAtUtc,
@@ -105,16 +108,23 @@ public static class OperationsCommercialReviewEndpoints
             // A new operational fingerprint does not close an existing request.
             // Query active requests independently of the bounded, permission-filtered history.
             // Only lifecycle metadata is exposed here, never another user's cost evidence.
-            var openReview = snapshot is null ? null : await db.QuoteDiscrepancyReviews.AsNoTracking()
+            var openRequest = snapshot is null ? null : await db.QuoteDiscrepancyReviews.AsNoTracking()
                 .Where(x => x.CaseId == caseId && x.CommercialRevision == snapshot.CommercialRevision &&
                     (x.Status == "PENDING_PRICING" || x.Status == "REVIEWING"))
                 .OrderByDescending(x => x.RequestedAtUtc)
-                .Select(x => new { x.Id, x.Status, x.RequestedAtUtc, x.CommercialRevision,
-                    matchesCurrentComparison = x.Fingerprint == comparison.Fingerprint })
+                .Select(x => new { x.Id, x.Status, x.RequestedAtUtc, x.CommercialRevision, x.Fingerprint, x.DifferencesJson })
                 .FirstOrDefaultAsync(ct);
+            var openCostOnly = openRequest is not null && OperationsQuoteComparison.IsCostOnlyDifferences(openRequest.DifferencesJson);
+            var openReview = openRequest is null ? null : new { openRequest.Id, openRequest.Status, openRequest.RequestedAtUtc,
+                openRequest.CommercialRevision, costOnly = openCostOnly,
+                matchesCurrentComparison = openRequest.Fingerprint == (openCostOnly ? costComparison.Fingerprint : fullComparison.Fingerprint) };
+            if (openReview is { matchesCurrentComparison: true } && current is null &&
+                (costOnly != true || openCostOnly))
+                current = history.FirstOrDefault(x => x.Id == openReview.Id);
             var canRequest = await CanRequestDiscrepancyAsync(operation, http, access, db, ct);
             return Results.Ok(new {
                 comparison.HasSnapshot, comparison.Fingerprint, comparison.Rows, operation.Version,
+                costOnlyFingerprint = costComparison.Fingerprint,
                 severity = OperationsQuoteComparison.Severity(comparison, current?.Status, CostThreshold(configuration)),
                 requiresFullRequotation = OperationsQuoteComparison.RequiresFullRequotation(comparison, CostThreshold(configuration)),
                 currentReview = current, openReview, history, canRequest,
@@ -141,6 +151,11 @@ public static class OperationsCommercialReviewEndpoints
             if (!await CanRequestDiscrepancyAsync(operation, http, access, db, ct)) return Results.Forbid();
             var snapshot = await OperationsCostRevisionReference.LoadAsync(db, caseId, ct);
             var comparison = await CompareAuthorizedAsync(operation, snapshot, http, db, ct);
+            if (input.CostOnly)
+            {
+                if (!OperationsCaseAccess.HasScope(http.User, "operations.cost.read")) return Results.Forbid();
+                comparison = OperationsQuoteComparison.CostsOnly(comparison, snapshot);
+            }
             if (snapshot is null || !comparison.Differences.Any() || input.Fingerprint != comparison.Fingerprint)
                 return Results.Conflict(new { code = "OPERATIONS_DISCREPANCY_CHANGED" });
             // Explicit versioned amendment of the same business request.

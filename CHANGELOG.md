@@ -1,6 +1,10 @@
 ## [1.10.0] - 2026-12-15
 
-- Candidate: own HBL protected data projection, rules and totals; document lifecycle pending.
+- Own maritime HBL draft: protected data projection, versioned document-owned inputs, audited saving and original-layout Word/PDF rendering. Official issuance remains disabled.
+
+## [1.9.3] - 2026-12-15
+
+- Allow explicit cost-only requests with a scope-bound fingerprint, preserved confirmed costs, and versioned amendment of the same scoped request. Coordinated CI and authenticated staging acceptance pending.
 
 ## [1.9.2] - 2026-12-15
 
