@@ -1,0 +1,36 @@
+name: Operations container build and renderer smoke
+on:
+  pull_request:
+    branches: [develop, master]
+    paths:
+      - 'src/Dhole.Operations.Api/Dockerfile'
+      - 'src/Dhole.Operations.Workers/Dockerfile'
+      - '.github/actions/build-operations-images/**'
+      - '.github/workflows/build-images-ci.yml'
+      - '.github/workflows/deploy-staging.yml'
+      - '.github/workflows/deploy-production.yml'
+      - 'scripts/verify_deploy_policy.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: read
+jobs:
+  build-images:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/build-operations-images
+        with:
+          image-tag: ci
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Verify exact tags and renderer inside final API image
+        shell: bash
+        run: |
+          set -euo pipefail
+          for image in dhole/operations-api dhole/operations-workers; do
+            test "$(docker image inspect -f '{{.Id}}' "$image:ci")" = "$(docker image inspect -f '{{.Id}}' "$image:ci-${GITHUB_SHA::12}")"
+          done
+          container=$(docker run -d --entrypoint sh -e OperationsDocuments__Enabled=true dhole/operations-api:ci -c 'sleep 180')
+          trap 'docker rm -f "$container" >/dev/null' EXIT
+          bash scripts/verify_road_preview_runtime.sh "$container"
