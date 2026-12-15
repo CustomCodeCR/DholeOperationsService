@@ -50,15 +50,20 @@ public static class HouseBillDocxDraftBinder
         Combine(party?.Name, party?.TaxId is { Length: > 0 } tax ? "TAX: " + tax : null,
             party?.Address, party?.Phone, party?.Email), 57, 5);
 
-    private static string CargoColumn(HouseBillCargoLine[] rows, Func<HouseBillCargoLine, string> value, int width)
+    private static string CargoColumn(HouseBillCargoLine[] rows, Func<HouseBillCargoLine, string> value, int width, string? total = null)
     {
-        if (rows.Length == 0) return "PENDING";
+        if (rows.Length == 0 && total is null) return "PENDING";
         var lines = new List<string>();
         foreach (var row in rows)
         {
             var wrapped = Wrap(value(row), width, CargoRowHeight);
             lines.AddRange(wrapped);
             lines.AddRange(Enumerable.Repeat("", CargoRowHeight - wrapped.Length));
+        }
+        if (total is not null)
+        {
+            if (rows.Length == 0) lines.Add("PENDING");
+            lines.AddRange(Wrap(total, width, 3));
         }
         return string.Join("\n", lines).TrimEnd('\n');
     }
@@ -108,9 +113,9 @@ public static class HouseBillDocxDraftBinder
                     ["consignee"] = Party(draft.Consignee),
                     ["notify"] = Party(draft.NotifyParty),
                     ["booking"] = Fit(draft.BookingNumber, 22, 2),
-                    ["bill"] = Fit($"DRAFT {caseReference} {pageIndex + 1}/{pages}", 32, 2),
+                    ["bill"] = Fit(Combine(draft.BillNumber ?? "PENDING", $"{pageIndex + 1}/{pages}"), 32, 2),
                     ["export"] = Fit(draft.ExportReferences, 45),
-                    ["forwarder"] = Fit(draft.ForwardingAgent, 30, 4),
+                    ["forwarder"] = Fit(draft.ForwardingAgent, 55, 4),
                     ["origin"] = Fit(draft.OriginCountry, 27),
                     ["deliveryAgent"] = Fit(draft.DeliveryAgent, 55, 5),
                     ["payable"] = Fit(draft.FreightPayableAt, 28),
@@ -123,9 +128,11 @@ public static class HouseBillDocxDraftBinder
                     ["delivery"] = Fit(draft.PlaceOfDelivery, 31),
                     ["marks"] = CargoColumn(rows, r => Combine(r.ContainerNumber, r.SealNumber is { Length: > 0 } seal ? "Seal: " + seal : null, r.Marks), 22),
                     ["packages"] = CargoColumn(rows, r => Combine(Number((long?)r.Packages), r.PackageType), 13),
-                    ["description"] = CargoColumn(rows, r => Combine(r.EquipmentType is { Length: > 0 } equipment ? "1 X " + equipment : null, r.Description), 37),
-                    ["weight"] = CargoColumn(rows, r => Number(r.GrossWeightKg) + " KGS", 13),
-                    ["volume"] = CargoColumn(rows, r => Number(r.MeasurementCbm) + " CBM", 19),
+                    ["description"] = CargoColumn(rows, r => Combine(r.EquipmentType is { Length: > 0 } equipment ? "1x" + equipment : null, r.Description), 37),
+                    ["weight"] = CargoColumn(rows, r => Number(r.GrossWeightKg) + " KGS", 13,
+                        (pages > 1 ? "TOTAL (ALL)" : "TOTAL") + "\n" + Number(totals.GrossWeightKg) + " KGS"),
+                    ["volume"] = CargoColumn(rows, r => Number(r.MeasurementCbm) + " CBM", 19,
+                        (pages > 1 ? "TOTAL (ALL)" : "TOTAL") + "\n" + Number(totals.MeasurementCbm) + " CBM"),
                     ["total"] = Fit(Number(totals.Packages) + (pages > 1 ? " (ALL)" : ""), 22),
                     ["collect"] = pageIndex == 0 && draft.FreightPayment == "Collect" ? "X" : "",
                     ["prepaid"] = pageIndex == 0 && draft.FreightPayment == "Prepaid" ? "X" : "",
