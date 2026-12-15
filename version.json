@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "1.10.0",
-  "ecosystemVersion": "7.8.0",
-  "releaseId": "DH-20261215-OPERATIONS-OWN-HBL-780",
+  "version": "1.10.1",
+  "ecosystemVersion": "7.8.1",
+  "releaseId": "DH-20261215-COMMERCIAL-MODIFICATION-NAVIGATION-781",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261215-OPERATIONS-OWN-HBL-780"
+  "businessReleaseId": "DH-20261215-COMMERCIAL-MODIFICATION-NAVIGATION-781"
 }

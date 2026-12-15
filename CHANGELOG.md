@@ -1,3 +1,7 @@
+## [1.10.1] - 2026-12-15
+
+- Validate the exact accepted quotation identity for modification requests submitted through the shared Pricing endpoint, under the existing case authorization, snapshot, fingerprint, transactional outbox and amendment checks. Coordinated CI and staging pending.
+
 ## [1.10.0] - 2026-12-15
 
 - Own maritime HBL draft: protected data projection, versioned document-owned inputs, audited saving and original-layout Word/PDF rendering. Official issuance remains disabled.

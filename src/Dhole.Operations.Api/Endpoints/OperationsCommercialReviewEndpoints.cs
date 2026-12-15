@@ -27,7 +27,7 @@ public static class OperationsCommercialReviewEndpoints
 
     public sealed record LinkQuoteRequest(Guid RateId, long ExpectedVersion);
 
-    public sealed record RequestDiscrepancyReview(long ExpectedVersion, string Fingerprint, string? Comment, Guid? ReviewId = null, bool CostOnly = false);
+    public sealed record RequestDiscrepancyReview(long ExpectedVersion, string Fingerprint, string? Comment, Guid? ReviewId = null, bool CostOnly = false, Guid? ExpectedRateId = null);
 
     public static IEndpointRouteBuilder MapOperationsCommercialReviewEndpoints(
         this IEndpointRouteBuilder app)
@@ -150,6 +150,13 @@ public static class OperationsCommercialReviewEndpoints
             if (operation is null) return Results.NotFound();
             if (!await CanRequestDiscrepancyAsync(operation, http, access, db, ct)) return Results.Forbid();
             var snapshot = await OperationsCostRevisionReference.LoadAsync(db, caseId, ct);
+            // The common Pricing endpoint binds the request to the exact linked QUO.
+            // Validate here, after case access, against the authoritative snapshot.
+            // Existing Operations clients can omit ExpectedRateId during rollout.
+            if (input.ExpectedRateId is Guid expectedRateId &&
+                (expectedRateId == Guid.Empty || snapshot is null ||
+                 snapshot.AcceptedOptionId != expectedRateId || operation.SourceQuoteOptionId != expectedRateId))
+                return Results.Conflict(new { code = "OPERATIONS_REVIEW_QUOTE_MISMATCH" });
             var comparison = await CompareAuthorizedAsync(operation, snapshot, http, db, ct);
             if (input.CostOnly)
             {
