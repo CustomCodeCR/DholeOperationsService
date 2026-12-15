@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "1.10.5",
-  "ecosystemVersion": "7.8.9",
-  "releaseId": "DH-20261215-COMMERCIAL-HANDOFF-DATA-789",
+  "version": "1.10.6",
+  "ecosystemVersion": "7.8.10",
+  "releaseId": "DH-20261215-HBL-QUO-FREIGHT-7810",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261215-COMMERCIAL-HANDOFF-DATA-789"
+  "businessReleaseId": "DH-20261215-HBL-QUO-FREIGHT-7810"
 }
