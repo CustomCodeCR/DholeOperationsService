@@ -22,7 +22,7 @@ public sealed class HouseBillDraftRulesTests
         Assert.AreEqual((long?)155, totals.Packages);
         Assert.AreEqual((decimal?)33234m, totals.GrossWeightKg);
         Assert.AreEqual((decimal?)119.408m, totals.MeasurementCbm);
-        Assert.AreEqual(0, HouseBillDraftRules.ValidateDraft(draft).Count);
+        Assert.IsEmpty(HouseBillDraftRules.ValidateDraft(draft));
     }
 
     [TestMethod]
@@ -44,7 +44,7 @@ public sealed class HouseBillDraftRulesTests
         CollectionAssert.Contains(errors, "INVALID_CARGO_LINES");
         CollectionAssert.Contains(errors, "INVALID_FREIGHT_PAYMENT");
         var incomplete = Draft();
-        Assert.AreEqual(0, HouseBillDraftRules.ValidateDraft(incomplete).Count);
+        Assert.IsEmpty(HouseBillDraftRules.ValidateDraft(incomplete));
         CollectionAssert.Contains(HouseBillDraftRules.ReadinessBlockers(incomplete, true).ToArray(), "HBL_NUMBER_REQUIRED");
     }
 
