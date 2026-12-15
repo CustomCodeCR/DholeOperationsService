@@ -65,7 +65,16 @@ public static class OperationsDestinationCommonEndpoints
         .Where(d=>Policy.DocumentMatches(scope,code,d)).Select(d=>new OperationsDestinationCatalog.Option(d.Id.ToString("D"),
             d.Versions.OrderByDescending(v=>v.VersionNumber).FirstOrDefault()?.FileName??d.DocumentTypeCode)).ToArray();
     public sealed record CompleteRequest(long ExpectedCaseVersion,long ExpectedStageVersion);
-    private static readonly string[] DocumentCodes=["ARRIVAL_NOTICE","CUSTOMS_RELEASE_PROOF","DELIVERY_PROOF","RETURN_PROOF","FREE_DAYS_CONDITION","DECONSOLIDATION_PROOF","PA_ZLC_PROOF","PA_TI_DOCUMENT","PA_DMC_DOCUMENT","PA_TRANSFER_DOCUMENT","PA_SETTLEMENT_INVOICES","PA_SETTLEMENT_SUPPORTS","PA_SETTLEMENT_EXTRA_PROOF","PA_EXPORT_CUSTOMS_PROOF","REG_BORDER_DOCUMENT","REG_PICKUP_PROOF","REG_TAX_RECEIPT"];
+
+    // Callers must enforce authorization, exact scope, concurrency and transaction before invoking.
+    public static bool StartReadyStage(OperationsCaseStage stage,DateTimeOffset now)
+    {
+        if(stage.Status!="READY") return false;
+        stage.Status="IN_PROGRESS";
+        stage.StartedAtUtc??=now;
+        return true;
+    }
+    private static readonly string[] DocumentCodes=["ARRIVAL_NOTICE","CUSTOMS_RELEASE_PROOF","DELIVERY_PROOF","RETURN_PROOF","FREE_DAYS_CONDITION","DECONSOLIDATION_PROOF","PA_ZLC_PROOF","PA_TI_DOCUMENT","PA_DMC_DOCUMENT","PA_TRANSFER_DOCUMENT","PA_SETTLEMENT_INVOICES","PA_SETTLEMENT_SUPPORTS","PA_SETTLEMENT_EXTRA_PROOF","PA_EXPORT_CUSTOMS_PROOF","REG_BORDER_DOCUMENT","REG_PICKUP_PROOF","REG_TAX_RECEIPT","CR_DUA_ANTICIPATED_DOCUMENT","CR_DUA_REDESTINATION_DOCUMENT","PA_EXIT_DMC_DOCUMENT","PA_EXIT_DUCA_T_DOCUMENT","PA_EXIT_DUCA_F_DOCUMENT","PA_EXIT_REEXPORT_DOCUMENT"];
 
     public static IEndpointRouteBuilder MapOperationsDestinationCommonEndpoints(this IEndpointRouteBuilder app)
     {
@@ -128,6 +137,38 @@ public static class OperationsDestinationCommonEndpoints
             }
             http.Response.Headers.CacheControl="private, no-store";
             return Results.Ok(new {caseId=id,stageId,scopeKey,options,unavailable});
+        });
+
+        // A separate command cannot be mistaken for a draft replacement by older API deployments.
+        api.MapPost("/{stageId:guid}/{scopeKey}/start",async (Guid id,Guid stageId,string scopeKey,CompleteRequest input,HttpContext http,
+            OperationsCaseAccess access,OperationsDbContext db,CancellationToken ct)=>
+        {
+            var actor=OperationsCaseAccess.UserId(http.User);
+            if(actor is null || !await access.CanReadAsync(id,http.User,ct)) return Results.Forbid();
+            if(input.ExpectedCaseVersion<1 || input.ExpectedStageVersion<1) return Results.BadRequest();
+            try
+            {
+                await using var tx=await db.Database.BeginTransactionAsync(IsolationLevel.Serializable,ct);
+                await OperationsStageChecklistGate.LockAsync(db,id,ct);
+                var operation=await db.Cases.SingleOrDefaultAsync(c=>c.Id==id,ct);
+                var stage=await db.CaseStages.SingleOrDefaultAsync(s=>s.CaseId==id&&s.Id==stageId,ct);
+                if(operation is null || stage is null || !await CanRead(operation,stage,http,access,db,ct) || !await CanEdit(operation,stage,http,access,ct)) return Results.Forbid();
+                if(operation.Version!=input.ExpectedCaseVersion || stage.Version!=input.ExpectedStageVersion)
+                    return Results.Conflict(new {code="OPERATIONS_CASE_VERSION_CONFLICT"});
+                var data=await ReadData(db,id,ct);
+                var scope=Policy.Scopes(operation,stage,data.Legs,data.Services,data.Stages).SingleOrDefault(s=>s.Key==scopeKey);
+                if(scope is null || scope.LegId.HasValue && data.Legs.Any(l=>l.Id==scope.LegId&&l.DestinationExecutionJson!=null)) return Results.Forbid();
+                if(StartReadyStage(stage,DateTimeOffset.UtcNow))
+                {
+                    stage.Version++;
+                    OperationsAuditWriter.Case(db,id,stageId,actor.Value,"operations.destination.started",null,new {scopeKey,stage.Version});
+                    await OperationsWorkflow2027Endpoints.Changed(db,operation,ct);
+                }
+                await tx.CommitAsync(ct);
+                return Results.Ok(new {caseId=id,caseVersion=operation.Version,stageVersion=stage.Version});
+            }
+            catch(DbUpdateConcurrencyException) { return Results.Conflict(new {code="OPERATIONS_CASE_VERSION_CONFLICT"}); }
+            catch(PostgresException e) when(e.SqlState is "40001" or "40P01") { return Results.Conflict(new {code="OPERATIONS_CASE_VERSION_CONFLICT"}); }
         });
 
         api.MapPost("/{stageId:guid}/{scopeKey}",async (Guid id,Guid stageId,string scopeKey,SaveRequest input,HttpContext http,
@@ -226,6 +267,8 @@ public static class OperationsDestinationCommonEndpoints
                         db.InternalNotes.Add(new OperationsInternalNote {CaseId=id,CaseStageId=stageId,OwnerTeamId=stage.TeamId,CreatedBy=actor.Value,Body="Destino · "+scopeKey+" · "+note});
                 saved[scopeKey]=progress;
                 stage.DestinationCommonJson=Policy.Serialize(saved);
+                if(StartReadyStage(stage,now))
+                    OperationsAuditWriter.Case(db,id,stageId,actor.Value,"operations.destination.started",null,new {scopeKey});
                 stage.Version++; operation.Version++; operation.UpdatedAtUtc=now;
                 OperationsAuditWriter.Case(db,id,stageId,actor.Value,progress.Validated?"operations.destination.common.validated":"operations.destination.common.saved",null,
                     new {scopeKey,stage.Version,operationVersion=operation.Version,fieldCodes=fields.Keys,unitNumbers=input.Units.Select(u=>u.Number)});
