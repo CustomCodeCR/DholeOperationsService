@@ -176,8 +176,10 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                 {
                     var checks = await db.Set<OperationsCostCheck>().AsNoTracking().Where(x => x.CaseId == operation.Id &&
                         x.SnapshotId == snapshot.Id && x.CommercialRevision == snapshot.CommercialRevision).ToArrayAsync(ct);
+                    var proposals = await db.CaseServiceLines.AsNoTracking().Where(x => x.CaseId == operation.Id &&
+                        x.Source == OperationsQuoteComparison.QuoteProposalSource).ToArrayAsync(ct);
                     var comparison = OperationsQuoteComparison.WithCostChecks(
-                        OperationsQuoteComparison.Compare(operation, snapshot), snapshot, checks);
+                        OperationsQuoteComparison.Compare(operation, snapshot, proposals), snapshot, checks);
                     var threshold = int.TryParse(config["Operations:CommercialReview:ChangedCostThreshold"], out var configured) &&
                         configured > 0 ? configured : 6;
                     var review = OperationsQuoteComparison.CreateExwPickupReview(operation, snapshot, comparison,
@@ -381,13 +383,16 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
         var checks = snapshot is null ? Array.Empty<OperationsCostCheck>() :
             await db.Set<OperationsCostCheck>().AsNoTracking().Where(x => x.CaseId == operation.Id &&
                 x.SnapshotId == snapshot.Id && x.CommercialRevision == snapshot.CommercialRevision).ToArrayAsync(ct);
+        var proposals = await db.CaseServiceLines.Where(x => x.CaseId == operation.Id &&
+            x.Source == OperationsQuoteComparison.QuoteProposalSource).ToArrayAsync(ct);
         string? referenceJson = null;
         var reason = $"Revisión {revision} guardada; conciliación pendiente por diferencias o asignación no verificadas.";
         var matched = decision.CommerciallyAccepted && snapshot is not null && operation.Status is not ("CANCELLED" or "COMPLETED") &&
             await OperationsCostRevisionReference.HasUnambiguousAllocationAsync(db, operation, snapshot, ct) &&
             !string.IsNullOrWhiteSpace(decision.SavedSnapshotJson) &&
             OperationsCostRevisionReference.TryBuildSavedSnapshot(operation, snapshot, discrepancy, revision,
-                decision.Costs!, checks, decision.SavedSnapshotJson, out referenceJson, out reason, commerciallyAccepted: true);
+                decision.Costs!, checks, decision.SavedSnapshotJson, out referenceJson, out reason,
+                commerciallyAccepted: true, serviceProposals: proposals);
 
         // A linked automatic EXW request requires verified pickup in the accepted costs.
         var linkedPickup = await db.PricingReviewRequests.AnyAsync(x =>
@@ -408,6 +413,12 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
         {
             discrepancy.ReconciledRevision = revision;
             discrepancy.ReconciledSnapshotJson = referenceJson;
+            if (OperationsQuoteComparison.TryReadQuotedServiceIds(referenceJson!, out var acceptedServices))
+                foreach (var proposal in proposals.Where(x => x.PricingServiceId.HasValue && acceptedServices.Contains(x.PricingServiceId.Value)))
+                {
+                    proposal.RequiresPricingReview = false;
+                    proposal.ReviewStatus = "RESOLVED_MODIFIED";
+                }
             var newCosts = OperationsCommercialSnapshotReader.Costs(referenceJson, false)
                 .ToDictionary(x => x.Id, StringComparer.OrdinalIgnoreCase);
             var oldCosts = OperationsCommercialSnapshotReader.Costs(snapshot.SnapshotJson, false)

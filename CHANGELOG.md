@@ -1,3 +1,7 @@
+## [1.8.0] - 2026-12-15
+
+- Persist catalog service proposals independently of the accepted QUO; include them in consolidated review fingerprints and verify exact service identity against the accepted revision before reconciliation. Retry canonical review events by stable correlation ID instead of JSON substring searches. Coordinated CI and staging validation required.
+
 ## [1.7.8] - 2026-12-15
 
 - Preserve exact changed catalog identities, registered additional charge source identity and confirmed cost line IDs in immutable commercial handoff evidence; retain v1 fingerprints and verify source identity on reconciliation. Coordinated candidate 7.5.11; CI and staging required.

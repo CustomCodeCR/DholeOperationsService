@@ -150,7 +150,7 @@ public static class OperationsCostRevisionReference
     public static bool TryBuildSavedSnapshot(OperationsCase operation, OperationsAcceptedQuoteSnapshot snapshot,
         OperationsQuoteDiscrepancyReview review, int savedRevision, IReadOnlyList<SavedCost> savedCosts,
         IReadOnlyList<OperationsCostCheck> checks, string savedSnapshotJson, out string? referenceJson, out string reason,
-        bool commerciallyAccepted = false)
+        bool commerciallyAccepted = false, IEnumerable<OperationsCaseServiceLine>? serviceProposals = null)
     {
         referenceJson = null;
         reason = "La revisión guardada no coincide con la identidad de la solicitud.";
@@ -167,7 +167,7 @@ public static class OperationsCostRevisionReference
                 source["commercialRevision"]?.GetValue<int>() != savedRevision ||
                 root["costLines"] is not JsonArray lines || source["costLines"] is not JsonArray proposedLines) return false;
             var comparison = OperationsQuoteComparison.WithCostChecks(
-                OperationsQuoteComparison.Compare(operation, snapshot), snapshot, checks);
+                OperationsQuoteComparison.Compare(operation, snapshot, serviceProposals), snapshot, checks);
             var differences = comparison.Differences.ToArray();
             if (comparison.Fingerprint != review.Fingerprint || differences.Length == 0)
             {
@@ -177,7 +177,7 @@ public static class OperationsCostRevisionReference
             var savedReference = new OperationsAcceptedQuoteSnapshot { Id = snapshot.Id, CaseId = snapshot.CaseId,
                 QuoteId = snapshot.QuoteId, AcceptedOptionId = snapshot.AcceptedOptionId, CommercialRevision = savedRevision,
                 SnapshotJson = savedSnapshotJson };
-            var savedComparison = OperationsQuoteComparison.Compare(operation, savedReference);
+            var savedComparison = OperationsQuoteComparison.Compare(operation, savedReference, serviceProposals);
             void Copy(string key) => root[key] = source[key]?.DeepClone();
             void CopyNested(string section, params string[] keys)
             {
@@ -190,6 +190,18 @@ public static class OperationsCostRevisionReference
                 {
                     reason = "La revisión fue guardada, pero no coincide: " + field.Label + ".";
                     return false;
+                }
+                if (field.Field.StartsWith("service:", StringComparison.Ordinal))
+                {
+                    if (!Guid.TryParse(field.Field[8..], out var serviceId) ||
+                        root["services"] is not JsonArray originalServices || source["services"] is not JsonArray savedServices)
+                        return false;
+                    var acceptedService = savedServices.OfType<JsonObject>().SingleOrDefault(x =>
+                        Guid.TryParse(x["serviceId"]?.ToString(), out var id) && id == serviceId);
+                    if (acceptedService is null || originalServices.OfType<JsonObject>().Any(x =>
+                        Guid.TryParse(x["serviceId"]?.ToString(), out var id) && id == serviceId)) return false;
+                    originalServices.Add(acceptedService.DeepClone());
+                    continue;
                 }
                 switch (field.Field)
                 {

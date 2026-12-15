@@ -127,7 +127,23 @@ public static class OperationsQuoteComparison
         return lines.EnumerateArray().Select(line => Label(Text(line, "description")) ??
             Label(Text(line, "Description"))).FirstOrDefault(name => name is not null);
     }
-    public static Result Compare(OperationsCase operation, OperationsAcceptedQuoteSnapshot? snapshot)
+    public const string QuoteProposalSource = "QUOTE_PROPOSAL";
+
+    public static bool TryReadQuotedServiceIds(string snapshotJson, out HashSet<Guid> ids)
+    {
+        ids = [];
+        var services = Get(Parse(snapshotJson), "services");
+        if (services.ValueKind != JsonValueKind.Array) return false;
+        foreach (var item in services.EnumerateArray())
+        {
+            var id = CatalogId(item, "serviceId");
+            if (!id.HasValue || !ids.Add(id.Value)) return false;
+        }
+        return true;
+    }
+
+    public static Result Compare(OperationsCase operation, OperationsAcceptedQuoteSnapshot? snapshot,
+        IEnumerable<OperationsCaseServiceLine>? serviceProposals = null)
     {
         if (snapshot is null) return new(false, "", []);
         var quote = Parse(snapshot.SnapshotJson);
@@ -218,6 +234,18 @@ public static class OperationsQuoteComparison
         Add("pickupAddress", "Dirección de recolecta", Text(quote, "pickupAddress"), Text(current, "pickupAddress"),
             confirmedAddition: Term(quote) is not null and not "EXW" &&
                 (Term(current) == "EXW" || Get(current, "requiresPickup").ValueKind == JsonValueKind.True));
+        // The independently persisted proposal is identified by catalog UUID,
+        // not a mutable translated label or a fictitious zero-cost charge.
+        if (serviceProposals is not null && TryReadQuotedServiceIds(snapshot.SnapshotJson, out var quotedServiceIds))
+            foreach (var proposal in serviceProposals.Where(x => x.CaseId == operation.Id &&
+                x.Source == QuoteProposalSource && x.PricingServiceId.HasValue)
+                .OrderBy(x => x.PricingServiceId))
+            {
+                var id = proposal.PricingServiceId!.Value;
+                var included = quotedServiceIds.Contains(id);
+                rows.Add(new("service:" + id.ToString("D"), "Servicio · " + proposal.ServiceName,
+                    included ? proposal.ServiceName : null, proposal.ServiceName, included ? "MATCH" : "CHANGED"));
+            }
         // Optional fields absent in both records are not a discrepancy.
         rows.RemoveAll(x => x.Quoted is null && x.Current is null && x.Status != "MATCH" &&
             x.Field is "pickupAddress" or "carrierReference" or "agentReference" or "equipment" or "cargoDescription");
