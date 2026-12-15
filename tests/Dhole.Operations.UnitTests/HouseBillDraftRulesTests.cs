@@ -16,8 +16,8 @@ public sealed class HouseBillDraftRulesTests
     [TestMethod]
     public void TwoContainersSumActualRowsRatherThanCopyFirstRow()
     {
-        var draft = Draft(Line("SUDU8020912", 66, 16471, 62),
-            Line("MNBU3962969", 89, 16763, 57.408m));
+        var draft = Draft(Line("TEST-CONTAINER-1", 66, 16471, 62),
+            Line("TEST-CONTAINER-2", 89, 16763, 57.408m));
         var totals = HouseBillDraftRules.Totals(draft);
         Assert.AreEqual((long?)155, totals.Packages);
         Assert.AreEqual((decimal?)33234m, totals.GrossWeightKg);
@@ -51,7 +51,7 @@ public sealed class HouseBillDraftRulesTests
     [TestMethod]
     public void FclRequiresContainerAndSealButLclDoesNotInventThem()
     {
-        var draft = Draft(new(null, null, null, null, 3, "CTNS", "Parts", 100, 2));
+        var draft = Draft(new HouseBillCargoLine(null, null, null, null, 3, "CTNS", "Parts", 100, 2));
         CollectionAssert.Contains(HouseBillDraftRules.ReadinessBlockers(draft, true).ToArray(), "CARGO_DETAILS_REQUIRED");
         CollectionAssert.DoesNotContain(HouseBillDraftRules.ReadinessBlockers(draft, false).ToArray(), "CARGO_DETAILS_REQUIRED");
     }
