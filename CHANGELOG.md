@@ -1,3 +1,7 @@
+## [1.7.7] - 2026-12-14
+
+- Candidate: route verified new EXW pickup changes through the canonical commercial discrepancy review, preserving service and alert identity; reconcile only with the accepted commercial revision and verified pickup cost. Add idempotent recovery of the original pending EXW service request on authorized Pricing claim, using the verified current comparison and preserved request ID. Coordinated CI and staging validation pending. Do not merge independently.
+
 ## [1.7.6] - 2026-12-14
 
 - Start authorized destination stages explicitly or on successful progress save. Preserve assigned-stage ACL, optimistic versions, checklist completion gates, audit and outbox. CI and staging pending.

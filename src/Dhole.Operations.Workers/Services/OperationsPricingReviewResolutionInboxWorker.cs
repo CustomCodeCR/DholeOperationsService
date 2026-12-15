@@ -23,6 +23,12 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
 {
     private const string EventType = "pricing.operations-review.resolved.v1";
     private const string RevisionSavedEvent = "pricing.operations-review.revision-saved.v1";
+    private const string RecoveryEvent = "pricing.operations-review.recovery-requested.v1";
+    private const string LegacyExwReason = "Servicio de recolección requerido por cambio operativo a EXW.";
+    private sealed record RecoveryRequest(
+        Guid PricingReviewId, Guid OperationsRequestId, Guid CaseId, Guid CompanyId,
+        Guid ServiceId, string ServiceCode, Guid? QuoteId, Guid? AcceptedOptionId,
+        Guid RequestedBy, DateTimeOffset RequestedAtUtc, long ExpectedVersion, Guid RequestedByPricing);
     private sealed record Decision(
         Guid PricingReviewId, Guid OperationsRequestId, Guid CaseId, Guid CompanyId,
         Guid ServiceId, Guid? QuoteId, Guid? AcceptedOptionId,
@@ -56,7 +62,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                 foreach (var entry in pending.Concat(fresh).DistinctBy(x => x.Id))
                 {
                     var eventType = Field(entry, "message_type");
-                    if (eventType is not (EventType or RevisionSavedEvent))
+                    if (eventType is not (EventType or RevisionSavedEvent or RecoveryEvent))
                     {
                         await dbRedis.StreamAcknowledgeAsync(stream, group, entry.Id);
                         continue;
@@ -73,7 +79,10 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                     }
                     try
                     {
-                        await ApplyAsync(eventId, eventType, Field(entry, "payload_json"), stoppingToken);
+                        if (eventType == RecoveryEvent)
+                            await ApplyRecoveryAsync(eventId, Field(entry, "payload_json"), stoppingToken);
+                        else
+                            await ApplyAsync(eventId, eventType, Field(entry, "payload_json"), stoppingToken);
                         await dbRedis.StreamAcknowledgeAsync(stream, group, entry.Id);
                     }
                     catch (OperationCanceledException) when(stoppingToken.IsCancellationRequested)
@@ -102,6 +111,111 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
 
     private static string Field(StreamEntry entry, string key) =>
         entry.Values.FirstOrDefault(x => x.Name == key).Value.ToString() ?? "";
+
+    private async Task ApplyRecoveryAsync(Guid eventId, string payload, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(payload) || payload.Length > 8192)
+            throw new InvalidOperationException("Invalid EXW recovery payload.");
+        var request = JsonSerializer.Deserialize<RecoveryRequest>(payload, new JsonSerializerOptions(JsonSerializerDefaults.Web))
+            ?? throw new InvalidOperationException("Empty EXW recovery request.");
+        if (request.PricingReviewId == Guid.Empty || request.OperationsRequestId == Guid.Empty ||
+            request.CaseId == Guid.Empty || request.CompanyId == Guid.Empty || request.ServiceId == Guid.Empty ||
+            request.ServiceId == request.OperationsRequestId || request.RequestedBy == Guid.Empty ||
+            request.RequestedByPricing == Guid.Empty || request.ExpectedVersion < 1 ||
+            request.QuoteId is null || request.AcceptedOptionId is null || string.IsNullOrWhiteSpace(request.ServiceCode))
+            throw new InvalidOperationException("Invalid EXW recovery identity.");
+
+        using var scope = scopeFactory.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<OperationsDbContext>();
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+        // Same lock order as the explicit comparison/amendment command.
+        var caseKey = "operations-quote-discrepancy:" + request.CaseId.ToString("N");
+        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({caseKey}, 0));", ct);
+        var reviewKey = "operations-pricing-review:" + request.OperationsRequestId.ToString("N");
+        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({reviewKey}, 0));", ct);
+        if (await db.InboxMessages.AnyAsync(x => x.ConsumerService == "operations-pricing-review" && x.EventId == eventId, ct))
+        {
+            await tx.CommitAsync(ct);
+            return;
+        }
+
+        var operation = await db.Cases.SingleOrDefaultAsync(x => x.Id == request.CaseId &&
+            x.CompanyId == request.CompanyId && x.SourceQuoteId == request.QuoteId &&
+            x.SourceQuoteOptionId == request.AcceptedOptionId, ct);
+        var serviceReview = await db.PricingReviewRequests.SingleOrDefaultAsync(x => x.Id == request.OperationsRequestId &&
+            x.CaseId == request.CaseId && x.ServiceLineId == request.ServiceId &&
+            x.QuoteId == request.QuoteId && x.AcceptedOptionId == request.AcceptedOptionId &&
+            x.RequestedBy == request.RequestedBy && x.Reason == LegacyExwReason, ct);
+        var service = await db.CaseServiceLines.AsNoTracking().SingleOrDefaultAsync(x => x.Id == request.ServiceId &&
+            x.CaseId == request.CaseId && x.ServiceCode == request.ServiceCode && x.Source == "OPERATIONS_ADDED", ct);
+        var queued = false;
+        if (operation is not null && operation.Status is not ("CANCELLED" or "COMPLETED") &&
+            serviceReview is not null && service is not null && serviceReview.Status == "PENDING_PRICING" &&
+            serviceReview.LatestPricingVersion == 0 &&
+            Dhole.Operations.Domain.Services.OperationsOpeningDraftPolicy.IsPickupService(service.ServiceCode, service.ServiceName))
+        {
+            var existing = await db.QuoteDiscrepancyReviews.SingleOrDefaultAsync(x =>
+                x.Id == serviceReview.Id && x.CaseId == operation.Id, ct);
+            if (existing is not null && existing.Status == "PENDING_PRICING" &&
+                existing.QuoteId == request.QuoteId && existing.AcceptedOptionId == request.AcceptedOptionId &&
+                existing.RequestedBy == serviceReview.RequestedBy)
+            {
+                // Replay only the already persisted canonical evidence, not a mutable current case.
+                var historical = await OperationsCostRevisionReference.LoadAsync(db, operation.Id, ct, existing.CommercialRevision);
+                if (historical is not null && historical.QuoteId == existing.QuoteId && historical.AcceptedOptionId == existing.AcceptedOptionId)
+                {
+                    db.OutboxMessages.Add(OperationsOutboxFactory.CreateRecoveredExwReview(operation, existing, historical,
+                        request.ServiceId, request.ServiceCode, request.ExpectedVersion));
+                    queued = true;
+                }
+            }
+            else if (existing is null)
+            {
+                var snapshot = await OperationsCostRevisionReference.LoadAsync(db, operation.Id, ct);
+                if (snapshot is not null && await OperationsCostRevisionReference.HasUnambiguousAllocationAsync(db, operation, snapshot, ct))
+                {
+                    var checks = await db.Set<OperationsCostCheck>().AsNoTracking().Where(x => x.CaseId == operation.Id &&
+                        x.SnapshotId == snapshot.Id && x.CommercialRevision == snapshot.CommercialRevision).ToArrayAsync(ct);
+                    var comparison = OperationsQuoteComparison.WithCostChecks(
+                        OperationsQuoteComparison.Compare(operation, snapshot), snapshot, checks);
+                    var threshold = int.TryParse(config["Operations:CommercialReview:ChangedCostThreshold"], out var configured) &&
+                        configured > 0 ? configured : 6;
+                    var review = OperationsQuoteComparison.CreateExwPickupReview(operation, snapshot, comparison,
+                        serviceReview.Id, serviceReview.RequestedBy, serviceReview.RequestedAtUtc, threshold);
+                    if (review is not null && !await db.QuoteDiscrepancyReviews.AnyAsync(x => x.CaseId == operation.Id &&
+                        (x.Fingerprint == review.Fingerprint || (x.CommercialRevision == review.CommercialRevision &&
+                            (x.Status == "PENDING_PRICING" || x.Status == "REVIEWING"))), ct))
+                    {
+                        // This is the verified CURRENT comparison, not a fabricated historical request.
+                        const string recoveredNote = ". Recuperación: diferencias verificadas al abrir la solicitud histórica.";
+                        if (review.Reason.Length + recoveredNote.Length <= 2000) review.Reason += recoveredNote;
+                        db.QuoteDiscrepancyReviews.Add(review);
+                        db.OutboxMessages.Add(OperationsOutboxFactory.CreateRecoveredExwReview(operation, review, snapshot,
+                            request.ServiceId, request.ServiceCode, request.ExpectedVersion));
+                        operation.Version++;
+                        operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
+                        OperationsAuditWriter.Case(db, operation.Id, null, request.RequestedByPricing,
+                            "operations.pricing-review.exw-recovered", null,
+                            new { reviewId = review.Id, request.PricingReviewId, review.CommercialRevision, review.Fingerprint });
+                        db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
+                            JsonSerializer.Serialize(new { caseId = operation.Id, version = operation.Version })));
+                        queued = true;
+                    }
+                }
+            }
+        }
+        if (!queued) logger.LogWarning("EXW request {ReviewId} cannot be recovered from unique current evidence; retain the original service request.", request.OperationsRequestId);
+        var receipt = new InboxMessage
+        {
+            EventId = eventId, EventType = RecoveryEvent, EventName = RecoveryEvent,
+            ConsumerService = "operations-pricing-review", SourceService = "DholePricingService",
+            Status = InboxMessageStatus.Processed, CreatedAtUtc = DateTime.UtcNow, ProcessedAtUtc = DateTime.UtcNow
+        };
+        db.InboxMessages.Add(receipt);
+        db.Entry(receipt).Property("PayloadJson").CurrentValue = "{}";
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+    }
 
     private async Task ApplyAsync(Guid eventId, string eventType, string payload, CancellationToken ct)
     {
@@ -177,6 +291,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                     decision.Status == "REVISION_REQUIRED" ? "REVIEWING" : "REJECTED";
                 discrepancy.ResolvedAtUtc = decision.Status == "REVISION_REQUIRED" ? null : decision.DecidedAtUtc;
                 discrepancy.DecisionReason = decision.DecisionReason;
+                await SyncLinkedPickupReviewAsync(db, operation, discrepancy, decision, false, ct);
                 operation.Version++;
                 operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
                 OperationsAuditWriter.Case(db, operation.Id, null, decision.DecidedBy.Value,
@@ -274,6 +389,16 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
             OperationsCostRevisionReference.TryBuildSavedSnapshot(operation, snapshot, discrepancy, revision,
                 decision.Costs!, checks, decision.SavedSnapshotJson, out referenceJson, out reason, commerciallyAccepted: true);
 
+        // A linked automatic EXW request requires verified pickup in the accepted costs.
+        var linkedPickup = await db.PricingReviewRequests.AnyAsync(x =>
+            x.Id == discrepancy.Id && x.CaseId == operation.Id && x.ServiceLineId != discrepancy.Id, ct);
+        if (matched && linkedPickup &&
+            !OperationsCommercialSnapshotReader.Costs(referenceJson, false).Any(OperationsCostRevisionReference.IsPickup))
+        {
+            matched = false;
+            reason = "La revisión aceptada no contiene un costo de recolecta verificable.";
+        }
+
         discrepancy.LatestPricingVersion = decision.Version;
         discrepancy.PricingRequestId = decision.PricingReviewId;
         discrepancy.DecisionReason = reason;
@@ -321,6 +446,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                 });
             }
         }
+        await SyncLinkedPickupReviewAsync(db, operation, discrepancy, decision, matched, ct);
         operation.Version++;
         operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
         OperationsAuditWriter.Case(db, operation.Id, null, decision.DecidedBy!.Value,
@@ -330,6 +456,33 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
             JsonSerializer.Serialize(new { caseId = operation.Id, reviewId = discrepancy.Id,
                 discrepancy.Status, version = operation.Version })));
         EnqueueResult(db, discrepancy, decision, matched, reason);
+    }
+
+    private static async Task SyncLinkedPickupReviewAsync(OperationsDbContext db, OperationsCase operation,
+        OperationsQuoteDiscrepancyReview discrepancy, Decision decision, bool matched, CancellationToken ct)
+    {
+        var serviceReview = await db.PricingReviewRequests.SingleOrDefaultAsync(x =>
+            x.Id == discrepancy.Id && x.CaseId == operation.Id && x.ServiceLineId != discrepancy.Id &&
+            x.QuoteId == discrepancy.QuoteId && x.AcceptedOptionId == discrepancy.AcceptedOptionId, ct);
+        if (serviceReview is null || decision.Version <= serviceReview.LatestPricingVersion) return;
+        var service = await db.CaseServiceLines.SingleAsync(x => x.Id == serviceReview.ServiceLineId &&
+            x.CaseId == operation.Id, ct);
+        var alert = await db.CommercialAlerts.SingleAsync(x => x.ServiceLineId == service.Id, ct);
+        var terminal = matched || discrepancy.Status == "REJECTED";
+        serviceReview.LatestPricingVersion = decision.Version;
+        serviceReview.PricingRequestId = decision.PricingReviewId;
+        serviceReview.Status = matched ? "RESOLVED_MODIFIED" : discrepancy.Status == "REJECTED" ? "REJECTED" : "REVIEWING";
+        serviceReview.ResolvedAtUtc = terminal ? discrepancy.ResolvedAtUtc : null;
+        service.ReviewStatus = serviceReview.Status;
+        alert.Status = matched ? "RESOLVED" : terminal ? "PENDING_ACTION" : "PENDING_PRICING";
+        if (matched)
+        {
+            alert.Severity = "GREEN";
+            alert.ResolvedAtUtc = discrepancy.ResolvedAtUtc;
+        }
+        OperationsAuditWriter.Case(db, operation.Id, null, decision.DecidedBy!.Value,
+            "operations.pricing-review.exw-service-reconciled", null,
+            new { reviewId = discrepancy.Id, serviceId = service.Id, serviceReview.Status, decision.Version });
     }
 
     private static void EnqueueResult(OperationsDbContext db, OperationsQuoteDiscrepancyReview review,
