@@ -94,4 +94,36 @@ public sealed class HouseBillDocxDraftBinderTests
         Assert.AreEqual(source.Shipper, merged.Shipper);
         Assert.AreEqual(source.BillNumber, merged.BillNumber);
     }
+    [TestMethod]
+    public void OptionalChargesPrintSeparatelyWithoutChangingCargoOrIncludingUncheckedCharges()
+    {
+        var draft = Draft(Cargo("TEST0000001", 66, 16471m, 62m)) with
+        {
+            OriginCharges = new("USD", 280m), LandFreight = new("USD", 600m),
+            PanamaCostaRica = true
+        };
+        var inputs = new HouseBillDocumentInputs(null, null, null, null, null, null,
+            IncludeExw: true, IncludeThc: true, ThcAmount: 75m, ThcCurrency: "USD");
+        Assert.IsTrue(inputs.IsValid());
+        Assert.IsFalse((inputs with { ThcAmount = -1m }).IsValid());
+        Assert.IsFalse((inputs with { ThcCurrency = null }).IsValid());
+        string Print(HouseBillDraft data)
+        {
+            using var zip = new ZipArchive(new MemoryStream(HouseBillDocxDraftBinder.Render(Template(), data, "IDTRA1234")), ZipArchiveMode.Read);
+            using var stream = zip.GetEntry("word/document.xml")!.Open();
+            XNamespace w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+            return string.Join(" ", XDocument.Load(stream).Descendants(w + "t").Select(t => t.Value));
+        }
+        var printed = Print(inputs.Normalize().ApplyCharges(draft));
+        StringAssert.Contains(printed, "CARGOS EXW USD 280,00");
+        StringAssert.Contains(printed, "CARGOS THC/D USD 75,00");
+        StringAssert.Contains(printed, "FLETE INTERNACIONAL TERRESTRE");
+        StringAssert.Contains(printed, "PTY - CRC USD 600,00");
+        StringAssert.Contains(printed, "16.471,00 KGS");
+        var uncheckedText = Print((inputs with { IncludeExw = false, IncludeThc = false }).Normalize().ApplyCharges(draft));
+        Assert.IsFalse(uncheckedText.Contains("CARGOS EXW", StringComparison.Ordinal));
+        Assert.IsFalse(uncheckedText.Contains("CARGOS THC/D", StringComparison.Ordinal));
+        StringAssert.Contains(uncheckedText, "FLETE INTERNACIONAL TERRESTRE");
+    }
+
 }

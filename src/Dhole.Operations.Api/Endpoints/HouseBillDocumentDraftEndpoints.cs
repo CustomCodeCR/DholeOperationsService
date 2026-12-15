@@ -69,7 +69,7 @@ internal static class HouseBillDocumentDraftEndpoints
             await using var tx = await db.Database.BeginTransactionAsync(ct);
             await OperationsStageChecklistGate.LockAsync(db, id, ct);
             var operation = await db.Cases.SingleOrDefaultAsync(c => c.Id == id, ct);
-            if (operation is null || !HouseBillOperationalProjection.SupportsDirectMaritime(operation.ModalityCode, operation.OpeningDataJson))
+            if (operation is null || !HouseBillOperationalProjection.SupportsHouseBill(operation.ModalityCode, operation.OpeningDataJson, operation.DestinationCountryCode))
                 return Results.NotFound();
             var stage = await OperationsRoadDocumentAccess.EditOwnerAsync(id, http.User, access, db, ct);
             if (stage is null) return Results.Forbid();

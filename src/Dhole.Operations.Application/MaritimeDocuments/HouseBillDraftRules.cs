@@ -9,6 +9,8 @@ public sealed record HouseBillCargoLine(string? ContainerNumber, string? SealNum
     string? Marks, string? EquipmentType, int? Packages, string? PackageType,
     string? Description, decimal? GrossWeightKg, decimal? MeasurementCbm);
 
+public sealed record HouseBillChargeAmount(string Currency, decimal Amount);
+
 public sealed record HouseBillDraft(
     string? BookingNumber, string? BillNumber, string? ExportReferences,
     HouseBillParty? Shipper, HouseBillParty? Consignee, HouseBillParty? NotifyParty,
@@ -17,7 +19,10 @@ public sealed record HouseBillDraft(
     string? PortOfLoading, string? PortOfDischarge, string? PlaceOfDelivery,
     string? FreightPayableAt, string? MovementType, string? FreightPayment,
     string? Currency, decimal? InternationalFreight, DateOnly? IssueDate,
-    IReadOnlyList<HouseBillCargoLine>? Lines);
+    IReadOnlyList<HouseBillCargoLine>? Lines,
+    HouseBillChargeAmount? OriginCharges = null, HouseBillChargeAmount? ThcCharges = null,
+    HouseBillChargeAmount? LandFreight = null, bool IncludeExw = false, bool IncludeThc = false,
+    bool PanamaCostaRica = false);
 
 public sealed record HouseBillTotals(long? Packages, decimal? GrossWeightKg, decimal? MeasurementCbm);
 
@@ -56,6 +61,9 @@ public static class HouseBillDraftRules
     private static bool ValidAmount(decimal? value) => value is null ||
         (value is >= 0 and <= 1000000000m && decimal.Round(value.Value, 2) == value.Value);
 
+    public static bool ValidCharge(HouseBillChargeAmount? charge) => charge is null ||
+        (charge.Currency is { Length: 3 } && charge.Currency.All(c => c is >= 'A' and <= 'Z') && ValidAmount(charge.Amount));
+
     private static bool Present(string? value) => !string.IsNullOrWhiteSpace(value);
     private static bool Fits(string? value, int limit) => value is null || value.Length <= limit;
     private static bool ValidParty(HouseBillParty? p) => p is null ||
@@ -72,6 +80,8 @@ public static class HouseBillDraftRules
             !draft.Currency.All(c => c is >= 'A' and <= 'Z')))
             errors.Add("INVALID_CURRENCY");
         if (!ValidAmount(draft.InternationalFreight)) errors.Add("INVALID_FREIGHT");
+        if (!ValidCharge(draft.OriginCharges) || !ValidCharge(draft.ThcCharges) || !ValidCharge(draft.LandFreight) ||
+            (!draft.PanamaCostaRica && draft.LandFreight is not null)) errors.Add("INVALID_DOCUMENT_CHARGES");
         if (draft.InternationalFreight.HasValue && !Present(draft.Currency))
             errors.Add("FREIGHT_CURRENCY_REQUIRED");
         if (!ValidParty(draft.Shipper) || !ValidParty(draft.Consignee) || !ValidParty(draft.NotifyParty))
@@ -113,6 +123,9 @@ public static class HouseBillDraftRules
         if (!Present(draft.Vessel) || !Present(draft.Voyage)) errors.Add("VESSEL_VOYAGE_REQUIRED");
         if (!Present(draft.FreightPayment)) errors.Add("FREIGHT_PAYMENT_REQUIRED");
         if (!draft.IssueDate.HasValue) errors.Add("ISSUE_DATE_REQUIRED");
+        if (draft.IncludeExw && draft.OriginCharges is null) errors.Add("EXW_CHARGES_REQUIRED");
+        if (draft.IncludeThc && draft.ThcCharges is null) errors.Add("THC_CHARGES_REQUIRED");
+        if (draft.PanamaCostaRica && draft.LandFreight is null) errors.Add("LAND_FREIGHT_REQUIRED");
         var lines = draft.Lines ?? [];
         if (lines.Count == 0 || lines.Any(l => l is null || !Present(l.Description) ||
             (fullContainer && (!Present(l.ContainerNumber) || !Present(l.SealNumber) || !Present(l.EquipmentType)))))

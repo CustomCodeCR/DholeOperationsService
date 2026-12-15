@@ -128,7 +128,7 @@ public static class OperationsDocumentEndpoints
                     return Results.Forbid();
                 await using var transaction = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
                 var operation = await db.Cases.AsNoTracking().SingleOrDefaultAsync(c => c.Id == id, ct);
-                if (operation is null || !HouseBillOperationalProjection.SupportsDirectMaritime(operation.ModalityCode, operation.OpeningDataJson))
+                if (operation is null || !HouseBillOperationalProjection.SupportsHouseBill(operation.ModalityCode, operation.OpeningDataJson, operation.DestinationCountryCode))
                     return Results.NotFound();
                 var gcfOwner = $"case:{id:D}";
                 var gcf = await db.GcfReferences.AsNoTracking()
@@ -139,10 +139,15 @@ public static class OperationsDocumentEndpoints
                 // The document owner can read only the customer-facing freight
                 // for this case; internal costs and margins retain their own scopes.
                 var freight = await HouseBillFreightProjection.ReadAsync(db, operation, http, ct);
+                if (HouseBillOperationalProjection.IsMultimodalMaritime(operation.ModalityCode, operation.OpeningDataJson) &&
+                    freight?.PanamaCostaRica != true)
+                    return Results.Conflict(new { code = "OPERATIONS_HBL_MULTIMODAL_ROUTE_UNVERIFIED" });
                 if (freight is { } value)
-                    draft = draft with { Currency = value.Currency, InternationalFreight = value.Amount };
+                    draft = draft with { Currency = value.Maritime?.Currency, InternationalFreight = value.Maritime?.Amount,
+                        OriginCharges = value.Origin, LandFreight = value.Land, PanamaCostaRica = value.PanamaCostaRica };
                 var saved = await db.HouseBillDrafts.AsNoTracking().SingleOrDefaultAsync(d => d.CaseId == id, ct);
                 var inputs = HouseBillDocumentDraftEndpoints.Read(saved);
+                draft = inputs.ApplyCharges(draft);
                 // Legacy editable inputs are retained for API compatibility, but cannot override case-owned HBL fields.
                 var format = http.Request.Query["format"].ToString();
                 if (format.Length > 0)

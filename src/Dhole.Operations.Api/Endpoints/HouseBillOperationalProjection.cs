@@ -22,6 +22,33 @@ internal static class HouseBillOperationalProjection
         catch (JsonException) { return false; }
     }
 
+    internal static bool IsMultimodalMaritime(string modality, string? openingJson)
+    {
+        if (modality is not ("FCL" or "LCL")) return false;
+        try
+        {
+            using var document = JsonDocument.Parse(string.IsNullOrWhiteSpace(openingJson) ? "{}" : openingJson);
+            return Display(Get(document.RootElement, "transportType"))?.ToUpperInvariant() == "MULTIMODAL";
+        }
+        catch (JsonException) { return false; }
+    }
+
+    internal static bool SupportsHouseBill(string modality, string? openingJson, string? destinationCountryCode) =>
+        SupportsDirectMaritime(modality, openingJson) ||
+        (string.Equals(destinationCountryCode, "CR", StringComparison.OrdinalIgnoreCase) &&
+            IsMultimodalMaritime(modality, openingJson));
+
+    internal static (Guid? PoeId, Guid? PodId) RouteIds(string? openingJson)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(string.IsNullOrWhiteSpace(openingJson) ? "{}" : openingJson);
+            Guid? Id(string key) => Guid.TryParse(Get(document.RootElement, key).ToString(), out var id) && id != Guid.Empty ? id : null;
+            return (Id("poeCatalogId") ?? Id("poeId"), Id("podCatalogId") ?? Id("podId"));
+        }
+        catch (JsonException) { return (null, null); }
+    }
+
     internal static async Task<HouseBillDraft> ReadAsync(string openingJson,
         string? origin, string? destination, string modality, bool directMaritime, string idtra, string? gcf,
         HttpContext http, CancellationToken ct)
