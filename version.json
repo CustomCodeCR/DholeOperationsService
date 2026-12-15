@@ -3,8 +3,8 @@
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
   "version": "1.7.8",
-  "ecosystemVersion": "7.5.10",
-  "releaseId": "DH-20261215-OPERATIONS-MIXED-HANDOFF-7510",
+  "ecosystemVersion": "7.5.11",
+  "releaseId": "DH-20261215-OPERATIONS-QUOTE-HANDOFF-7511",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261215-OPERATIONS-MIXED-HANDOFF-7510"
+  "businessReleaseId": "DH-20261215-OPERATIONS-QUOTE-HANDOFF-7511"
 }

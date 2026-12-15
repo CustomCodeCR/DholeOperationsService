@@ -1,6 +1,6 @@
 ## [1.7.8] - 2026-12-15
 
-- Preserve exact changed catalog identities, registered additional charge source identity and confirmed cost line IDs in immutable commercial handoff evidence; retain v1 fingerprints and verify source identity on reconciliation. Coordinated candidate 7.5.10; CI and staging required.
+- Preserve exact changed catalog identities, registered additional charge source identity and confirmed cost line IDs in immutable commercial handoff evidence; retain v1 fingerprints and verify source identity on reconciliation. Coordinated candidate 7.5.11; CI and staging required.
 
 ## [1.7.7] - 2026-12-14
 
