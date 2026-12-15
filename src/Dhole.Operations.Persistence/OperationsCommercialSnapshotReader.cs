@@ -135,6 +135,22 @@ public static class OperationsCommercialSnapshotReader
                 canSeeSale ? Number(line, "commercialSaleTotal") : null);
         }).ToArray();
     }
+    // The HBL displays the commercial sale subtotal of international freight,
+    // not operational cost or the total quote. Do not combine currencies.
+    public static (string Currency, decimal Amount)? InternationalFreight(string? json)
+    {
+        var rows = Costs(json, true).Where(row => row.CostDetailType == "Freight").ToArray();
+        if (rows.Length == 0 || rows.Select(row => row.Id).Distinct(StringComparer.OrdinalIgnoreCase).Count() != rows.Length)
+            return null;
+        var iso = rows[0].CurrencyCode?.Trim().ToUpperInvariant();
+        if (iso is not { Length: 3 } || !iso.All(c => c is >= 'A' and <= 'Z') ||
+            rows.Any(row => !string.Equals(row.CurrencyCode?.Trim(), iso, StringComparison.OrdinalIgnoreCase) ||
+                row.SaleAmount is not decimal amount || amount < 0 || amount > 1000000000m ||
+                decimal.Round(amount, 2) != amount)) return null;
+        var total = rows.Sum(row => row.SaleAmount!.Value);
+        return total <= 1000000000m ? (iso, total) : null;
+    }
+
     /// <summary>Provisional, fail-closed Origin projection. Ownership is supplied
     /// by trusted server configuration for this case snapshot, never by a request.
     /// Only stable unique Pricing row IDs and verified Origin categories qualify.

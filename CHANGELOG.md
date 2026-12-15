@@ -1,6 +1,11 @@
-## [1.10.4] - 2026-12-15
+## [1.10.5] - 2026-12-15
 
 - Compare legacy pickup addresses from the accepted inland-service snapshot rather than misclassifying an unchanged address as a new one when recovering EXW requests. Preserve exact historical identity and existing guards.
+
+## [1.10.4] - 2026-12-15
+
+- Fix FCL per-container package counts and goods descriptions, retaining legacy unallocated totals until confirmed.
+- Format HBL numbers with decimal comma and grouped thousands; use accepted QUO freight sale subtotals in a single verified currency.
 
 ## [1.10.3] - 2026-12-15
 

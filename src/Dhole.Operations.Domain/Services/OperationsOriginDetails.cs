@@ -119,7 +119,7 @@ public static class OperationsOriginDetails
                 for (var i = 0; i < Math.Min(nextUnits.Count, previousUnits.Count); i++)
                     if (nextUnits[i] is JsonObject next && previousUnits[i] is JsonObject previous &&
                         string.Equals(next["containerNumber"]?.ToString(), previous["containerNumber"]?.ToString(), StringComparison.OrdinalIgnoreCase))
-                        foreach (var field in new[] { "weightValue", "weightUnit", "volumeValue", "volumeUnit" })
+                        foreach (var field in new[] { "weightValue", "weightUnit", "volumeValue", "volumeUnit", "packageCount", "cargoDescription" })
                             if (!next.ContainsKey(field) && previous.ContainsKey(field)) next[field] = previous[field]?.DeepClone();
             }
             var canonical = Canonical(key);
@@ -141,6 +141,17 @@ public static class OperationsOriginDetails
             var weight = EquipmentTotal(equipment, "weightValue", "weightUnit", "KG", "LB", 0.45359237m);
             var volume = EquipmentTotal(equipment, "volumeValue", "volumeUnit", "CBM", "CFT", 0.028316846592m);
             var previous = ReadShared(opening)["equipmentUnits"] as JsonArray;
+            if (profile.Code == "FCL" && patch.ContainsKey("equipment"))
+            {
+                // A legacy aggregate is not a physical allocation. Preserve it until
+                // the operator records complete per-container counts and descriptions.
+                var packages = EquipmentPackages(equipment);
+                if (packages.HasValue) details["packageCount"] = packages.Value;
+                else if (EquipmentPackages(previous).HasValue) details["packageCount"] = null;
+                var description = EquipmentDescription(equipment);
+                if (description is not null) details["cargoDescription"] = description;
+                else if (EquipmentDescription(previous) is not null) details["cargoDescription"] = null;
+            }
             if (weight is > 0m)
                 OperationsCargoMeasurements.ConfirmWeight(details, weight.Value, "KG");
             else if (patch.ContainsKey("equipment") && EquipmentTotal(previous, "weightValue", "weightUnit", "KG", "LB", 0.45359237m) is > 0m)
@@ -269,6 +280,27 @@ public static class OperationsOriginDetails
         return rounded > 0 && total <= 1_000_000_000_000m ? rounded : null;
     }
 
+    private static int? EquipmentPackages(JsonArray? units)
+    {
+        if (units is null || units.Count == 0) return null;
+        long total = 0;
+        foreach (var unit in units)
+        {
+            if (unit is not JsonObject row || !int.TryParse(row["packageCount"]?.ToString(),
+                NumberStyles.None, CultureInfo.InvariantCulture, out var count) || count <= 0) return null;
+            total += count;
+        }
+        return total <= int.MaxValue ? (int)total : null;
+    }
+
+    private static string? EquipmentDescription(JsonArray? units)
+    {
+        if (units is null || units.Count == 0) return null;
+        var descriptions = units.Select(unit => (unit as JsonObject)?["cargoDescription"]?.ToString()?.Trim()).ToArray();
+        return descriptions.Any(string.IsNullOrWhiteSpace) ? null :
+            string.Join(" · ", descriptions.Distinct(StringComparer.OrdinalIgnoreCase));
+    }
+
     private static bool TryEquipment(JsonElement value, bool road, out JsonNode? node)
     {
         node = null;
@@ -283,12 +315,13 @@ public static class OperationsOriginDetails
             {
                 var common = property.Name is "containerNumber" or "sealNumber" or "equipmentLoadedDate";
                 var measurement = property.Name is "weightValue" or "weightUnit" or "volumeValue" or "volumeUnit";
-                var roadField = road && property.Name is ("vehiclePlate" or "packageCount" or "cargoDescription" or "dangerousGoods" or "overweight");
-                if ((!common && !measurement && !roadField) || property.Value.ValueKind != JsonValueKind.String) return false;
+                var roadField = road && property.Name is ("vehiclePlate" or "dangerousGoods" or "overweight");
+                var cargoField = property.Name is "packageCount" or "cargoDescription";
+                if ((!common && !measurement && !roadField && !cargoField) || property.Value.ValueKind != JsonValueKind.String) return false;
                 var text = property.Value.GetString()!.Trim();
                 if (text.Length > (property.Name == "cargoDescription" ? 4000 : 100) ||
                     (property.Name == "equipmentLoadedDate" && text.Length > 0 && !IsDate(text))) return false;
-                if (text.Length > 0 && (roadField || measurement))
+                if (text.Length > 0 && (roadField || measurement || cargoField))
                 {
                     if (property.Name is "weightValue" or "volumeValue" or "packageCount")
                     {

@@ -183,4 +183,18 @@ public sealed class OperationsOriginDetailsTests
         Assert.IsFalse(Valid("""[{"address":"Fabrica A","cargoCondition":"FiscalCargo","latitude":9.9}]"""));
         Assert.IsFalse(Valid("""[{"address":"Fabrica A","cargoCondition":"FiscalCargo","latitude":91,"longitude":-84}]"""));
     }
+    [TestMethod]
+    public void FclStoresActualPackagesAndDescriptionPerContainer()
+    {
+        var opening = OperationsCargoMeasurements.Parse("""{"equipment":[{"equipmentType":"40NOR","quantity":2}],"packageCount":155,"cargoDescription":"Legacy"}""");
+        var profile = OperationsOriginProfile.Resolve("FCL", "SEA", false, false);
+        Assert.IsTrue(OperationsOriginDetails.TryApply(opening, profile, Patch("""{"equipment":[{"containerNumber":"A","packageCount":"66","cargoDescription":"PARTS A"},{"containerNumber":"B","packageCount":"89","cargoDescription":"PARTS B"}]}"""), out _));
+        Assert.AreEqual("155", opening["packageCount"]!.ToString());
+        Assert.AreEqual("66", opening["equipmentUnits"]![0]!["packageCount"]!.ToString());
+        Assert.AreEqual("PARTS B", opening["equipmentUnits"]![1]!["cargoDescription"]!.ToString());
+        Assert.AreEqual("PARTS A · PARTS B", opening["cargoDescription"]!.ToString());
+        Assert.IsFalse(OperationsOriginDetails.TryApply(opening, profile, Patch("""{"equipment":[{"containerNumber":"A","packageCount":"1.5"},{"containerNumber":"B"}]}"""), out _));
+        Assert.IsTrue(OperationsOriginDetails.TryApply(opening, profile, Patch("""{"equipment":[{"containerNumber":"A","sealNumber":"S1"},{"containerNumber":"B","sealNumber":"S2"}]}"""), out _));
+        Assert.AreEqual("89", opening["equipmentUnits"]![1]!["packageCount"]!.ToString());
+    }
 }
