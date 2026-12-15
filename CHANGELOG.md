@@ -1,4 +1,4 @@
-# 1.10.2 — 2026-12-15
+## [1.10.2] - 2026-12-15
 
 - Own HBL drafts use case IDTRA and active GCF, PO/invoice, POL/POE/POD, fixed agency and CY-SD terms, Incoterm payment, individual equipment and printed cargo totals. Official issuance remains disabled.
 
