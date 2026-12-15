@@ -24,7 +24,9 @@ public static class OperationsQuoteComparison
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         Guid? SourceCostId = null,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-        string[]? ConfirmedCostIds = null);
+        string[]? ConfirmedCostIds = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        string? ConfirmedPickupAddress = null);
     public sealed record Result(bool HasSnapshot, string Fingerprint, IReadOnlyList<Row> Rows)
     {
         public IEnumerable<Row> Differences => Rows.Where(x => x.Status == "CHANGED");
@@ -38,8 +40,9 @@ public static class OperationsQuoteComparison
             snapshot.AcceptedOptionId != operation.SourceQuoteOptionId ||
             snapshot.CommercialRevision < 1 || comparison.Fingerprint.Length != 64) return null;
         var changes = comparison.Differences.ToArray();
-        if (!changes.Any(x => x.Field == "incoterm" && x.Current == "EXW") ||
-            !changes.Any(x => x.Field == "pickupAddress" && !string.IsNullOrWhiteSpace(x.Current))) return null;
+        var terms = changes.Where(x => x.Field == "incoterm" && x.Current == "EXW").ToArray();
+        if (terms.Length != 1 || (!changes.Any(x => x.Field == "pickupAddress" && !string.IsNullOrWhiteSpace(x.Current)) &&
+            string.IsNullOrWhiteSpace(terms[0].ConfirmedPickupAddress))) return null;
         var full = RequiresFullRequotation(comparison, costThreshold);
         var reason = (full ? "Recotización integral requerida: " : "Diferencias entre QUO aceptada y trámite: ") +
             string.Join("; ", changes.Select(x => x.Label + ": " + x.Quoted + " → " + x.Current));
@@ -293,6 +296,12 @@ public static class OperationsQuoteComparison
         Add("pickupAddress", "Dirección de recolecta", Text(quote, "pickupAddress"), Text(current, "pickupAddress"),
             confirmedAddition: Term(quote) is not null and not "EXW" &&
                 (Term(current) == "EXW" || Get(current, "requiresPickup").ValueKind == JsonValueKind.True));
+        // An unchanged, explicitly persisted pickup address is valid EXW evidence,
+        // not an invented address difference.
+        var pickup = rows.FirstOrDefault(row => row.Field == "pickupAddress" && row.Status == "MATCH");
+        var exwIndex = rows.FindIndex(row => row.Field == "incoterm" && row.Status == "CHANGED" && row.Current == "EXW");
+        if (exwIndex >= 0 && pickup is not null && !string.IsNullOrWhiteSpace(pickup.Current))
+            rows[exwIndex] = rows[exwIndex] with { ConfirmedPickupAddress = pickup.Current };
         // The independently persisted proposal is identified by catalog UUID,
         // not a mutable translated label or a fictitious zero-cost charge.
         if (serviceProposals is not null && TryReadQuotedServiceIds(snapshot.SnapshotJson, out var quotedServiceIds))
