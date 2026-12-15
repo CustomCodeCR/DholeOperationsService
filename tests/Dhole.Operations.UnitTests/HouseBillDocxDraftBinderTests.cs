@@ -1,0 +1,74 @@
+using System.IO.Compression;
+using System.Xml.Linq;
+using Dhole.Operations.Api.Endpoints;
+using Dhole.Operations.Application.MaritimeDocuments;
+
+namespace Dhole.Operations.UnitTests;
+
+[TestClass]
+public sealed class HouseBillDocxDraftBinderTests
+{
+    private static byte[] Template() => File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory,
+        "Templates", "Maritime", "house-bill-draft.docx"));
+
+    private static HouseBillCargoLine Cargo(string container, int packages, decimal kg, decimal cbm) =>
+        new(container, "TEST-SEAL", null, "40NOR", packages, "CTNS", "SYNTHETIC PARTS", kg, cbm);
+
+    private static HouseBillDraft Draft(params HouseBillCargoLine[] cargo) => new(
+        "BOOKING-TEST", "DO-NOT-PRINT-EXTERNAL-NUMBER", "TEST-REFERENCE",
+        new("SYNTHETIC SHIPPER", "100 TEST STREET", null, null, null),
+        new("SYNTHETIC CONSIGNEE", "200 TEST STREET", "TEST-TAX", null, null),
+        new("SYNTHETIC NOTIFY", "300 TEST STREET", null, null, null),
+        "TEST FORWARDER", "TEST DELIVERY OFFICE", "CHINA", "SEA", "NINGBO",
+        "TEST VESSEL", "001", "NINGBO, CHINA", "CALDERA, COSTA RICA", "SAN JOSE",
+        "SAN JOSE", "FCL", "Prepaid", "USD", 1000m, new DateOnly(2026, 12, 15), cargo);
+
+    [TestMethod]
+    public void OriginalLayoutSupportsMultipleContainersWithoutPrintingOfficialIdentity()
+    {
+        var draft = Draft(Cargo("TEST0000001", 66, 16471m, 62m),
+            Cargo("TEST0000002", 89, 16763m, 57.408m), Cargo("TEST0000003", 10, 1000m, 10m));
+        var rendered = HouseBillDocxDraftBinder.Render(Template(), draft, "IDTRA1234");
+        RoadPreviewPdfConverter.ValidatePackage(rendered);
+        using var zip = new ZipArchive(new MemoryStream(rendered), ZipArchiveMode.Read);
+        using var stream = zip.GetEntry("word/document.xml")!.Open();
+        var xml = XDocument.Load(stream);
+        XNamespace w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+        var body = xml.Root!.Element(w + "body")!;
+        Assert.AreEqual(2, body.Elements(w + "p").Count());
+        var printed = string.Join(" ", xml.Descendants(w + "t").Select(t => t.Value));
+        StringAssert.Contains(printed, "TEST0000001");
+        StringAssert.Contains(printed, "TEST0000002");
+        StringAssert.Contains(printed, "TEST0000003");
+        StringAssert.Contains(printed, "57.408 CBM");
+        StringAssert.Contains(printed, "165 (ALL)");
+        StringAssert.Contains(printed, "DRAFT - NOT VALID FOR RELEASE");
+        StringAssert.Contains(printed, "NOT ISSUED");
+        Assert.IsFalse(printed.Contains("DO-NOT-PRINT-EXTERNAL-NUMBER", StringComparison.Ordinal));
+        Assert.IsFalse(printed.Contains("[[", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
+    public void OversizedContentDoesNotGetSilentlyTruncated()
+    {
+        var draft = Draft(Cargo("TEST0000001", 1, 1m, 1m)) with
+        {
+            PlaceOfReceipt = new string('X', 200)
+        };
+        var error = Assert.ThrowsExactly<InvalidOperationException>(() =>
+            HouseBillDocxDraftBinder.Render(Template(), draft, "IDTRA1234"));
+        Assert.AreEqual("HBL_LAYOUT_FIELD_TOO_LONG", error.Message);
+    }
+
+    [TestMethod]
+    public void DocumentInputsCannotOverrideOperationalSourceValues()
+    {
+        var source = Draft() with { ForwardingAgent = "AUTHORITATIVE AGENT", FreightPayment = "Collect" };
+        var inputs = new HouseBillDocumentInputs("UNCONFIRMED", "TEST DELIVERY", null, null, null, "Prepaid");
+        var merged = inputs.Apply(source);
+        Assert.AreEqual("AUTHORITATIVE AGENT", merged.ForwardingAgent);
+        Assert.AreEqual("Collect", merged.FreightPayment);
+        Assert.AreEqual(source.Shipper, merged.Shipper);
+        Assert.AreEqual(source.BillNumber, merged.BillNumber);
+    }
+}

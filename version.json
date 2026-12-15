@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "1.9.3",
-  "ecosystemVersion": "7.7.3",
-  "releaseId": "DH-20261215-OPERATIONS-PRICING-UNIFIED-REQUEST-773",
+  "version": "1.10.0",
+  "ecosystemVersion": "7.8.0",
+  "releaseId": "DH-20261215-OPERATIONS-OWN-HBL-780",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261215-OPERATIONS-PRICING-UNIFIED-REQUEST-773"
+  "businessReleaseId": "DH-20261215-OPERATIONS-OWN-HBL-780"
 }

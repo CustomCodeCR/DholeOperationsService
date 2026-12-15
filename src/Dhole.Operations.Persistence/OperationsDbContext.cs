@@ -15,6 +15,7 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
     public DbSet<OperationsGcfAnnualSequence> GcfAnnualSequences => Set<OperationsGcfAnnualSequence>();
     public DbSet<OperationsGcfReference> GcfReferences => Set<OperationsGcfReference>();
     public DbSet<OperationsRoadDocumentDraft> RoadDocumentDrafts => Set<OperationsRoadDocumentDraft>();
+    public DbSet<OperationsHouseBillDraft> HouseBillDrafts => Set<OperationsHouseBillDraft>();
     public DbSet<OperationsInventoryItem> InventoryItems => Set<OperationsInventoryItem>();
     public DbSet<OperationsInventoryMovement> InventoryMovements => Set<OperationsInventoryMovement>();
     public DbSet<OperationsInventoryCount> InventoryCounts => Set<OperationsInventoryCount>();
@@ -131,6 +132,15 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
             e.Property(x => x.PayloadJson).HasColumnType("jsonb").IsRequired();
             e.Property(x => x.Version).IsConcurrencyToken();
             e.HasOne(x => x.Case).WithOne().HasForeignKey<OperationsRoadDocumentDraft>(x => x.CaseId).OnDelete(DeleteBehavior.Restrict);
+        });
+        m.Entity<OperationsHouseBillDraft>(e =>
+        {
+            e.ToTable("operations_house_bill_drafts");
+            e.HasKey(x => x.CaseId);
+            e.Property(x => x.CaseId).ValueGeneratedNever();
+            e.Property(x => x.PayloadJson).HasColumnType("jsonb").IsRequired();
+            e.Property(x => x.Version).IsConcurrencyToken();
+            e.HasOne(x => x.Case).WithOne().HasForeignKey<OperationsHouseBillDraft>(x => x.CaseId).OnDelete(DeleteBehavior.Restrict);
         });
         m.Entity<OperationsCase>(e =>
         {
