@@ -23,6 +23,20 @@ public sealed record HouseBillTotals(long? Packages, decimal? GrossWeightKg, dec
 
 public static class HouseBillDraftRules
 {
+    public const string ForwardingAgent = "ADUANERA CASTRO FALLAS\nAGENTE DE CARGA MULTIMODALTRANSPORTATION\n+506 2272-6772\nCASA MATRIZ COSTA RICA";
+    public const string DeliveryAgent = "OFICINA REGIONAL ADUANERA CASTRO FALLAS\nAGENTE DE CARGA MULTIMODALTRANSPORTATION\n+506 2272-6772\nCASA MATRIZ COSTA RICA";
+
+    public static (string? Payment, string? PayableAt) Payment(string? incoterm, string? pol, string? pod)
+    {
+        var code = incoterm?.Trim().ToUpperInvariant();
+        return code switch
+        {
+            "EXW" or "FCA" or "FAS" or "FOB" => ("Collect", pod),
+            "CFR" or "CIF" or "CPT" or "CIP" or "DPU" or "DAP" or "DDP" => ("Prepaid", pol),
+            _ => (null, null)
+        };
+    }
+
     // Null means not confirmed. Never silently turn unknown quantities into zero.
     // Totals are computed from the same per-cargo rows that will be printed.
     public static HouseBillTotals Totals(HouseBillDraft draft)
