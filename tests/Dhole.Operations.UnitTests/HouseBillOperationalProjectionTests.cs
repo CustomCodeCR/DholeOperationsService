@@ -72,4 +72,13 @@ public sealed class HouseBillOperationalProjectionTests
         Assert.AreEqual(2000m, freight.Value.Amount);
         Assert.IsNull(Dhole.Operations.Persistence.OperationsCommercialSnapshotReader.InternationalFreight(json.Replace("\"currencyCode\":\"USD\",\"commercialSaleSubtotal\":300", "\"currencyCode\":\"EUR\",\"commercialSaleSubtotal\":300")));
     }
+
+    [TestMethod]
+    public void HistoricalCurrencyBusinessValueIsUsedForHblFreight()
+    {
+        var json = """{"costLines":[{"rateDetailId":"A","costDetailType":"Freight","currencyCode":"CUR-2026-000001","currencyName":"USD","commercialSaleSubtotal":1750.125},{"rateDetailId":"B","costDetailType":"Freight","currencyCode":"USD","currencyName":"USD","commercialSaleSubtotal":99.125}]}""";
+        var result = Dhole.Operations.Persistence.OperationsCommercialSnapshotReader.InternationalFreight(json);
+        Assert.AreEqual(("USD", 1849.25m), result!.Value);
+        Assert.IsNull(Dhole.Operations.Persistence.OperationsCommercialSnapshotReader.InternationalFreight(json.Replace("\"currencyCode\":\"USD\",\"currencyName\":\"USD\"", "\"currencyCode\":\"EUR\",\"currencyName\":\"USD\"")));
+    }
 }

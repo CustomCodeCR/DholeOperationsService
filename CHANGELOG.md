@@ -1,3 +1,7 @@
+## [1.10.5] - 2026-12-15
+
+- Recover HBL freight from the exact accepted quotation or authorized live Pricing reference, including historical Config currency business values. Preserve case and document ownership and disallow ambiguous allocations.
+
 ## [1.10.4] - 2026-12-15
 
 - Fix FCL per-container package counts and goods descriptions, retaining legacy unallocated totals until confirmed.

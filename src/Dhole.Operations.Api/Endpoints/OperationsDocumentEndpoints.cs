@@ -108,6 +108,17 @@ public static class OperationsDocumentEndpoints
             if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.documents.view")) return Results.Forbid();
             if (!await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
             if (!Enabled(config)) return Results.Ok(new { caseId = id, enabled = false, items = Array.Empty<object>(), uploadOwners = Array.Empty<object>(), documentTypes = Array.Empty<string>(), documentDepartments = Array.Empty<string>() });
+            // Pricing resolves freight only through the existing case/document authorization.
+            if (http.Request.Query["prepareOwnHblFreightReference"] == "true")
+            {
+                if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.documents.create") ||
+                    await OperationsRoadDocumentAccess.EditOwnerAsync(id, http.User, access, db, ct) is null)
+                    return Results.Forbid();
+                var source = await db.Cases.AsNoTracking().SingleOrDefaultAsync(c => c.Id == id, ct);
+                var reference = source is null ? null : await HouseBillFreightProjection.ReferenceAsync(db, source, ct);
+                http.Response.Headers.CacheControl = "private, no-store";
+                return reference is null ? Results.NotFound() : Results.Ok(reference);
+            }
             // Opt-in projection on the existing protected document read route.
             // No new permission, storage owner or document issuance is implied.
             if (http.Request.Query["prepareOwnHbl"] == "true")
@@ -125,18 +136,11 @@ public static class OperationsDocumentEndpoints
                     .Select(r => r.Code).SingleOrDefaultAsync(ct);
                 var draft = await HouseBillOperationalProjection.ReadAsync(operation.OpeningDataJson, operation.OriginCountryCode,
                     operation.DestinationCountryCode, operation.ModalityCode, true, operation.Idtra, gcf, http, ct);
-                // Same approved commercial revision and permissions as the terrestrial document suggestion.
-                if (OperationsCaseAccess.HasScope(http.User, "operations.cost.read") &&
-                    OperationsCaseAccess.HasScope(http.User, "operations.finance.manage"))
-                {
-                    var commercial = await OperationsCostRevisionReference.LoadAsync(db, id, ct);
-                    if (commercial is not null && await OperationsCostRevisionReference.HasUnambiguousAllocationAsync(db, operation, commercial, ct))
-                    {
-                        var freight = OperationsCommercialSnapshotReader.InternationalFreight(commercial.SnapshotJson);
-                        if (freight is { } value)
-                            draft = draft with { Currency = value.Currency, InternationalFreight = value.Amount };
-                    }
-                }
+                // The document owner can read only the customer-facing freight
+                // for this case; internal costs and margins retain their own scopes.
+                var freight = await HouseBillFreightProjection.ReadAsync(db, operation, http, ct);
+                if (freight is { } value)
+                    draft = draft with { Currency = value.Currency, InternationalFreight = value.Amount };
                 var saved = await db.HouseBillDrafts.AsNoTracking().SingleOrDefaultAsync(d => d.CaseId == id, ct);
                 var inputs = HouseBillDocumentDraftEndpoints.Read(saved);
                 // Legacy editable inputs are retained for API compatibility, but cannot override case-owned HBL fields.
