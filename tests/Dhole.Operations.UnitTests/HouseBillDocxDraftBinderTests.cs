@@ -27,7 +27,7 @@ public sealed class HouseBillDocxDraftBinderTests
     public void OriginalLayoutSupportsMultipleContainersAndGcfWhileRemainingDraft()
     {
         var draft = Draft(Cargo("TEST0000001", 66, 16471m, 62m),
-            Cargo("TEST0000002", 89, 16763m, 57.408m), Cargo("TEST0000003", 10, 1000m, 10m));
+            Cargo("TEST0000002", 89, 16763m, 57.408m) with { PackageType = "PALLETS" }, Cargo("TEST0000003", 10, 1000m, 10m));
         var rendered = HouseBillDocxDraftBinder.Render(Template(), draft, "IDTRA1234");
         RoadPreviewPdfConverter.ValidatePackage(rendered);
         using var zip = new ZipArchive(new MemoryStream(rendered), ZipArchiveMode.Read);
@@ -41,6 +41,8 @@ public sealed class HouseBillDocxDraftBinderTests
         StringAssert.Contains(printed, "16.471,00 KGS");
         StringAssert.Contains(printed, "1.000,00");
         StringAssert.Contains(printed, "TEST0000002");
+        StringAssert.Contains(printed, "66 CTNS");
+        StringAssert.Contains(printed, "89 PALLETS");
         StringAssert.Contains(printed, "TEST0000003");
         StringAssert.Contains(printed, "57,408 CBM");
         StringAssert.Contains(printed, "165 (ALL)");

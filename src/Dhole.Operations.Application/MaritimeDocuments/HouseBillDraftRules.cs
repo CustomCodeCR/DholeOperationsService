@@ -117,6 +117,8 @@ public static class HouseBillDraftRules
         if (lines.Count == 0 || lines.Any(l => l is null || !Present(l.Description) ||
             (fullContainer && (!Present(l.ContainerNumber) || !Present(l.SealNumber) || !Present(l.EquipmentType)))))
             errors.Add("CARGO_DETAILS_REQUIRED");
+        if (fullContainer && lines.Any(l => l is not null && !Present(l.PackageType)))
+            errors.Add("PACKAGE_TYPE_REQUIRED");
         var totals = Totals(draft);
         if (totals.Packages is null || totals.GrossWeightKg is null || totals.MeasurementCbm is null)
             errors.Add("CARGO_TOTALS_INCOMPLETE");

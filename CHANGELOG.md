@@ -1,3 +1,7 @@
+## [1.10.8] - 2026-12-15
+
+- Persist FCL package type per physical container, preserve legacy edits, and print the type under each HBL package count without changing the template.
+
 ## [1.10.7] - 2026-12-15
 
 - Resolve historical Incoterm catalog identities through Config for Operations comparison, EXW recovery and accepted revision reconciliation; preserve original snapshots and lease identity. Add regression for FOB to EXW with pickup and cargo changes.
