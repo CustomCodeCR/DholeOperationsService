@@ -15,16 +15,16 @@ public sealed class HouseBillDocxDraftBinderTests
         new(container, "TEST-SEAL", null, "40NOR", packages, "CTNS", "SYNTHETIC PARTS", kg, cbm);
 
     private static HouseBillDraft Draft(params HouseBillCargoLine[] cargo) => new(
-        "BOOKING-TEST", "DO-NOT-PRINT-EXTERNAL-NUMBER", "TEST-REFERENCE",
+        "BOOKING-TEST", "GCF-2026-0145", "TEST-REFERENCE",
         new("SYNTHETIC SHIPPER", "100 TEST STREET", null, null, null),
         new("SYNTHETIC CONSIGNEE", "200 TEST STREET", "TEST-TAX", null, null),
         new("SYNTHETIC NOTIFY", "300 TEST STREET", null, null, null),
-        "TEST FORWARDER", "TEST DELIVERY OFFICE", "CHINA", "SEA", "NINGBO",
+        HouseBillDraftRules.ForwardingAgent, HouseBillDraftRules.DeliveryAgent, "NINGBO, CHINA", "CY (Container Yard)", "SD (Store Door)",
         "TEST VESSEL", "001", "NINGBO, CHINA", "CALDERA, COSTA RICA", "SAN JOSE",
-        "SAN JOSE", "FCL", "Prepaid", "USD", 1000m, new DateOnly(2026, 12, 15), cargo);
+        "NINGBO, CHINA", "CY-SD", "Prepaid", "USD", 1000m, new DateOnly(2026, 12, 15), cargo);
 
     [TestMethod]
-    public void OriginalLayoutSupportsMultipleContainersWithoutPrintingOfficialIdentity()
+    public void OriginalLayoutSupportsMultipleContainersAndGcfWhileRemainingDraft()
     {
         var draft = Draft(Cargo("TEST0000001", 66, 16471m, 62m),
             Cargo("TEST0000002", 89, 16763m, 57.408m), Cargo("TEST0000003", 10, 1000m, 10m));
@@ -44,8 +44,27 @@ public sealed class HouseBillDocxDraftBinderTests
         StringAssert.Contains(printed, "165 (ALL)");
         StringAssert.Contains(printed, "DRAFT - NOT VALID FOR RELEASE");
         StringAssert.Contains(printed, "NOT ISSUED");
-        Assert.IsFalse(printed.Contains("DO-NOT-PRINT-EXTERNAL-NUMBER", StringComparison.Ordinal));
+        StringAssert.Contains(printed, "GCF-2026-0145");
+        StringAssert.Contains(printed, "ADUANERA CASTRO FALLAS");
+        StringAssert.Contains(printed, "OFICINA REGIONAL ADUANERA CASTRO FALLAS");
+        StringAssert.Contains(printed, "CY (Container Yard)");
+        StringAssert.Contains(printed, "SD (Store Door)");
+        StringAssert.Contains(printed, "CY-SD");
+        StringAssert.Contains(printed, "1x40NOR");
+        StringAssert.Contains(printed, "34234 KGS");
+        StringAssert.Contains(printed, "129.408 CBM");
         Assert.IsFalse(printed.Contains("[[", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
+    public void IncotermsDeterminePaymentAndLocation()
+    {
+        foreach (var code in new[] { "EXW", "FCA", "FAS", "FOB" })
+            Assert.AreEqual(("Collect", "DEST"), HouseBillDraftRules.Payment(code, "ORIGIN", "DEST"));
+        foreach (var code in new[] { "CFR", "CIF", "CPT", "CIP", "DPU", "DAP", "DDP" })
+            Assert.AreEqual(("Prepaid", "ORIGIN"), HouseBillDraftRules.Payment(code, "ORIGIN", "DEST"));
+        Assert.AreEqual(("Collect", "DEST"), HouseBillDraftRules.Payment("FOB - Free on Board", "ORIGIN", "DEST"));
+        Assert.AreEqual(((string?)null, (string?)null), HouseBillDraftRules.Payment(null, "ORIGIN", "DEST"));
     }
 
     [TestMethod]

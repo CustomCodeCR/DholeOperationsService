@@ -1,3 +1,7 @@
+## [1.10.2] - 2026-12-15
+
+- Own HBL drafts use case IDTRA and active GCF, PO/invoice, POL/POE/POD, fixed agency and CY-SD terms, Incoterm payment, individual equipment and printed cargo totals. Official issuance remains disabled.
+
 ## [1.10.1] - 2026-12-15
 
 - Validate the exact accepted quotation identity for modification requests submitted through the shared Pricing endpoint, under the existing case authorization, snapshot, fingerprint, transactional outbox and amendment checks. Compare explicit single-line LCL/LTL dimensions and existing single delivery address against accepted snapshot. Coordinated CI and staging pending.
