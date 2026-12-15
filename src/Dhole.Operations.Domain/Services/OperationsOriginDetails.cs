@@ -119,7 +119,7 @@ public static class OperationsOriginDetails
                 for (var i = 0; i < Math.Min(nextUnits.Count, previousUnits.Count); i++)
                     if (nextUnits[i] is JsonObject next && previousUnits[i] is JsonObject previous &&
                         string.Equals(next["containerNumber"]?.ToString(), previous["containerNumber"]?.ToString(), StringComparison.OrdinalIgnoreCase))
-                        foreach (var field in new[] { "weightValue", "weightUnit", "volumeValue", "volumeUnit", "packageCount", "cargoDescription" })
+                        foreach (var field in new[] { "weightValue", "weightUnit", "volumeValue", "volumeUnit", "packageCount", "packageType", "cargoDescription" })
                             if (!next.ContainsKey(field) && previous.ContainsKey(field)) next[field] = previous[field]?.DeepClone();
             }
             var canonical = Canonical(key);
@@ -316,10 +316,11 @@ public static class OperationsOriginDetails
                 var common = property.Name is "containerNumber" or "sealNumber" or "equipmentLoadedDate";
                 var measurement = property.Name is "weightValue" or "weightUnit" or "volumeValue" or "volumeUnit";
                 var roadField = road && property.Name is ("vehiclePlate" or "dangerousGoods" or "overweight");
-                var cargoField = property.Name is "packageCount" or "cargoDescription";
+                var cargoField = property.Name is "packageCount" or "cargoDescription" || (!road && property.Name == "packageType");
                 if ((!common && !measurement && !roadField && !cargoField) || property.Value.ValueKind != JsonValueKind.String) return false;
                 var text = property.Value.GetString()!.Trim();
                 if (text.Length > (property.Name == "cargoDescription" ? 4000 : 100) ||
+                    (property.Name == "packageType" && (text.Length > 48 || text.Any(char.IsControl) || text.Split(' ', StringSplitOptions.RemoveEmptyEntries).Any(word => word.Length > 13))) ||
                     (property.Name == "equipmentLoadedDate" && text.Length > 0 && !IsDate(text))) return false;
                 if (text.Length > 0 && (roadField || measurement || cargoField))
                 {

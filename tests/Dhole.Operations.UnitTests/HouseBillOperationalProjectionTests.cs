@@ -22,8 +22,8 @@ public sealed class HouseBillOperationalProjectionTests
              "clientPoReference":"PO-TEST","invoiceReference":"INVOICE-TEST",
              "equipment":[{"quantity":1,"equipmentType":"40NOR"},{"quantity":1,"equipmentName":"40 HC"}],
              "equipmentUnits":[
-               {"containerNumber":"TEST1","sealNumber":"S1","packageCount":66,"weightValue":16471,"weightUnit":"KG","volumeValue":62,"volumeUnit":"CBM"},
-               {"containerNumber":"TEST2","sealNumber":"S2","packageCount":89,"weightValue":16763,"weightUnit":"KG","volumeValue":57.408,"volumeUnit":"CBM"}]}
+               {"containerNumber":"TEST1","sealNumber":"S1","packageCount":66,"packageType":"Cajas","weightValue":16471,"weightUnit":"KG","volumeValue":62,"volumeUnit":"CBM"},
+               {"containerNumber":"TEST2","sealNumber":"S2","packageCount":89,"packageType":"Pallets","weightValue":16763,"weightUnit":"KG","volumeValue":57.408,"volumeUnit":"CBM"}]}
             """;
         var draft = await HouseBillOperationalProjection.ReadAsync(opening, "CN", "CR", "FCL", true,
             "IDTRA123", "GCF-2026-0145", http, CancellationToken.None);
@@ -38,6 +38,8 @@ public sealed class HouseBillOperationalProjectionTests
         Assert.AreEqual("CY-SD", draft.MovementType);
         Assert.AreEqual("40NOR", draft.Lines![0].EquipmentType);
         Assert.AreEqual("40HC", draft.Lines[1].EquipmentType);
+        Assert.AreEqual("Cajas", draft.Lines[0].PackageType);
+        Assert.AreEqual("Pallets", draft.Lines[1].PackageType);
         Assert.AreEqual(new HouseBillTotals(155, 33234m, 119.408m), HouseBillDraftRules.Totals(draft));
     }
 
@@ -60,6 +62,8 @@ public sealed class HouseBillOperationalProjectionTests
         Assert.AreEqual("Prepaid", draft.FreightPayment);
         Assert.AreEqual("ORIGIN", draft.FreightPayableAt);
         Assert.HasCount(2, draft.Lines!);
+        Assert.IsNull(draft.Lines![0].PackageType);
+        CollectionAssert.Contains(HouseBillDraftRules.ReadinessBlockers(draft, true).ToArray(), "PACKAGE_TYPE_REQUIRED");
         Assert.AreEqual(new HouseBillTotals(null, null, null), HouseBillDraftRules.Totals(draft));
     }
     [TestMethod]

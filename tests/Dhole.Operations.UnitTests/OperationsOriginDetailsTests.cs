@@ -197,4 +197,17 @@ public sealed class OperationsOriginDetailsTests
         Assert.IsTrue(OperationsOriginDetails.TryApply(opening, profile, Patch("""{"equipment":[{"containerNumber":"A","sealNumber":"S1"},{"containerNumber":"B","sealNumber":"S2"}]}"""), out _));
         Assert.AreEqual("89", opening["equipmentUnits"]![1]!["packageCount"]!.ToString());
     }
+    [TestMethod]
+    public void FclPackageTypeIsStoredPerContainerAndPreservedForLegacyEdits()
+    {
+        var opening = OperationsCargoMeasurements.Parse("""{"equipment":[{"equipmentType":"40NOR","quantity":2}],"packageType":"Bultos"}""");
+        var profile = OperationsOriginProfile.Resolve("FCL", "SEA", false, false);
+        Assert.IsTrue(OperationsOriginDetails.TryApply(opening, profile, Patch("""{"equipment":[{"containerNumber":"A","packageCount":"66","packageType":"Cajas"},{"containerNumber":"B","packageCount":"89","packageType":"Pallets"}]}"""), out _));
+        Assert.AreEqual("Cajas", opening["equipmentUnits"]![0]!["packageType"]!.ToString());
+        Assert.AreEqual("Pallets", opening["equipmentUnits"]![1]!["packageType"]!.ToString());
+        Assert.IsTrue(OperationsOriginDetails.TryApply(opening, profile, Patch("""{"equipment":[{"containerNumber":"A","sealNumber":"S1"},{"containerNumber":"B","sealNumber":"S2"}]}"""), out _));
+        Assert.AreEqual("Pallets", opening["equipmentUnits"]![1]!["packageType"]!.ToString());
+        Assert.AreEqual("155", opening["packageCount"]!.ToString());
+    }
+
 }

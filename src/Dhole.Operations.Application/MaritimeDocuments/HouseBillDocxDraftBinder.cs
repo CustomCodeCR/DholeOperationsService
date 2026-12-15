@@ -129,7 +129,7 @@ public static class HouseBillDocxDraftBinder
                     ["pod"] = Fit(draft.PortOfDischarge, 27),
                     ["delivery"] = Fit(draft.PlaceOfDelivery, 31),
                     ["marks"] = CargoColumn(rows, r => Combine(r.ContainerNumber, r.SealNumber is { Length: > 0 } seal ? "Seal: " + seal : null, r.Marks), 22),
-                    ["packages"] = CargoColumn(rows, r => Combine(Number((long?)r.Packages), r.PackageType), 13),
+                    ["packages"] = CargoColumn(rows, r => Combine(Number((long?)r.Packages), r.EquipmentType is { Length: > 0 } || r.ContainerNumber is { Length: > 0 } ? Present(r.PackageType) : r.PackageType), 13),
                     ["description"] = CargoColumn(rows, r => Combine(r.EquipmentType is { Length: > 0 } equipment ? "1x" + equipment : null, r.Description), 37),
                     ["weight"] = CargoColumn(rows, r => Number(r.GrossWeightKg) + " KGS", 13,
                         (pages > 1 ? "TOTAL (ALL)" : "TOTAL") + "\n" + Number(totals.GrossWeightKg) + " KGS"),
