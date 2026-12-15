@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Dhole.Operations.Application.MaritimeDocuments;
 
 namespace Dhole.Operations.Api.Endpoints;
@@ -52,7 +53,7 @@ internal static class HouseBillOperationalProjection
                     declared.Clear();
                     break;
                 }
-                var type = Display(Get(group, "equipmentType")) ?? Display(Get(group, "equipmentName"));
+                var type = EquipmentCode(group);
                 declared.AddRange(Enumerable.Repeat(type, count.Value));
             }
         }
@@ -64,13 +65,17 @@ internal static class HouseBillOperationalProjection
             {
                 // Never assign case-level totals to one or every container.
                 lines.Add(new(Display(Get(unit, "containerNumber")), Display(Get(unit, "sealNumber")),
-                    Display(Get(unit, "marks")), Display(Get(unit, "equipmentType")) ?? Display(Get(unit, "equipmentName")) ??
+                    Display(Get(unit, "marks")), EquipmentCode(unit) ??
                     (declared.Count == equipment.GetArrayLength() ? declared[index] : null),
                     Packages(Get(unit, "packageCount")), Display(Get(unit, "packageType")),
                     Display(Get(unit, "cargoDescription")), Weight(Get(unit, "weightValue"), Get(unit, "weightUnit")),
                     Volume(Get(unit, "volumeValue"), Get(unit, "volumeUnit"))));
                 index++;
             }
+            // Do not present a partial aggregate as the total when declared
+            // equipment is missing its physical Origin row.
+            while (lines.Count < declared.Count)
+                lines.Add(new(null, null, null, declared[lines.Count], null, null, null, null, null));
         }
         else if (modality == "FCL" && declared.Count > 0)
         {
@@ -107,6 +112,20 @@ internal static class HouseBillOperationalProjection
     {
         var s = v.ValueKind == JsonValueKind.String ? v.GetString()?.Trim() : null;
         return string.IsNullOrWhiteSpace(s) || Guid.TryParse(s, out _) ? null : s;
+    }
+
+    private static string? EquipmentCode(JsonElement row)
+    {
+        var name = Display(Get(row, "equipmentName"));
+        var type = Display(Get(row, "equipmentType"));
+        foreach (var value in new[] { type, name })
+        {
+            if (value is null) continue;
+            var match = Regex.Match(value.ToUpperInvariant(),
+                @"(?<!\d)(20|40|45)\s*['’´_-]?\s*(NOR|HC|GP|DC|RF|OT|FR|RH|DV|HQ)(?![A-Z])");
+            if (match.Success) return match.Groups[1].Value + match.Groups[2].Value;
+        }
+        return name ?? type;
     }
 
     private static decimal? Number(JsonElement v)
