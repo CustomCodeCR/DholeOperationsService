@@ -50,7 +50,7 @@ internal static class HouseBillOperationalProjection
         // Do not reuse an existing external HBL/MBL as a newly issued identity.
         // Forwarder, delivery office, payment, amount and issue date require
         // authorized configuration/commercial projection or explicit review.
-        return new(Value("bookingNumber"), null, Value("invoiceReference"),
+        return new(Value("bookingNumber"), null, Value("exportReferences"),
             Party("shipper", "shipperAddress", "shipperTaxId"),
             Party("consignee", "consigneeAddress", "consigneeTaxId"),
             Party("notifyParty", "notifyAddress", "notifyTaxId"),
