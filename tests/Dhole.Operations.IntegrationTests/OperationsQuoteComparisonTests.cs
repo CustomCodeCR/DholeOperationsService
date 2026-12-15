@@ -42,6 +42,24 @@ public sealed class OperationsQuoteComparisonTests
     }
 
     [TestMethod]
+    public void LongOperationalCargoDescriptionDoesNotDropStructuredExwEvidence()
+    {
+        var id = Guid.NewGuid(); var quote = Guid.NewGuid(); var rate = Guid.NewGuid();
+        var operation = new OperationsCase { Id = id, SourceQuoteId = quote, SourceQuoteOptionId = rate };
+        var snapshot = new OperationsAcceptedQuoteSnapshot { CaseId = id, QuoteId = quote, AcceptedOptionId = rate, CommercialRevision = 1 };
+        var description = new string('A', 3000);
+        var comparison = new OperationsQuoteComparison.Result(true, new string('A', 64), [
+            new("incoterm", "Incoterm", "FOB", "EXW", "CHANGED"),
+            new("pickupAddress", "Recolecta", null, "Ningbo", "CHANGED"),
+            new("cargoDescription", "Mercancía", "Original", description, "CHANGED")
+        ]);
+        var review = OperationsQuoteComparison.CreateExwPickupReview(operation, snapshot, comparison, Guid.NewGuid(), Guid.NewGuid(), DateTimeOffset.UtcNow, 6);
+        Assert.IsNotNull(review);
+        Assert.IsLessThanOrEqualTo(2000, review.Reason.Length);
+        StringAssert.Contains(review.DifferencesJson, description);
+    }
+
+    [TestMethod]
     public void HistoricalCatalogIncotermsProduceCanonicalExwReviewWithPickupAndCargoChanges()
     {
         var caseId = Guid.NewGuid(); var quoteId = Guid.NewGuid(); var rateId = Guid.NewGuid();
