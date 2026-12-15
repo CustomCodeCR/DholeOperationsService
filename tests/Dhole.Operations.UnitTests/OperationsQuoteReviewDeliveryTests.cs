@@ -30,6 +30,26 @@ public sealed class OperationsQuoteReviewDeliveryTests
             OperationsOutboxFactory.CreateQuoteDiscrepancyReview(new OperationsCase(), review));
     }
     [TestMethod]
+    public void CostOnlyReviewUsesScreenSevenAndMixedReviewUsesScreenFive()
+    {
+        var operation = new OperationsCase { Idtra = "IDTRA123", CompanyId = Guid.NewGuid() };
+        var review = new OperationsQuoteDiscrepancyReview
+        {
+            CaseId = operation.Id, QuoteId = Guid.NewGuid(), AcceptedOptionId = Guid.NewGuid(),
+            RequestedBy = Guid.NewGuid(), CommercialRevision = 3,
+            Reason = "Recotización integral requerida: costos",
+            DifferencesJson = """[{"Field":"cost:freight","Label":"Flete","Quoted":"100","Current":"150","Status":"CHANGED"}]"""
+        };
+        var original = OperationsOutboxFactory.CreateQuoteDiscrepancyReview(operation, review);
+        using var payload = JsonDocument.Parse(original.PayloadJson);
+        Assert.AreEqual(7, payload.RootElement.GetProperty("preferredPricingStep").GetInt32());
+        Assert.AreEqual(original.PayloadJson, OperationsOutboxFactory.ReplayQuoteDiscrepancyReview(operation, review, null, original.PayloadJson).PayloadJson);
+        review.DifferencesJson = """[{"Field":"cost:freight","Status":"CHANGED"},{"Field":"incoterm","Status":"CHANGED"}]""";
+        using var mixed = JsonDocument.Parse(OperationsOutboxFactory.CreateQuoteDiscrepancyReview(operation, review).PayloadJson);
+        Assert.AreEqual(5, mixed.RootElement.GetProperty("preferredPricingStep").GetInt32());
+    }
+
+    [TestMethod]
     public void HistoricalReplayEnrichesOriginalRowsWithoutChangingTheBusinessRequest()
     {
         var operation = new OperationsCase { Idtra = "IDTRA123", CompanyId = Guid.NewGuid() };

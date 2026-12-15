@@ -161,6 +161,7 @@ public static class OperationsOutboxFactory
             serviceId = review.Id, serviceCode = "QUOTE_DISCREPANCY", review.Reason,
             requestedBy = review.RequestedBy, requestedAtUtc = review.RequestedAtUtc,
             quoteId = review.QuoteId, acceptedOptionId = review.AcceptedOptionId,
+            preferredPricingStep = PreferredPricingStep(review.DifferencesJson),
             evidenceJson = QuoteReviewEvidence(review, snapshot)
         }), review.Id.ToString("D"));
     }
@@ -179,6 +180,26 @@ public static class OperationsOutboxFactory
         payload["legacyServiceCode"] = legacyServiceCode;
         payload["recoveryPricingVersion"] = recoveryPricingVersion;
         return Create(original.EventName, payload.ToJsonString(), original.CorrelationId);
+    }
+
+    // Classify the persisted differences, never the free-text reason or urgency.
+    // A request may require urgent commercial review and still only change costs.
+    private static int? PreferredPricingStep(string? differencesJson)
+    {
+        using var doc = JsonDocument.Parse(differencesJson ?? "[]");
+        var rows = doc.RootElement;
+        if (rows.ValueKind != JsonValueKind.Array || rows.GetArrayLength() == 0) return null;
+        var costOnly = true;
+        foreach (var row in rows.EnumerateArray())
+        {
+            if (row.ValueKind != JsonValueKind.Object ||
+                !row.TryGetProperty("Field", out var field) || field.ValueKind != JsonValueKind.String ||
+                string.IsNullOrWhiteSpace(field.GetString()) ||
+                !row.TryGetProperty("Status", out var status) || status.ValueKind != JsonValueKind.String ||
+                status.GetString() != "CHANGED") return null;
+            costOnly &= field.GetString()!.StartsWith("cost:", StringComparison.Ordinal);
+        }
+        return costOnly ? 7 : 5;
     }
 
     // Only immutable evidence from the original request and exact accepted snapshot.
