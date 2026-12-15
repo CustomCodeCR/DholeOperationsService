@@ -255,6 +255,7 @@ public static class OperationsCostRevisionReference
                     if (check.Status != "ADDITIONAL" || check.QuotedAmount != 0 || check.ActualAmount <= 0) return false;
                     var candidates = savedRows.Where(x => !originalCosts.Any(o => SameCode(o.Id, x.Id)) &&
                         SameCode(x.Description, extra.Description) && SameCode(x.SupplierName, extra.SupplierName) &&
+                        (!change.SourceCostId.HasValue || SameCode(x.SourceCostId, change.SourceCostId.Value.ToString("D"))) &&
                         SameCode(x.CostDetailType, extra.CostDetailType) && SameCode(x.ChargeBasis, extra.ChargeBasis) &&
                         x.Quantity == extra.Quantity && x.UnitCost == extra.UnitCost && x.CostAmount == check.ActualAmount &&
                         proposed.TryGetValue(x.Id, out var candidate) && ValidSaved(candidate) &&

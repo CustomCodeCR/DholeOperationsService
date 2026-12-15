@@ -13,11 +13,18 @@ public static class OperationsQuoteComparison
 {
     public sealed record AdditionalCostEvidence(string Description, string SupplierName, string Area, string CurrencyCode,
         string CostDetailType, string ChargeBasis, decimal Quantity, decimal UnitCost);
+    public sealed record CatalogChangeEvidence(Guid OriginalId, Guid RequestedId);
     public sealed record Row(string Field, string Label, string? Quoted, string? Current, string Status,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         string? ReferenceFingerprint = null,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-        AdditionalCostEvidence? AdditionalCost = null);
+        AdditionalCostEvidence? AdditionalCost = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        CatalogChangeEvidence? CatalogChange = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        Guid? SourceCostId = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        string[]? ConfirmedCostIds = null);
     public sealed record Result(bool HasSnapshot, string Fingerprint, IReadOnlyList<Row> Rows)
     {
         public IEnumerable<Row> Differences => Rows.Where(x => x.Status == "CHANGED");
@@ -161,7 +168,8 @@ public static class OperationsQuoteComparison
                 actualLabel += " (referencia diferente)";
             var identity = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
                 quotedId.Value.ToString("D") + ":" + actualId.Value.ToString("D"))));
-            rows.Add(new(key, label, quotedLabel, actualLabel, "CHANGED", identity));
+            rows.Add(new(key, label, quotedLabel, actualLabel, "CHANGED", identity,
+                CatalogChange: new(quotedId.Value, actualId.Value)));
         }
         Add("shipmentType", "Tipo de embarque", Text(quote, "shipmentMode")?.ToUpperInvariant(), Text(current, "shipmentType")?.ToUpperInvariant() ?? operation.ModalityCode.ToUpperInvariant());
         Add("transportType", "Transporte", OperationsOriginTransport.Normalize(Text(quote, "transportType"), Text(quote, "shipmentMode")), OperationsOriginTransport.Normalize(Text(current, "transportType"), operation.ModalityCode));
@@ -221,7 +229,13 @@ public static class OperationsQuoteComparison
         var changes = rows.Where(x => x.Status == "CHANGED").ToArray();
         var fingerprint = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
             JsonSerializer.Serialize(new { snapshot.QuoteId, snapshot.AcceptedOptionId,
-                snapshot.CommercialRevision, changes }))));
+                snapshot.CommercialRevision, changes = changes.Select(x => x with {
+                    // Enrich immutable handoff data without invalidating existing v1
+                    // review fingerprints. Catalog identity is already bound by
+                    // ReferenceFingerprint; the extra charge's cost and payee by
+                    // AdditionalCost. Reconciliation checks SourceCostId separately.
+                    CatalogChange = null, SourceCostId = null, ConfirmedCostIds = null
+                }).ToArray() }))));
         return new(true, fingerprint, rows);
     }
 
@@ -278,8 +292,14 @@ public static class OperationsQuoteComparison
                 extra.CurrencyCode + " " + amount + " (diferencia +" + amount + "; motivo: " + extra.Reason + ")", "CHANGED",
                 AdditionalCost: new(extra.ExtraDescription, extra.ExtraSupplierName, extra.ExtraArea, extra.CurrencyCode,
                     extra.ExtraCostDetailType ?? (extra.ExtraArea == "ORIGIN" ? "OriginCharge" : extra.ExtraArea == "TRANSIT" ? "Freight" : "DestinationCharge"), extra.ExtraChargeBasis,
-                    extra.ExtraQuantity.Value, extra.ExtraUnitCost.Value)));
+                    extra.ExtraQuantity.Value, extra.ExtraUnitCost.Value),
+                SourceCostId: extra.ExtraSourceCostId));
         }
+        var confirmedCostIds = rows.Where(x => x.Status == "MATCH" && x.Field.StartsWith("cost:", StringComparison.Ordinal))
+            .Select(x => x.Field[5..]).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x, StringComparer.Ordinal).ToArray();
+        var firstChanged = rows.FindIndex(x => x.Status == "CHANGED");
+        if (firstChanged >= 0 && confirmedCostIds.Length > 0)
+            rows[firstChanged] = rows[firstChanged] with { ConfirmedCostIds = confirmedCostIds };
         return BuildResult(snapshot, rows);
     }
 

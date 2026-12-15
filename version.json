@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "1.7.7",
-  "ecosystemVersion": "7.5.7",
-  "releaseId": "DH-20261214-EXW-COMMERCIAL-REVIEW-757",
+  "version": "1.7.8",
+  "ecosystemVersion": "7.5.10",
+  "releaseId": "DH-20261215-OPERATIONS-MIXED-HANDOFF-7510",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261214-EXW-COMMERCIAL-REVIEW-757"
+  "businessReleaseId": "DH-20261215-OPERATIONS-MIXED-HANDOFF-7510"
 }

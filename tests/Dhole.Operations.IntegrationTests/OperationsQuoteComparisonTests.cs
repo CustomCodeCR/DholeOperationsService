@@ -78,6 +78,10 @@ public sealed class OperationsQuoteComparisonTests
         CollectionAssert.AreEquivalent(new[] { "carrierReference", "warehouseId", "pol", "overweight" },
             result.Differences.Select(x => x.Field).ToArray());
         Assert.AreEqual("MATCH", result.Rows.Single(x => x.Field == "agentReference").Status);
+        var routeChange = result.Differences.Single(x => x.Field == "pol").CatalogChange;
+        Assert.IsNotNull(routeChange);
+        Assert.AreEqual(before, routeChange.OriginalId);
+        Assert.AreEqual(after, routeChange.RequestedId);
         Assert.IsTrue(OperationsQuoteComparison.RequiresFullRequotation(result));
         operation.OpeningDataJson = operation.OpeningDataJson.Replace(after.ToString(), Guid.NewGuid().ToString());
         Assert.AreNotEqual(result.Fingerprint, OperationsQuoteComparison.Compare(operation, snapshot).Fingerprint);
@@ -409,6 +413,7 @@ public sealed class OperationsQuoteComparisonTests
             ExtraChargeBasis = "PerDay", ExtraQuantity = 2, ExtraUnitCost = 50, ActualAmount = 100,
             Difference = 100, QuotedAmount = 0, Reason = "Cargo documentado" };
         var a = Make("Demoras"); var b = Make("Almacenaje"); var wrong = Make("Otra revisión"); wrong.CommercialRevision++;
+        a.ExtraSourceCostId = Guid.NewGuid();
         var original = OperationsQuoteComparison.Compare(operation, snapshot);
         var result = OperationsQuoteComparison.WithCostChecks(original, snapshot, new[] { a, b, wrong });
         Assert.AreEqual(2, result.Differences.Count(x => x.AdditionalCost != null));
@@ -417,6 +422,12 @@ public sealed class OperationsQuoteComparisonTests
         Assert.AreEqual("USD", row.AdditionalCost!.CurrencyCode);
         Assert.AreEqual(2m, row.AdditionalCost.Quantity);
         Assert.AreEqual("Proveedor A", row.AdditionalCost.SupplierName);
+        Assert.AreEqual(a.ExtraSourceCostId, row.SourceCostId);
+        // Optional payload fields must not invalidate the pre-existing v1 comparison fingerprint.
+        var sourceId = a.ExtraSourceCostId;
+        a.ExtraSourceCostId = null;
+        Assert.AreEqual(result.Fingerprint, OperationsQuoteComparison.WithCostChecks(original, snapshot, new[] { a, b, wrong }).Fingerprint);
+        a.ExtraSourceCostId = sourceId;
         Assert.AreNotEqual(original.Fingerprint, result.Fingerprint);
         a.ExtraSupplierName = "Proveedor B";
         Assert.AreNotEqual(result.Fingerprint, OperationsQuoteComparison.WithCostChecks(original, snapshot, new[] { a, b }).Fingerprint);
