@@ -1,3 +1,7 @@
+## [1.10.6] - 2026-12-15
+
+- Recover case-authorized HBL freight from the exact accepted QUO; preserve commercial handoff 7.8.9.
+
 ## [1.10.5] - 2026-12-15
 
 - Compare legacy pickup addresses from the accepted inland-service snapshot rather than misclassifying an unchanged address as a new one when recovering EXW requests. Preserve exact historical identity and existing guards.

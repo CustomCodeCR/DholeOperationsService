@@ -142,13 +142,21 @@ public static class OperationsCommercialSnapshotReader
         var rows = Costs(json, true).Where(row => row.CostDetailType == "Freight").ToArray();
         if (rows.Length == 0 || rows.Select(row => row.Id).Distinct(StringComparer.OrdinalIgnoreCase).Count() != rows.Length)
             return null;
-        var iso = rows[0].CurrencyCode?.Trim().ToUpperInvariant();
-        if (iso is not { Length: 3 } || !iso.All(c => c is >= 'A' and <= 'Z') ||
-            rows.Any(row => !string.Equals(row.CurrencyCode?.Trim(), iso, StringComparison.OrdinalIgnoreCase) ||
-                row.SaleAmount is not decimal amount || amount < 0 || amount > 1000000000m ||
-                decimal.Round(amount, 2) != amount)) return null;
-        var total = rows.Sum(row => row.SaleAmount!.Value);
+        var iso = FreightCurrency(rows[0].CurrencyCode, rows[0].CurrencyName);
+        if (iso is null || rows.Any(row => FreightCurrency(row.CurrencyCode, row.CurrencyName) != iso ||
+                row.SaleAmount is not decimal amount || amount < 0 || amount > 1000000000m)) return null;
+        var total = decimal.Round(rows.Sum(row => row.SaleAmount!.Value), 2, MidpointRounding.AwayFromZero);
         return total <= 1000000000m ? (iso, total) : null;
+    }
+
+    private static string? FreightCurrency(string? code, string? name)
+    {
+        var c = code?.Trim().ToUpperInvariant();
+        var n = name?.Trim().ToUpperInvariant();
+        static bool Iso(string? value) => value is { Length: 3 } && value.All(ch => ch is >= 'A' and <= 'Z') && value != "CUR";
+        // Config administrative ID versus persisted business ISO value.
+        if (Iso(c)) return Iso(n) && c != n ? null : c;
+        return Iso(n) && (string.IsNullOrEmpty(c) || c.StartsWith("CUR-") || c.StartsWith("CUR_")) ? n : null;
     }
 
     /// <summary>Provisional, fail-closed Origin projection. Ownership is supplied
