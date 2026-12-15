@@ -13,8 +13,10 @@ public static class HouseBillDocxDraftBinder
     private const string TemplateSha256 = "b180c1c1a283eb92d54679a5c4f75684b015eddd90e175016d684459f6d1c06d";
     private const int LinesPerPage = 2;
     private const int CargoRowHeight = 5;
-    private static string Number(decimal? n) => n?.ToString("0.###", CultureInfo.InvariantCulture) ?? "PENDING";
-    private static string Number(long? n) => n?.ToString(CultureInfo.InvariantCulture) ?? "PENDING";
+    private static readonly CultureInfo DocumentCulture = CultureInfo.GetCultureInfo("es-ES");
+    private static string Number(decimal? n) => n?.ToString("N2", DocumentCulture) ?? "PENDING";
+    private static string VolumeNumber(decimal? n) => n?.ToString("#,0.00#", DocumentCulture) ?? "PENDING";
+    private static string Number(long? n) => n?.ToString("N0", DocumentCulture) ?? "PENDING";
     private static string Present(string? s) => string.IsNullOrWhiteSpace(s) ? "PENDING" : s.Trim();
     private static string Combine(params string?[] values) =>
         string.Join("\n", values.Where(v => !string.IsNullOrWhiteSpace(v)).Select(v => v!.Trim()));
@@ -131,8 +133,8 @@ public static class HouseBillDocxDraftBinder
                     ["description"] = CargoColumn(rows, r => Combine(r.EquipmentType is { Length: > 0 } equipment ? "1x" + equipment : null, r.Description), 37),
                     ["weight"] = CargoColumn(rows, r => Number(r.GrossWeightKg) + " KGS", 13,
                         (pages > 1 ? "TOTAL (ALL)" : "TOTAL") + "\n" + Number(totals.GrossWeightKg) + " KGS"),
-                    ["volume"] = CargoColumn(rows, r => Number(r.MeasurementCbm) + " CBM", 19,
-                        (pages > 1 ? "TOTAL (ALL)" : "TOTAL") + "\n" + Number(totals.MeasurementCbm) + " CBM"),
+                    ["volume"] = CargoColumn(rows, r => VolumeNumber(r.MeasurementCbm) + " CBM", 19,
+                        (pages > 1 ? "TOTAL (ALL)" : "TOTAL") + "\n" + VolumeNumber(totals.MeasurementCbm) + " CBM"),
                     ["total"] = Fit(Number(totals.Packages) + (pages > 1 ? " (ALL)" : ""), 22),
                     ["collect"] = pageIndex == 0 && draft.FreightPayment == "Collect" ? "X" : "",
                     ["prepaid"] = pageIndex == 0 && draft.FreightPayment == "Prepaid" ? "X" : "",

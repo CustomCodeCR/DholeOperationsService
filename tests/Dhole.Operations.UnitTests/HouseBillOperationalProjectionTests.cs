@@ -62,4 +62,14 @@ public sealed class HouseBillOperationalProjectionTests
         Assert.HasCount(2, draft.Lines!);
         Assert.AreEqual(new HouseBillTotals(null, null, null), HouseBillDraftRules.Totals(draft));
     }
+    [TestMethod]
+    public void FreightComesFromAcceptedQuoteSaleSubtotalsOnly()
+    {
+        var json = """{"costLines":[{"rateDetailId":"A","costDetailType":"Freight","currencyCode":"USD","quantity":2,"unitSale":850,"unitCost":500},{"rateDetailId":"B","costDetailType":"Freight","currencyCode":"USD","commercialSaleSubtotal":300},{"rateDetailId":"C","costDetailType":"Documentation","currencyCode":"USD","commercialSaleSubtotal":99}]}""";
+        var freight = Dhole.Operations.Persistence.OperationsCommercialSnapshotReader.InternationalFreight(json);
+        Assert.IsNotNull(freight);
+        Assert.AreEqual("USD", freight.Value.Currency);
+        Assert.AreEqual(2000m, freight.Value.Amount);
+        Assert.IsNull(Dhole.Operations.Persistence.OperationsCommercialSnapshotReader.InternationalFreight(json.Replace("\"currencyCode\":\"USD\",\"commercialSaleSubtotal\":300", "\"currencyCode\":\"EUR\",\"commercialSaleSubtotal\":300")));
+    }
 }

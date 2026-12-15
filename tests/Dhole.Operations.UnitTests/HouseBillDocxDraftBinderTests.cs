@@ -38,9 +38,11 @@ public sealed class HouseBillDocxDraftBinderTests
         Assert.AreEqual(2, body.Elements(w + "p").Count());
         var printed = string.Join(" ", xml.Descendants(w + "t").Select(t => t.Value));
         StringAssert.Contains(printed, "TEST0000001");
+        StringAssert.Contains(printed, "16.471,00 KGS");
+        StringAssert.Contains(printed, "1.000,00");
         StringAssert.Contains(printed, "TEST0000002");
         StringAssert.Contains(printed, "TEST0000003");
-        StringAssert.Contains(printed, "57.408 CBM");
+        StringAssert.Contains(printed, "57,408 CBM");
         StringAssert.Contains(printed, "165 (ALL)");
         StringAssert.Contains(printed, "DRAFT - NOT VALID FOR RELEASE");
         StringAssert.Contains(printed, "NOT ISSUED");
@@ -51,8 +53,8 @@ public sealed class HouseBillDocxDraftBinderTests
         StringAssert.Contains(printed, "SD (Store Door)");
         StringAssert.Contains(printed, "CY-SD");
         StringAssert.Contains(printed, "1x40NOR");
-        StringAssert.Contains(printed, "34234 KGS");
-        StringAssert.Contains(printed, "129.408 CBM");
+        StringAssert.Contains(printed, "34.234,00 KGS");
+        StringAssert.Contains(printed, "129,408 CBM");
         Assert.IsFalse(printed.Contains("[[", StringComparison.Ordinal));
     }
 
