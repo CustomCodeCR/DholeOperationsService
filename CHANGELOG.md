@@ -1,3 +1,7 @@
+## [1.9.0] - 2026-12-15
+
+- Register multiple catalog service proposals atomically using the existing QUO endpoint. Preserve the single-service contract, stable per-service retry keys, consolidated commercial review and one realtime update per transaction.
+
 ## [1.8.1] - 2026-12-15
 
 - Fix PostgreSQL service source constraint rejecting QUOTE_PROPOSAL. Preserve accepted QUO and legacy service types, enforce proposal retry identity with a dedicated unique index, and exercise real migrated PostgreSQL persistence, duplicate rejection and invalid source rejection.

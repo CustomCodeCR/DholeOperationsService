@@ -20,7 +20,10 @@ public static class OperationsCommercialReviewEndpoints
 {
     public sealed record AddServiceRequest(
         Guid IdempotencyKey, string ServiceCode, string ServiceName, string Reason,
-        Guid? CatalogServiceId = null, long? ExpectedVersion = null, bool QuoteProposal = false);
+        Guid? CatalogServiceId = null, long? ExpectedVersion = null, bool QuoteProposal = false,
+        QuoteProposalItem?[]? QuoteProposalItems = null);
+
+    public sealed record QuoteProposalItem(Guid CatalogServiceId, Guid IdempotencyKey);
 
     public sealed record LinkQuoteRequest(Guid RateId, long ExpectedVersion);
 
@@ -446,23 +449,52 @@ public static class OperationsCommercialReviewEndpoints
 
     // A service proposal belongs to the existing consolidated QUO review, not
     // to the legacy per-service decision flow. The accepted snapshot is untouched.
+    // One command and one transaction for all selected catalog services. Old single-service
+    // clients keep their existing payload and response; each row retains its stable retry key.
+    public static bool TryGetQuoteProposalItems(AddServiceRequest input, out QuoteProposalItem[] items)
+    {
+        items = [];
+        if (!input.ExpectedVersion.HasValue || string.IsNullOrWhiteSpace(input.Reason) ||
+            input.Reason.Trim().Length is < 10 or > 300) return false;
+        if (input.QuoteProposalItems is null)
+        {
+            if (input.CatalogServiceId is not Guid serviceId || serviceId == Guid.Empty ||
+                input.IdempotencyKey == Guid.Empty) return false;
+            items = [new(serviceId, input.IdempotencyKey)];
+            return true;
+        }
+        if (input.CatalogServiceId.HasValue || input.QuoteProposalItems.Length is < 1 or > 50 ||
+            input.QuoteProposalItems.Any(x => x is null || x.CatalogServiceId == Guid.Empty || x.IdempotencyKey == Guid.Empty))
+            return false;
+        var selected = input.QuoteProposalItems.OfType<QuoteProposalItem>().ToArray();
+        if (selected.Select(x => x.CatalogServiceId).Distinct().Count() != selected.Length ||
+            selected.Select(x => x.IdempotencyKey).Distinct().Count() != selected.Length) return false;
+        items = selected;
+        return true;
+    }
+
     private static async Task<IResult> AddQuoteServiceProposalAsync(Guid caseId, AddServiceRequest input, Guid actor,
         HttpContext http, OperationsCaseAccess access, OperationsDbContext db,
         OperationsOpeningCatalogValidator catalog, CancellationToken ct)
     {
-        if (input.CatalogServiceId is not Guid serviceId || serviceId == Guid.Empty ||
-            input.IdempotencyKey == Guid.Empty || !input.ExpectedVersion.HasValue ||
-            string.IsNullOrWhiteSpace(input.Reason) || input.Reason.Trim().Length is < 10 or > 300)
+        if (!TryGetQuoteProposalItems(input, out var items))
             return Results.BadRequest(new { code = "OPERATIONS_ADDED_SERVICE_INVALID" });
         if (!await access.CanReadAsync(caseId, http.User, ct) ||
             !OperationsCaseAccess.HasScope(http.User, "operations.cost.read")) return Results.Forbid();
-        var verified = await catalog.ValidateOriginReferenceAsync("service", serviceId,
-            http.Request.Headers.Authorization.ToString(), ct);
-        if (verified.ErrorCode is not null)
-            return Results.Json(new { code = verified.ErrorCode }, statusCode: verified.StatusCode);
-        if (string.IsNullOrWhiteSpace(verified.Code) || verified.Code.Length > 60 ||
-            string.IsNullOrWhiteSpace(verified.Label) || verified.Label.Length > 200)
-            return Results.BadRequest(new { code = "OPERATIONS_ADDED_SERVICE_INVALID" });
+        var verifiedItems = new List<(QuoteProposalItem Item, string Code, string Label)>();
+        foreach (var item in items)
+        {
+            var verified = await catalog.ValidateOriginReferenceAsync("service", item.CatalogServiceId,
+                http.Request.Headers.Authorization.ToString(), ct);
+            if (verified.ErrorCode is not null)
+                return Results.Json(new { code = verified.ErrorCode }, statusCode: verified.StatusCode);
+            if (string.IsNullOrWhiteSpace(verified.Code) || verified.Code.Length > 60 ||
+                string.IsNullOrWhiteSpace(verified.Label) || verified.Label.Length > 200)
+                return Results.BadRequest(new { code = "OPERATIONS_ADDED_SERVICE_INVALID" });
+            verifiedItems.Add((item, verified.Code.Trim().ToUpperInvariant(), verified.Label.Trim()));
+        }
+        if (verifiedItems.Select(x => x.Code).Distinct().Count() != items.Length)
+            return Results.Conflict(new { code = "OPERATIONS_SERVICE_ALREADY_REGISTERED" });
 
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
         var key = "operations-quote-discrepancy:" + caseId.ToString("N");
@@ -470,39 +502,48 @@ public static class OperationsCommercialReviewEndpoints
         var operation = await db.Cases.SingleOrDefaultAsync(x => x.Id == caseId, ct);
         if (operation is null) return Results.NotFound();
         if (!await CanRequestDiscrepancyAsync(operation, http, access, db, ct)) return Results.Forbid();
+        var keys = items.Select(x => (Guid?)x.IdempotencyKey).ToArray();
+        var duplicates = await db.CaseServiceLines.AsNoTracking().Where(x => x.CaseId == caseId &&
+            x.Source == OperationsQuoteComparison.QuoteProposalSource && keys.Contains(x.IdempotencyKey)).ToArrayAsync(ct);
+        if (duplicates.Length > 0)
+        {
+            if (duplicates.Length != items.Length || !items.All(item => duplicates.Any(x =>
+                x.IdempotencyKey == item.IdempotencyKey && x.PricingServiceId == item.CatalogServiceId)))
+                return Results.Conflict(new { code = "OPERATIONS_SERVICE_ALREADY_REGISTERED" });
+            var existingIds = items.Select(item => duplicates.Single(x => x.IdempotencyKey == item.IdempotencyKey).Id).ToArray();
+            return Results.Ok(new { serviceId = existingIds[0], serviceIds = existingIds, version = operation.Version, duplicate = true });
+        }
+        if (operation.Version != input.ExpectedVersion)
+            return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT", currentVersion = operation.Version });
         var snapshot = await OperationsCostRevisionReference.LoadAsync(db, caseId, ct);
         if (snapshot is null || !await OperationsCostRevisionReference.HasUnambiguousAllocationAsync(db, operation, snapshot, ct) ||
             !OperationsQuoteComparison.TryReadQuotedServiceIds(snapshot.SnapshotJson, out var quotedIds))
             return Results.Conflict(new { code = "OPERATIONS_SERVICE_REFERENCE_UNVERIFIED" });
-        var duplicate = await db.CaseServiceLines.AsNoTracking().FirstOrDefaultAsync(x => x.CaseId == caseId &&
-            x.Source == OperationsQuoteComparison.QuoteProposalSource && x.IdempotencyKey == input.IdempotencyKey, ct);
-        if (duplicate is not null)
-            return duplicate.PricingServiceId == serviceId
-                ? Results.Ok(new { serviceId = duplicate.Id, version = operation.Version, duplicate = true })
-                : Results.Conflict(new { code = "OPERATIONS_SERVICE_ALREADY_REGISTERED" });
-        if (operation.Version != input.ExpectedVersion)
-            return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT", currentVersion = operation.Version });
-        var code = verified.Code.Trim().ToUpperInvariant();
-        if (quotedIds.Contains(serviceId) || await db.CaseServiceLines.AnyAsync(x => x.CaseId == caseId &&
-            (x.PricingServiceId == serviceId || x.ServiceCode.ToUpper() == code), ct))
+        var catalogIds = items.Select(x => (Guid?)x.CatalogServiceId).ToArray();
+        var codes = verifiedItems.Select(x => x.Code).ToArray();
+        if (items.Any(x => quotedIds.Contains(x.CatalogServiceId)) ||
+            await db.CaseServiceLines.AnyAsync(x => x.CaseId == caseId &&
+                (catalogIds.Contains(x.PricingServiceId) || codes.Contains(x.ServiceCode.ToUpper())), ct))
             return Results.Conflict(new { code = "OPERATIONS_SERVICE_ALREADY_REGISTERED" });
-        var proposal = new OperationsCaseServiceLine {
-            CaseId = caseId, PricingServiceId = serviceId, IdempotencyKey = input.IdempotencyKey,
-            ServiceCode = code, ServiceName = verified.Label.Trim(), CreatedBy = actor,
+        var proposals = verifiedItems.Select(verified => new OperationsCaseServiceLine
+        {
+            CaseId = caseId, PricingServiceId = verified.Item.CatalogServiceId, IdempotencyKey = verified.Item.IdempotencyKey,
+            ServiceCode = verified.Code, ServiceName = verified.Label, CreatedBy = actor,
             Source = OperationsQuoteComparison.QuoteProposalSource, RequiresPricingReview = true,
             ReviewStatus = "PENDING_QUOTE"
-        };
-        db.CaseServiceLines.Add(proposal);
+        }).ToArray();
+        db.CaseServiceLines.AddRange(proposals);
         operation.Version++;
         operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
-        OperationsAuditWriter.Case(db, caseId, null, actor, "operations.pricing-review.service-proposed", null,
-            new { proposalId = proposal.Id, catalogServiceId = serviceId, proposal.ServiceCode, reason = input.Reason.Trim() });
+        foreach (var proposal in proposals)
+            OperationsAuditWriter.Case(db, caseId, null, actor, "operations.pricing-review.service-proposed", null,
+                new { proposalId = proposal.Id, catalogServiceId = proposal.PricingServiceId, proposal.ServiceCode, reason = input.Reason.Trim() });
         db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
             JsonSerializer.Serialize(new { caseId, version = operation.Version })));
         try { await db.SaveChangesAsync(ct); }
         catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" }); }
         await tx.CommitAsync(ct);
-        return Results.Ok(new { serviceId = proposal.Id, version = operation.Version, duplicate = false });
+        return Results.Ok(new { serviceId = proposals[0].Id, serviceIds = proposals.Select(x => x.Id).ToArray(), version = operation.Version, duplicate = false });
     }
 
     public static void AppendOpeningService(JsonObject opening, Guid id, string code, string label)
