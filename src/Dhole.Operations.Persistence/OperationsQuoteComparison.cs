@@ -22,6 +22,29 @@ public static class OperationsQuoteComparison
     {
         public IEnumerable<Row> Differences => Rows.Where(x => x.Status == "CHANGED");
     }
+    public static OperationsQuoteDiscrepancyReview? CreateExwPickupReview(
+        OperationsCase operation, OperationsAcceptedQuoteSnapshot snapshot, Result comparison,
+        Guid reviewId, Guid actor, DateTimeOffset requestedAtUtc, int costThreshold)
+    {
+        if (reviewId == Guid.Empty || actor == Guid.Empty || !comparison.HasSnapshot ||
+            snapshot.CaseId != operation.Id || snapshot.QuoteId != operation.SourceQuoteId ||
+            snapshot.AcceptedOptionId != operation.SourceQuoteOptionId ||
+            snapshot.CommercialRevision < 1 || comparison.Fingerprint.Length != 64) return null;
+        var changes = comparison.Differences.ToArray();
+        if (!changes.Any(x => x.Field == "incoterm" && x.Current == "EXW") ||
+            !changes.Any(x => x.Field == "pickupAddress" && !string.IsNullOrWhiteSpace(x.Current))) return null;
+        var full = RequiresFullRequotation(comparison, costThreshold);
+        var reason = (full ? "Recotización integral requerida: " : "Diferencias entre QUO aceptada y trámite: ") +
+            string.Join("; ", changes.Select(x => x.Label + ": " + x.Quoted + " → " + x.Current));
+        if (reason.Length > 2000) return null;
+        return new OperationsQuoteDiscrepancyReview
+        {
+            Id = reviewId, CaseId = operation.Id, QuoteId = snapshot.QuoteId, AcceptedOptionId = snapshot.AcceptedOptionId,
+            CommercialRevision = snapshot.CommercialRevision, Fingerprint = comparison.Fingerprint,
+            DifferencesJson = JsonSerializer.Serialize(changes), Reason = reason, RequestedBy = actor, RequestedAtUtc = requestedAtUtc
+        };
+    }
+
     private static JsonElement Parse(string? json)
     {
         try { using var doc = JsonDocument.Parse(json ?? "{}"); return doc.RootElement.Clone(); }

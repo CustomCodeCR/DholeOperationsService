@@ -1,3 +1,7 @@
+## [1.7.7] - 2026-12-14
+
+- Candidate: route verified new EXW pickup changes through the canonical commercial discrepancy review, preserving service and alert identity; reconcile only with the accepted commercial revision and verified pickup cost. Legacy review recovery, frontend parity, coordinated manifest, CI and staging validation still pending. Do not merge independently.
+
 ## [1.7.5] - 2026-12-14
 
 - Pin the previously validated Ubuntu 24.04 runner for road PDF QA, reuse APT package downloads, and bound preparation, rendering and total CI duration. Retain every PDF layout, font and decimal assertion; no runtime or authorization change. CI and staging pending.

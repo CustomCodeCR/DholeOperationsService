@@ -729,6 +729,8 @@ public static class OperationsCaseWorkspaceEndpoints
             }
             // EXW must include a physical collection point and a real catalog
             // service. Preserve an existing explicit pickup if the term changes away.
+            OperationsPricingReviewRequest? newPickupReview = null;
+            OperationsCaseServiceLine? newPickupService = null;
             var exw = string.Equals(data["incotermName"]?.ToString() ?? data["incoterm"]?.ToString(), "EXW", StringComparison.OrdinalIgnoreCase);
             if (input.PickupLocations.HasValue || input.PickupServiceId.HasValue || (exw && input.Incoterm is not null))
             {
@@ -785,10 +787,9 @@ public static class OperationsCaseWorkspaceEndpoints
                     OperationsCommercialReviewEndpoints.AppendOpeningService(data, pickupId, service.ServiceCode, service.ServiceName);
                     OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.pricing-review.requested", null,
                         new { serviceId = service.Id, alertId = alert.Id, reviewId = review.Id, service.ServiceCode });
-                    db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.pricing-review.requested.v1",
-                        JsonSerializer.Serialize(new { caseId = id, operation.Idtra, operation.CompanyId, reviewRequestId = review.Id,
-                            serviceId = service.Id, service.ServiceCode, review.Reason, requestedBy = actor.Value,
-                            requestedAtUtc = review.RequestedAtUtc, quoteId = operation.SourceQuoteId, acceptedOptionId = operation.SourceQuoteOptionId })));
+                    // Route the request after all confirmed operational data has been persisted in the draft.
+                    newPickupReview = review;
+                    newPickupService = service;
                     db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.discrepancy.detected.v1",
                         JsonSerializer.Serialize(new { caseId = id, alertId = alert.Id, reviewRequestId = review.Id, severity = "YELLOW", version = operation.Version + 1 })));
                 }
@@ -951,6 +952,16 @@ public static class OperationsCaseWorkspaceEndpoints
             }
             catch (ArgumentException) { return Results.BadRequest(new { code = "OPERATIONS_GCF_REFERENCE_INVALID" }); }
             operation.OpeningDataJson = data.ToJsonString();
+            if (newPickupReview is not null && newPickupService is not null &&
+                !await OperationsCommercialReviewEndpoints.TryQueueExwCommercialReviewAsync(
+                    operation, newPickupReview, http, access, db, configuration, ct))
+            {
+                // Preserve the legacy service decision when there is no safely attributable commercial comparison.
+                db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.pricing-review.requested.v1",
+                    JsonSerializer.Serialize(new { caseId = id, operation.Idtra, operation.CompanyId, reviewRequestId = newPickupReview.Id,
+                        serviceId = newPickupService.Id, newPickupService.ServiceCode, newPickupReview.Reason, requestedBy = actor.Value,
+                        requestedAtUtc = newPickupReview.RequestedAtUtc, quoteId = operation.SourceQuoteId, acceptedOptionId = operation.SourceQuoteOptionId })));
+            }
             operation.Version++;
             operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
             if (bookingChanged)

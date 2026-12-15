@@ -454,6 +454,34 @@ public static class OperationsCommercialReviewEndpoints
             selections.Add(new JsonObject { ["id"] = idText, ["code"] = code, ["label"] = label });
     }
 
+    // Origin has already authorized and validated the catalog pickup. Reuse the exact
+    // comparison, permissions and transaction lock used by the commercial review command.
+    internal static async Task<bool> TryQueueExwCommercialReviewAsync(OperationsCase operation,
+        OperationsPricingReviewRequest serviceReview, HttpContext http, OperationsCaseAccess access,
+        OperationsDbContext db, IConfiguration configuration, CancellationToken ct)
+    {
+        if (operation.SourceQuoteId is null || operation.SourceQuoteOptionId is null ||
+            !OperationsCaseAccess.HasScope(http.User, "operations.cost.read") ||
+            !await CanRequestDiscrepancyAsync(operation, http, access, db, ct)) return false;
+        var key = "operations-quote-discrepancy:" + operation.Id.ToString("N");
+        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0));", ct);
+        var snapshot = await OperationsCostRevisionReference.LoadAsync(db, operation.Id, ct);
+        if (snapshot is null || !await OperationsCostCheckEndpoints.Unambiguous(db, operation, snapshot, ct)) return false;
+        var comparison = await CompareAuthorizedAsync(operation, snapshot, http, db, ct);
+        var review = OperationsQuoteComparison.CreateExwPickupReview(operation, snapshot, comparison,
+            serviceReview.Id, serviceReview.RequestedBy, serviceReview.RequestedAtUtc, CostThreshold(configuration));
+        if (review is null || await db.QuoteDiscrepancyReviews.AnyAsync(x => x.CaseId == operation.Id &&
+            (x.Fingerprint == review.Fingerprint || (x.CommercialRevision == review.CommercialRevision &&
+                (x.Status == "PENDING_PRICING" || x.Status == "REVIEWING"))), ct)) return false;
+        // The same business ID links the local service and commercial review. Pricing
+        // receives only the canonical discrepancy event, whose ServiceId is the review ID.
+        db.QuoteDiscrepancyReviews.Add(review);
+        db.OutboxMessages.Add(OperationsOutboxFactory.CreateQuoteDiscrepancyReview(operation, review, snapshot));
+        OperationsAuditWriter.Case(db, operation.Id, null, review.RequestedBy, "operations.pricing-review.exw-routed",
+            null, new { reviewId = review.Id, review.CommercialRevision, review.Fingerprint });
+        return true;
+    }
+
     private static int CostThreshold(IConfiguration configuration) =>
         int.TryParse(configuration["Operations:CommercialReview:ChangedCostThreshold"], out var value) && value > 0 ? value : 6;
 

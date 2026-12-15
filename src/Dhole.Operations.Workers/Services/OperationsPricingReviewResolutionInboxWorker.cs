@@ -177,6 +177,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                     decision.Status == "REVISION_REQUIRED" ? "REVIEWING" : "REJECTED";
                 discrepancy.ResolvedAtUtc = decision.Status == "REVISION_REQUIRED" ? null : decision.DecidedAtUtc;
                 discrepancy.DecisionReason = decision.DecisionReason;
+                await SyncLinkedPickupReviewAsync(db, operation, discrepancy, decision, false, ct);
                 operation.Version++;
                 operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
                 OperationsAuditWriter.Case(db, operation.Id, null, decision.DecidedBy.Value,
@@ -274,6 +275,16 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
             OperationsCostRevisionReference.TryBuildSavedSnapshot(operation, snapshot, discrepancy, revision,
                 decision.Costs!, checks, decision.SavedSnapshotJson, out referenceJson, out reason, commerciallyAccepted: true);
 
+        // A linked automatic EXW request requires verified pickup in the accepted costs.
+        var linkedPickup = await db.PricingReviewRequests.AnyAsync(x =>
+            x.Id == discrepancy.Id && x.CaseId == operation.Id && x.ServiceLineId != discrepancy.Id, ct);
+        if (matched && linkedPickup &&
+            !OperationsCommercialSnapshotReader.Costs(referenceJson, false).Any(OperationsCostRevisionReference.IsPickup))
+        {
+            matched = false;
+            reason = "La revisión aceptada no contiene un costo de recolecta verificable.";
+        }
+
         discrepancy.LatestPricingVersion = decision.Version;
         discrepancy.PricingRequestId = decision.PricingReviewId;
         discrepancy.DecisionReason = reason;
@@ -321,6 +332,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                 });
             }
         }
+        await SyncLinkedPickupReviewAsync(db, operation, discrepancy, decision, matched, ct);
         operation.Version++;
         operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
         OperationsAuditWriter.Case(db, operation.Id, null, decision.DecidedBy!.Value,
@@ -330,6 +342,33 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
             JsonSerializer.Serialize(new { caseId = operation.Id, reviewId = discrepancy.Id,
                 discrepancy.Status, version = operation.Version })));
         EnqueueResult(db, discrepancy, decision, matched, reason);
+    }
+
+    private static async Task SyncLinkedPickupReviewAsync(OperationsDbContext db, OperationsCase operation,
+        OperationsQuoteDiscrepancyReview discrepancy, Decision decision, bool matched, CancellationToken ct)
+    {
+        var serviceReview = await db.PricingReviewRequests.SingleOrDefaultAsync(x =>
+            x.Id == discrepancy.Id && x.CaseId == operation.Id && x.ServiceLineId != discrepancy.Id &&
+            x.QuoteId == discrepancy.QuoteId && x.AcceptedOptionId == discrepancy.AcceptedOptionId, ct);
+        if (serviceReview is null || decision.Version <= serviceReview.LatestPricingVersion) return;
+        var service = await db.CaseServiceLines.SingleAsync(x => x.Id == serviceReview.ServiceLineId &&
+            x.CaseId == operation.Id, ct);
+        var alert = await db.CommercialAlerts.SingleAsync(x => x.ServiceLineId == service.Id, ct);
+        var terminal = matched || discrepancy.Status == "REJECTED";
+        serviceReview.LatestPricingVersion = decision.Version;
+        serviceReview.PricingRequestId = decision.PricingReviewId;
+        serviceReview.Status = matched ? "RESOLVED_MODIFIED" : discrepancy.Status == "REJECTED" ? "REJECTED" : "REVIEWING";
+        serviceReview.ResolvedAtUtc = terminal ? discrepancy.ResolvedAtUtc : null;
+        service.ReviewStatus = serviceReview.Status;
+        alert.Status = matched ? "RESOLVED" : terminal ? "PENDING_ACTION" : "PENDING_PRICING";
+        if (matched)
+        {
+            alert.Severity = "GREEN";
+            alert.ResolvedAtUtc = discrepancy.ResolvedAtUtc;
+        }
+        OperationsAuditWriter.Case(db, operation.Id, null, decision.DecidedBy!.Value,
+            "operations.pricing-review.exw-service-reconciled", null,
+            new { reviewId = discrepancy.Id, serviceId = service.Id, serviceReview.Status, decision.Version });
     }
 
     private static void EnqueueResult(OperationsDbContext db, OperationsQuoteDiscrepancyReview review,

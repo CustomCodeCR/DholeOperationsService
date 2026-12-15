@@ -124,6 +124,35 @@ public sealed class OperationsQuoteComparisonTests
         Assert.AreEqual("UNKNOWN", OperationsQuoteComparison.Severity(result, null));
     }
     [TestMethod]
+    public void AutomaticExwPickupUsesCanonicalReviewWithExactAcceptedEvidence()
+    {
+        var snapshot = new OperationsAcceptedQuoteSnapshot {
+            CaseId = Guid.NewGuid(), QuoteId = Guid.NewGuid(), AcceptedOptionId = Guid.NewGuid(),
+            CommercialRevision = 3,
+            SnapshotJson = """{"shipmentMode":"Fcl","incoterm":"FOB","route":{"polName":"Shanghai","poeName":"Caldera","podName":"Caldera"}}"""
+        };
+        var operation = new OperationsCase { Id = snapshot.CaseId, SourceQuoteId = snapshot.QuoteId,
+            SourceQuoteOptionId = snapshot.AcceptedOptionId, ModalityCode = "FCL",
+            OpeningDataJson = """{"incoterm":"EXW","requiresPickup":true,"pickupAddress":"Fábrica A","pol":"Shanghai","poe":"Caldera","pod":"Caldera"}""" };
+        var comparison = OperationsQuoteComparison.Compare(operation, snapshot);
+        var id = Guid.NewGuid();
+        var actor = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow;
+        var review = OperationsQuoteComparison.CreateExwPickupReview(operation, snapshot, comparison, id, actor, now, 6);
+        Assert.IsNotNull(review);
+        Assert.AreEqual(id, review.Id);
+        Assert.AreEqual(3, review.CommercialRevision);
+        Assert.AreEqual(comparison.Fingerprint, review.Fingerprint);
+        Assert.AreEqual(actor, review.RequestedBy);
+        using var evidence = System.Text.Json.JsonDocument.Parse(review.DifferencesJson);
+        Assert.IsTrue(evidence.RootElement.EnumerateArray().Any(x => x.GetProperty("Field").GetString() == "incoterm" &&
+            x.GetProperty("Quoted").GetString() == "FOB" && x.GetProperty("Current").GetString() == "EXW"));
+        Assert.IsTrue(evidence.RootElement.EnumerateArray().Any(x => x.GetProperty("Field").GetString() == "pickupAddress"));
+        operation.SourceQuoteOptionId = Guid.NewGuid();
+        Assert.IsNull(OperationsQuoteComparison.CreateExwPickupReview(operation, snapshot, comparison, id, actor, now, 6));
+    }
+
+    [TestMethod]
     public void FobMaritimeToExwAirAndNewPickupRequiresFullRequotationEvenWhilePending()
     {
         var snapshot = new OperationsAcceptedQuoteSnapshot {
