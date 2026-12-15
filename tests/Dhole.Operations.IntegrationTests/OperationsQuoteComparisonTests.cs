@@ -128,6 +128,26 @@ public sealed class OperationsQuoteComparisonTests
         Assert.AreEqual("UNKNOWN", OperationsQuoteComparison.Severity(result, null));
     }
     [TestMethod]
+    public void HistoricalReplayRequiresPersistedDifferencesAndExactAcceptedRevision()
+    {
+        var snapshot = new OperationsAcceptedQuoteSnapshot { CaseId = Guid.NewGuid(),
+            QuoteId = Guid.NewGuid(), AcceptedOptionId = Guid.NewGuid(), CommercialRevision = 2 };
+        var operation = new OperationsCase { Id = snapshot.CaseId, SourceQuoteId = snapshot.QuoteId,
+            SourceQuoteOptionId = snapshot.AcceptedOptionId };
+        var review = new OperationsQuoteDiscrepancyReview { CaseId = operation.Id,
+            QuoteId = snapshot.QuoteId, AcceptedOptionId = snapshot.AcceptedOptionId, CommercialRevision = 2,
+            DifferencesJson = """[{"Field":"incoterm","Label":"Incoterm","Quoted":"FOB","Current":"EXW","Status":"CHANGED"}]""" };
+        Assert.IsTrue(OperationsQuoteComparison.CanReplayHistoricalEvidence(operation, review, snapshot));
+        snapshot.CommercialRevision = 3;
+        Assert.IsFalse(OperationsQuoteComparison.CanReplayHistoricalEvidence(operation, review, snapshot));
+        snapshot.CommercialRevision = 2;
+        review.DifferencesJson = "[]";
+        Assert.IsFalse(OperationsQuoteComparison.CanReplayHistoricalEvidence(operation, review, snapshot));
+        review.DifferencesJson = """[{"Field":"incoterm","Label":"Incoterm","Status":"UNCONFIRMED"}]""";
+        Assert.IsFalse(OperationsQuoteComparison.CanReplayHistoricalEvidence(operation, review, snapshot));
+    }
+
+    [TestMethod]
     public void AutomaticExwPickupUsesCanonicalReviewWithExactAcceptedEvidence()
     {
         var snapshot = new OperationsAcceptedQuoteSnapshot {

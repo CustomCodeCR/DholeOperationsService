@@ -52,6 +52,27 @@ public static class OperationsQuoteComparison
         };
     }
 
+    // A historical replay is safe only with the exact accepted snapshot and
+    // nonempty, persisted change rows. Unknown evidence stays unconfirmed.
+    public static bool CanReplayHistoricalEvidence(OperationsCase operation,
+        OperationsQuoteDiscrepancyReview review, OperationsAcceptedQuoteSnapshot? snapshot)
+    {
+        if (snapshot is null || review.CaseId != operation.Id || snapshot.CaseId != operation.Id ||
+            review.QuoteId != operation.SourceQuoteId || review.AcceptedOptionId != operation.SourceQuoteOptionId ||
+            snapshot.QuoteId != review.QuoteId || snapshot.AcceptedOptionId != review.AcceptedOptionId ||
+            review.CommercialRevision < 1 || snapshot.CommercialRevision != review.CommercialRevision)
+            return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(review.DifferencesJson ?? "[]");
+            return doc.RootElement.ValueKind == JsonValueKind.Array && doc.RootElement.GetArrayLength() > 0 &&
+                doc.RootElement.EnumerateArray().All(row => row.ValueKind == JsonValueKind.Object &&
+                    !string.IsNullOrWhiteSpace(Text(row, "Field")) &&
+                    !string.IsNullOrWhiteSpace(Text(row, "Label")) && Text(row, "Status") == "CHANGED");
+        }
+        catch (JsonException) { return false; }
+    }
+
     private static JsonElement Parse(string? json)
     {
         try { using var doc = JsonDocument.Parse(json ?? "{}"); return doc.RootElement.Clone(); }
