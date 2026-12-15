@@ -1,3 +1,7 @@
+## [1.10.3] - 2026-12-15
+
+- Recover original persisted historical operational discrepancy evidence and exact accepted revision through existing messaging; preserve identity and verified EXW pickup. Full request lifecycle parity remains outside this patch.
+
 ## [1.10.2] - 2026-12-15
 
 - Own HBL drafts use case IDTRA and active GCF, PO/invoice, POL/POE/POD, fixed agency and CY-SD terms, Incoterm payment, individual equipment and printed cargo totals. Official issuance remains disabled.

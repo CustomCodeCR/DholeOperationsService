@@ -118,9 +118,10 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
             throw new InvalidOperationException("Invalid EXW recovery payload.");
         var request = JsonSerializer.Deserialize<RecoveryRequest>(payload, new JsonSerializerOptions(JsonSerializerDefaults.Web))
             ?? throw new InvalidOperationException("Empty EXW recovery request.");
+        var canonicalReplay = request.ServiceCode == "QUOTE_DISCREPANCY";
         if (request.PricingReviewId == Guid.Empty || request.OperationsRequestId == Guid.Empty ||
             request.CaseId == Guid.Empty || request.CompanyId == Guid.Empty || request.ServiceId == Guid.Empty ||
-            request.ServiceId == request.OperationsRequestId || request.RequestedBy == Guid.Empty ||
+            (canonicalReplay != (request.ServiceId == request.OperationsRequestId)) || request.RequestedBy == Guid.Empty ||
             request.RequestedByPricing == Guid.Empty || request.ExpectedVersion < 1 ||
             request.QuoteId is null || request.AcceptedOptionId is null || string.IsNullOrWhiteSpace(request.ServiceCode))
             throw new InvalidOperationException("Invalid EXW recovery identity.");
@@ -149,7 +150,26 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
         var service = await db.CaseServiceLines.AsNoTracking().SingleOrDefaultAsync(x => x.Id == request.ServiceId &&
             x.CaseId == request.CaseId && x.ServiceCode == request.ServiceCode && x.Source == "OPERATIONS_ADDED", ct);
         var queued = false;
-        if (operation is not null && operation.Status is not ("CANCELLED" or "COMPLETED") &&
+        if (canonicalReplay && operation is not null)
+        {
+            // Replay the existing request, not a fresh comparison of mutable case
+            // fields. Old Pricing rows may lack EvidenceJson even when Operations
+            // still has the immutable original differences.
+            var original = await db.QuoteDiscrepancyReviews.AsNoTracking().SingleOrDefaultAsync(x =>
+                x.Id == request.OperationsRequestId && x.CaseId == operation.Id &&
+                x.QuoteId == request.QuoteId && x.AcceptedOptionId == request.AcceptedOptionId &&
+                x.RequestedBy == request.RequestedBy, ct);
+            if (original is not null && original.Status is ("PENDING_PRICING" or "REVIEWING"))
+            {
+                var historical = await OperationsCostRevisionReference.LoadAsync(db, operation.Id, ct, original.CommercialRevision);
+                if (OperationsQuoteComparison.CanReplayHistoricalEvidence(operation, original, historical))
+                {
+                    db.OutboxMessages.Add(OperationsOutboxFactory.CreateQuoteDiscrepancyReview(operation, original, historical));
+                    queued = true;
+                }
+            }
+        }
+        else if (!canonicalReplay && operation is not null && operation.Status is not ("CANCELLED" or "COMPLETED") &&
             serviceReview is not null && service is not null && serviceReview.Status == "PENDING_PRICING" &&
             serviceReview.LatestPricingVersion == 0 &&
             Dhole.Operations.Domain.Services.OperationsOpeningDraftPolicy.IsPickupService(service.ServiceCode, service.ServiceName))
@@ -206,7 +226,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                 }
             }
         }
-        if (!queued) logger.LogWarning("EXW request {ReviewId} cannot be recovered from unique current evidence; retain the original service request.", request.OperationsRequestId);
+        if (!queued) logger.LogWarning("Pricing request {ReviewId} cannot be recovered from verified evidence; retain the original request.", request.OperationsRequestId);
         var receipt = new InboxMessage
         {
             EventId = eventId, EventType = RecoveryEvent, EventName = RecoveryEvent,
