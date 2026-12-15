@@ -255,8 +255,15 @@ public static class OperationsQuoteComparison
     // A deliberate cost-only request must not include unrelated operational
     // discrepancies. Recompute the fingerprint from exactly the submitted rows.
     public static Result CostsOnly(Result comparison, OperationsAcceptedQuoteSnapshot? snapshot)
-        => !comparison.HasSnapshot || snapshot is null ? new(false, "", []) :
-            BuildResult(snapshot, comparison.Rows.Where(row => row.Field.StartsWith("cost:", StringComparison.Ordinal)).ToArray());
+    {
+        if (!comparison.HasSnapshot || snapshot is null) return new(false, "", []);
+        var rows = comparison.Rows.Where(row => row.Field.StartsWith("cost:", StringComparison.Ordinal)).ToArray();
+        var first = Array.FindIndex(rows, row => row.Status == "CHANGED");
+        var confirmed = comparison.Rows.SelectMany(row => row.ConfirmedCostIds ?? []).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        if (first >= 0 && confirmed.Length > 0)
+            rows[first] = rows[first] with { ConfirmedCostIds = confirmed };
+        return BuildResult(snapshot, rows);
+    }
 
     public static bool IsCostOnlyDifferences(string? differencesJson)
     {
