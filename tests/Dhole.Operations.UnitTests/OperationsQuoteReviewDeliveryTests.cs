@@ -54,6 +54,30 @@ public sealed class OperationsQuoteReviewDeliveryTests
     }
 
     [TestMethod]
+    public void LegacyExwRecoveryPublishesCanonicalIdentityWithExplicitOriginalService()
+    {
+        var operation = new OperationsCase { Idtra = "IDTRA123", CompanyId = Guid.NewGuid() };
+        var review = new OperationsQuoteDiscrepancyReview
+        {
+            CaseId = operation.Id, QuoteId = Guid.NewGuid(), AcceptedOptionId = Guid.NewGuid(),
+            RequestedBy = Guid.NewGuid(), CommercialRevision = 3,
+            Reason = "Recotización integral requerida: Incoterm FOB → EXW",
+            DifferencesJson = """[{"Field":"incoterm","Label":"Incoterm","Quoted":"FOB","Current":"EXW","Status":"CHANGED"}]"""
+        };
+        var snapshot = new OperationsAcceptedQuoteSnapshot { CaseId = operation.Id, QuoteId = review.QuoteId,
+            AcceptedOptionId = review.AcceptedOptionId, CommercialRevision = 3, SnapshotJson = "{}" };
+        var service = Guid.NewGuid();
+        var recovered = OperationsOutboxFactory.CreateRecoveredExwReview(operation, review, snapshot, service, "PICKUP", 1);
+        using var document = JsonDocument.Parse(recovered.PayloadJson);
+        Assert.AreEqual(review.Id, document.RootElement.GetProperty("reviewRequestId").GetGuid());
+        Assert.AreEqual(review.Id, document.RootElement.GetProperty("serviceId").GetGuid());
+        Assert.AreEqual(service, document.RootElement.GetProperty("legacyServiceId").GetGuid());
+        Assert.AreEqual("PICKUP", document.RootElement.GetProperty("legacyServiceCode").GetString());
+        Assert.AreEqual(1L, document.RootElement.GetProperty("recoveryPricingVersion").GetInt64());
+        Assert.ThrowsExactly<ArgumentException>(() => OperationsOutboxFactory.CreateRecoveredExwReview(operation, review, snapshot, review.Id, "PICKUP", 1));
+    }
+
+    [TestMethod]
     public void AmendmentPreservesReviewIdentityAndPublishesCompleteNewEvidence()
     {
         var operation = new OperationsCase { Idtra = "IDTRA999.12957", CompanyId = Guid.NewGuid() };

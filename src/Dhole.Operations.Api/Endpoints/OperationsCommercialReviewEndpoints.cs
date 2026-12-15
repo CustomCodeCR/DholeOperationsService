@@ -252,7 +252,7 @@ public static class OperationsCommercialReviewEndpoints
             if (review.Status != "PENDING_PRICING") return Results.Conflict(new { code = "OPERATIONS_REVIEW_NOT_PENDING" });
             var reviewKey = review.Id.ToString("D");
             var events = db.OutboxMessages.Where(x => x.EventName == "operations.pricing-review.requested.v1" &&
-                x.PayloadJson.Contains(reviewKey));
+                x.PayloadJson.Contains(reviewKey) && x.PayloadJson.Contains("\"serviceCode\":\"QUOTE_DISCREPANCY\""));
             var cutoff = DateTime.UtcNow.AddMinutes(-1);
             if (await events.AnyAsync(x => x.Status == CustomCodeFramework.Messaging.Outbox.OutboxMessageStatus.Pending ||
                 x.CreatedAtUtc >= cutoff, ct))

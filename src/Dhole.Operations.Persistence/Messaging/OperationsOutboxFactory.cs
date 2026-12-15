@@ -165,6 +165,22 @@ public static class OperationsOutboxFactory
         }), review.Id.ToString("D"));
     }
 
+    // Upgrade the same business request, never create a second work item in Pricing.
+    public static OutboxMessage CreateRecoveredExwReview(OperationsCase operation, OperationsQuoteDiscrepancyReview review,
+        OperationsAcceptedQuoteSnapshot snapshot, Guid legacyServiceId, string legacyServiceCode, long recoveryPricingVersion)
+    {
+        if (legacyServiceId == Guid.Empty || legacyServiceId == review.Id || string.IsNullOrWhiteSpace(legacyServiceCode) ||
+            recoveryPricingVersion < 1 || snapshot.CaseId != operation.Id || snapshot.CommercialRevision != review.CommercialRevision ||
+            snapshot.QuoteId != review.QuoteId || snapshot.AcceptedOptionId != review.AcceptedOptionId)
+            throw new ArgumentException("Recovery requires the original service identity and exact accepted reference.");
+        var original = CreateQuoteDiscrepancyReview(operation, review, snapshot);
+        var payload = JsonNode.Parse(original.PayloadJson)!.AsObject();
+        payload["legacyServiceId"] = legacyServiceId.ToString("D");
+        payload["legacyServiceCode"] = legacyServiceCode;
+        payload["recoveryPricingVersion"] = recoveryPricingVersion;
+        return Create(original.EventName, payload.ToJsonString(), original.CorrelationId);
+    }
+
     // Only immutable evidence from the original request and exact accepted snapshot.
     // Never rebuild it from the current (possibly changed) operational cost checks.
     private static string QuoteReviewEvidence(OperationsQuoteDiscrepancyReview review, OperationsAcceptedQuoteSnapshot? snapshot)
