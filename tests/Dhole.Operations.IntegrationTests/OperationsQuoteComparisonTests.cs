@@ -451,4 +451,23 @@ public sealed class OperationsQuoteComparisonTests
         Assert.AreEqual("Freight", row.AdditionalCost.CostDetailType);
         Assert.AreEqual("""{"costLines":[]}""", snapshot.SnapshotJson);
     }
+
+    [TestMethod]
+    public void SingleCargoDimensionsAndDeliveryAreIndependentOperationalDifferences()
+    {
+        var snapshot = new OperationsAcceptedQuoteSnapshot {
+            SnapshotJson = System.Text.Json.JsonSerializer.Serialize(new {
+                shipmentMode = "Lcl",
+                cargo = new { cargoLinesJson = """[{"lengthCm":100,"widthCm":80,"heightCm":90}]""" },
+                inlandServiceLocationsJson = """{"deliveries":[{"address":"Bodega original"}]}"""
+            })
+        };
+        var operation = new OperationsCase { ModalityCode = "LCL",
+            OpeningDataJson = """{"shipmentType":"LCL","cargoLengthCm":120,"cargoWidthCm":80,"cargoHeightCm":90,"destinationAddress":"Bodega nueva"}""" };
+        var result = OperationsQuoteComparison.Compare(operation, snapshot);
+        Assert.AreEqual("CHANGED", result.Rows.Single(x => x.Field == "cargoLengthCm").Status);
+        Assert.AreEqual("120 cm", result.Rows.Single(x => x.Field == "cargoLengthCm").Current);
+        Assert.AreEqual("MATCH", result.Rows.Single(x => x.Field == "cargoWidthCm").Status);
+        Assert.AreEqual("CHANGED", result.Rows.Single(x => x.Field == "destinationAddress").Status);
+    }
 }
