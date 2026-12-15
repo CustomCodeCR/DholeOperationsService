@@ -27,7 +27,7 @@ public static class OperationsCommercialReviewEndpoints
 
     public sealed record LinkQuoteRequest(Guid RateId, long ExpectedVersion);
 
-    public sealed record RequestDiscrepancyReview(long ExpectedVersion, string Fingerprint, string? Comment, Guid? ReviewId = null, bool CostOnly = false, Guid? ExpectedRateId = null);
+    public sealed record RequestDiscrepancyReview(long ExpectedVersion, string Fingerprint, string? Comment, Guid? ReviewId = null, bool CostOnly = false, Guid? ExpectedRateId = null, long? LegacyRecoveryPricingVersion = null);
 
     public static IEndpointRouteBuilder MapOperationsCommercialReviewEndpoints(
         this IEndpointRouteBuilder app)
@@ -164,6 +164,70 @@ public static class OperationsCommercialReviewEndpoints
             }
             if (snapshot is null || !comparison.Differences.Any() || input.Fingerprint != comparison.Fingerprint)
                 return Results.Conflict(new { code = "OPERATIONS_DISCREPANCY_CHANGED" });
+            // Explicit recovery from the authorized current comparison. Pricing
+            // verifies its reservation and forwards the persisted business version.
+            // A service-only legacy row is upgraded in place; never add a second request.
+            if (input.LegacyRecoveryPricingVersion is long recoveryVersion)
+            {
+                if (recoveryVersion < 1 || input.ReviewId is not Guid legacyReviewId || input.CostOnly ||
+                    input.ExpectedRateId is null || operation.Version != input.ExpectedVersion)
+                    return Results.Conflict(new { code = "OPERATIONS_LEGACY_RECOVERY_STALE" });
+                if (!OperationsCaseAccess.HasScope(http.User, "operations.cost.read") ||
+                    !await OperationsCostCheckEndpoints.Unambiguous(db, operation, snapshot, ct))
+                    return Results.Forbid();
+                var recoveryKey = "operations-pricing-review:" + legacyReviewId.ToString("N");
+                await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({recoveryKey}, 0));", ct);
+                var legacy = await db.PricingReviewRequests.SingleOrDefaultAsync(x => x.Id == legacyReviewId &&
+                    x.CaseId == caseId && x.QuoteId == snapshot.QuoteId && x.AcceptedOptionId == snapshot.AcceptedOptionId &&
+                    x.Reason == "Servicio de recolección requerido por cambio operativo a EXW." &&
+                    x.Status == "PENDING_PRICING" && x.LatestPricingVersion == 0, ct);
+                if (legacy is null)
+                    return Results.Conflict(new { code = "OPERATIONS_LEGACY_RECOVERY_IDENTITY_UNAVAILABLE" });
+                var pickup = await db.CaseServiceLines.AsNoTracking().SingleOrDefaultAsync(x => x.Id == legacy.ServiceLineId &&
+                    x.CaseId == caseId && x.Source == "OPERATIONS_ADDED", ct);
+                if (pickup is null || !OperationsOpeningDraftPolicy.IsPickupService(pickup.ServiceCode, pickup.ServiceName))
+                    return Results.Conflict(new { code = "OPERATIONS_LEGACY_RECOVERY_PICKUP_UNAVAILABLE" });
+                var existingRecovery = await db.QuoteDiscrepancyReviews.SingleOrDefaultAsync(x => x.Id == legacyReviewId &&
+                    x.CaseId == caseId, ct);
+                if (existingRecovery is not null)
+                {
+                    if (existingRecovery.Status != "PENDING_PRICING" ||
+                        existingRecovery.RequestedBy != legacy.RequestedBy ||
+                        !OperationsQuoteComparison.CanReplayHistoricalEvidence(operation, existingRecovery, snapshot))
+                        return Results.Conflict(new { code = "OPERATIONS_LEGACY_RECOVERY_REFERENCE_CHANGED" });
+                    db.OutboxMessages.Add(OperationsOutboxFactory.CreateRecoveredExwReview(operation, existingRecovery, snapshot,
+                        pickup.Id, pickup.ServiceCode.Trim().ToUpperInvariant(), recoveryVersion));
+                    await db.SaveChangesAsync(ct);
+                    await tx.CommitAsync(ct);
+                    return Results.Ok(new { reviewId = existingRecovery.Id, existingRecovery.Status, duplicate = true });
+                }
+                var another = await db.QuoteDiscrepancyReviews.AsNoTracking().Where(x => x.CaseId == caseId &&
+                    x.CommercialRevision == snapshot.CommercialRevision &&
+                    (x.Status == "PENDING_PRICING" || x.Status == "REVIEWING" || x.Fingerprint == comparison.Fingerprint))
+                    .Select(x => new { x.Id }).FirstOrDefaultAsync(ct);
+                if (another is not null)
+                    return Results.Conflict(new { code = "OPERATIONS_PRICING_REVIEW_ALREADY_OPEN", openReviewId = another.Id });
+                var recovered = OperationsQuoteComparison.CreateExwPickupReview(operation, snapshot, comparison,
+                    legacy.Id, legacy.RequestedBy, legacy.RequestedAtUtc, CostThreshold(configuration));
+                if (recovered is null)
+                    return Results.Conflict(new { code = "OPERATIONS_LEGACY_RECOVERY_COMPARISON_INCOMPLETE" });
+                const string note = ". Recuperación explícita de la comparación vigente del trámite.";
+                if (recovered.Reason.Length + note.Length <= 2000) recovered.Reason += note;
+                db.QuoteDiscrepancyReviews.Add(recovered);
+                db.OutboxMessages.Add(OperationsOutboxFactory.CreateRecoveredExwReview(operation, recovered, snapshot,
+                    pickup.Id, pickup.ServiceCode.Trim().ToUpperInvariant(), recoveryVersion));
+                operation.Version++;
+                operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
+                OperationsAuditWriter.Case(db, caseId, null, actor.Value, "operations.pricing-review.exw-recovered",
+                    null, new { reviewId = recovered.Id, recovered.CommercialRevision, recovered.Fingerprint });
+                db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
+                    JsonSerializer.Serialize(new { caseId, version = operation.Version })));
+                try { await db.SaveChangesAsync(ct); }
+                catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" }); }
+                await tx.CommitAsync(ct);
+                return Results.Ok(new { reviewId = recovered.Id, recovered.Status, duplicate = false });
+            }
+
             // Explicit versioned amendment of the same business request.
             if (input.ReviewId is Guid reviewId)
             {

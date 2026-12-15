@@ -149,7 +149,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
             x.QuoteId == request.QuoteId && x.AcceptedOptionId == request.AcceptedOptionId &&
             x.RequestedBy == request.RequestedBy && x.Reason == LegacyExwReason, ct);
         var service = await db.CaseServiceLines.AsNoTracking().SingleOrDefaultAsync(x => x.Id == request.ServiceId &&
-            x.CaseId == request.CaseId && x.ServiceCode == request.ServiceCode && x.Source == "OPERATIONS_ADDED", ct);
+            x.CaseId == request.CaseId && x.ServiceCode.ToUpper() == request.ServiceCode.ToUpper() && x.Source == "OPERATIONS_ADDED", ct);
         var queued = false;
         if (canonicalReplay && operation is not null)
         {

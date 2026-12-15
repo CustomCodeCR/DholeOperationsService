@@ -1,3 +1,7 @@
+## [1.10.9] - 2026-12-15
+
+- Support explicit, authorized recovery of the existing legacy EXW review through the canonical comparison command, with exact case and version checks, no duplicate work item, transactional outbox and full structured evidence. Preserve long descriptions in structured rows and normalize legacy service-code comparison.
+
 ## [1.10.8] - 2026-12-15
 
 - Persist FCL package type per physical container, preserve legacy edits, and print the type under each HBL package count without changing the template.

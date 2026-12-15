@@ -46,7 +46,12 @@ public static class OperationsQuoteComparison
         var full = RequiresFullRequotation(comparison, costThreshold);
         var reason = (full ? "Recotización integral requerida: " : "Diferencias entre QUO aceptada y trámite: ") +
             string.Join("; ", changes.Select(x => x.Label + ": " + x.Quoted + " → " + x.Current));
-        if (reason.Length > 2000) return null;
+        // The reason is a display summary; the complete immutable rows are
+        // independently serialized. A long cargo description must not prevent
+        // recovery of every change or silently truncate its evidence.
+        if (reason.Length > 2000)
+            reason = (full ? "Recotización integral requerida: " : "Diferencias entre QUO aceptada y trámite: ") +
+                changes.Length + " diferencias verificadas. Consulte el detalle completo de la solicitud.";
         return new OperationsQuoteDiscrepancyReview
         {
             Id = reviewId, CaseId = operation.Id, QuoteId = snapshot.QuoteId, AcceptedOptionId = snapshot.AcceptedOptionId,
