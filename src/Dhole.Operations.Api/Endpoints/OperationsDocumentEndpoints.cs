@@ -7,6 +7,7 @@ using Dhole.Operations.Domain.Services;
 using Dhole.Operations.Persistence;
 using Dhole.Operations.Persistence.Audit;
 using Dhole.Operations.Persistence.Cases;
+using Dhole.Operations.Application.TerrestrialDocuments;
 using Dhole.Operations.Persistence.Messaging;
 using Microsoft.EntityFrameworkCore;
 
@@ -106,6 +107,40 @@ public static class OperationsDocumentEndpoints
             if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.documents.view")) return Results.Forbid();
             if (!await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
             if (!Enabled(config)) return Results.Ok(new { caseId = id, enabled = false, items = Array.Empty<object>(), uploadOwners = Array.Empty<object>(), documentTypes = Array.Empty<string>(), documentDepartments = Array.Empty<string>() });
+            // Opt-in projection on the existing protected document read route.
+            // No new permission, storage owner or document issuance is implied.
+            if (http.Request.Query["prepareOwnHbl"] == "true")
+            {
+                if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.documents.create") ||
+                    await OperationsRoadDocumentAccess.EditOwnerAsync(id, http.User, access, db, ct) is null)
+                    return Results.Forbid();
+                await using var transaction = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
+                var operation = await db.Cases.AsNoTracking().SingleOrDefaultAsync(c => c.Id == id, ct);
+                if (operation is null || !HouseBillOperationalProjection.SupportsDirectMaritime(operation.ModalityCode, operation.OpeningDataJson))
+                    return Results.NotFound();
+                var draft = await HouseBillOperationalProjection.ReadAsync(operation.OpeningDataJson, operation.OriginCountryCode,
+                    operation.DestinationCountryCode, operation.ModalityCode, true, http, ct);
+                // Same approved commercial revision and permissions as the terrestrial document suggestion.
+                if (OperationsCaseAccess.HasScope(http.User, "operations.cost.read") &&
+                    OperationsCaseAccess.HasScope(http.User, "operations.finance.manage"))
+                {
+                    var commercial = await OperationsCostRevisionReference.LoadAsync(db, id, ct);
+                    if (commercial is not null && await OperationsCostRevisionReference.HasUnambiguousAllocationAsync(db, operation, commercial, ct))
+                    {
+                        var freight = OperationsCommercialSnapshotReader.Costs(commercial.SnapshotJson, true)
+                            .Where(x => x.CostDetailType == "Freight").ToArray();
+                        if (freight.Length == 1 && freight[0].CurrencyCode is { Length: 3 } iso &&
+                            iso.All(c => c is >= 'A' and <= 'Z') && freight[0].SaleAmount is >= 0 and <= 1000000000m)
+                            draft = draft with { Currency = iso, InternationalFreight = freight[0].SaleAmount };
+                    }
+                }
+                await transaction.CommitAsync(ct);
+                http.Response.Headers.CacheControl = "private, no-store";
+                return Results.Ok(new { caseId = id, caseVersion = operation.Version, draftVersion = 0,
+                    canEdit = false, issuanceEnabled = false, draft,
+                    totals = Dhole.Operations.Application.MaritimeDocuments.HouseBillDraftRules.Totals(draft),
+                    blockers = Dhole.Operations.Application.MaritimeDocuments.HouseBillDraftRules.ReadinessBlockers(draft, operation.ModalityCode == "FCL") });
+            }
             var items = await Transversal(db, id).OrderBy(d => d.CreatedAtUtc)
                 .Select(d => new { d.Id, d.DocumentTypeCode, d.OwnerStageId, departmentCode = d.DocumentDepartmentCode ?? d.OwnerStage!.DepartmentCode,
                     d.Status, d.Version, d.CreatedAtUtc, versions = d.Versions.OrderByDescending(v => v.VersionNumber)
