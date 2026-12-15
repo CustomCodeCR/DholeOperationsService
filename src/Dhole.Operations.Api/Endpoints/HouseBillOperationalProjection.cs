@@ -22,7 +22,7 @@ internal static class HouseBillOperationalProjection
     }
 
     internal static async Task<HouseBillDraft> ReadAsync(string openingJson,
-        string? origin, string? destination, string modality, bool directMaritime,
+        string? origin, string? destination, string modality, bool directMaritime, string idtra, string? gcf,
         HttpContext http, CancellationToken ct)
     {
         var parties = await RoadDocumentPartyProjection.ReadAsync(openingJson, origin, destination, modality, http, ct);
@@ -39,18 +39,43 @@ internal static class HouseBillOperationalProjection
         var equipment = Field("equipmentUnits");
         if (equipment.ValueKind == JsonValueKind.Undefined) equipment = Get(legacy, "equipment");
         var lines = new List<HouseBillCargoLine>();
+        // Origin saves physical rows separately from the declared equipment groups.
+        var declared = new List<string?>();
+        var groups = Get(root, "equipment");
+        if (groups.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var group in groups.EnumerateArray())
+            {
+                var count = Packages(Get(group, "quantity"));
+                if (count is null || count > 200 || declared.Count + count.Value > 200)
+                {
+                    declared.Clear();
+                    break;
+                }
+                var type = Display(Get(group, "equipmentType")) ?? Display(Get(group, "equipmentName"));
+                declared.AddRange(Enumerable.Repeat(type, count.Value));
+            }
+        }
         if (modality == "FCL" && equipment.ValueKind == JsonValueKind.Array)
         {
             if (equipment.GetArrayLength() > 200) throw new InvalidOperationException("HBL_EQUIPMENT_LIMIT");
+            var index = 0;
             foreach (var unit in equipment.EnumerateArray())
             {
                 // Never assign case-level totals to one or every container.
                 lines.Add(new(Display(Get(unit, "containerNumber")), Display(Get(unit, "sealNumber")),
-                    Display(Get(unit, "marks")), Display(Get(unit, "equipmentName")) ?? Display(Get(unit, "equipmentType")),
+                    Display(Get(unit, "marks")), Display(Get(unit, "equipmentType")) ?? Display(Get(unit, "equipmentName")) ??
+                    (declared.Count == equipment.GetArrayLength() ? declared[index] : null),
                     Packages(Get(unit, "packageCount")), Display(Get(unit, "packageType")),
                     Display(Get(unit, "cargoDescription")), Weight(Get(unit, "weightValue"), Get(unit, "weightUnit")),
                     Volume(Get(unit, "volumeValue"), Get(unit, "volumeUnit"))));
+                index++;
             }
+        }
+        else if (modality == "FCL" && declared.Count > 0)
+        {
+            foreach (var type in declared)
+                lines.Add(new(null, null, null, type, null, null, null, null, null));
         }
         else if (modality == "LCL")
         {
@@ -60,18 +85,19 @@ internal static class HouseBillOperationalProjection
                 Volume(Field("volumeValue"), Field("volumeUnit"))));
         }
 
-        // Do not reuse an existing external HBL/MBL as a newly issued identity.
-        // Forwarder, delivery office, payment, amount and issue date require
-        // authorized configuration/commercial projection or explicit review.
-        return new(Value("bookingNumber"), null, Value("exportReferences"),
+        // Only the case's current GCF registry entry may identify this draft.
+        var pol = Value("pol") ?? Value("polName");
+        var poe = Value("poe") ?? Value("poeName");
+        var pod = Value("pod") ?? Value("podName");
+        var (payment, payable) = HouseBillDraftRules.Payment(Value("incoterm") ?? Value("incotermName"), pol, pod);
+        return new(idtra, gcf, Value("clientPoReference") ?? Value("invoiceReference"),
             Party("shipper", "shipperAddress", "shipperTaxId"),
             Party("consignee", "consigneeAddress", "consigneeTaxId"),
             Party("notifyParty", "notifyAddress", "notifyTaxId"),
-            null, null, PartyField("cargoOrigin"), null, Value("placeOfReceipt"),
+            HouseBillDraftRules.ForwardingAgent, HouseBillDraftRules.DeliveryAgent, pol,
+            "CY (Container Yard)", "SD (Store Door)",
             Value("departureVessel"), Value("departureVoyage"),
-            Value("portOfLoading") ?? (directMaritime ? Value("pol") : null),
-            Value("portOfDischarge") ?? (directMaritime ? Value("pod") : null),
-            Value("placeOfDelivery"), null, null, null, null, null, null, lines);
+            pol, poe, pod, payable, "CY-SD", payment, null, null, null, lines);
     }
 
     private static JsonElement Get(JsonElement obj, string key) =>
