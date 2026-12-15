@@ -1,3 +1,7 @@
+## [1.10.0] - 2026-12-15
+
+- Candidate: own HBL preparation rules, protected projection and cargo totals. Full document lifecycle, template binding and realtime validation remain pending; do not merge incomplete candidate.
+
 ## [1.9.0] - 2026-12-15
 
 - Register multiple catalog service proposals atomically using the existing QUO endpoint. Preserve the single-service contract, stable per-service retry keys, consolidated commercial review and one realtime update per transaction.
