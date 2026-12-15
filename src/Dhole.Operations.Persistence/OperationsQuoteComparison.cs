@@ -252,6 +252,28 @@ public static class OperationsQuoteComparison
         return BuildResult(snapshot, rows);
     }
 
+    // A deliberate cost-only request must not include unrelated operational
+    // discrepancies. Recompute the fingerprint from exactly the submitted rows.
+    public static Result CostsOnly(Result comparison, OperationsAcceptedQuoteSnapshot? snapshot)
+        => !comparison.HasSnapshot || snapshot is null ? new(false, "", []) :
+            BuildResult(snapshot, comparison.Rows.Where(row => row.Field.StartsWith("cost:", StringComparison.Ordinal)).ToArray());
+
+    public static bool IsCostOnlyDifferences(string? differencesJson)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(differencesJson ?? "[]");
+            var rows = doc.RootElement;
+            return rows.ValueKind == JsonValueKind.Array && rows.GetArrayLength() > 0 &&
+                rows.EnumerateArray().All(row => row.ValueKind == JsonValueKind.Object &&
+                    row.TryGetProperty("Field", out var field) && field.ValueKind == JsonValueKind.String &&
+                    field.GetString()!.StartsWith("cost:", StringComparison.Ordinal) &&
+                    row.TryGetProperty("Status", out var status) && status.ValueKind == JsonValueKind.String &&
+                    status.GetString() == "CHANGED");
+        }
+        catch (JsonException) { return false; }
+    }
+
     private static Result BuildResult(OperationsAcceptedQuoteSnapshot snapshot, IReadOnlyList<Row> rows)
     {
         var changes = rows.Where(x => x.Status == "CHANGED").ToArray();
