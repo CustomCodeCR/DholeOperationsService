@@ -3,8 +3,8 @@
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
   "version": "1.10.2",
-  "ecosystemVersion": "7.8.4",
-  "releaseId": "DH-20261215-OWN-HBL-FIELDS-784",
+  "ecosystemVersion": "7.8.6",
+  "releaseId": "DH-20261215-OWN-HBL-FIELDS-786",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261215-OWN-HBL-FIELDS-784"
+  "businessReleaseId": "DH-20261215-OWN-HBL-FIELDS-786"
 }
