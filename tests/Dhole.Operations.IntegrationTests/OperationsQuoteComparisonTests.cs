@@ -55,7 +55,7 @@ public sealed class OperationsQuoteComparisonTests
         ]);
         var review = OperationsQuoteComparison.CreateExwPickupReview(operation, snapshot, comparison, Guid.NewGuid(), Guid.NewGuid(), DateTimeOffset.UtcNow, 6);
         Assert.IsNotNull(review);
-        Assert.IsTrue(review.Reason.Length <= 2000);
+        Assert.IsLessThanOrEqualTo(2000, review.Reason.Length);
         StringAssert.Contains(review.DifferencesJson, description);
     }
 
