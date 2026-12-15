@@ -19,7 +19,8 @@ namespace Dhole.Operations.Workers.Services;
 public sealed class OperationsPricingReviewResolutionInboxWorker(
     IServiceScopeFactory scopeFactory,
     IConnectionMultiplexer redis, IConfiguration config,
-    ILogger<OperationsPricingReviewResolutionInboxWorker> logger) : BackgroundService
+    ILogger<OperationsPricingReviewResolutionInboxWorker> logger,
+    Dhole.Operations.Infrastructure.OperationsIncotermCatalog incotermCatalog) : BackgroundService
 {
     private const string EventType = "pricing.operations-review.resolved.v1";
     private const string RevisionSavedEvent = "pricing.operations-review.revision-saved.v1";
@@ -198,8 +199,9 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                         x.SnapshotId == snapshot.Id && x.CommercialRevision == snapshot.CommercialRevision).ToArrayAsync(ct);
                     var proposals = await db.CaseServiceLines.AsNoTracking().Where(x => x.CaseId == operation.Id &&
                         x.Source == OperationsQuoteComparison.QuoteProposalSource).ToArrayAsync(ct);
+                    var incoterms = await incotermCatalog.ResolveAsync(ct, operation.OpeningDataJson, snapshot.SnapshotJson);
                     var comparison = OperationsQuoteComparison.WithCostChecks(
-                        OperationsQuoteComparison.Compare(operation, snapshot, proposals), snapshot, checks);
+                        OperationsQuoteComparison.Compare(operation, snapshot, proposals, incoterms), snapshot, checks);
                     var threshold = int.TryParse(config["Operations:CommercialReview:ChangedCostThreshold"], out var configured) &&
                         configured > 0 ? configured : 6;
                     var review = OperationsQuoteComparison.CreateExwPickupReview(operation, snapshot, comparison,
@@ -375,7 +377,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
         await tx.CommitAsync(ct);
     }
 
-    private static async Task ApplySavedRevisionAsync(OperationsDbContext db, OperationsCase operation,
+    private async Task ApplySavedRevisionAsync(OperationsDbContext db, OperationsCase operation,
         OperationsQuoteDiscrepancyReview discrepancy, Decision decision, CancellationToken ct)
     {
         if (decision.Version < discrepancy.LatestPricingVersion) return;
@@ -405,6 +407,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                 x.SnapshotId == snapshot.Id && x.CommercialRevision == snapshot.CommercialRevision).ToArrayAsync(ct);
         var proposals = await db.CaseServiceLines.Where(x => x.CaseId == operation.Id &&
             x.Source == OperationsQuoteComparison.QuoteProposalSource).ToArrayAsync(ct);
+        var incoterms = await incotermCatalog.ResolveAsync(ct, operation.OpeningDataJson, snapshot?.SnapshotJson, decision.SavedSnapshotJson);
         string? referenceJson = null;
         var reason = $"Revisión {revision} guardada; conciliación pendiente por diferencias o asignación no verificadas.";
         var matched = decision.CommerciallyAccepted && snapshot is not null && operation.Status is not ("CANCELLED" or "COMPLETED") &&
@@ -412,7 +415,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
             !string.IsNullOrWhiteSpace(decision.SavedSnapshotJson) &&
             OperationsCostRevisionReference.TryBuildSavedSnapshot(operation, snapshot, discrepancy, revision,
                 decision.Costs!, checks, decision.SavedSnapshotJson, out referenceJson, out reason,
-                commerciallyAccepted: true, serviceProposals: proposals);
+                commerciallyAccepted: true, serviceProposals: proposals, incoterms: incoterms);
 
         // A linked automatic EXW request requires verified pickup in the accepted costs.
         var linkedPickup = await db.PricingReviewRequests.AnyAsync(x =>

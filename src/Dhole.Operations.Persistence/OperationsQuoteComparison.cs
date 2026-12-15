@@ -161,9 +161,18 @@ public static class OperationsQuoteComparison
             @"\b(EXW|FCA|FAS|FOB|CFR|CIF|CPT|CIP|DAP|DPU|DDP)\b");
         return match.Success ? match.Value : null;
     }
-    private static string? Term(JsonElement e) =>
-        IncotermCode(Text(e, "incoterm")) ?? IncotermCode(Text(e, "incotermName")) ??
-        Label(Text(e, "incotermName")) ?? Label(Text(e, "incoterm"));
+    private static string? Term(JsonElement e, IReadOnlyDictionary<string, string>? incoterms)
+    {
+        // A verified persisted identity takes precedence over a stale display name.
+        foreach (var key in new[] { "incoterm", "incotermId", "incotermCode", "incotermCatalogCode" })
+        {
+            var raw = Text(e, key);
+            if (IncotermCode(raw) is { } literal) return literal;
+            if (raw is not null && incoterms is not null && incoterms.TryGetValue(raw, out var resolved) &&
+                IncotermCode(resolved) is { } code) return code;
+        }
+        return IncotermCode(Text(e, "incotermName"));
+    }
 
     public static string? CargoDescription(JsonElement cargo)
     {
@@ -188,7 +197,8 @@ public static class OperationsQuoteComparison
     }
 
     public static Result Compare(OperationsCase operation, OperationsAcceptedQuoteSnapshot? snapshot,
-        IEnumerable<OperationsCaseServiceLine>? serviceProposals = null)
+        IEnumerable<OperationsCaseServiceLine>? serviceProposals = null,
+        IReadOnlyDictionary<string, string>? incoterms = null)
     {
         if (snapshot is null) return new(false, "", []);
         var quote = Parse(snapshot.SnapshotJson);
@@ -236,8 +246,11 @@ public static class OperationsQuoteComparison
         Add("transportType", "Transporte", OperationsOriginTransport.Normalize(Text(quote, "transportType"), Text(quote, "shipmentMode")), OperationsOriginTransport.Normalize(Text(current, "transportType"), operation.ModalityCode));
         var quoteIncoterm = Text(quote, "incoterm");
         var actualIncoterm = Text(current, "incoterm");
-        Add("incoterm", "Incoterm", Term(quote), Term(current),
-            !string.IsNullOrWhiteSpace(quoteIncoterm) && string.Equals(quoteIncoterm, actualIncoterm, StringComparison.OrdinalIgnoreCase));
+        var quotedTerm = Term(quote, incoterms);
+        var operationalTerm = Term(current, incoterms);
+        Add("incoterm", "Incoterm", quotedTerm, operationalTerm,
+            quotedTerm is null && operationalTerm is null && !string.IsNullOrWhiteSpace(quoteIncoterm) &&
+            string.Equals(quoteIncoterm, actualIncoterm, StringComparison.OrdinalIgnoreCase));
         AddCatalog("pol", "POL · Origen", route, current, "polId", Text(route, "polName"), Text(current, "pol"));
         AddCatalog("poe", "POE · Entrada", route, current, "poeId", Text(route, "poeName"), Text(current, "poe"));
         var currentShipment = Text(current, "shipmentType")?.ToUpperInvariant() ?? operation.ModalityCode.ToUpperInvariant();
@@ -298,8 +311,8 @@ public static class OperationsQuoteComparison
         var quotedPickup = Label(Text(quote, "pickupAddress")) ?? SingleInlandAddress(quote, "pickups", "pickup");
         var operationalPickup = Label(Text(current, "pickupAddress")) ?? SingleInlandAddress(current, "pickups", "pickup");
         Add("pickupAddress", "Dirección de recolecta", quotedPickup, operationalPickup,
-            confirmedAddition: Term(quote) is not null and not "EXW" &&
-                (Term(current) == "EXW" || Get(current, "requiresPickup").ValueKind == JsonValueKind.True));
+            confirmedAddition: quotedTerm is not null and not "EXW" &&
+                (operationalTerm == "EXW" || Get(current, "requiresPickup").ValueKind == JsonValueKind.True));
         // An unchanged, explicitly persisted pickup address is valid EXW evidence,
         // not an invented address difference.
         var pickup = rows.FirstOrDefault(row => row.Field == "pickupAddress" && row.Status == "MATCH");

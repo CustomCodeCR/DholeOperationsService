@@ -633,7 +633,9 @@ public static class OperationsCommercialReviewEndpoints
     {
         var proposals = await db.CaseServiceLines.AsNoTracking().Where(x => x.CaseId == operation.Id &&
             x.Source == OperationsQuoteComparison.QuoteProposalSource).ToArrayAsync(ct);
-        var comparison = OperationsQuoteComparison.Compare(operation, snapshot, proposals);
+        var incoterms = await http.RequestServices.GetRequiredService<Dhole.Operations.Infrastructure.OperationsIncotermCatalog>()
+            .ResolveAsync(ct, operation.OpeningDataJson, snapshot?.SnapshotJson);
+        var comparison = OperationsQuoteComparison.Compare(operation, snapshot, proposals, incoterms);
         if (snapshot is null || !OperationsCaseAccess.HasScope(http.User, "operations.cost.read") ||
             !await OperationsCostCheckEndpoints.Unambiguous(db, operation, snapshot, ct)) return comparison;
         var checks = await db.Set<OperationsCostCheck>().AsNoTracking().Where(x => x.CaseId == operation.Id &&

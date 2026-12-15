@@ -1,3 +1,7 @@
+## [1.10.7] - 2026-12-15
+
+- Resolve historical Incoterm catalog identities through Config for Operations comparison, EXW recovery and accepted revision reconciliation; preserve original snapshots and lease identity. Add regression for FOB to EXW with pickup and cargo changes.
+
 ## [1.10.6] - 2026-12-15
 
 - Recover case-authorized HBL freight from the exact accepted QUO; preserve commercial handoff 7.8.9.

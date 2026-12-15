@@ -57,6 +57,7 @@ builder.Services.AddOperationsApplication();
 builder.Services.AddHttpClient<Dhole.Operations.Application.Cases.IOperationsAssignmentEligibility, Dhole.Operations.Infrastructure.OperationsAssignmentEligibility>(client => client.Timeout = TimeSpan.FromSeconds(8));
 builder.Services.AddOperationsPersistence(builder.Configuration);
 builder.Services.AddOperationsInfrastructure(builder.Configuration);
+builder.Services.AddSingleton<Dhole.Operations.Infrastructure.OperationsIncotermCatalog>();
 builder.Services.AddScoped<OperationsCaseAccess>();
 builder.Services.AddHostedService<OperationsRealtimeRelay>();
 
