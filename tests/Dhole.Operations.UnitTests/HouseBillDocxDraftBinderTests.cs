@@ -15,7 +15,7 @@ public sealed class HouseBillDocxDraftBinderTests
         new(container, "TEST-SEAL", null, "40NOR", packages, "CTNS", "SYNTHETIC PARTS", kg, cbm);
 
     private static HouseBillDraft Draft(params HouseBillCargoLine[] cargo) => new(
-        "BOOKING-TEST", "DO-NOT-PRINT-EXTERNAL-NUMBER", "TEST-REFERENCE",
+        "BOOKING-TEST", "GCF-2026-0145", "TEST-REFERENCE",
         new("SYNTHETIC SHIPPER", "100 TEST STREET", null, null, null),
         new("SYNTHETIC CONSIGNEE", "200 TEST STREET", "TEST-TAX", null, null),
         new("SYNTHETIC NOTIFY", "300 TEST STREET", null, null, null),
@@ -44,8 +44,21 @@ public sealed class HouseBillDocxDraftBinderTests
         StringAssert.Contains(printed, "165 (ALL)");
         StringAssert.Contains(printed, "DRAFT - NOT VALID FOR RELEASE");
         StringAssert.Contains(printed, "NOT ISSUED");
-        Assert.IsFalse(printed.Contains("DO-NOT-PRINT-EXTERNAL-NUMBER", StringComparison.Ordinal));
+        StringAssert.Contains(printed, "GCF-2026-0145");
+        StringAssert.Contains(printed, "1x40NOR");
+        StringAssert.Contains(printed, "34234 KGS");
+        StringAssert.Contains(printed, "129.408 CBM");
         Assert.IsFalse(printed.Contains("[[", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
+    public void IncotermsDeterminePaymentAndLocation()
+    {
+        foreach (var code in new[] { "EXW", "FCA", "FAS", "FOB" })
+            Assert.AreEqual(("Collect", "DEST"), HouseBillDraftRules.Payment(code, "ORIGIN", "DEST"));
+        foreach (var code in new[] { "CFR", "CIF", "CPT", "CIP", "DPU", "DAP", "DDP" })
+            Assert.AreEqual(("Prepaid", "ORIGIN"), HouseBillDraftRules.Payment(code, "ORIGIN", "DEST"));
+        Assert.AreEqual(((string?)null, (string?)null), HouseBillDraftRules.Payment(null, "ORIGIN", "DEST"));
     }
 
     [TestMethod]
