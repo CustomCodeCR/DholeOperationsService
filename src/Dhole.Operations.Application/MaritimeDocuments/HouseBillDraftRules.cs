@@ -28,7 +28,7 @@ public static class HouseBillDraftRules
 
     public static (string? Payment, string? PayableAt) Payment(string? incoterm, string? pol, string? pod)
     {
-        var code = incoterm?.Trim().ToUpperInvariant();
+        var code = incoterm is null ? null : System.Text.RegularExpressions.Regex.Match(incoterm.Trim().ToUpperInvariant(), @"^[A-Z]{3}\b").Value;
         return code switch
         {
             "EXW" or "FCA" or "FAS" or "FOB" => ("Collect", pod),
