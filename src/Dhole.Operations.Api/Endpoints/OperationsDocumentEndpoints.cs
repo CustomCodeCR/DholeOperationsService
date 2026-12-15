@@ -62,6 +62,7 @@ public static class OperationsDocumentEndpoints
     public static IEndpointRouteBuilder MapOperationsDocumentEndpoints(this IEndpointRouteBuilder app)
     {
         var api = app.MapGroup("/api/operations").RequireAuthorization();
+        HouseBillDocumentDraftEndpoints.Map(api);
         api.MapGet("/document-stages/{stageId:guid}/upload-access", async (
             Guid stageId, HttpContext http, OperationsCaseAccess access, OperationsDbContext db,
             IConfiguration config, CancellationToken ct) =>
@@ -134,10 +135,13 @@ public static class OperationsDocumentEndpoints
                             draft = draft with { Currency = iso, InternationalFreight = freight[0].SaleAmount };
                     }
                 }
+                var saved = await db.HouseBillDrafts.AsNoTracking().SingleOrDefaultAsync(d => d.CaseId == id, ct);
+                var inputs = HouseBillDocumentDraftEndpoints.Read(saved);
+                draft = inputs.Apply(draft);
                 await transaction.CommitAsync(ct);
                 http.Response.Headers.CacheControl = "private, no-store";
-                return Results.Ok(new { caseId = id, caseVersion = operation.Version, draftVersion = 0,
-                    canEdit = false, issuanceEnabled = false, draft,
+                return Results.Ok(new { caseId = id, caseVersion = operation.Version, draftVersion = saved?.Version ?? 0,
+                    canEdit = true, issuanceEnabled = false, draft, inputs,
                     totals = Dhole.Operations.Application.MaritimeDocuments.HouseBillDraftRules.Totals(draft),
                     blockers = Dhole.Operations.Application.MaritimeDocuments.HouseBillDraftRules.ReadinessBlockers(draft, operation.ModalityCode == "FCL") });
             }
