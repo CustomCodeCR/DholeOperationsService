@@ -132,12 +132,9 @@ public static class OperationsDocumentEndpoints
                     var commercial = await OperationsCostRevisionReference.LoadAsync(db, id, ct);
                     if (commercial is not null && await OperationsCostRevisionReference.HasUnambiguousAllocationAsync(db, operation, commercial, ct))
                     {
-                        var freight = OperationsCommercialSnapshotReader.Costs(commercial.SnapshotJson, true)
-                            .Where(x => x.CostDetailType == "Freight").ToArray();
-                        if (freight.Length == 1 && freight[0].CurrencyCode is { Length: 3 } iso &&
-                            iso.All(c => c is >= 'A' and <= 'Z') && freight[0].SaleAmount is decimal amount &&
-                            amount is >= 0 and <= 1000000000m && decimal.Round(amount, 2) == amount)
-                            draft = draft with { Currency = iso, InternationalFreight = freight[0].SaleAmount };
+                        var freight = OperationsCommercialSnapshotReader.InternationalFreight(commercial.SnapshotJson);
+                        if (freight is { } value)
+                            draft = draft with { Currency = value.Currency, InternationalFreight = value.Amount };
                     }
                 }
                 var saved = await db.HouseBillDrafts.AsNoTracking().SingleOrDefaultAsync(d => d.CaseId == id, ct);
