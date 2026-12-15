@@ -490,4 +490,29 @@ public sealed class OperationsQuoteComparisonTests
         Assert.AreEqual("MATCH", result.Rows.Single(x => x.Field == "cargoWidthCm").Status);
         Assert.AreEqual("CHANGED", result.Rows.Single(x => x.Field == "destinationAddress").Status);
     }
+
+    [TestMethod]
+    public void LegacyInlandPickupIsNotMisrepresentedAsNewAddressInExwReview()
+    {
+        var snapshot = new OperationsAcceptedQuoteSnapshot {
+            CaseId = Guid.NewGuid(), QuoteId = Guid.NewGuid(), AcceptedOptionId = Guid.NewGuid(),
+            CommercialRevision = 2,
+            SnapshotJson = System.Text.Json.JsonSerializer.Serialize(new {
+                shipmentMode = "Fcl", incoterm = "FOB",
+                inlandServiceLocationsJson = """{"pickups":[{"address":"Fábrica A"}]}"""
+            })
+        };
+        var operation = new OperationsCase { Id = snapshot.CaseId, SourceQuoteId = snapshot.QuoteId,
+            SourceQuoteOptionId = snapshot.AcceptedOptionId, ModalityCode = "FCL",
+            OpeningDataJson = """{"incoterm":"EXW","requiresPickup":true,"pickupAddress":"Fábrica A"}""" };
+        var result = OperationsQuoteComparison.Compare(operation, snapshot);
+        var address = result.Rows.Single(x => x.Field == "pickupAddress");
+        Assert.AreEqual("MATCH", address.Status);
+        Assert.AreEqual("Fábrica A", address.Quoted);
+        var change = result.Differences.Single(x => x.Field == "incoterm");
+        Assert.AreEqual("Fábrica A", change.ConfirmedPickupAddress);
+        Assert.IsNotNull(OperationsQuoteComparison.CreateExwPickupReview(operation, snapshot, result,
+            Guid.NewGuid(), Guid.NewGuid(), DateTimeOffset.UtcNow, 6));
+    }
+
 }

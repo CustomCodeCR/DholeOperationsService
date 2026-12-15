@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "1.10.4",
-  "ecosystemVersion": "7.8.8",
-  "releaseId": "DH-20261215-HBL-CARGO-788",
+  "version": "1.10.5",
+  "ecosystemVersion": "7.8.9",
+  "releaseId": "DH-20261215-COMMERCIAL-HANDOFF-DATA-789",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261215-HBL-CARGO-788"
+  "businessReleaseId": "DH-20261215-COMMERCIAL-HANDOFF-DATA-789"
 }

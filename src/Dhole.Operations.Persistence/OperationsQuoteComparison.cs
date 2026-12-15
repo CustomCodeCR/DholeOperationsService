@@ -293,7 +293,11 @@ public static class OperationsQuoteComparison
             Add("overweight", "Sobrepeso", Flag(cargo, "overweight"), Flag(current, "overweight"));
         // A new pickup is confirmed only when explicitly required or when the confirmed
         // operational Incoterm becomes EXW. Absent legacy information is not a change.
-        Add("pickupAddress", "Dirección de recolecta", Text(quote, "pickupAddress"), Text(current, "pickupAddress"),
+        // Older accepted quotes can persist the address only in the inland service
+        // location. Use the exact accepted reference, never the current quote.
+        var quotedPickup = Label(Text(quote, "pickupAddress")) ?? SingleInlandAddress(quote, "pickups", "pickup");
+        var operationalPickup = Label(Text(current, "pickupAddress")) ?? SingleInlandAddress(current, "pickups", "pickup");
+        Add("pickupAddress", "Dirección de recolecta", quotedPickup, operationalPickup,
             confirmedAddition: Term(quote) is not null and not "EXW" &&
                 (Term(current) == "EXW" || Get(current, "requiresPickup").ValueKind == JsonValueKind.True));
         // An unchanged, explicitly persisted pickup address is valid EXW evidence,
