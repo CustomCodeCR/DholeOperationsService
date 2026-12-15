@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "1.10.6",
-  "ecosystemVersion": "7.8.10",
-  "releaseId": "DH-20261215-HBL-QUO-FREIGHT-7810",
+  "version": "1.10.7",
+  "ecosystemVersion": "7.8.11",
+  "releaseId": "DH-20261215-OPERATIONS-QUO-CATALOG-7811",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261215-HBL-QUO-FREIGHT-7810"
+  "businessReleaseId": "DH-20261215-OPERATIONS-QUO-CATALOG-7811"
 }

@@ -10,6 +10,7 @@ services:
       ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Production}
       ConnectionStrings__Postgres: "Host=${POSTGRES_HOST:-postgres};Port=${POSTGRES_PORT:-5432};Database=${OPERATIONS_DB:-dhole_operations};Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}"
       Redis__ConnectionString: ${REDIS_CONNECTION_STRING:-redis:6379}
+      Grpc__Clients__Config__Address: ${CONFIG_GRPC_URL:-http://config-api:8081}
       Crm__ApiBaseUrl: ${CRM_HTTP_URL:-http://crm-api:8080}
       Pricing__ApiBaseUrl: ${PRICING_HTTP_URL:-http://pricing-api:8080}
       OperationsItinerary__Enabled: ${OPERATIONS_ITINERARY_ENABLED:-false}
@@ -37,6 +38,7 @@ services:
       DOTNET_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Production}
       ConnectionStrings__Postgres: "Host=${POSTGRES_HOST:-postgres};Port=${POSTGRES_PORT:-5432};Database=${OPERATIONS_DB:-dhole_operations};Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}"
       Redis__ConnectionString: ${REDIS_CONNECTION_STRING:-redis:6379}
+      Grpc__Clients__Config__Address: ${CONFIG_GRPC_URL:-http://config-api:8081}
       # Dedicated Pricing -> Operations Inbox contract; API-only Crm__ApiBaseUrl
       # does not configure the background worker's internal CRM HTTP client.
       Crm__OperationsAcceptance__BaseAddress: ${CRM_HTTP_URL:-http://crm-api:8080}

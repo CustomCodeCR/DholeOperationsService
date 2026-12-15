@@ -9,6 +9,7 @@ builder.Services.AddHttpClient<Dhole.Operations.Application.Cases.IOperationsAss
 builder.Services.AddOperationsPersistence(builder.Configuration);
 builder.Services.AddHttpClient("crm-pricing-acceptance", client => client.Timeout = TimeSpan.FromSeconds(12));
 builder.Services.AddOperationsInfrastructure(builder.Configuration);
+builder.Services.AddSingleton<Dhole.Operations.Infrastructure.OperationsIncotermCatalog>();
 builder.Services.AddHostedService<DatabaseMigrationService>();
 builder.Services.AddHostedService<OperationsOutboxPublisher>();
 builder.Services.AddHttpClient("auth-operations-team-permissions", client => client.Timeout = TimeSpan.FromSeconds(15))

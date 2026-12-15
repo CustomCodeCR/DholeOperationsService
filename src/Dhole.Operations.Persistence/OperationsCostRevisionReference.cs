@@ -150,7 +150,8 @@ public static class OperationsCostRevisionReference
     public static bool TryBuildSavedSnapshot(OperationsCase operation, OperationsAcceptedQuoteSnapshot snapshot,
         OperationsQuoteDiscrepancyReview review, int savedRevision, IReadOnlyList<SavedCost> savedCosts,
         IReadOnlyList<OperationsCostCheck> checks, string savedSnapshotJson, out string? referenceJson, out string reason,
-        bool commerciallyAccepted = false, IEnumerable<OperationsCaseServiceLine>? serviceProposals = null)
+        bool commerciallyAccepted = false, IEnumerable<OperationsCaseServiceLine>? serviceProposals = null,
+        IReadOnlyDictionary<string, string>? incoterms = null)
     {
         referenceJson = null;
         reason = "La revisión guardada no coincide con la identidad de la solicitud.";
@@ -167,7 +168,7 @@ public static class OperationsCostRevisionReference
                 source["commercialRevision"]?.GetValue<int>() != savedRevision ||
                 root["costLines"] is not JsonArray lines || source["costLines"] is not JsonArray proposedLines) return false;
             var comparison = OperationsQuoteComparison.WithCostChecks(
-                OperationsQuoteComparison.Compare(operation, snapshot, serviceProposals), snapshot, checks);
+                OperationsQuoteComparison.Compare(operation, snapshot, serviceProposals, incoterms), snapshot, checks);
             var differences = comparison.Differences.ToArray();
             if (comparison.Fingerprint != review.Fingerprint || differences.Length == 0)
             {
@@ -177,7 +178,7 @@ public static class OperationsCostRevisionReference
             var savedReference = new OperationsAcceptedQuoteSnapshot { Id = snapshot.Id, CaseId = snapshot.CaseId,
                 QuoteId = snapshot.QuoteId, AcceptedOptionId = snapshot.AcceptedOptionId, CommercialRevision = savedRevision,
                 SnapshotJson = savedSnapshotJson };
-            var savedComparison = OperationsQuoteComparison.Compare(operation, savedReference, serviceProposals);
+            var savedComparison = OperationsQuoteComparison.Compare(operation, savedReference, serviceProposals, incoterms);
             void Copy(string key) => root[key] = source[key]?.DeepClone();
             void CopyNested(string section, params string[] keys)
             {

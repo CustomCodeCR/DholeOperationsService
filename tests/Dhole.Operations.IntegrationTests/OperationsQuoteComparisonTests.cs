@@ -42,6 +42,25 @@ public sealed class OperationsQuoteComparisonTests
     }
 
     [TestMethod]
+    public void HistoricalCatalogIncotermsProduceCanonicalExwReviewWithPickupAndCargoChanges()
+    {
+        var caseId = Guid.NewGuid(); var quoteId = Guid.NewGuid(); var rateId = Guid.NewGuid();
+        var operation = new OperationsCase { Id = caseId, SourceQuoteId = quoteId, SourceQuoteOptionId = rateId,
+            ModalityCode = "FCL", OpeningDataJson = """{"incoterm":"INC-2026-009","incotermName":"FOB","pickupAddress":"Ningbo","actualWeightKg":33234,"packageCount":155,"volumeValue":119.408,"volumeUnit":"CBM"}""" };
+        var snapshot = new OperationsAcceptedQuoteSnapshot { CaseId = caseId, QuoteId = quoteId, AcceptedOptionId = rateId,
+            CommercialRevision = 1, SnapshotJson = """{"shipmentMode":"Fcl","incoterm":"INC-2026-004","cargo":{"weightKg":36000,"packages":0,"volumeCbm":0}}""" };
+        var catalog = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["INC-2026-004"] = "FOB", ["INC-2026-009"] = "EXW" };
+        var comparison = OperationsQuoteComparison.Compare(operation, snapshot, incoterms: catalog);
+        var term = comparison.Differences.Single(x => x.Field == "incoterm");
+        Assert.AreEqual("FOB", term.Quoted);
+        Assert.AreEqual("EXW", term.Current);
+        Assert.IsTrue(comparison.Differences.Any(x => x.Field == "pickupAddress" && x.Current == "Ningbo"));
+        Assert.IsTrue(comparison.Differences.Any(x => x.Field == "packageCount"));
+        Assert.IsTrue(comparison.Differences.Any(x => x.Field == "volumeValue"));
+        Assert.IsNotNull(OperationsQuoteComparison.CreateExwPickupReview(operation, snapshot, comparison, Guid.NewGuid(), Guid.NewGuid(), DateTimeOffset.UtcNow, 6));
+    }
+
+    [TestMethod]
     public void QuotedWeightIsNotConfirmedActualWeight()
     {
         var snapshot = new OperationsAcceptedQuoteSnapshot { SnapshotJson = """{"cargo":{"weightKg":1000}}""" };
