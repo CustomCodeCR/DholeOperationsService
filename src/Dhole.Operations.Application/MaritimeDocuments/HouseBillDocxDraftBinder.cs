@@ -70,6 +70,34 @@ public static class HouseBillDocxDraftBinder
         return string.Join("\n", lines).TrimEnd('\n');
     }
 
+    private static (string Freight, string Prepaid, string Collect) DocumentCharges(HouseBillDraft draft, int pageIndex)
+    {
+        if (pageIndex > 0) return ("SEE PAGE 1", "", "");
+        string Money(HouseBillChargeAmount? charge) => charge is null ? "PENDING" :
+            charge.Currency + " " + Number(charge.Amount);
+        var rows = new List<string> { "FLETE INTERNACIONAL " +
+            (draft.InternationalFreight.HasValue ? draft.Currency + " " + Number(draft.InternationalFreight) : "PENDING") };
+        if (draft.IncludeExw) rows.Add("CARGOS EXW " + Money(draft.OriginCharges));
+        if (draft.IncludeThc) rows.Add("CARGOS THC/D " + Money(draft.ThcCharges));
+        if (draft.PanamaCostaRica) rows.Add("FLETE INTERNACIONAL TERRESTRE PTY - CRC " + Money(draft.LandFreight));
+        var lines = new List<string>();
+        var prepaid = new List<string>();
+        var collect = new List<string>();
+        foreach (var row in rows)
+        {
+            var wrapped = Wrap(row, 32, 3);
+            for (var i = 0; i < wrapped.Length; i++)
+            {
+                lines.Add(wrapped[i]);
+                prepaid.Add(i == 0 && draft.FreightPayment == "Prepaid" ? "X" : "");
+                collect.Add(i == 0 && draft.FreightPayment == "Collect" ? "X" : "");
+            }
+        }
+        if (lines.Count > 8) throw new InvalidOperationException("HBL_LAYOUT_FIELD_TOO_LONG");
+        return (string.Join("\n", lines), string.Join("\n", prepaid).TrimEnd('\n'),
+            string.Join("\n", collect).TrimEnd('\n'));
+    }
+
     public static byte[] Render(byte[] original, HouseBillDraft draft, string caseReference)
     {
         if (!Convert.ToHexString(SHA256.HashData(original)).Equals(TemplateSha256, StringComparison.OrdinalIgnoreCase))
@@ -109,6 +137,7 @@ public static class HouseBillDocxDraftBinder
                 }
 
                 var rows = all.Skip(pageIndex * LinesPerPage).Take(LinesPerPage).ToArray();
+                var charges = DocumentCharges(draft, pageIndex);
                 var fields = new Dictionary<string, string>(StringComparer.Ordinal)
                 {
                     ["shipper"] = Party(draft.Shipper),
@@ -136,10 +165,9 @@ public static class HouseBillDocxDraftBinder
                     ["volume"] = CargoColumn(rows, r => VolumeNumber(r.MeasurementCbm) + " CBM", 19,
                         (pages > 1 ? "TOTAL (ALL)" : "TOTAL") + "\n" + VolumeNumber(totals.MeasurementCbm) + " CBM"),
                     ["total"] = Fit(Number(totals.Packages) + (pages > 1 ? " (ALL)" : ""), 22),
-                    ["collect"] = pageIndex == 0 && draft.FreightPayment == "Collect" ? "X" : "",
-                    ["prepaid"] = pageIndex == 0 && draft.FreightPayment == "Prepaid" ? "X" : "",
-                    ["freight"] = pageIndex > 0 ? "SEE PAGE 1" : Fit("FLETE INTERNACIONAL " +
-                        (draft.InternationalFreight.HasValue ? draft.Currency + " " + Number(draft.InternationalFreight) : "PENDING"), 32, 3),
+                    ["collect"] = charges.Collect,
+                    ["prepaid"] = charges.Prepaid,
+                    ["freight"] = charges.Freight,
                     ["date"] = "NOT ISSUED"
                 };
                 foreach (var (key, value) in fields)
