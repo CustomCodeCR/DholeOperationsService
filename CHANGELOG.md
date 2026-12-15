@@ -1,3 +1,7 @@
+## [1.9.3] - 2026-12-15
+
+- Allow explicit cost-only requests with a scope-bound fingerprint, preserved confirmed costs, and versioned amendment of the same scoped request. Coordinated CI and authenticated staging acceptance pending.
+
 ## [1.9.2] - 2026-12-15
 
 - Cache public LibreOffice/font runtime layer across hosted builds, refresh weekly and verify exact image tags plus PDF renderer in PR CI. Preserve verified staging/production image artifacts and deploy gates. CI/staging pending.
