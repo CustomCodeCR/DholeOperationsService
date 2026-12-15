@@ -25,6 +25,12 @@ builder.WebHost.ConfigureKestrel(options =>
 builder.Services.AddGrpc();
 builder.Services.AddHttpClient("crm-operations-contacts", client =>
     client.Timeout = TimeSpan.FromSeconds(10));
+builder.Services.AddHttpClient("pricing-hbl-freight", client =>
+{
+    var address = builder.Configuration["Pricing:ApiBaseUrl"] ?? "http://pricing-api:8080/";
+    client.BaseAddress = new Uri(address.TrimEnd('/') + "/");
+    client.Timeout = TimeSpan.FromSeconds(25);
+}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
 builder.Services.AddHttpClient("auth-operations-users", client => client.Timeout = TimeSpan.FromSeconds(8));
 builder.Services.AddHttpClient("operations-document-storage", client => client.Timeout = TimeSpan.FromSeconds(10))
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
