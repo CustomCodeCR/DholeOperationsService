@@ -35,6 +35,6 @@ public sealed class OperationsQuoteServiceProposalTests
         Assert.IsFalse(OperationsQuoteComparison.TryReadQuotedServiceIds("{}", out _));
         Assert.IsFalse(OperationsQuoteComparison.TryReadQuotedServiceIds("""{"services":[{}]}""", out _));
         Assert.IsTrue(OperationsQuoteComparison.TryReadQuotedServiceIds("""{"services":[]}""", out var ids));
-        Assert.AreEqual(0, ids.Count);
+        Assert.IsEmpty(ids);
     }
 }
