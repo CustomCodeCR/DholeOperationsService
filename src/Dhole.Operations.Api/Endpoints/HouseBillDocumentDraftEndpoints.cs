@@ -21,6 +21,36 @@ internal static class HouseBillDocumentDraftEndpoints
             JsonSerializer.Deserialize<HouseBillDocumentInputs>(saved.PayloadJson, Json)
             ?? throw new InvalidOperationException("HBL_DRAFT_INVALID");
 
+    internal static async Task<IResult> RenderAsync(HouseBillDraft draft, string idtra, long draftVersion,
+        string format, CancellationToken ct)
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "Templates", "Maritime", "house-bill-draft.docx");
+        if (!File.Exists(path))
+            return Results.Json(new { code = "OPERATIONS_HBL_TEMPLATE_UNAVAILABLE" }, statusCode: 503);
+        try
+        {
+            var template = await File.ReadAllBytesAsync(path, ct);
+            var docx = HouseBillDocxDraftBinder.Render(template, draft, idtra);
+            RoadPreviewPdfConverter.ValidatePackage(docx);
+            var fileName = $"BORRADOR-HBL-{idtra}-v{draftVersion}";
+            if (format == "pdf")
+                return Results.File(await RoadPreviewPdfConverter.ConvertAsync(docx, ct), "application/pdf", fileName + ".pdf");
+            return Results.File(docx, "application/vnd.openxmlformats-officedocument.wordprocessingml.document", fileName + ".docx");
+        }
+        catch (InvalidOperationException ex) when (ex.Message is "HBL_LAYOUT_FIELD_TOO_LONG" or "HBL_DRAFT_INVALID")
+        {
+            return Results.Conflict(new { code = "OPERATIONS_HBL_PREVIEW_LAYOUT_OR_DATA" });
+        }
+        catch (InvalidOperationException ex) when (ex.Message.StartsWith("ROAD_PDF_", StringComparison.Ordinal))
+        {
+            return Results.Json(new { code = "OPERATIONS_HBL_PDF_UNAVAILABLE" }, statusCode: 503);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException or System.Xml.XmlException or ArgumentException or System.ComponentModel.Win32Exception)
+        {
+            return Results.Json(new { code = "OPERATIONS_HBL_TEMPLATE_INVALID" }, statusCode: 503);
+        }
+    }
+
     internal static void Map(RouteGroupBuilder api)
     {
         api.MapPut("/cases/{id:guid}/house-bill-draft", async (Guid id, SaveRequest input,
