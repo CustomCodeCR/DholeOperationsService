@@ -1,3 +1,7 @@
+## [1.10.0] - 2026-12-15
+
+- Candidate: own HBL protected data projection, rules and totals; document lifecycle pending.
+
 ## [1.9.2] - 2026-12-15
 
 - Cache public LibreOffice/font runtime layer across hosted builds, refresh weekly and verify exact image tags plus PDF renderer in PR CI. Preserve verified staging/production image artifacts and deploy gates. CI/staging pending.
