@@ -1,6 +1,6 @@
 ## [1.10.1] - 2026-12-15
 
-- Validate the exact accepted quotation identity for modification requests submitted through the shared Pricing endpoint, under the existing case authorization, snapshot, fingerprint, transactional outbox and amendment checks. Coordinated CI and staging pending.
+- Validate the exact accepted quotation identity for modification requests submitted through the shared Pricing endpoint, under the existing case authorization, snapshot, fingerprint, transactional outbox and amendment checks. Compare explicit single-line LCL/LTL dimensions and existing single delivery address against accepted snapshot. Coordinated CI and staging pending.
 
 ## [1.10.0] - 2026-12-15
 

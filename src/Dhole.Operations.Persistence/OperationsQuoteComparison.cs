@@ -109,6 +109,27 @@ public static class OperationsQuoteComparison
             .OrderBy(x => x.Key, StringComparer.Ordinal).Select(x => x.Sum(v => v.Count)
                 .ToString("0.####", CultureInfo.InvariantCulture) + " × " + x.Key));
     }
+    // Compare physical dimensions only when the accepted quote has one cargo
+    // line and the operator supplied explicit measurements. Do not distribute
+    // aggregate measurements among several heterogeneous packages.
+    private static decimal? CargoDimension(JsonElement cargo, string camel, string pascal)
+    {
+        var lines = Parse(Text(cargo, "cargoLinesJson"));
+        if (lines.ValueKind != JsonValueKind.Array || lines.GetArrayLength() != 1) return null;
+        var line = lines[0];
+        return Number(line, camel) ?? Number(line, pascal);
+    }
+
+    private static string? SingleInlandAddress(JsonElement quote, string plural, string singular)
+    {
+        var inland = Parse(Text(quote, "inlandServiceLocationsJson"));
+        var points = Get(inland, plural);
+        if (points.ValueKind == JsonValueKind.Array)
+            return points.GetArrayLength() == 1 ? Text(points[0], "address") ?? Text(points[0], "Address") : null;
+        var point = Get(inland, singular);
+        return Text(point, "address") ?? Text(point, "Address");
+    }
+
     private static string? IncotermCode(string? raw)
     {
         if (string.IsNullOrWhiteSpace(raw)) return null;
@@ -208,6 +229,23 @@ public static class OperationsQuoteComparison
                     ? null : CurrentQuantity(current, "weightValue", "weightUnit", "weightKg", "KG", "LB", 0.45359237m)), "kg"));
         Add("volumeValue", "Volumen (CBM)", Quantity(Number(cargo, "volumeCbm"), "CBM"),
             Quantity(CurrentQuantity(current, "volumeValue", "volumeUnit", "volumeCbm", "CBM", "CFT", 0.028316846592m), "CBM"));
+        if (currentShipment is "LCL" or "LTL")
+        {
+            foreach (var (key, persisted, label) in new[] {
+                ("cargoLengthCm", "LengthCm", "Largo (cm)"),
+                ("cargoWidthCm", "WidthCm", "Ancho (cm)"),
+                ("cargoHeightCm", "HeightCm", "Alto (cm)") })
+            {
+                var before = CargoDimension(cargo, char.ToLowerInvariant(persisted[0]) + persisted[1..], persisted);
+                var after = Number(current, key);
+                if (after is > 0 && before is > 0)
+                    Add(key, label, Quantity(before, "cm"), Quantity(after, "cm"));
+            }
+        }
+        var deliveryBefore = SingleInlandAddress(quote, "deliveries", "delivery");
+        var deliveryAfter = Text(current, "destinationAddress");
+        if (deliveryBefore is not null && deliveryAfter is not null)
+            Add("destinationAddress", "Dirección de entrega", deliveryBefore, deliveryAfter);
         Add("equipment", "Equipos y cantidades", Equipment(Get(quote, "equipment"), "equipmentName", "equipmentCode"),
             Equipment(Get(current, "equipment"), "equipmentName", "equipmentType"));
         var currentConsolidationType = Text(current, "consolidationType");
@@ -361,7 +399,7 @@ public static class OperationsQuoteComparison
     }
 
     public static bool RequiresFullRequotation(Result comparison, int changedCostThreshold = 6) =>
-        comparison.Differences.Any(x => x.Field is "shipmentType" or "transportType" or "incoterm" or "pol" or "poe" or "pod" or "pickupAddress" or "equipment" or "warehouseId") ||
+        comparison.Differences.Any(x => x.Field is "shipmentType" or "transportType" or "incoterm" or "pol" or "poe" or "pod" or "pickupAddress" or "destinationAddress" or "equipment" or "warehouseId" or "cargoLengthCm" or "cargoWidthCm" or "cargoHeightCm" or "volumeValue") ||
         comparison.Differences.Count(x => x.Field.StartsWith("cost:", StringComparison.Ordinal)) >= Math.Max(1, changedCostThreshold);
 
     public static string Severity(Result comparison, string? reviewStatus, int changedCostThreshold = 6) =>
