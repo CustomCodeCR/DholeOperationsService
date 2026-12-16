@@ -56,9 +56,14 @@ public static class OperationsCargoMeasurements
         if (OriginKeys.Any(data.ContainsKey) ||
             !string.IsNullOrWhiteSpace(Text(data["weightValue"])) ||
             !string.IsNullOrWhiteSpace(Text(data["weightKg"])) ||
-            !string.IsNullOrWhiteSpace(Text(data["clientPoReference"])) ||
             !string.IsNullOrWhiteSpace(Text(data["invoiceReference"])))
-            throw new ArgumentException("Actual weight, individual equipment and commercial references belong to Origin.");
+            throw new ArgumentException("Actual weight, individual equipment and invoice references belong to Origin.");
+        if (data.TryGetPropertyValue("clientPoReference", out var reference) && reference is not null)
+        {
+            if (reference is not JsonValue value || !value.TryGetValue<string>(out var po) || po is null || po.Length > 250)
+                throw new ArgumentException("Commercial reference must be text of at most 250 characters.");
+            data["clientPoReference"] = po.Trim();
+        }
     }
 
     public static void SetOriginReferences(JsonObject data, string? clientPoReference, string? invoiceReference)

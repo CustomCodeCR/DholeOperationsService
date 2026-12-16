@@ -270,13 +270,13 @@ public static class OperationsOpeningDraftPolicy
                     "Container conditions must match planned equipment and shipment flags");
             if (hasUnitConditions && imoUnits.Length > 0)
             {
-                Required("imoClass", imoUnits.All(unit => UnitText(unit, "imoClass")));
-                Required("unNumber", imoUnits.All(unit => UnitText(unit, "unNumber")));
+                Deferred("imoClass", imoUnits.All(unit => UnitText(unit, "imoClass")), "Origin must confirm dangerous cargo information before shipment");
+                Deferred("unNumber", imoUnits.All(unit => UnitText(unit, "unNumber")), "Origin must confirm dangerous cargo information before shipment");
             }
             else if (Flag("isImo"))
             {
-                Required("imoClass", !string.IsNullOrWhiteSpace(Text("imoClass")));
-                Required("unNumber", !string.IsNullOrWhiteSpace(Text("unNumber")));
+                Deferred("imoClass", !string.IsNullOrWhiteSpace(Text("imoClass")), "Origin must confirm dangerous cargo information before shipment");
+                Deferred("unNumber", !string.IsNullOrWhiteSpace(Text("unNumber")), "Origin must confirm dangerous cargo information before shipment");
             }
             else
             {
@@ -352,7 +352,7 @@ public static class OperationsOpeningDraftPolicy
                 Deferred("consolidation", HasValue("consolidationReference") || HasValue("consolidation") || HasValue("consolidationId") || Positive("consolidationNumber"),
                     "Consolidation can be confirmed by origin");
             else NotApplicable("consolidation", "Consolidation not required for this shipment");
-            if (basicManual && shipment == "FCL") Required("carrierReference", HasValue("carrierReference"));
+            if (basicManual && shipment == "FCL") Deferred("carrierReference", HasValue("carrierReference"), "Carrier may be confirmed by origin");
             else if (basicManual) NotApplicable("carrierReference", "Carrier is captured at opening only for FCL");
             else if (nonMaritime)
                 NotApplicable("carrierReference", "Maritime carrier is not applicable");

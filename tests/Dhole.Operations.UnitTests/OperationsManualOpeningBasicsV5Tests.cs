@@ -35,7 +35,7 @@ public sealed class OperationsManualOpeningBasicsV5Tests
     public void FullContainerRequiresCarrierNotWarehouseAndAllowsMissingMeasurements()
     {
         CollectionAssert.AreEqual(Array.Empty<string>(), OperationsOpeningDraftPolicy.MissingFields("FCL", Fcl, true));
-        CollectionAssert.Contains(OperationsOpeningDraftPolicy.MissingFields("FCL", Fcl.Replace("\"carrierReference\":\"Carrier\"", "\"carrierReference\":\"\""), true), "carrierReference");
+        CollectionAssert.DoesNotContain(OperationsOpeningDraftPolicy.MissingFields("FCL", Fcl.Replace("\"carrierReference\":\"Carrier\"", "\"carrierReference\":\"\""), true), "carrierReference");
         CollectionAssert.DoesNotContain(OperationsOpeningDraftPolicy.MissingFields("FCL", Fcl.Replace("\"volumeValue\":\"2\"", "\"volumeValue\":\"\""), true), "volume");
     }
 
@@ -62,7 +62,7 @@ public sealed class OperationsManualOpeningBasicsV5Tests
         CollectionAssert.AreEqual(Array.Empty<string>(), OperationsOpeningDraftPolicy.MissingFields("FCL", json, true));
         Assert.AreEqual("PENDIENTE_PERMITIDO", OperationsOpeningDraftPolicy.EvaluateFields("FCL", json, true).Single(x => x.FieldCode == "overweight").CompletionStatus);
         CollectionAssert.Contains(OperationsOpeningDraftPolicy.MissingFields("FCL", json.Replace("\"unitNumber\":2", "\"unitNumber\":1"), true), "equipmentConditions");
-        CollectionAssert.Contains(OperationsOpeningDraftPolicy.MissingFields("FCL", json.Replace("\"unNumber\":\"1203\"", "\"unNumber\":\"\""), true), "unNumber");
+        CollectionAssert.DoesNotContain(OperationsOpeningDraftPolicy.MissingFields("FCL", json.Replace("\"unNumber\":\"1203\"", "\"unNumber\":\"\""), true), "unNumber");
         CollectionAssert.Contains(OperationsOpeningDraftPolicy.MissingFields("FCL", json.Replace("\"incoterm\":\"FOB\",\"isImo\":true", "\"incoterm\":\"FOB\",\"isImo\":false"), true), "equipmentConditions");
     }
 
