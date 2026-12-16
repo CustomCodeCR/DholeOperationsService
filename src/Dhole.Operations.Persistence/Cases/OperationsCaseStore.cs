@@ -253,6 +253,36 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             x.EventId == input.SourceEventId, ct);
         var manualCaseId = GuidProperty(accepted, "manualCaseId");
         var requestId = GuidProperty(accepted, "quoteLinkRequestId");
+        // An explicit historical IDTRA may already exist as a manual opening.
+        // Reuse only the exact, compatible case; never re-key or merge conflicting cases.
+        if (!processed && manualCaseId == Guid.Empty && requestId == Guid.Empty && historicalNumber.HasValue &&
+            !await db.Cases.AsNoTracking().AnyAsync(c => c.SourceQuoteId == input.QuoteId, ct))
+        {
+            var existing = await db.Cases.AsNoTracking().SingleOrDefaultAsync(c =>
+                c.Idtra == historicalIdtra && c.SequenceNumber == historicalNumber.Value &&
+                c.ApertureType == "MANUAL" && !c.SourceQuoteId.HasValue &&
+                c.AccountId == input.AccountId && c.CompanyId == input.CompanyId, ct);
+            if (existing is not null)
+            {
+                var existingLock = "operations-quote-link:" + existing.Id.ToString("N");
+                await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({existingLock}, 0));", ct);
+                var current = await db.Cases.SingleAsync(c => c.Id == existing.Id, ct);
+                if (current.SourceQuoteId.HasValue || current.Status is "CANCELLED" or "COMPLETED" ||
+                    !string.Equals(current.ModalityCode, input.ModalityCode, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("Historical IDTRA does not match the active manual case.");
+                var reservation = await db.CaseQuoteLinks.SingleOrDefaultAsync(l => l.CaseId == current.Id && l.Status == "PENDING_LINK", ct);
+                if (reservation is not null)
+                    throw new InvalidOperationException("Historical IDTRA already has a pending quote link.");
+                manualCaseId = current.Id;
+                var historicalLink = new OperationsCaseQuoteLink {
+                    CaseId = current.Id, QuoteId = input.QuoteId, QuoteOptionId = input.AcceptedOptionId,
+                    Status = "PENDING_LINK", IsPrimary = false, LinkedBy = input.ActorUserId
+                };
+                db.CaseQuoteLinks.Add(historicalLink);
+                await db.SaveChangesAsync(ct);
+                requestId = historicalLink.Id;
+            }
+        }
         if (manualCaseId != Guid.Empty || requestId != Guid.Empty)
         {
             if (manualCaseId == Guid.Empty || requestId == Guid.Empty || !historicalNumber.HasValue)

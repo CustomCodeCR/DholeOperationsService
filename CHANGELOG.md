@@ -1,3 +1,7 @@
+## [1.12.0] - 2026-12-16
+
+- Candidate: tenant-scoped IDTRA search, role-gated quote linking, exact compatible historical manual case reuse and authorization regression test. Pre-acceptance reservation and unlink/replace pending. CI and staging pending.
+
 ## [1.11.8] - 2026-12-16
 
 - Preserve administrator navigation, prepare real documentary checklist stages independently of itinerary, allow administrator completion of persisted documentary tasks, support explicit protected document replacement and audited logical removal with retained history; exclude withdrawn documents from current evidence. CI and authenticated staging pending.

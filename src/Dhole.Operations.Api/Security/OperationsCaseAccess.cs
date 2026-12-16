@@ -39,6 +39,17 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
              .SelectMany(x => x.Value.Split([' ', ',', ';'], StringSplitOptions.RemoveEmptyEntries))
              .Contains(scope, StringComparer.OrdinalIgnoreCase));
 
+    public static bool IsPricingActor(ClaimsPrincipal user) =>
+        user.Identity?.IsAuthenticated == true &&
+        (IsSystemAdministrator(user) || user.IsInRole("Pricing") ||
+         user.Claims.Where(c => c.Type is ClaimTypes.Role or "role" or "roles")
+             .SelectMany(c => c.Value.Split([',', ';'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+             .Any(role => role.Equals("Pricing", StringComparison.OrdinalIgnoreCase)));
+
+    public static bool CanLinkQuote(ClaimsPrincipal user) =>
+        IsPricingActor(user) && HasScope(user, "operations.pricing.quote.link") &&
+        HasScope(user, "pricing.idtra.link");
+
     // Legacy team management retains its original permissions.
     public static bool HasTeamPermission(ClaimsPrincipal user, string scope) =>
         HasScope(user, scope) || HasScope(user, "operations.team.manage");
