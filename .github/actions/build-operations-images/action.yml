@@ -1,0 +1,67 @@
+name: Build Operations images
+description: Reuse the public renderer layer while building exact commit-specific application images.
+inputs:
+  image-tag:
+    required: true
+    description: Local image tag (staging, latest or ci).
+  github-token:
+    required: true
+    description: Read-only NuGet package token, passed through BuildKit secret.
+runs:
+  using: composite
+  steps:
+    - name: Set up Buildx
+      uses: docker/setup-buildx-action@v3
+    - name: Select build metadata
+      id: meta
+      shell: bash
+      env:
+        IMAGE_TAG: ${{ inputs.image-tag }}
+      run: |
+        set -euo pipefail
+        case "$IMAGE_TAG" in staging|latest|ci) ;; *) exit 2 ;; esac
+        echo "sha_tag=${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+        # Revalidate signed package indexes at least once per UTC week.
+        echo "renderer_epoch=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+    - name: Restore or build public renderer layer
+      uses: docker/build-push-action@v6
+      with:
+        context: .
+        file: src/Dhole.Operations.Api/Dockerfile
+        target: renderer
+        pull: true
+        push: false
+        outputs: type=cacheonly
+        build-args: RENDERER_CACHE_EPOCH=${{ steps.meta.outputs.renderer_epoch }}
+        cache-from: type=gha,version=2,scope=operations-public-renderer-v1,timeout=2m
+        cache-to: type=gha,version=2,scope=operations-public-renderer-v1,mode=min,ignore-error=true,timeout=2m
+    - name: Build API with cached renderer
+      uses: docker/build-push-action@v6
+      with:
+        context: .
+        file: src/Dhole.Operations.Api/Dockerfile
+        pull: true
+        load: true
+        push: false
+        tags: |
+          dhole/operations-api:${{ inputs.image-tag }}
+          dhole/operations-api:${{ inputs.image-tag }}-${{ steps.meta.outputs.sha_tag }}
+        build-args: |
+          GITHUB_ACTOR=${{ github.actor }}
+          RENDERER_CACHE_EPOCH=${{ steps.meta.outputs.renderer_epoch }}
+        secrets: |
+          github_token=${{ inputs.github-token }}
+    - name: Build worker
+      uses: docker/build-push-action@v6
+      with:
+        context: .
+        file: src/Dhole.Operations.Workers/Dockerfile
+        pull: true
+        load: true
+        push: false
+        tags: |
+          dhole/operations-workers:${{ inputs.image-tag }}
+          dhole/operations-workers:${{ inputs.image-tag }}-${{ steps.meta.outputs.sha_tag }}
+        build-args: GITHUB_ACTOR=${{ github.actor }}
+        secrets: |
+          github_token=${{ inputs.github-token }}

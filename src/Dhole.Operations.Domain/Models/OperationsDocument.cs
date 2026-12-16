@@ -7,6 +7,13 @@ public sealed class OperationsDocument
     public Guid CaseId { get; set; }
     public OperationsCase Case { get; set; } = null!;
     public string DocumentTypeCode { get; set; } = string.Empty;
+    // Historical references have no proven owner or classification; remain null.
+    public Guid? OwnerStageId { get; set; }
+    public OperationsCaseStage? OwnerStage { get; set; }
+    public string? AccessClass { get; set; }
+    // Documentary classification is independent of the workflow/security owner.
+    public string? DocumentDepartmentCode { get; set; }
+    public long Version { get; set; } = 1;
     public string Status { get; set; } = "PENDING_REVIEW";
     public DateTimeOffset CreatedAtUtc { get; set; } = DateTimeOffset.UtcNow;
     public List<OperationsDocumentVersion> Versions { get; set; } = [];
@@ -22,6 +29,7 @@ public sealed class OperationsDocumentVersion
     public string FileName { get; set; } = string.Empty;
     public string MimeType { get; set; } = string.Empty;
     public string? Sha256 { get; set; }
+    public string? Comment { get; set; }
     public Guid UploadedBy { get; set; }
     public DateTimeOffset UploadedAtUtc { get; set; } = DateTimeOffset.UtcNow;
     public string ReviewStatus { get; set; } = "PENDING";

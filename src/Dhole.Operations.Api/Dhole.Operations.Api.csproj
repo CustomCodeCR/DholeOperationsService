@@ -7,11 +7,20 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.13" />
     <PackageReference Include="Grpc.AspNetCore" Version="2.80.0" />
+    <!-- Pin the transitive dependency to the patched .NET 10 release (GHSA-jhxf-6qff-p2jg). -->
+    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../Dhole.Operations.Application/Dhole.Operations.Application.csproj" />
     <ProjectReference Include="../Dhole.Operations.Contracts/Dhole.Operations.Contracts.csproj" />
     <ProjectReference Include="../Dhole.Operations.Infrastructure/Dhole.Operations.Infrastructure.csproj" />
     <ProjectReference Include="../Dhole.Operations.Persistence/Dhole.Operations.Persistence.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Remove="Templates/Road/*.docx;Templates/Maritime/*.docx" />
+    <Content Include="Templates/Road/*.docx;Templates/Maritime/*.docx" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Dhole.Operations.UnitTests" />
   </ItemGroup>
 </Project>

@@ -1,4 +1,8 @@
+using Dhole.Operations.Application.Cases;
 using Dhole.Operations.Persistence.Audit;
+using Dhole.Operations.Persistence.Cases;
+using Dhole.Operations.Api.Integrations;
+using Dhole.Operations.Domain.Services;
 using System.Data;
 using System.Text.Json;
 using Dhole.Operations.Api.Security;
@@ -12,8 +16,30 @@ namespace Dhole.Operations.Api.Endpoints;
 /// <summary>First functional v1.2 backend slice. No carrier calls or human-account provisioning.</summary>
 public static class OperationsPreparationEndpoints
 {
+    // Use the persisted receipt actor and authorized pool; failures remain retryable by the worker.
+    internal static async Task AssignQueuedTransitAsync(Guid id, HttpContext http, CancellationToken ct)
+    {
+        try
+        {
+            using var scope = http.RequestServices.CreateScope();
+            var assignmentDb = scope.ServiceProvider.GetRequiredService<OperationsDbContext>();
+            var pending = await (from stage in assignmentDb.CaseStages.AsNoTracking()
+                join entry in assignmentDb.CaseAuditEntries.AsNoTracking() on (Guid?)stage.Id equals entry.CaseStageId
+                where stage.CaseId == id && entry.CaseId == id && stage.DepartmentCode == "TRANSITO" && stage.Status == "PENDING" && stage.Case.Status == "ACTIVE" && entry.ActorUserId != null &&
+                    (entry.ActionCode == "operations.origin.fcl.transit.queued" || entry.ActionCode == "operations.origin.lcl.transit.queued" || entry.ActionCode == "operations.origin.road.transit.queued" || entry.ActionCode == "operations.origin.air.transit.queued")
+                orderby entry.OccurredAtUtc descending
+                select new { StageId = stage.Id, Actor = entry.ActorUserId!.Value }).FirstOrDefaultAsync(ct);
+            if (pending is not null)
+                await scope.ServiceProvider.GetRequiredService<AssignStageHandler>().HandleAsync(new AssignStageCommand(id, pending.StageId, pending.Actor), ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            http.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("OperationsTransitAssignment").LogError(ex, "Immediate Transit assignment failed for case {CaseId}", id);
+        }
+    }
+
     public sealed record NewCarrierConnection(Guid CompanyId, string CarrierCode, string Environment, Guid? SrmProviderId);
-    public sealed record ConfirmDeparture(long ExpectedVersion, Guid EventId, DateTimeOffset ActualDepartureAtUtc, Guid EvidenceStorageFileId);
+    public sealed record ConfirmDeparture(long ExpectedVersion, Guid EventId, DateTimeOffset ActualDepartureAtUtc, Guid? EvidenceStorageFileId, string? ActualDepartureDate = null);
     public sealed record CreateInternalNote(string Body);
 
     public static IEndpointRouteBuilder MapOperationsPreparationEndpoints(this IEndpointRouteBuilder app)
@@ -87,6 +113,55 @@ public static class OperationsPreparationEndpoints
                 connections = entries });
         });
 
+        // Registration/candidate coverage is not runtime health or authorization
+        // to query a provider. No secrets, raw external references or metadata.
+        api.MapGet("/carrier-integration-coverage", async (HttpContext http, OperationsCaseAccess access,
+            OperationsDbContext db, CancellationToken ct) =>
+        {
+            if (!OperationsCaseAccess.HasScope(http.User, "operations.carrier.connection.read")) return Results.Forbid();
+            var admin = OperationsCaseAccess.IsSystemAdministrator(http.User);
+            var company = admin ? OperationsCaseAccess.CompanyId(http.User) : await access.ResolveCompanyIdAsync(http.User, ct);
+            // Even administrators must have a concrete tenant for this projection.
+            if (!company.HasValue || company.Value == Guid.Empty) return Results.Forbid();
+            var registered = await db.CarrierConnections.AsNoTracking().Where(c => c.CompanyId == company.Value)
+                .Select(c => c.CarrierCode).ToArrayAsync(ct);
+            var items = OperationsCarrierCodes.Candidates.Select(code => new
+            {
+                carrierCode = code,
+                fclCandidate = OperationsCarrierObservation.SupportsShipment(code, "FCL", "MARITIME"),
+                lclCandidate = OperationsCarrierObservation.SupportsShipment(code, "LCL", "MARITIME"),
+                state = registered.Contains(code, StringComparer.Ordinal) ? "REVIEW_REQUIRED" : "NOT_CONFIGURED",
+                enabled = false,
+                lastSuccessfulSyncAt = (DateTimeOffset?)null
+            }).ToArray();
+            http.Response.Headers.CacheControl = "private, no-store";
+            return Results.Ok(new { items });
+        });
+
+        // Case-specific status is deliberately independent of configuration
+        // administration. Stable case/leg/provider bindings are not available yet.
+        api.MapGet("/cases/{id:guid}/origin/carrier-sync-status", async (Guid id, HttpContext http,
+            OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
+        {
+            if (!OperationsCaseAccess.HasScope(http.User, "operations.origin.read") ||
+                !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
+            var company = OperationsCaseAccess.IsSystemAdministrator(http.User) ? null : await access.ResolveCompanyIdAsync(http.User, ct);
+            var operation = await access.FilterVisibleCases(db.Cases.AsNoTracking().Where(c => c.Id == id),
+                http.User, company, department: "COORDINACION_ORIGEN").SingleOrDefaultAsync(ct);
+            if (operation is null) return Results.Forbid();
+            var opening = OperationsCargoMeasurements.Parse(operation.OpeningDataJson);
+            var transport = opening["transportType"]?.ToString()?.Trim().ToUpperInvariant();
+            var shipment = operation.ModalityCode.Trim().ToUpperInvariant();
+            var state = shipment == "MULTIMODAL" || transport == "MULTIMODAL"
+                ? "REVIEW_REQUIRED"
+                : (shipment is "FCL" or "LCL")
+                    ? (transport is "MARITIME" or "SEA" or "OCEAN" ? "NOT_CONFIGURED" : "REVIEW_REQUIRED")
+                    : transport is "AIR" or "ROAD" ? "CAPABILITY_NOT_AVAILABLE" : "REVIEW_REQUIRED";
+            http.Response.Headers.CacheControl = "private, no-store";
+            return Results.Ok(new { caseId = id, caseVersion = operation.Version, state,
+                enabled = false, lastSuccessfulSyncAt = (DateTimeOffset?)null, manualWorkflowUnchanged = true });
+        });
+
         api.MapGet("/cases/{id:guid}/origin/progress", async (Guid id, HttpContext http,
             OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
         {
@@ -105,16 +180,16 @@ public static class OperationsPreparationEndpoints
 
         api.MapPost("/cases/{id:guid}/origin/departure-confirmations", async (Guid id,
             ConfirmDeparture input, HttpContext http, OperationsCaseAccess access,
-            OperationsDbContext db, CancellationToken ct) =>
+            OperationsDbContext db, OperationsTransitionChecklist checklist, CancellationToken ct) =>
         {
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null || !OperationsCaseAccess.HasScope(http.User, "operations.origin.departure.confirm") ||
                 !await CanModifyOriginAsync(id, actor.Value, http, access, db, ct))
                 return Results.Forbid();
-            if (input.EventId == Guid.Empty || input.EvidenceStorageFileId == Guid.Empty ||
-                input.ActualDepartureAtUtc == default || input.ActualDepartureAtUtc > DateTimeOffset.UtcNow.AddMinutes(5))
-                return Results.BadRequest(new { code = "DEPARTURE_EVIDENCE_REQUIRED" });
+            if (input.EventId == Guid.Empty)
+                return Results.BadRequest(new { code = "DEPARTURE_INVALID" });
             await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+            await OperationsStageChecklistGate.LockAsync(db, id, ct);
             var lockKey = "origin-departure:" + id.ToString("N");
             await db.Database.ExecuteSqlInterpolatedAsync(
                 $"SELECT pg_advisory_xact_lock(hashtextextended({lockKey}, 0));", ct);
@@ -122,11 +197,39 @@ public static class OperationsPreparationEndpoints
             var stage = await db.CaseStages.SingleOrDefaultAsync(x =>
                 x.CaseId == id && x.DepartmentCode == "COORDINACION_ORIGEN", ct);
             if (operation is null || stage is null) return Results.NotFound();
+            var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
+            var fcl = OperationsMaritimeChecklistPolicy.Applies(operation.ModalityCode, opening);
+            var unifiedOrigin = fcl || OperationsFtlChecklistPolicy.Applies(operation.ModalityCode, opening) || OperationsAirChecklistPolicy.Applies(operation.ModalityCode, opening);
+            var dateOnly = unifiedOrigin && input.ActualDepartureDate is not null;
+            var actualAt = input.ActualDepartureAtUtc;
+            if (dateOnly)
+            {
+                if (!DateOnly.TryParseExact(input.ActualDepartureDate, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var day) ||
+                    day > DateOnly.FromDateTime(DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(-6)).DateTime))
+                    return Results.BadRequest(new { code = "DEPARTURE_DATE_INVALID" });
+                // Date precision is explicit; midnight is only the persisted date representation, not a verified time.
+                actualAt = new DateTimeOffset(day.ToDateTime(TimeOnly.MinValue), TimeSpan.FromHours(-6));
+            }
+            if (actualAt == default || actualAt > DateTimeOffset.UtcNow || (!dateOnly && (!input.EvidenceStorageFileId.HasValue || input.EvidenceStorageFileId == Guid.Empty)))
+                return Results.BadRequest(new { code = "DEPARTURE_EVIDENCE_REQUIRED" });
+            // When the new workflow is enabled, departure evidence and transfer
+            // are separate commands. No legacy shortcut may complete the stage.
+            if (checklist.EnforcementEnabled &&
+                (stage.Status is not ("READY" or "IN_PROGRESS") ||
+                 !await access.CanEditAssignedStageAsync(stage.Id, http.User, ct))) return Results.Forbid();
+            if (!dateOnly && (checklist.EnforcementEnabled || fcl) &&
+                !await db.Documents.AsNoTracking().AnyAsync(d => d.CaseId == id && d.OwnerStageId == stage.Id &&
+                    d.AccessClass == OperationsDocumentPolicy.Operational && d.Status == "APPROVED" &&
+                    d.Versions.Any(v => v.StorageFileId == input.EvidenceStorageFileId &&
+                        v.ReviewStatus == "APPROVED" && !d.Versions.Any(later => later.VersionNumber > v.VersionNumber)), ct))
+                return Results.BadRequest(new { code = "DEPARTURE_APPROVED_EVIDENCE_REQUIRED" });
             var progress = await db.OriginProgress.SingleOrDefaultAsync(x => x.CaseStageId == stage.Id, ct);
             if (progress?.ActualDepartureAtUtc is not null)
             {
                 // Returning the same result for retries avoids duplicate transitions and Outbox.
-                if (progress.DepartureEventId == input.EventId)
+                if (progress.DepartureEventId == input.EventId &&
+                    progress.ActualDepartureAtUtc == actualAt.ToUniversalTime() &&
+                    progress.EvidenceStorageFileId == (dateOnly ? null : input.EvidenceStorageFileId))
                     return Results.Ok(new { progress.StatusCode, progress.Version, duplicate = true });
                 return Results.Conflict(new { code = "DEPARTURE_ALREADY_CONFIRMED" });
             }
@@ -134,24 +237,38 @@ public static class OperationsPreparationEndpoints
                 return Results.Conflict(new { code = "ORIGIN_VERSION_CONFLICT", currentVersion = progress?.Version ?? 0L });
             if (operation.Status is "CANCELLED" or "COMPLETED" || stage.Status is "SKIPPED" or "COMPLETED")
                 return Results.Conflict(new { code = "INVALID_ORIGIN_STATE" });
+            if (!dateOnly && OperationsFtlChecklistPolicy.Applies(operation.ModalityCode, opening) && !OperationsFtlChecklistPolicy.DepartureReady(opening))
+                return Results.BadRequest(new { code = "OPERATIONS_FTL_LOADING_AND_TRACKING_REQUIRED" });
+            if (fcl && !OperationsFclChecklistPolicy.BookingReady(opening, DateTimeOffset.UtcNow,
+                OperationsFclChecklistPolicy.HasShippingOrder(await db.Documents.AsNoTracking().Where(d => d.CaseId == id).ToArrayAsync(ct), stage.Id)))
+                return Results.Conflict(new { code = "OPERATIONS_BOOKING_REQUIRED" });
+            if (!checklist.EnforcementEnabled && !unifiedOrigin)
+            {
+                var checklistBlocked = await OperationsStageChecklistGate.CheckAsync(db, operation, stage, actor.Value, "ORIGIN_DEPARTURE", ct);
+                if (checklistBlocked is not null) return checklistBlocked;
+            }
             if (progress is null)
             {
                 progress = new OperationsOriginProgress { CaseStageId = stage.Id, Version = 0 };
                 db.OriginProgress.Add(progress);
             }
             progress.StatusCode = "IN_TRANSIT";
-            progress.ActualDepartureAtUtc = input.ActualDepartureAtUtc.ToUniversalTime();
-            progress.DepartureSource = "MANUAL";
+            progress.ActualDepartureAtUtc = actualAt.ToUniversalTime();
+            progress.DepartureSource = dateOnly ? "MANUAL_DATE" : "MANUAL";
             progress.DepartureEventId = input.EventId;
-            progress.EvidenceStorageFileId = input.EvidenceStorageFileId;
+            progress.EvidenceStorageFileId = dateOnly ? null : input.EvidenceStorageFileId;
             progress.UpdatedAtUtc = DateTimeOffset.UtcNow;
             progress.Version++;
-            stage.Status = "COMPLETED";
-            stage.CompletedAtUtc = DateTimeOffset.UtcNow;
-            stage.Version++;
-            if (!await db.CaseStages.AnyAsync(x => x.CaseId == id && x.DepartmentCode == "TRANSITO", ct))
-                db.CaseStages.Add(new OperationsCaseStage { CaseId = id, DepartmentCode = "TRANSITO", Status = "READY" });
-            operation.Status = "ACTIVE";
+            if (!checklist.EnforcementEnabled && !unifiedOrigin)
+            {
+                // Preserve the previous workflow until business approval and validation.
+                stage.Status = "COMPLETED";
+                stage.CompletedAtUtc = DateTimeOffset.UtcNow;
+                stage.Version++;
+                if (!await db.CaseStages.AnyAsync(x => x.CaseId == id && x.DepartmentCode == "TRANSITO", ct))
+                    db.CaseStages.Add(new OperationsCaseStage { CaseId = id, DepartmentCode = "TRANSITO", Status = "READY" });
+                operation.Status = "ACTIVE";
+            }
             operation.Version++;
             operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.origin.departure-confirmed.v1",
@@ -159,24 +276,39 @@ public static class OperationsPreparationEndpoints
                     eventId = input.EventId, version = operation.Version })));
             OperationsAuditWriter.Case(db, id, stage.Id, actor.Value,
                 "operations.origin.departure.confirmed", null,
-                new { input.EventId, input.ActualDepartureAtUtc, input.EvidenceStorageFileId,
+                new { input.EventId, ActualDepartureAtUtc = actualAt, input.ActualDepartureDate, EvidenceStorageFileId = progress.EvidenceStorageFileId, progress.DepartureSource,
                     progress.Version, stage.Status });
             await db.SaveChangesAsync(ct);
+            if (unifiedOrigin)
+            {
+                await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);
+                await db.SaveChangesAsync(ct);
+                if (!fcl)
+                {
+                    await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);
+                    await db.SaveChangesAsync(ct);
+                }
+            }
             await tx.CommitAsync(ct);
+            if (unifiedOrigin) await AssignQueuedTransitAsync(id, http, ct);
             return Results.Ok(new { progress.StatusCode, progress.Version, duplicate = false });
         });
 
         api.MapGet("/cases/{id:guid}/internal-notes", async (Guid id, HttpContext http,
-            OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
+            OperationsCaseAccess access, OperationsDbContext db, OperationsAssignedUserLabels labels, CancellationToken ct) =>
         {
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null || !OperationsCaseAccess.HasScope(http.User, "operations.internal-note.read") ||
-                !await CanModifyOriginAsync(id, actor.Value, http, access, db, ct))
+                !await access.CanAccessLegacyOriginNotesAsync(id, http.User, ct))
                 return Results.Forbid();
-            return Results.Ok(await db.InternalNotes.AsNoTracking().Where(x => x.CaseId == id)
+            var notes = await db.InternalNotes.AsNoTracking().Where(x => x.CaseId == id && x.OwnerTeamId == null)
                 .OrderByDescending(x => x.CreatedAtUtc).Take(100)
                 .Select(x => new { x.Id, x.Body, x.CreatedBy, x.CreatedAtUtc, x.UpdatedAtUtc, x.Version })
-                .ToArrayAsync(ct));
+                .ToArrayAsync(ct);
+            var names = await labels.ReadAsync(notes.Select(x => x.CreatedBy), ct);
+            return Results.Ok(notes.Select(x => new { x.Id, x.Body, x.CreatedBy,
+                x.CreatedAtUtc, x.UpdatedAtUtc, x.Version,
+                CreatedByName = names.GetValueOrDefault(x.CreatedBy) }));
         });
 
         api.MapPost("/cases/{id:guid}/internal-notes", async (Guid id,
@@ -185,7 +317,7 @@ public static class OperationsPreparationEndpoints
         {
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null || !OperationsCaseAccess.HasScope(http.User, "operations.internal-note.create") ||
-                !await CanModifyOriginAsync(id, actor.Value, http, access, db, ct))
+                !await access.CanAccessLegacyOriginNotesAsync(id, http.User, ct))
                 return Results.Forbid();
             if (string.IsNullOrWhiteSpace(input.Body) || input.Body.Length > 10000)
                 return Results.BadRequest(new { code = "INVALID_INTERNAL_NOTE" });
@@ -197,6 +329,8 @@ public static class OperationsPreparationEndpoints
             // Never send confidential note content through central AuditLogs, SignalR or customer email.
             OperationsAuditWriter.Case(db, id, null, actor.Value,
                 "operations.internal-note.created", null, new { note.Id });
+            db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.collaboration.changed.v1",
+                JsonSerializer.Serialize(new { caseId = id })));
             await db.SaveChangesAsync(ct);
             return Results.Created($"/api/operations/cases/{id}/internal-notes/{note.Id}",
                 new { note.Id, note.CreatedAtUtc });

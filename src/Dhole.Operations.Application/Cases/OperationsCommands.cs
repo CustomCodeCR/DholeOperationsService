@@ -6,7 +6,16 @@ public sealed record CreateManualCaseCommand(
     Guid CompanyId, Guid AccountId, Guid ExecutiveUserId,
     string ModalityCode, short Priority, decimal ComplexityPoints, Guid ActorUserId,
     string? OriginCountryCode = null, string? DestinationCountryCode = null,
-    string? OpeningDataJson = null);
+    string? OpeningDataJson = null, bool SendDirectlyToOrigin = false, Guid? QuoteRateId = null);
+
+/// <summary>Only called by the verified Pricing Stream + CRM internal account contract.</summary>
+public sealed record CreateAcceptedQuoteCaseCommand(
+    Guid CompanyId, Guid AccountId, Guid ExecutiveUserId, Guid ActorUserId,
+    Guid QuoteId, Guid AcceptedOptionId, string QuoteNumber, int CommercialRevision,
+    DateTimeOffset AcceptedAtUtc, Guid SourceEventId, string CommercialSnapshotJson,
+    string ModalityCode);
+
+public sealed record AcceptedQuoteCaseCreatedResult(Guid Id, string Idtra, bool Existing);
 
 public sealed record AssignStageCommand(
     Guid CaseId, Guid StageId, Guid ActorUserId);
@@ -25,6 +34,7 @@ public sealed record DocumentExtractionQueuedResult(Guid JobId, string Status);
 public interface IOperationsCaseStore
 {
     Task<CaseCreatedResult> CreateManualAsync(CreateManualCaseCommand command, CancellationToken ct);
+    Task<AcceptedQuoteCaseCreatedResult> CreateAcceptedQuoteAsync(CreateAcceptedQuoteCaseCommand command, CancellationToken ct);
     Task<StageAssignedResult?> AssignStageAsync(AssignStageCommand command, CancellationToken ct);
     Task<DocumentRegisteredResult> RegisterDocumentAsync(RegisterDocumentCommand command, CancellationToken ct);
     Task<DocumentExtractionQueuedResult> QueueDocumentExtractionAsync(QueueDocumentExtractionCommand command, CancellationToken ct);
@@ -43,6 +53,7 @@ public sealed class CreateManualCaseHandler(IOperationsCaseStore store)
             throw new ArgumentException("Priority or complexity points out of range.");
         if (!IsCountryCode(command.OriginCountryCode) || !IsCountryCode(command.DestinationCountryCode))
             throw new ArgumentException("Country codes must be two ISO alphabetic characters when provided.");
+        if (command.QuoteRateId == Guid.Empty) throw new ArgumentException("A valid quote option is required.");
         return store.CreateManualAsync(command, ct);
     }
 

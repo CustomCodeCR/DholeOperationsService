@@ -1,0 +1,98 @@
+using Dhole.Operations.Domain.Services;
+using Dhole.Operations.Api.Endpoints;
+
+namespace Dhole.Operations.UnitTests;
+
+[TestClass]
+public sealed class Operations2027RoutingTests
+{
+    [DataRow("FCL", "CN", "CR", OperationsOriginRouting.FclTeam)]
+    [DataRow("AIR", "DE", "US", OperationsOriginRouting.LclAirTeam)]
+    [DataRow("LCL", "US", "CR", OperationsOriginRouting.UnitedStatesTeam)]
+    [DataRow("FTL", "US", "US", OperationsOriginRouting.UnitedStatesTeam)]
+    [DataRow("FTL", "US", "CR", null)]
+    [DataRow("FTL", "MX", "CR", OperationsOriginRouting.FclTeam)]
+    [DataRow("LTL", "MX", "CR", OperationsOriginRouting.LclAirTeam)]
+    [DataRow("FCL", "CR", "US", OperationsOriginRouting.CostaRicaOriginTeam)]
+    [DataRow("FTL", "CR", "GT", OperationsOriginRouting.CentralAmericaTeam)]
+    [DataRow("FTL", "CR", "PA", OperationsOriginRouting.PanamaOriginTeam)]
+    [DataRow("LCL", "PA", "CR", OperationsOriginRouting.PanamaOriginTeam)]
+    [DataRow("AIR", "CO", "CR", OperationsOriginRouting.CentralAmericaTeam)]
+    [DataRow("FCL", "CW", "CR", OperationsOriginRouting.CentralAmericaTeam)]
+    [DataRow("FTL", "CO", "CR", null)]
+    [DataRow("FTL", "DE", "CR", null)]
+    [DataRow("FCL", null, "CR", null)]
+    [TestMethod]
+    public void OriginPoolFollowsConfirmedCoverage(string mode, string? origin, string destination, string? expected)
+        => Assert.AreEqual(expected, OperationsOriginRouting.TeamName2027(mode, origin, destination));
+
+    [DataRow("FTL")]
+    [DataRow("LTL")]
+    [TestMethod]
+    public void RegionalRoadCoverageIsBidirectional(string mode)
+    {
+        foreach (var country in new[] { "GT", "SV", "HN", "NI" })
+        {
+            Assert.AreEqual(OperationsOriginRouting.CentralAmericaTeam, OperationsOriginRouting.TeamName2027(mode, country, "CR"));
+            Assert.AreEqual(OperationsOriginRouting.CentralAmericaTeam, OperationsOriginRouting.TeamName2027(mode, "CR", country));
+            Assert.AreEqual(OperationsOriginRouting.CentralAmericaTeam, OperationsOriginRouting.ManualTeamName(mode, country, "CR", "IMPORT"));
+            Assert.AreEqual(OperationsOriginRouting.CentralAmericaTeam, OperationsOriginRouting.ManualTeamName(mode, "CR", country, "EXPORT"));
+            Assert.AreEqual(OperationsOriginRouting.PanamaOriginTeam, OperationsOriginRouting.TeamName2027(mode, country, "PA"));
+            Assert.AreEqual(OperationsOriginRouting.PanamaOriginTeam, OperationsOriginRouting.TeamName2027(mode, "PA", country));
+        }
+        Assert.AreEqual(OperationsOriginRouting.CentralAmericaTeam, OperationsOriginRouting.TeamName2027(mode, "GT", "HN"));
+        Assert.AreEqual(OperationsOriginRouting.CentralAmericaTeam, OperationsOriginRouting.TeamName2027(mode, "HN", "GT"));
+        Assert.AreEqual(mode == "FTL" ? OperationsOriginRouting.FclTeam : OperationsOriginRouting.LclAirTeam,
+            OperationsOriginRouting.TeamName2027(mode, "MX", "CR"));
+        Assert.AreEqual(OperationsOriginRouting.UnitedStatesTeam, OperationsOriginRouting.TeamName2027(mode, "US", "US"));
+        Assert.IsNull(OperationsOriginRouting.TeamName2027(mode, "DE", "CR"));
+    }
+
+    [TestMethod]
+    public void GenericLandPoolsAreNoLongerProvisionedOrEligibleForNewAssignments()
+    {
+        var legacyId = Guid.NewGuid();
+        foreach (var name in OperationsOriginRouting.RetiredLandTeamNames)
+        {
+            Assert.IsFalse(OperationsTeamCatalogEndpoints.StandardTeams.Contains(("COORDINACION_ORIGEN", name)));
+            Assert.IsFalse(OperationsOriginRouting.CanRouteToTeam("COORDINACION_ORIGEN", name, legacyId, null));
+            Assert.IsFalse(OperationsOriginRouting.CanRouteToTeam("COORDINACION_ORIGEN", name, legacyId, Guid.NewGuid()));
+            Assert.IsTrue(OperationsOriginRouting.CanRouteToTeam("COORDINACION_ORIGEN", name, legacyId, legacyId));
+        }
+        Assert.IsTrue(OperationsOriginRouting.CanRouteToTeam("COORDINACION_ORIGEN", OperationsOriginRouting.CentralAmericaTeam, Guid.NewGuid(), null));
+        Assert.IsTrue(OperationsOriginRouting.CanRouteToTeam("COORDINACION_ORIGEN", OperationsOriginRouting.FclTeam, Guid.NewGuid(), null));
+        Assert.IsTrue(OperationsOriginRouting.CanRouteToTeam("COORDINACION_ORIGEN", OperationsOriginRouting.LclAirTeam, Guid.NewGuid(), null));
+    }
+
+    [TestMethod]
+    public void CatalogContainsLocalOriginAndIndependentConfigurationQueues()
+    {
+        var teams = OperationsTeamCatalogEndpoints.StandardTeams;
+        Assert.IsTrue(teams.Contains(("COORDINACION_ORIGEN", OperationsOriginRouting.CostaRicaOriginTeam)));
+        Assert.IsTrue(teams.Contains(("COORDINACION_ORIGEN", OperationsOriginRouting.PanamaOriginTeam)));
+        Assert.IsTrue(teams.Contains((OperationsDestinationCommonPolicy.RegionalCrDepartment,"Regional · Costa Rica parcial")));
+        var regional=OperationsTeamCatalogEndpoints.OperatorScopes(OperationsDestinationCommonPolicy.RegionalCrDepartment);
+        CollectionAssert.Contains(regional,OperationsDestinationCommonPolicy.RegionalCrScope);
+        CollectionAssert.DoesNotContain(regional,"operations.destination.cr");
+        CollectionAssert.DoesNotContain(regional,"operations.destination.pa");
+        var inventory=OperationsTeamCatalogEndpoints.OperatorScopes("INVENTARIOS");
+        CollectionAssert.Contains(inventory,"operations.inventory.write");
+        CollectionAssert.DoesNotContain(inventory,"operations.inventory.reconcile");
+        CollectionAssert.Contains(OperationsTeamCatalogEndpoints.SupervisorScopes("INVENTARIOS"),"operations.inventory.reconcile");
+        Assert.IsFalse(inventory.Any(scope=>scope.StartsWith("operations.destination.")));
+        foreach (var department in new[] { "INVENTARIOS", "CUENTAS_CORPORATIVAS", "PRICING" })
+        {
+            Assert.IsTrue(teams.Any(t => t.Department == department));
+            if(department!="INVENTARIOS") Assert.IsEmpty(OperationsTeamCatalogEndpoints.OperatorScopes(department));
+        }
+    }
+
+    [DataRow("AIRCONSOL", "AIRCONSOL", "DE", "CR", OperationsOriginRouting.LclAirTeam)]
+    [DataRow("MULTIMODAL", "FCL", "CN", "CR", OperationsOriginRouting.FclTeam)]
+    [DataRow("MULTIMODAL", "LTL", "PA", "CR", OperationsOriginRouting.PanamaOriginTeam)]
+    [DataRow("MULTIMODAL", "FTL", "MX", "CR", OperationsOriginRouting.FclTeam)]
+    [DataRow("MULTIMODAL", "", "CN", "CR", null)]
+    [TestMethod]
+    public void RoutingUsesEffectiveShipment(string modality, string shipment, string origin, string destination, string? expected)
+        => Assert.AreEqual(expected, OperationsOriginRouting.TeamName2027(OperationsOriginRouting.RoutingModality(modality, shipment), origin, destination));
+}

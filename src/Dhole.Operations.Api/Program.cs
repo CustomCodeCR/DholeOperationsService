@@ -16,21 +16,48 @@ using Microsoft.IdentityModel.Tokens;
 using StackExchange.Redis;
 
 var builder = WebApplication.CreateBuilder(args);
+// Granular permission claims can exceed the 32 KiB default; keep a finite budget.
+builder.WebHost.ConfigureKestrel(options =>
+{
+    options.Limits.MaxRequestHeadersTotalSize = 128 * 1024;
+    options.Limits.Http2.MaxRequestHeaderFieldSize = 128 * 1024;
+});
 builder.Services.AddGrpc();
 builder.Services.AddHttpClient("crm-operations-contacts", client =>
     client.Timeout = TimeSpan.FromSeconds(10));
+builder.Services.AddHttpClient("pricing-hbl-freight", client =>
+{
+    var address = builder.Configuration["Pricing:ApiBaseUrl"] ?? "http://pricing-api:8080/";
+    client.BaseAddress = new Uri(address.TrimEnd('/') + "/");
+    client.Timeout = TimeSpan.FromSeconds(25);
+}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
 builder.Services.AddHttpClient("auth-operations-users", client => client.Timeout = TimeSpan.FromSeconds(8));
+builder.Services.AddHttpClient("operations-document-storage", client => client.Timeout = TimeSpan.FromSeconds(10))
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+builder.Services.AddHttpClient("operations-document-ocr", client => client.Timeout = TimeSpan.FromSeconds(175))
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddScoped<Dhole.Operations.Api.Integrations.OperationsAuthUserVerifier>();
+builder.Services.AddScoped<OperationsAssignedUserLabels>();
 builder.Services.AddSignalR();
+builder.Services.AddSingleton<OperationsRealtimeSubscriptions>();
+builder.Services.AddSingleton<OperationsRealtimeTicketStore>();
 builder.Services.AddScoped<OperationsCrmAccountResolver>();
+builder.Services.AddHttpClient("config-operations-opening", client => client.Timeout = TimeSpan.FromSeconds(10))
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+builder.Services.AddScoped<OperationsOpeningCatalogValidator>();
+builder.Services.AddScoped<OperationsDestinationCatalog>();
+builder.Services.AddScoped<OperationsTransitionChecklist>();
+builder.Services.AddScoped<OperationsItineraryCatalog>();
 builder.Services.AddAuthorization(options =>
 {
     options.AddPolicy("OperationsRealtimeRead", policy => policy.RequireAssertion(context =>
         OperationsCaseAccess.HasScope(context.User, "operations.realtime.read")));
 });
 builder.Services.AddOperationsApplication();
+builder.Services.AddHttpClient<Dhole.Operations.Application.Cases.IOperationsAssignmentEligibility, Dhole.Operations.Infrastructure.OperationsAssignmentEligibility>(client => client.Timeout = TimeSpan.FromSeconds(8));
 builder.Services.AddOperationsPersistence(builder.Configuration);
 builder.Services.AddOperationsInfrastructure(builder.Configuration);
+builder.Services.AddSingleton<Dhole.Operations.Infrastructure.OperationsIncotermCatalog>();
 builder.Services.AddScoped<OperationsCaseAccess>();
 builder.Services.AddHostedService<OperationsRealtimeRelay>();
 
@@ -48,12 +75,32 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJw
     };
     options.Events = new JwtBearerEvents
     {
-        OnMessageReceived = context =>
+        OnMessageReceived = async context =>
         {
+            if (!context.HttpContext.Request.Path.StartsWithSegments("/hubs/operations")) return;
+            if (context.Request.Query.TryGetValue("ticket", out var ticket))
+            {
+                // Only the exact transport endpoint can redeem an Operations ticket.
+                // Never fall back to other credentials for an invalid or replayed ticket.
+                if (context.Request.Path != "/hubs/operations" ||
+                    !HttpMethods.IsGet(context.Request.Method) || ticket.Count != 1)
+                {
+                    context.Fail("Invalid realtime ticket.");
+                    return;
+                }
+                try
+                {
+                    var store = context.HttpContext.RequestServices.GetRequiredService<OperationsRealtimeTicketStore>();
+                    var jwt = await store.RedeemAsync(ticket.ToString());
+                    if (jwt is null) context.Fail("Invalid or expired realtime ticket.");
+                    else context.Token = jwt; // JwtBearer still validates signature, lifetime and issuer.
+                }
+                catch (RedisException) { context.Fail("Realtime ticket unavailable."); }
+                return;
+            }
+            // Compatibility for deployed clients during the coordinated rollout.
             var token = context.Request.Query["access_token"];
-            if (!string.IsNullOrEmpty(token) && context.HttpContext.Request.Path.StartsWithSegments("/hubs/operations"))
-                context.Token = token;
-            return Task.CompletedTask;
+            if (!string.IsNullOrEmpty(token)) context.Token = token;
         }
     };
 });
@@ -74,6 +121,27 @@ app.MapGet("/ready", async (OperationsDbContext db, IConnectionMultiplexer redis
     return Results.Ok(new { status = "Ready", version = typeof(Program).Assembly.GetName().Version?.ToString(3) });
 }).AllowAnonymous();
 
+app.MapPost("/api/operations/realtime/ticket", async (HttpContext http, OperationsRealtimeTicketStore store) =>
+{
+    http.Response.Headers.CacheControl = "private, no-store";
+    if (OperationsCaseAccess.UserId(http.User) is null ||
+        !OperationsCaseAccess.HasScope(http.User, "operations.case.read"))
+        return (IResult)Results.Forbid();
+    if (!System.Net.Http.Headers.AuthenticationHeaderValue.TryParse(http.Request.Headers.Authorization.ToString(), out var authorization) ||
+        !string.Equals(authorization.Scheme, "Bearer", StringComparison.OrdinalIgnoreCase) ||
+        !OperationsRealtimeTicketStore.IsSupportedToken(authorization.Parameter))
+        return (IResult)Results.BadRequest(new { code = "OPERATIONS_REALTIME_INVALID_CREDENTIAL" });
+    try
+    {
+        var ticket = await store.IssueAsync(authorization.Parameter!);
+        return (IResult)Results.Ok(new { ticket });
+    }
+    catch (RedisException)
+    {
+        return (IResult)Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+    }
+}).RequireAuthorization();
+
 app.MapGet("/api/operations/realtime/events", async (
     DateTimeOffset? since, int? take, HttpContext http, OperationsCaseAccess access,
     OperationsDbContext db, CancellationToken ct) =>
@@ -91,24 +159,40 @@ app.MapGet("/api/operations/realtime/events", async (
         try
         {
             using var json = JsonDocument.Parse(receipt.PayloadJson);
-            if (!json.RootElement.TryGetProperty("caseId", out var value) ||
-                !Guid.TryParse(value.GetString(), out var caseId)) continue;
+            if (json.RootElement.ValueKind != JsonValueKind.Object ||
+                !json.RootElement.TryGetProperty("caseId", out var value) || value.ValueKind != JsonValueKind.String ||
+                !Guid.TryParse(value.GetString(), out var caseId) || caseId == Guid.Empty) continue;
             parsed.Add((receipt.EventId, receipt.EventName, caseId, receipt.ProcessedAtUtc ?? receipt.CreatedAtUtc));
         }
         catch (JsonException) { /* Malformed external events never become public replay data. */ }
     }
     var allowed = (await access.AccessibleCaseIdsAsync(
         parsed.Select(x => x.CaseId).Distinct().ToArray(), http.User, ct)).ToHashSet();
+    http.Response.Headers.CacheControl = "private, no-store";
     return Results.Ok(parsed.Where(x => allowed.Contains(x.CaseId)).Select(x =>
         new { x.EventId, x.EventName, x.CaseId, ProcessedAtUtc = x.At }));
 }).RequireAuthorization("OperationsRealtimeRead");
 app.MapOperationsEndpoints();
+app.MapOperationsDocumentEndpoints();
 app.MapOperationsCaseWorkspaceEndpoints();
+app.MapOperationsApertureCompletenessEndpoints();
+app.MapOperationsManualOpeningDraftEndpoints();
+app.MapOperationsCommercialReviewEndpoints();
 app.MapOperationsPreparationEndpoints();
+app.MapOperationsCollaborationEndpoints();
+app.MapOperationsCustomerNotificationEndpoints();
+app.MapOperationsTransitionEndpoints();
+app.MapOperationsClosureEndpoints();
+app.MapOperationsWorkflow2027Endpoints();
+app.MapOperationsDestinationCommonEndpoints();
+app.MapOperationsInventoryEndpoints();
+app.MapOperationsRegionalTaxEndpoints();
+app.MapOperationsItineraryEndpoints();
+app.MapOperationsConsolidationItineraryEndpoints();
 app.MapOperationsTeamValidationEndpoints();
 app.MapOperationsDashboardEndpoints();
 app.MapOperationsTeamCatalogEndpoints();
-app.MapHub<OperationsHub>("/hubs/operations");
+app.MapHub<OperationsHub>("/hubs/operations", options => options.CloseOnAuthenticationExpiration = true);
 app.MapGrpcService<OperationsHealthGrpcService>();
 
 using (var scope = app.Services.CreateScope())
@@ -119,11 +203,7 @@ using (var scope = app.Services.CreateScope())
 // Dhole API Manager: authenticated runtime inventory, not a public proxy.
 app.MapGet("/api/internal/third-party-route-catalog", (HttpContext http) =>
 {
-    var allowed = http.User.Identity?.IsAuthenticated == true &&
-        http.User.Claims.Where(c => c.Type is "scope" or "scp" or "scopes")
-            .SelectMany(c => c.Value.Split([' ', ',', ';'], StringSplitOptions.RemoveEmptyEntries))
-            .Contains("integrations.thirdparty.manage", StringComparer.OrdinalIgnoreCase);
-    if (!allowed) return (IResult)Results.StatusCode(StatusCodes.Status403Forbidden);
+    if (!Dhole.Operations.Api.Authorization.RouteCatalogAuthorization.Allows(http)) return (IResult)Results.StatusCode(StatusCodes.Status403Forbidden);
     var routes = new List<object>();
     foreach (var source in ((Microsoft.AspNetCore.Routing.IEndpointRouteBuilder)app).DataSources)
         foreach (var endpoint in source.Endpoints.OfType<Microsoft.AspNetCore.Routing.RouteEndpoint>())

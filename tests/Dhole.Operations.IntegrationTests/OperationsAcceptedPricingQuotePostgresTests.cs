@@ -1,0 +1,421 @@
+using System.Text.Json;
+using Dhole.Operations.Application.Cases;
+using Dhole.Operations.Persistence;
+using Dhole.Operations.Persistence.Cases;
+using Microsoft.EntityFrameworkCore;
+
+namespace Dhole.Operations.IntegrationTests;
+
+[TestClass]
+public sealed class OperationsAcceptedPricingQuotePostgresTests
+{
+    private static OperationsDbContext Db()
+    {
+        var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
+        if (string.IsNullOrWhiteSpace(connection))
+            Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
+        return new OperationsDbContext(new DbContextOptionsBuilder<OperationsDbContext>()
+            .UseNpgsql(connection).Options);
+    }
+
+    private static CreateAcceptedQuoteCaseCommand Quote(Guid eventId,
+        Guid quoteId, Guid optionId, Guid accountId, Guid actor, Guid company,
+        Guid executive, Guid[] serviceIds)
+    {
+        var payload = JsonSerializer.Serialize(new
+        {
+            schemaVersion = 1,
+            rateId = optionId,
+            quoteId,
+            acceptedOptionId = optionId,
+            acceptedByUserId = actor,
+            quoteNumber = "QUO-00000-000672",
+            commercialRevision = 7,
+            acceptedAtUtc = DateTimeOffset.UtcNow,
+            crmAccountId = accountId,
+            shipmentMode = "Fcl",
+            operationType = "Import",
+            incoterm = "FOB",
+            route = new { polId = Guid.NewGuid(), polName = "Shanghai",
+                poeId = Guid.NewGuid(), poeName = "Moín",
+                podId = Guid.NewGuid(), podName = "San José" },
+            cargo = new { weightKg = 20000m, volumeCbm = 23.456m,
+                packages = 18m, cargoLinesJson = "[{\"description\":\"Carga industrial\"}]" },
+            providers = new { carrierId = Guid.NewGuid(), carrierName = "Naviera verificada",
+                agentId = Guid.NewGuid(), agentName = "Agente verificado" },
+            services = serviceIds.Select((id, i) => new {
+                serviceId = id, serviceCode = i == 0 ? "FREIGHT" : "INLAND",
+                serviceName = i == 0 ? "Flete" : "Transporte interior"
+            }),
+            equipment = new[] {
+                new {equipmentId=Guid.NewGuid(), equipmentCode="40HC",
+                    equipmentName="40 High Cube",quantity=2,unitWeightsKg=new[]{10000m,9000m}},
+                new {equipmentId=Guid.NewGuid(), equipmentCode="20GP",
+                    equipmentName="20 General Purpose",quantity=1,unitWeightsKg=new[]{1000m}}
+            },
+            costLines = new[] {
+                new {rateDetailId=Guid.NewGuid(),sourceCostId=Guid.NewGuid(),
+                    description="Ocean Freight",costType="Freight",currencyCode="USD",
+                    quantity=2m,unitCost=100m,unitSale=150m},
+                new {rateDetailId=Guid.NewGuid(),sourceCostId=Guid.NewGuid(),
+                    description="Inland",costType="Inland",currencyCode="USD",
+                    quantity=1m,unitCost=50m,unitSale=80m}
+            }
+        });
+        return new CreateAcceptedQuoteCaseCommand(company,accountId,executive,actor,
+            quoteId,optionId,"QUO-00000-000672",7,DateTimeOffset.UtcNow,eventId,payload,"Fcl");
+    }
+
+    [TestMethod]
+    public async Task ExactlyOneIdtraForRepeatedEventAndSameParentQuote()
+    {
+        var company=Guid.NewGuid(); var quoteId=Guid.NewGuid();var option=Guid.NewGuid();
+        var account=Guid.NewGuid();var actor=Guid.NewGuid();var executive=Guid.NewGuid();
+        var eventId=Guid.NewGuid(); var retryEventId=Guid.NewGuid();
+        var input=Quote(eventId,quoteId,option,account,actor,company,executive,
+            [Guid.NewGuid(),Guid.NewGuid()]);
+        AcceptedQuoteCaseCreatedResult created;
+        await using(var db=Db())
+        {
+            await db.Database.MigrateAsync();
+            var migrations=await db.Database.GetAppliedMigrationsAsync();
+            CollectionAssert.Contains(migrations.ToArray(),"202611232025_OperationsAcceptedQuoteSnapshot435");
+            var writer=new OperationsCaseStore(db);
+            created=await writer.CreateAcceptedQuoteAsync(input,CancellationToken.None);
+            Assert.IsFalse(created.Existing);
+            Assert.StartsWith("IDTRA", created.Idtra);
+            Assert.DoesNotContain("-", created.Idtra);
+            var retry=await writer.CreateAcceptedQuoteAsync(input,CancellationToken.None);
+            Assert.AreEqual(created.Idtra,retry.Idtra);
+            Assert.IsTrue(retry.Existing);
+        }
+
+        await using(var db=Db())
+        {
+            var writer=new OperationsCaseStore(db);
+            var differentEvent=Quote(retryEventId,quoteId,option,account,
+                actor,company,executive,[Guid.NewGuid(),Guid.NewGuid()]);
+            var retry=await writer.CreateAcceptedQuoteAsync(differentEvent,CancellationToken.None);
+            Assert.AreEqual(created.Idtra,retry.Idtra);
+            Assert.IsTrue(retry.Existing);
+        }
+
+        await using(var db=Db())
+        {
+            Assert.AreEqual(1,await db.Cases.CountAsync(x=>x.SourceQuoteId==quoteId &&
+                x.ApertureType=="AUTOMATIC"));
+            Assert.AreEqual(1,await db.AcceptedQuoteSnapshots.CountAsync(x=>x.CaseId==created.Id));
+            Assert.AreEqual(2,await db.CaseServiceLines.CountAsync(x=>x.CaseId==created.Id &&
+                x.Source=="QUOTED"));
+            var lines=await db.CaseEquipmentLines.Where(x=>x.CaseId==created.Id)
+                .OrderBy(x=>x.EquipmentCode).ToArrayAsync();
+            Assert.HasCount(2,lines);
+            Assert.AreEqual(3,lines.Sum(x=>x.Quantity));
+            Assert.AreEqual(2,await db.CaseQuoteCosts.CountAsync(x=>x.QuoteLink.CaseId==created.Id));
+            Assert.AreEqual(2,await db.InboxMessages.CountAsync(x=>
+                x.ConsumerService=="operations-pricing-quote" && x.EventName=="pricing.quote.accepted.v1" &&
+                (x.EventId==eventId || x.EventId==retryEventId)));
+            Assert.AreEqual("PENDING_VALIDATION",await db.Cases.Where(x=>x.Id==created.Id)
+                .Select(x=>x.Status).SingleAsync());
+        }
+    }
+
+    [TestMethod]
+    public async Task ExplicitMultipleIdtrasShareOneQuoteWithoutDuplicatingOnRetries()
+    {
+        await using var db = Db();
+        await db.Database.MigrateAsync();
+        var ct = CancellationToken.None;
+        var number = await OperationsCaseStore.ReadNextIdtraAsync(db, ct);
+        var ids = new[] { $"IDTRA{number + 20}", $"IDTRA999.{number + 21}" };
+        var input = Quote(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+            Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), []);
+        CreateAcceptedQuoteCaseCommand WithId(string id, Guid eventId)
+        {
+            var payload = System.Text.Json.Nodes.JsonNode.Parse(input.CommercialSnapshotJson)!.AsObject();
+            payload["historicalIdtra"] = id;
+            payload["historicalIdtras"] = JsonSerializer.SerializeToNode(ids);
+            return input with { SourceEventId = eventId, CommercialSnapshotJson = payload.ToJsonString() };
+        }
+        var store = new OperationsCaseStore(db);
+        var one = await store.CreateAcceptedQuoteAsync(WithId(ids[0], Guid.NewGuid()), ct);
+        var two = await store.CreateAcceptedQuoteAsync(WithId(ids[1], Guid.NewGuid()), ct);
+        Assert.AreNotEqual(one.Id, two.Id);
+        Assert.AreEqual(ids[0], one.Idtra);
+        Assert.AreEqual(ids[1], two.Idtra);
+        var retry = await store.CreateAcceptedQuoteAsync(WithId(ids[0], Guid.NewGuid()), ct);
+        Assert.AreEqual(one.Id, retry.Id);
+        Assert.IsTrue(retry.Existing);
+        Assert.AreEqual(2, await db.Cases.CountAsync(c => c.SourceQuoteId == input.QuoteId, ct));
+        Assert.AreEqual(2, await db.AcceptedQuoteSnapshots.CountAsync(c => c.QuoteId == input.QuoteId, ct));
+    }
+
+    [TestMethod]
+    public async Task AnotherOptionForAcceptedParentIsRejectedBeforeAllocatingNewIdtra()
+    {
+        var company=Guid.NewGuid();var quoteId=Guid.NewGuid();var account=Guid.NewGuid();
+        var actor=Guid.NewGuid();var executive=Guid.NewGuid();
+        await using var db=Db();
+        await db.Database.MigrateAsync();
+        var store=new OperationsCaseStore(db);
+        var original=await store.CreateAcceptedQuoteAsync(Quote(Guid.NewGuid(),quoteId,
+            Guid.NewGuid(),account,actor,company,executive,[]),CancellationToken.None);
+        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await store.CreateAcceptedQuoteAsync(Quote(Guid.NewGuid(),quoteId,
+                Guid.NewGuid(),account,actor,company,executive,[]),CancellationToken.None));
+        Assert.AreEqual(1,await db.Cases.CountAsync(x=>x.SourceQuoteId==quoteId));
+        Assert.AreEqual(original.Idtra,await db.Cases.Where(x=>x.SourceQuoteId==quoteId)
+            .Select(x=>x.Idtra).SingleAsync());
+    }
+
+    [TestMethod]
+    public async Task InvalidCrmAccountOrUnknownOptionCannotCreateCase()
+    {
+        await using var db=Db();
+        await db.Database.MigrateAsync();
+        var writer=new OperationsCaseStore(db);
+        var invalid=Quote(Guid.NewGuid(),Guid.NewGuid(),Guid.NewGuid(),Guid.Empty,
+            Guid.NewGuid(),Guid.NewGuid(),Guid.NewGuid(),[]);
+        await Assert.ThrowsAsync<InvalidOperationException>(async ()=>
+            await writer.CreateAcceptedQuoteAsync(invalid,CancellationToken.None));
+    }
+
+    [TestMethod]
+    public async Task HistoricalIdtraPreservesExactValueAndNextNumberIsConfigurable()
+    {
+        await using var db = Db();
+        await db.Database.MigrateAsync();
+        var ct = CancellationToken.None;
+        var originalNext = await OperationsCaseStore.ReadNextIdtraAsync(db, ct);
+        var historicNumber = checked(originalNext + 20);
+        var historicIdtra = $"IDTRA999.{historicNumber}";
+        var quoteId = Guid.NewGuid(); var optionId = Guid.NewGuid();
+        var actor = Guid.NewGuid(); var account = Guid.NewGuid();
+        var company = Guid.NewGuid(); var executive = Guid.NewGuid();
+        var input = Quote(Guid.NewGuid(), quoteId, optionId, account, actor, company, executive, []);
+        var payload = System.Text.Json.Nodes.JsonNode.Parse(input.CommercialSnapshotJson)!.AsObject();
+        payload["historicalIdtra"] = historicIdtra;
+        input = input with { CommercialSnapshotJson = payload.ToJsonString() };
+        var store = new OperationsCaseStore(db);
+        var historical = await store.CreateAcceptedQuoteAsync(input, ct);
+        Assert.AreEqual(historicIdtra, historical.Idtra);
+        var repeated = await store.CreateAcceptedQuoteAsync(input, ct);
+        Assert.AreEqual(historical.Id, repeated.Id);
+        Assert.IsTrue(repeated.Existing);
+        Assert.AreEqual(historicNumber + 1, await OperationsCaseStore.ReadNextIdtraAsync(db, ct));
+        var desired = historicNumber + 10;
+        Assert.AreEqual((long?)desired, await OperationsCaseStore.ConfigureNextIdtraAsync(
+            db, desired, historicNumber + 1, actor, "Migration cutoff", ct));
+        Assert.IsNull(await OperationsCaseStore.ConfigureNextIdtraAsync(
+            db, desired - 1, desired, actor, "Unsafe rollback", ct));
+        Assert.IsNull(await OperationsCaseStore.ConfigureNextIdtraAsync(
+            db, desired + 1, historicNumber + 1, actor, "Stale editor", ct));
+        var first = await store.CreateAcceptedQuoteAsync(Quote(Guid.NewGuid(), Guid.NewGuid(),
+            Guid.NewGuid(), account, actor, company, executive, []), ct);
+        var second = await store.CreateAcceptedQuoteAsync(Quote(Guid.NewGuid(), Guid.NewGuid(),
+            Guid.NewGuid(), account, actor, company, executive, []), ct);
+        Assert.AreEqual($"IDTRA{desired}", first.Idtra);
+        Assert.AreEqual($"IDTRA{desired + 1}", second.Idtra);
+    }
+
+    [TestMethod]
+    public async Task AcceptedQuoteWithLegacyCostDoesNotLoseSnapshotOrBlockOpening()
+    {
+        await using var db = Db();
+        await db.Database.MigrateAsync();
+        var ct = CancellationToken.None;
+        var input = Quote(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+            Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), []);
+        var payload = System.Text.Json.Nodes.JsonNode.Parse(input.CommercialSnapshotJson)!.AsObject();
+        var lines = payload["costLines"]!.AsArray();
+        lines[0]!["quantity"] = 0;
+        lines[1]!["currencyCode"] = "LEGACY";
+        input = input with { CommercialSnapshotJson = payload.ToJsonString() };
+        var created = await new OperationsCaseStore(db).CreateAcceptedQuoteAsync(input, ct);
+        Assert.AreEqual(1, await db.CaseQuoteCosts.CountAsync(x => x.QuoteLink.CaseId == created.Id, ct));
+        var snapshot = await db.AcceptedQuoteSnapshots.SingleAsync(x => x.CaseId == created.Id, ct);
+        Assert.AreEqual(2, System.Text.Json.Nodes.JsonNode.Parse(snapshot.SnapshotJson)!["costLines"]!.AsArray().Count);
+        Assert.AreEqual(1, await db.CaseTasks.CountAsync(x => x.CaseId == created.Id && x.Title == "Conciliar rubros comerciales históricos", ct));
+    }
+
+    [TestMethod]
+    public async Task CaseListOrdersNumericIdtraAcrossPagesAndFilters()
+    {
+        await using var db = Db();
+        await db.Database.MigrateAsync();
+        var ct = CancellationToken.None;
+        var company = Guid.NewGuid(); var account = Guid.NewGuid();
+        var actor = Guid.NewGuid(); var executive = Guid.NewGuid();
+        var floor = await OperationsCaseStore.ReadNextIdtraAsync(db, ct);
+        var first = checked(floor + 20);
+        var store = new OperationsCaseStore(db);
+        foreach (var number in new[] { first + 2, first, first + 1 })
+        {
+            var input = Quote(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), account, actor, company, executive, []);
+            var payload = System.Text.Json.Nodes.JsonNode.Parse(input.CommercialSnapshotJson)!.AsObject();
+            payload["historicalIdtra"] = number == first + 2 ? $"IDTRA{number}" : $"IDTRA999.{number}";
+            await store.CreateAcceptedQuoteAsync(input with { CommercialSnapshotJson = payload.ToJsonString() }, ct);
+        }
+        var filtered = db.Cases.AsNoTracking().Where(c => c.AccountId == account && c.ApertureType == "AUTOMATIC");
+        var pageOne = await filtered.OrderByIdtraDescending().Take(2).Select(c => c.SequenceNumber).ToArrayAsync(ct);
+        var pageTwo = await filtered.OrderByIdtraDescending().Skip(2).Take(2).Select(c => c.SequenceNumber).ToArrayAsync(ct);
+        CollectionAssert.AreEqual(new[] { first + 2, first + 1 }, pageOne);
+        CollectionAssert.AreEqual(new[] { first }, pageTwo);
+    }
+
+    [TestMethod]
+    public async Task AutomaticPoolRecoversHistoricalAndNewCasesWithoutDuplicateValidators()
+    {
+        var ct = CancellationToken.None;
+        var company = Guid.NewGuid(); var actor = Guid.NewGuid();
+        var account = Guid.NewGuid(); var executive = Guid.NewGuid();
+        var first = Guid.NewGuid(); var second = Guid.NewGuid(); var third = Guid.NewGuid();
+        Guid case1; Guid case2;
+        await using (var db = Db())
+        {
+            await db.Database.MigrateAsync(ct);
+            var team = new Dhole.Operations.Domain.Models.OperationsTeam {
+                CompanyId = company, DepartmentCode = "APERTURAS", Name = "Aperturas test"
+            };
+            foreach (var user in new[] { first, second, third })
+                team.Members.Add(new Dhole.Operations.Domain.Models.OperationsTeamMember {
+                    TeamId = team.Id, UserId = user, CapacityPoints = 10m, IsAvailable = true
+                });
+            db.Teams.Add(team);
+            db.AssignmentRules.Add(new Dhole.Operations.Domain.Models.OperationsAssignmentRule {
+                TeamId = team.Id, DepartmentCode = "APERTURAS", Priority = 100
+            });
+            await db.SaveChangesAsync(ct);
+            var store = new OperationsCaseStore(db);
+            case1 = (await store.CreateAcceptedQuoteAsync(Quote(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+                account, actor, company, executive, []), ct)).Id;
+            case2 = (await store.CreateAcceptedQuoteAsync(Quote(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+                account, actor, company, executive, []), ct)).Id;
+        }
+        await using (var db = Db())
+        {
+            Assert.IsFalse(await OperationsAutomaticAperturePool.TryAssignAsync(db, case1,
+                (_, _) => Task.FromResult(false), ct));
+            Assert.AreEqual(0, await db.ApertureValidations.CountAsync(v => v.CaseStage.CaseId == case1, ct));
+        }
+        async Task<bool> Assign(Guid id)
+        {
+            await using var db = Db();
+            return await OperationsAutomaticAperturePool.TryAssignAsync(db, id,
+                (_, _) => Task.FromResult(true), ct);
+        }
+        var concurrent = await Task.WhenAll(Assign(case1), Assign(case1));
+        Assert.AreEqual(1, concurrent.Count(x => x));
+        Assert.IsTrue(await Assign(case2));
+        await using (var db = Db())
+        {
+            var rows = await db.ApertureValidations.Where(v => v.CaseStage.CaseId == case1 || v.CaseStage.CaseId == case2)
+                .Select(v => new { v.UserId, v.TeamId, v.Status, v.CaseStage.CaseId }).ToArrayAsync(ct);
+            Assert.HasCount(2, rows);
+            Assert.AreEqual(2, rows.Select(v => v.UserId).Distinct().Count());
+            Assert.AreEqual(1, rows.Select(v => v.TeamId).Distinct().Count());
+            Assert.IsTrue(rows.All(v => v.Status == "PENDING"));
+            Assert.AreEqual(1, rows.Where(v => v.CaseId == case1).Select(v => v.UserId).Distinct().Count());
+            var initial = await db.ApertureValidations.SingleAsync(v => v.CaseStage.CaseId == case1, ct);
+            initial.Status = "APPROVED";
+            initial.ReviewedAtUtc = DateTimeOffset.UtcNow;
+            await db.SaveChangesAsync(ct);
+        }
+        Assert.IsTrue(await Assign(case1));
+        Assert.IsFalse(await Assign(case1));
+        await using (var db = Db())
+        {
+            var reviews = await db.ApertureValidations.Where(v => v.CaseStage.CaseId == case1).OrderBy(v => v.Slot).ToArrayAsync(ct);
+            Assert.HasCount(1, reviews);
+            Assert.AreEqual("APPROVED", reviews[0].Status);
+            Assert.AreEqual("APERTURA_VALIDADA", await db.Cases.Where(c => c.Id == case1).Select(c => c.Status).SingleAsync(ct));
+            Assert.AreEqual(1, await db.CaseStages.CountAsync(x => x.CaseId == case1 && x.DepartmentCode == "COORDINACION_ORIGEN", ct));
+        }
+    }
+    [TestMethod]
+    public async Task ManualQuoteLinkPreservesIdtraAndOpeningAndIsIdempotent()
+    {
+        await using var db = Db();
+        await db.Database.MigrateAsync();
+        var ct = CancellationToken.None;
+        var input = Quote(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+            Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), []);
+        const string opening = "{\"cargoDescription\":\"Manual preserved\"}";
+        var store = new OperationsCaseStore(db);
+        var created = await store.CreateManualAsync(new CreateManualCaseCommand(input.CompanyId,
+            input.AccountId, input.ExecutiveUserId, "FCL", 1, 1m, input.ActorUserId, "CN", "CR",
+            opening, SendDirectlyToOrigin: true), ct);
+        var link = new Dhole.Operations.Domain.Models.OperationsCaseQuoteLink {
+            CaseId = created.Id, QuoteId = input.AcceptedOptionId, QuoteOptionId = input.AcceptedOptionId,
+            Status = "PENDING_LINK", LinkedBy = input.ActorUserId
+        };
+        db.CaseQuoteLinks.Add(link);
+        await db.SaveChangesAsync(ct);
+        var payload = System.Text.Json.Nodes.JsonNode.Parse(input.CommercialSnapshotJson)!.AsObject();
+        payload["manualCaseId"] = created.Id;
+        payload["quoteLinkRequestId"] = link.Id;
+        payload["historicalIdtra"] = created.Idtra;
+        payload["historicalIdtras"] = JsonSerializer.SerializeToNode(new[] { created.Idtra });
+        var linked = input with { CommercialSnapshotJson = payload.ToJsonString() };
+        var next = await OperationsCaseStore.ReadNextIdtraAsync(db, ct);
+        var result = await store.CreateAcceptedQuoteAsync(linked, ct);
+        var retry = await store.CreateAcceptedQuoteAsync(linked, ct);
+        Assert.AreEqual(created.Id, result.Id);
+        Assert.AreEqual(created.Id, retry.Id);
+        Assert.AreEqual(created.Idtra, result.Idtra);
+        Assert.AreEqual(next, await OperationsCaseStore.ReadNextIdtraAsync(db, ct));
+        var operation = await db.Cases.AsNoTracking().SingleAsync(x => x.Id == created.Id, ct);
+        Assert.AreEqual("MANUAL", operation.ApertureType);
+        Assert.AreEqual("OPEN", operation.Status);
+        Assert.AreEqual("Manual preserved", JsonDocument.Parse(operation.OpeningDataJson).RootElement.GetProperty("cargoDescription").GetString());
+        Assert.AreEqual<Guid?>(input.QuoteId, operation.SourceQuoteId);
+        Assert.AreEqual(1, await db.Cases.CountAsync(x => x.SourceQuoteId == input.QuoteId, ct));
+        Assert.AreEqual(1, await db.AcceptedQuoteSnapshots.CountAsync(x => x.CaseId == created.Id, ct));
+        Assert.AreEqual(2, await db.CaseQuoteCosts.CountAsync(x => x.QuoteLink.CaseId == created.Id, ct));
+        Assert.AreEqual("ACCEPTED", await db.CaseQuoteLinks.Where(x => x.Id == link.Id).Select(x => x.Status).SingleAsync(ct));
+        // A delayed acceptance event for the same parent must not allocate another case.
+        var delayed = await store.CreateAcceptedQuoteAsync(input with { SourceEventId = Guid.NewGuid() }, ct);
+        Assert.AreEqual(created.Id, delayed.Id);
+    }
+
+    [TestMethod]
+    public async Task QuoteServiceProposalPersistsOnMigratedPostgresAndRejectsDuplicateRetry()
+    {
+        await using var db = Db();
+        await db.Database.MigrateAsync();
+        var ct = CancellationToken.None;
+        var actor = Guid.NewGuid();
+        var input = Quote(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+            actor, Guid.NewGuid(), Guid.NewGuid(), [Guid.NewGuid()]);
+        var created = await new OperationsCaseStore(db).CreateAcceptedQuoteAsync(input, ct);
+        var original = await db.AcceptedQuoteSnapshots.AsNoTracking().SingleAsync(x => x.CaseId == created.Id, ct);
+        var catalogId = Guid.NewGuid();
+        var idempotencyKey = Guid.NewGuid();
+        Dhole.Operations.Domain.Models.OperationsCaseServiceLine Proposal(string source) => new()
+        {
+            CaseId = created.Id, PricingServiceId = catalogId, IdempotencyKey = idempotencyKey,
+            ServiceCode = "INSURANCE", ServiceName = "Seguro", Source = source,
+            RequiresPricingReview = true, ReviewStatus = "PENDING_QUOTE", CreatedBy = actor
+        };
+        db.CaseServiceLines.Add(Proposal(OperationsQuoteComparison.QuoteProposalSource));
+        await db.SaveChangesAsync(ct);
+        db.ChangeTracker.Clear();
+        var saved = await db.CaseServiceLines.AsNoTracking().SingleAsync(x =>
+            x.CaseId == created.Id && x.Source == OperationsQuoteComparison.QuoteProposalSource, ct);
+        Assert.AreEqual<Guid?>(catalogId, saved.PricingServiceId);
+        Assert.AreEqual("PENDING_QUOTE", saved.ReviewStatus);
+        Assert.IsTrue(saved.RequiresPricingReview);
+        Assert.AreEqual(1, await db.CaseServiceLines.CountAsync(x => x.CaseId == created.Id && x.Source == "QUOTED", ct));
+        var after = await db.AcceptedQuoteSnapshots.AsNoTracking().SingleAsync(x => x.CaseId == created.Id, ct);
+        Assert.AreEqual(original.SnapshotJson, after.SnapshotJson);
+
+        db.CaseServiceLines.Add(Proposal(OperationsQuoteComparison.QuoteProposalSource));
+        var duplicate = await Assert.ThrowsAsync<DbUpdateException>(async () => { await db.SaveChangesAsync(ct); });
+        Assert.AreEqual(Npgsql.PostgresErrorCodes.UniqueViolation, (duplicate.InnerException as Npgsql.PostgresException)?.SqlState);
+        db.ChangeTracker.Clear();
+
+        db.CaseServiceLines.Add(Proposal("UNRECOGNIZED_SOURCE"));
+        var invalid = await Assert.ThrowsAsync<DbUpdateException>(async () => { await db.SaveChangesAsync(ct); });
+        Assert.AreEqual(Npgsql.PostgresErrorCodes.CheckViolation, (invalid.InnerException as Npgsql.PostgresException)?.SqlState);
+    }
+}

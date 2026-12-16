@@ -1,3 +1,4 @@
+using Dhole.Operations.Domain.Services;
 using Dhole.Operations.Api.Security;
 using Dhole.Operations.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -16,19 +17,27 @@ public static class OperationsDashboardEndpoints
             Guid? teamId, HttpContext http, OperationsCaseAccess access,
             OperationsDbContext db, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.dashboard.view")) return Results.Forbid();
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null || !OperationsCaseAccess.HasScope(http.User, "operations.case.read"))
                 return Results.Forbid();
 
             var isAdmin = OperationsCaseAccess.IsSystemAdministrator(http.User);
-            var readAll = OperationsCaseAccess.HasScope(http.User, "operations.case.read-all");
+            var canReview = OperationsCaseAccess.HasScope(http.User, "operations.aperture.validation.review");
             var company = await access.ResolveCompanyIdAsync(http.User, ct);
             if (!isAdmin && company is null) return Results.Forbid();
 
+            var activeMemberships = db.TeamMembers.AsNoTracking().Where(m => m.UserId == actor.Value &&
+                m.Team.IsActive && m.Team.CompanyId == company);
+            var readAll = isAdmin || (OperationsCaseAccess.HasScope(http.User, "operations.case.read-all") &&
+                await activeMemberships.AnyAsync(m => m.RoleCode == "LOGISTICS_MANAGER" || m.RoleCode == "OPERATIONS_HEAD", ct));
+            var readOrigin = OperationsCaseAccess.HasScope(http.User, "operations.origin.read-all") &&
+                await activeMemberships.AnyAsync(m => m.RoleCode == "ORIGIN_SUPERVISOR" && m.Team.DepartmentCode == "COORDINACION_ORIGEN", ct);
             var teamQuery = db.Teams.AsNoTracking();
             if (!isAdmin) teamQuery = teamQuery.Where(t => t.CompanyId == company);
             if (!readAll)
-                teamQuery = teamQuery.Where(t => t.Members.Any(m => m.UserId == actor.Value));
+                teamQuery = teamQuery.Where(t => t.IsActive && (t.Members.Any(m => m.UserId == actor.Value) ||
+                    (readOrigin && t.DepartmentCode == "COORDINACION_ORIGEN")));
 
             var teams = await teamQuery.OrderBy(t => t.DepartmentCode).ThenBy(t => t.Name)
                 .Select(t => new
@@ -41,37 +50,22 @@ public static class OperationsDashboardEndpoints
             if (teamId.HasValue && !teams.Any(t => t.Id == teamId.Value))
                 return Results.Forbid();
 
-            var query = db.Cases.AsNoTracking()
-                .Where(c => c.Stages.Any(s => s.DepartmentCode == "APERTURAS"));
-            if (!isAdmin) query = query.Where(c => c.CompanyId == company);
-            if (!readAll)
-                query = query.Where(c =>
-                    c.CreatedBy == actor.Value ||
-                    db.ApertureValidations.Any(v => v.CaseStage.CaseId == c.Id && v.UserId == actor.Value) ||
-                    c.Stages.Any(s => s.TeamId.HasValue && db.TeamMembers.Any(m =>
-                        m.TeamId == s.TeamId && m.UserId == actor.Value)) ||
-                    c.Stages.Any(s => db.StageAssignments.Any(a =>
-                        a.CaseStageId == s.Id && a.UserId == actor.Value && a.ReleasedAtUtc == null)));
-
-            if (teamId.HasValue)
-                query = query.Where(c =>
-                    c.Stages.Any(s => s.DepartmentCode == "APERTURAS" && s.TeamId == teamId.Value) ||
-                    db.ApertureValidations.Any(v =>
-                        v.CaseStage.CaseId == c.Id && v.TeamId == teamId.Value));
+            var query = access.FilterVisibleCases(db.Cases.AsNoTracking(), http.User, company, teamId);
 
             var total = await query.CountAsync(ct);
             var manual = await query.CountAsync(c => c.ApertureType == "MANUAL", ct);
             var automatic = await query.CountAsync(c => c.ApertureType == "AUTOMATIC", ct);
             var awaitingAssignment = await query.CountAsync(c =>
-                !db.ApertureValidations.Any(v => v.CaseStage.CaseId == c.Id), ct);
+                c.Stages.Any(s => s.Status == "PENDING" && s.TeamId == null), ct);
             var inReview = await query.CountAsync(c =>
                 db.ApertureValidations.Any(v =>
-                    v.CaseStage.CaseId == c.Id && v.Status == "PENDING"), ct);
+                    v.CaseStage.CaseId == c.Id && v.Status == "PENDING" &&
+                    v.CaseStage.Status == "PENDING_VALIDATION"), ct);
             var approved = await query.CountAsync(c =>
                 db.ApertureValidations.Count(v =>
-                    v.CaseStage.CaseId == c.Id && v.Status == "APPROVED") >= 2, ct);
+                    v.CaseStage.CaseId == c.Id && v.Status == "APPROVED") >= 1, ct);
 
-            var items = await query
+            var rawItems = await query
                 .OrderByDescending(c => c.CreatedAtUtc).ThenBy(c => c.Id)
                 .Take(30)
                 .Select(c => new
@@ -79,13 +73,26 @@ public static class OperationsDashboardEndpoints
                     c.Id, c.Idtra, c.ModalityCode, c.Status, c.Priority,
                     c.ApertureType, c.SourceQuoteId,
                     c.CreatedAtUtc,
-                    TeamId = c.Stages.Where(s => s.DepartmentCode == "APERTURAS")
-                        .Select(s => s.TeamId).FirstOrDefault(),
+                    Stages = c.Stages.Select(s => new { s.Id, s.DepartmentCode, s.Status, s.StartedAtUtc, s.TeamId }).ToArray(),
+                    CanReview = canReview && c.ApertureType == "AUTOMATIC" && db.ApertureValidations.Any(v =>
+                        v.CaseStage.CaseId == c.Id && v.UserId == actor.Value &&
+                        v.Status == "PENDING" && v.CaseStage.Status == "PENDING_VALIDATION" &&
+                        !db.ApertureValidations.Any(previous => previous.CaseStageId == v.CaseStageId && previous.Status == "PENDING" && previous.Slot < v.Slot)),
                     ApprovedReviews = db.ApertureValidations.Count(v =>
                         v.CaseStage.CaseId == c.Id && v.Status == "APPROVED"),
                     PendingReviews = db.ApertureValidations.Count(v =>
                         v.CaseStage.CaseId == c.Id && v.Status == "PENDING")
                 }).ToArrayAsync(ct);
+
+            var items = rawItems.Select(c =>
+            {
+                var currentStageId = OperationsResponsibilityPolicy.Select(c.Stages.Select(s =>
+                    new OperationsResponsibilityPolicy.Stage(s.Id, s.DepartmentCode, s.Status, s.StartedAtUtc)));
+                var stage = c.Stages.FirstOrDefault(s => s.Id == currentStageId);
+                return new { c.Id, c.Idtra, c.ModalityCode, c.Status, c.Priority, c.ApertureType, c.SourceQuoteId,
+                    c.CreatedAtUtc, CurrentStageId = currentStageId, TeamId = stage?.TeamId,
+                    DepartmentCode = stage?.DepartmentCode, c.CanReview, c.ApprovedReviews, c.PendingReviews };
+            }).ToArray();
 
             return Results.Ok(new
             {

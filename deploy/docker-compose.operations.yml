@@ -10,8 +10,19 @@ services:
       ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Production}
       ConnectionStrings__Postgres: "Host=${POSTGRES_HOST:-postgres};Port=${POSTGRES_PORT:-5432};Database=${OPERATIONS_DB:-dhole_operations};Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}"
       Redis__ConnectionString: ${REDIS_CONNECTION_STRING:-redis:6379}
+      Grpc__Clients__Config__Address: ${CONFIG_GRPC_URL:-http://config-api:8081}
       Crm__ApiBaseUrl: ${CRM_HTTP_URL:-http://crm-api:8080}
+      Pricing__ApiBaseUrl: ${PRICING_HTTP_URL:-http://pricing-api:8080}
+      OperationsItinerary__Enabled: ${OPERATIONS_ITINERARY_ENABLED:-false}
+      OperationsWorkflow2027__Enabled: ${OPERATIONS_WORKFLOW_2027_ENABLED:-false}
+      OperationsDocuments__Enabled: ${OPERATIONS_DOCUMENTS_ENABLED:-false}
+      OperationsDocuments__StorageBaseUrl: ${STORAGE_HTTP_URL:-http://storage-api:5207}
+      OperationsDocuments__DataExtractionBaseUrl: ${DATAEXTRACTION_HTTP_URL:-http://dataextraction-api:5205}
+      Config__ApiBaseUrl: ${CONFIG_HTTP_URL:-http://config-api:8080}
+      Crm__OperationsAcceptance__InternalServiceKey: ${INTERNAL_SERVICE_KEY}
       Auth__ApiBaseUrl: ${AUTH_HTTP_URL:-http://auth-api:8080}
+      Auth__OperationsPool__BaseAddress: ${AUTH_HTTP_URL:-http://auth-api:8080}
+      Auth__OperationsPool__InternalServiceKey: ${INTERNAL_SERVICE_KEY}
       Auth__Jwt__Issuer: ${JWT_ISSUER:-DholeAuthService}
       Auth__Jwt__Audience: ${JWT_AUDIENCE:-DholeEcosystem}
       Auth__Jwt__SecretKey: ${JWT_SECRET}
@@ -27,6 +38,18 @@ services:
       DOTNET_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Production}
       ConnectionStrings__Postgres: "Host=${POSTGRES_HOST:-postgres};Port=${POSTGRES_PORT:-5432};Database=${OPERATIONS_DB:-dhole_operations};Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}"
       Redis__ConnectionString: ${REDIS_CONNECTION_STRING:-redis:6379}
+      Grpc__Clients__Config__Address: ${CONFIG_GRPC_URL:-http://config-api:8081}
+      # Dedicated Pricing -> Operations Inbox contract; API-only Crm__ApiBaseUrl
+      # does not configure the background worker's internal CRM HTTP client.
+      Crm__OperationsAcceptance__BaseAddress: ${CRM_HTTP_URL:-http://crm-api:8080}
+      Crm__OperationsAcceptance__InternalServiceKey: ${INTERNAL_SERVICE_KEY}
+      Auth__OperationsPool__BaseAddress: ${AUTH_HTTP_URL:-http://auth-api:8080}
+      Auth__OperationsPool__InternalServiceKey: ${INTERNAL_SERVICE_KEY}
+      PricingAcceptance__CompanyId: ${OPERATIONS_ACCEPTANCE_COMPANY_ID:-}
+      OperationsChecklist__Enabled: ${OPERATIONS_CHECKLIST_ENABLED:-false}
+      # Panama handoff recovery requires both workflow and itinerary flags.
+      OperationsItinerary__Enabled: ${OPERATIONS_ITINERARY_ENABLED:-false}
+      OperationsWorkflow2027__Enabled: ${OPERATIONS_WORKFLOW_2027_ENABLED:-false}
     networks: [dhole-runtime]
 networks:
   dhole-runtime:

@@ -17,12 +17,16 @@ public static class OperationsEndpoints
         Guid CompanyId, Guid AccountId, string ModalityCode,
         Guid? ExecutiveUserId = null, short Priority = 1, decimal ComplexityPoints = 1m,
         string? OriginCountryCode = null, string? DestinationCountryCode = null,
-        System.Text.Json.JsonElement? OpeningData = null);
+        System.Text.Json.JsonElement? OpeningData = null, Guid? QuoteRateId = null);
 
+    public sealed record GcfSequenceRequest(int Year, long NextNumber, long ExpectedNextNumber, string Reason);
+    public sealed record IdtraSequenceRequest(long NextNumber, long ExpectedNextNumber, string Reason);
     public sealed record NewTeamRequest(Guid CompanyId, string DepartmentCode, string Name);
-    public sealed record NewMemberRequest(Guid UserId, decimal CapacityPoints, bool IsSupervisor, bool IsAvailable = true);
+    public sealed record NewMemberRequest(Guid UserId, decimal CapacityPoints, bool IsSupervisor, bool IsAvailable = true, string? RoleCode = null);
     public sealed record NewMembersBatchRequest(Guid[] UserIds, decimal CapacityPoints,
-        bool IsSupervisor, bool IsAvailable = true);
+        bool IsSupervisor, bool IsAvailable = true, string? RoleCode = null);
+    public sealed record OrganizationMembersRequest(Guid[] TeamIds, Guid[] UserIds,
+        decimal CapacityPoints, bool IsAvailable = true);
     public sealed record NewAssignmentRuleRequest(
         Guid TeamId, string DepartmentCode, string? ModalityCode,
         string? OriginCountryCode, string? DestinationCountryCode, int Priority = 0);
@@ -40,18 +44,72 @@ public static class OperationsEndpoints
             throw new ArgumentException("Opening payload exceeds maximum size.");
         // Operational requirements are captured for the opening, not re-priced here.
         // Detailed validation occurs before approval; incomplete drafts are permitted.
-        return json;
+        var data = OperationsCargoMeasurements.Parse(json);
+        OperationsCargoMeasurements.RejectOriginOnCreate(data);
+        OperationsCargoMeasurements.NormalizeOpening(data);
+        return data.ToJsonString();
     }
 
     public static IEndpointRouteBuilder MapOperationsEndpoints(this IEndpointRouteBuilder app)
     {
         var api = app.MapGroup("/api/operations").RequireAuthorization();
 
+        api.MapGet("/idtra-sequence", async (HttpContext http, OperationsDbContext db, CancellationToken ct) =>
+        {
+            if (!OperationsCaseAccess.IsSystemAdministrator(http.User)) return Results.Forbid();
+            return Results.Ok(new { nextNumber = await Dhole.Operations.Persistence.Cases.OperationsCaseStore.ReadNextIdtraAsync(db, ct) });
+        });
+        api.MapPut("/idtra-sequence", async (IdtraSequenceRequest request, HttpContext http, OperationsDbContext db, CancellationToken ct) =>
+        {
+            var actor = OperationsCaseAccess.UserId(http.User);
+            if (actor is null || !OperationsCaseAccess.IsSystemAdministrator(http.User)) return Results.Forbid();
+            if (string.IsNullOrWhiteSpace(request.Reason)) return Results.BadRequest(new { code = "IDTRA_REASON_REQUIRED" });
+            try
+            {
+                var next = await Dhole.Operations.Persistence.Cases.OperationsCaseStore.ConfigureNextIdtraAsync(
+                    db, request.NextNumber, request.ExpectedNextNumber, actor.Value, request.Reason, ct);
+                return next.HasValue ? Results.Ok(new { nextNumber = next.Value })
+                    : Results.Conflict(new { code = "IDTRA_SEQUENCE_CHANGED_OR_CANNOT_DECREASE" });
+            }
+            catch (ArgumentException) { return Results.BadRequest(new { code = "IDTRA_SEQUENCE_INVALID" }); }
+        });
+
+        OperationsGcfHistoryEndpoints.Map(api);
+        OperationsRoadDocumentDraftEndpoints.Map(api);
+        OperationsRoadOcrEndpoints.Map(api);
+        OperationsRoadManifestPreparationEndpoints.Map(api);
+
+        api.MapGet("/gcf-sequence", async (int? year, HttpContext http, OperationsDbContext db, CancellationToken ct) =>
+        {
+            if (!OperationsCaseAccess.IsSystemAdministrator(http.User)) return Results.Forbid();
+            var selectedYear = year ?? OperationsGcfPolicy.IssueYear(DateTimeOffset.UtcNow);
+            if (selectedYear is < 1 or > 9999) return Results.BadRequest(new { code = "GCF_SEQUENCE_INVALID" });
+            return Results.Ok(new { year = selectedYear, nextNumber =
+                await Dhole.Operations.Persistence.Cases.OperationsGcfStore.ReadNextAsync(db, selectedYear, ct) });
+        });
+        api.MapPut("/gcf-sequence", async (GcfSequenceRequest request, HttpContext http, OperationsDbContext db, CancellationToken ct) =>
+        {
+            var actor = OperationsCaseAccess.UserId(http.User);
+            if (actor is null || !OperationsCaseAccess.IsSystemAdministrator(http.User)) return Results.Forbid();
+            if (string.IsNullOrWhiteSpace(request.Reason)) return Results.BadRequest(new { code = "GCF_REASON_REQUIRED" });
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
+            try
+            {
+                var next = await Dhole.Operations.Persistence.Cases.OperationsGcfStore.ConfigureNextAsync(
+                    db, request.Year, request.NextNumber, request.ExpectedNextNumber, actor.Value, request.Reason, ct);
+                if (!next.HasValue) return Results.Conflict(new { code = "GCF_SEQUENCE_CHANGED_OR_CANNOT_DECREASE" });
+                await tx.CommitAsync(ct);
+                return Results.Ok(new { year = request.Year, nextNumber = next.Value });
+            }
+            catch (ArgumentException) { return Results.BadRequest(new { code = "GCF_SEQUENCE_INVALID" }); }
+        });
+
         // Resolves the current tenant on the server. The client never infers a
         // company from a user, a selected CRM account, or a hard-coded GUID.
         api.MapGet("/apertures/create-context", async (
             HttpContext http, OperationsCaseAccess access, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.apertures.view-create-context")) return Results.Forbid();
             if (!OperationsCaseAccess.HasScope(http.User, "operations.case.create"))
                 return Results.Forbid();
             var company = await access.ResolveCompanyIdAsync(http.User, ct);
@@ -60,13 +118,16 @@ public static class OperationsEndpoints
 
         api.MapPost("/cases", async (
             NewCaseRequest request, HttpContext http, CreateManualCaseHandler handler,
-            OperationsCaseAccess access, OperationsCrmAccountResolver crm, CancellationToken ct) =>
+            OperationsCaseAccess access, OperationsCrmAccountResolver crm, OperationsOpeningCatalogValidator catalogValidator, AssignStageHandler originAssigner, OperationsDbContext db,
+            ILoggerFactory loggerFactory, CancellationToken ct) =>
         {
             var actor = OperationsCaseAccess.UserId(http.User);
             var company = await access.ResolveCompanyIdAsync(http.User, ct);
             if (actor is null || !OperationsCaseAccess.HasScope(http.User, "operations.case.create") ||
                 (!OperationsCaseAccess.IsSystemAdministrator(http.User) && company != request.CompanyId))
                 return Results.Forbid();
+            if (request.QuoteRateId.HasValue && !OperationsCaseAccess.HasScope(http.User, "operations.pricing.quote.link")) return Results.Forbid();
+            if (request.QuoteRateId == Guid.Empty) return Results.BadRequest(new { code = "QUOTE_OPTION_REQUIRED" });
             if (request.AccountId == Guid.Empty) return Results.BadRequest(new { code = "CRM_ACCOUNT_REQUIRED" });
             var crmAccount = await crm.ResolveAsync(request.AccountId,
                 http.Request.Headers.Authorization.ToString(), ct);
@@ -74,12 +135,53 @@ public static class OperationsEndpoints
                 return Results.Json(new { code = crmAccount.ErrorCode }, statusCode: crmAccount.StatusCode);
             try
             {
+                var openingData = ValidateOpeningData(request.OpeningData);
+                var opening = OperationsCargoMeasurements.Parse(openingData);
+                if (opening.TryGetPropertyValue("itinerarySelectionId", out var itinerarySelection) && itinerarySelection is not null)
+                {
+                    if (!OperationsCaseAccess.HasScope(http.User, "operations.consolidation-itinerary.read")) return Results.Forbid();
+                    if (!await OperationsItinerarySelection.ApplyAsync(db, opening, itinerarySelection.ToString(), request.ModalityCode.Trim().ToUpperInvariant(), request.CompanyId, ct))
+                        return Results.BadRequest(new { code = "OPERATIONS_CONSOLIDATION_CASE_NOT_ELIGIBLE" });
+                }
+                else if (Guid.TryParse(opening["sharedItineraryId"]?.ToString(), out var manualItinerary))
+                {
+                    if (!OperationsCaseAccess.HasScope(http.User, "operations.consolidation-itinerary.read")) return Results.Forbid();
+                    if (!await OperationsItinerarySelection.ApplyAsync(db, opening, manualItinerary.ToString(), request.ModalityCode.Trim().ToUpperInvariant(), request.CompanyId, ct))
+                        return Results.BadRequest(new { code = "OPERATIONS_CONSOLIDATION_CASE_NOT_ELIGIBLE" });
+                }
+                opening.Remove("itinerarySelectionId");
+                var divisionResult = await crm.ValidateDivisionAsync(request.AccountId, opening,
+                    http.Request.Headers.Authorization.ToString(), null, ct);
+                if (divisionResult.ErrorCode is not null)
+                    return Results.Json(new { code = divisionResult.ErrorCode }, statusCode: divisionResult.StatusCode);
+                var participantResult = await crm.ValidateOpeningParticipantsAsync(opening, opening, null, http.Request.Headers.Authorization.ToString(), ct);
+                if (participantResult.ErrorCode is not null)
+                    return Results.Json(new { code = participantResult.ErrorCode }, statusCode: participantResult.StatusCode);
+                openingData = opening.ToJsonString();
+                var missing = OperationsOpeningDraftValidator.MissingFields(request.ModalityCode, openingData, manualOpening: true);
+                if (missing.Length > 0)
+                    return Results.Conflict(new { code = "APERTURE_MISSING_REQUIRED_FIELDS", missingFields = missing });
+                var catalogResult = await catalogValidator.ValidateAsync(openingData, http.Request.Headers.Authorization.ToString(), ct);
+                if (catalogResult.ErrorCode is not null)
+                    return Results.Json(new { code = catalogResult.ErrorCode, missingFields = catalogResult.Fields }, statusCode: catalogResult.StatusCode);
                 var result = await handler.HandleAsync(
                     new CreateManualCaseCommand(request.CompanyId,
                         request.AccountId, crmAccount.ExecutiveUserId!.Value, request.ModalityCode,
                         request.Priority, request.ComplexityPoints, actor.Value,
                         request.OriginCountryCode, request.DestinationCountryCode,
-                        ValidateOpeningData(request.OpeningData)), ct);
+                        openingData, SendDirectlyToOrigin: true, QuoteRateId: request.QuoteRateId), ct);
+                // The persisted pending Origin stage is recovered by the durable worker
+                // even if the immediate assignment fails. Never return failure after creation.
+                try
+                {
+                    await originAssigner.HandleAsync(new AssignStageCommand(
+                        result.Id, result.InitialStageId, actor.Value), ct);
+                }
+                catch (Exception ex)
+                {
+                    loggerFactory.CreateLogger("OperationsManualOrigin").LogWarning(ex,
+                        "Origin assignment pending for {CaseId}; worker will reconcile", result.Id);
+                }
                 return Results.Created($"/api/operations/cases/{result.Id}", result);
             }
             catch (ArgumentException e) { return Results.BadRequest(new { error = e.Message }); }
@@ -89,13 +191,23 @@ public static class OperationsEndpoints
         // Never maintain a shadow copy of personal contact data in Operations.
         api.MapGet("/cases/{id:guid}/operations-contacts", async (
             Guid id, HttpContext http, OperationsCaseAccess access, OperationsDbContext db,
-            IHttpClientFactory factory, IConfiguration configuration, CancellationToken ct) =>
+            IHttpClientFactory factory, IConfiguration configuration, CancellationToken ct, bool? directory) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.cases.view-contacts")) return Results.Forbid();
             if (!OperationsCaseAccess.HasScope(http.User, "operations.case.read") ||
                 !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
-            var accountId = await db.Cases.AsNoTracking().Where(x => x.Id == id)
-                .Select(x => (Guid?)x.AccountId).SingleOrDefaultAsync(ct);
-            if (accountId is null) return Results.NotFound();
+            var record = await db.Cases.AsNoTracking().Where(x => x.Id == id)
+                .Select(x => new { x.AccountId, x.OpeningDataJson }).SingleOrDefaultAsync(ct);
+            if (record is null) return Results.NotFound();
+            var data = OperationsCargoMeasurements.Parse(record.OpeningDataJson);
+            var query = directory == true ? "?includeDirectory=true" : "";
+            if (directory != true && data["crmDivisionId"] is System.Text.Json.Nodes.JsonValue division &&
+                division.TryGetValue<string>(out var divisionId) && !string.IsNullOrWhiteSpace(divisionId))
+            {
+                if (!Guid.TryParse(divisionId, out var parsed))
+                    return Results.Conflict(new { code = "CRM_DIVISION_INVALID" });
+                query = $"?divisionId={parsed:D}";
+            }
 
             // This URI is deployment-owned; never accept an arbitrary URL from callers.
             var configured = configuration["Crm:ApiBaseUrl"];
@@ -104,21 +216,23 @@ public static class OperationsEndpoints
                 !string.IsNullOrWhiteSpace(baseUrl.UserInfo))
                 return Results.Problem(statusCode: 503, title: "CRM reference service is not configured");
 
-            if (!AuthenticationHeaderValue.TryParse(http.Request.Headers.Authorization.ToString(),
-                    out var authorization) ||
-                !string.Equals(authorization.Scheme, "Bearer", StringComparison.OrdinalIgnoreCase))
-                return Results.Unauthorized();
-
+            var actor = OperationsCaseAccess.UserId(http.User);
+            var serviceKey = configuration["Crm:OperationsAcceptance:InternalServiceKey"];
+            if (actor is null) return Results.Unauthorized();
+            if (string.IsNullOrWhiteSpace(serviceKey))
+                return Results.Problem(statusCode: 503, title: "Internal CRM contacts key not configured");
             var url = new Uri(new Uri(baseUrl.ToString().TrimEnd('/') + "/"),
-                $"api/crm/accounts/{accountId.Value:D}/operations-contacts");
+                $"api/internal/crm/operations/accounts/{record.AccountId:D}/contacts{query}");
             using var request = new HttpRequestMessage(HttpMethod.Get, url);
-            request.Headers.Authorization = authorization;
+            request.Headers.TryAddWithoutValidation("X-Dhole-Service-Key", serviceKey);
+            request.Headers.TryAddWithoutValidation("X-Dhole-Operations-Actor", actor.Value.ToString("D"));
             try
             {
                 using var response = await factory.CreateClient("crm-operations-contacts")
                     .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
                 if (response.StatusCode == HttpStatusCode.Forbidden) return Results.Forbid();
                 if (response.StatusCode == HttpStatusCode.Unauthorized) return Results.Unauthorized();
+                if (response.StatusCode == HttpStatusCode.NotFound) return Results.NotFound();
                 if (!response.IsSuccessStatusCode)
                     return Results.Problem(statusCode: 503, title: "CRM operations contacts temporarily unavailable");
                 var body = await response.Content.ReadAsStringAsync(ct);
@@ -137,6 +251,7 @@ public static class OperationsEndpoints
         api.MapGet("/cases/{id:guid}", async (
             Guid id, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.cases.view-detail")) return Results.Forbid();
             if (!await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
             var result = await db.Cases.AsNoTracking().Where(x => x.Id == id)
                 .Select(x => new
@@ -148,15 +263,15 @@ public static class OperationsEndpoints
                     x.UpdatedAtUtc, x.Version, x.OpeningDataJson,
                     Stages = x.Stages.Select(s => new { s.Id, s.DepartmentCode, s.Status, s.TeamId, s.Version })
                 }).SingleAsync(ct);
-            return Results.Ok(result);
+            return Results.Ok(result with { OpeningDataJson = OperationsOriginDetails.ReadForClient(result.OpeningDataJson) });
         });
 
         // Server-side filtering is required: a page-local search hides authorized
         // IDTRAs on later pages and makes dashboard counters disagree with Trámites.
         api.MapGet("/cases", async (
-            int? page, int? pageSize, string? q, string? status, string? apertureType, Guid? accountId,
+            int? page, int? pageSize, string? q, string? status, string? apertureType, Guid? accountId, bool? unassigned,
             HttpContext http, OperationsCaseAccess access,
-            OperationsDbContext db, CancellationToken ct) =>
+            OperationsDbContext db, OperationsAssignedUserLabels labels, CancellationToken ct) =>
         {
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null || !OperationsCaseAccess.HasScope(http.User, "operations.case.read"))
@@ -170,21 +285,15 @@ public static class OperationsEndpoints
 
             var size = Math.Clamp(pageSize ?? 25, 1, 100);
             var currentPage = Math.Max(1, page ?? 1);
-            var query = db.Cases.AsNoTracking();
-            if (!isAdmin) query = query.Where(c => c.CompanyId == company);
-            if (!OperationsCaseAccess.HasScope(http.User, "operations.case.read-all"))
-                query = query.Where(c => c.CreatedBy == actor.Value ||
-                    db.ApertureValidations.Any(v => v.CaseStage.CaseId == c.Id && v.UserId == actor.Value) ||
-                    c.Stages.Any(s => db.StageAssignments.Any(a =>
-                        a.CaseStageId == s.Id && a.UserId == actor.Value && a.ReleasedAtUtc == null)) ||
-                    c.Stages.Any(s => s.TeamId.HasValue &&
-                        db.TeamMembers.Any(m => m.TeamId == s.TeamId && m.UserId == actor.Value && m.IsAvailable)));
+            var query = access.FilterVisibleCases(db.Cases.AsNoTracking(), http.User, company);
             if (!string.IsNullOrWhiteSpace(q))
             {
-                var pattern = "%" + q.Trim().Replace("%", @"\%").Replace("_", @"\_") + "%";
+                var pattern = Dhole.Operations.Persistence.Cases.OperationsGcfReadQuery.Pattern(q.Trim());
                 var lookup = q.Trim();
                 var hasGuid = Guid.TryParse(lookup, out var guid);
+                var gcfMatches = Dhole.Operations.Persistence.Cases.OperationsGcfReadQuery.MatchingCaseIds(db, pattern);
                 query = query.Where(c =>
+                    gcfMatches.Contains(c.Id) ||
                     EF.Functions.ILike(c.Idtra, pattern, @"\") ||
                     EF.Functions.ILike(c.ModalityCode, pattern, @"\") ||
                     (hasGuid && (c.AccountId == guid || c.SourceQuoteId == guid)) ||
@@ -201,42 +310,100 @@ public static class OperationsEndpoints
                 query = query.Where(c => c.ApertureType == apertureType);
             if (accountId.HasValue && accountId.Value != Guid.Empty)
                 query = query.Where(c => c.AccountId == accountId.Value);
+            // Filter the authorized case query before pagination. Waiting-arrival and dual-review
+            // openings are not missing single-operator assignments.
+            if (unassigned == true)
+                query = query.Where(c => (c.Status == "ACTIVE" || c.Status == "OPEN" || c.Status == "APERTURA_VALIDADA") &&
+                    c.Stages.Any(s => s.DepartmentCode != "APERTURAS" &&
+                        (s.Status == "PENDING" || s.Status == "READY" || s.Status == "IN_PROGRESS") &&
+                        !db.StageAssignments.Any(a => a.CaseStageId == s.Id && a.ReleasedAtUtc == null)));
             var total = await query.CountAsync(ct);
-            var items = await query.OrderByDescending(c => c.CreatedAtUtc).ThenBy(c => c.Id)
+            var ordered = query.OrderByIdtraDescending();
+            if (!string.IsNullOrWhiteSpace(q))
+            {
+                // Exact GCF wins even when a child such as -1 also matches -10, -11, etc.
+                var exactGcf = Dhole.Operations.Persistence.Cases.OperationsGcfReadQuery.MatchingCaseIds(db,
+                    Dhole.Operations.Persistence.Cases.OperationsGcfReadQuery.Pattern(q.Trim(), exact: true));
+                ordered = query.OrderByDescending(c => exactGcf.Contains(c.Id))
+                    .ThenByDescending(c => c.SequenceNumber).ThenByDescending(c => c.CreatedAtUtc).ThenBy(c => c.Id);
+            }
+            var rawItems = await ordered
                 .Skip((currentPage - 1) * size).Take(size).Select(c => new
                 {
                     c.Id, c.Idtra, c.AccountId, c.ExecutiveUserId, c.ModalityCode,
                     c.OriginCountryCode, c.DestinationCountryCode,
                     c.ApertureType, c.SourceQuoteId, c.SourceQuoteOptionId,
+                    QuoteNumber = db.CaseQuoteLinks.Where(q => q.CaseId == c.Id && q.IsPrimary)
+                        .OrderByDescending(q => q.SnapshotVersion).Select(q => q.QuoteNumber).FirstOrDefault(),
                     c.Status, c.Priority, c.CreatedAtUtc, c.UpdatedAtUtc,
-                    DepartmentCode = c.Stages.OrderByDescending(s => s.Status == "IN_PROGRESS")
-                        .ThenByDescending(s => s.Status == "READY")
-                        .ThenByDescending(s => s.StartedAtUtc)
-                        .Select(s => s.DepartmentCode).FirstOrDefault(),
-                    DepartmentStatus = c.Stages.OrderByDescending(s => s.Status == "IN_PROGRESS")
-                        .ThenByDescending(s => s.Status == "READY")
-                        .ThenByDescending(s => s.StartedAtUtc)
-                        .Select(s => s.Status).FirstOrDefault(),
-                    TeamName = c.Stages.OrderByDescending(s => s.Status == "IN_PROGRESS")
-                        .ThenByDescending(s => s.Status == "READY")
-                        .ThenByDescending(s => s.StartedAtUtc)
-                        .Select(s => db.Teams.Where(t => t.Id == s.TeamId)
-                            .Select(t => t.Name).FirstOrDefault()).FirstOrDefault(),
-                    AssignedUserId = c.Stages.OrderByDescending(s => s.Status == "IN_PROGRESS")
-                        .ThenByDescending(s => s.Status == "READY")
-                        .ThenByDescending(s => s.StartedAtUtc)
-                        .Select(s => db.StageAssignments.Where(a =>
-                            a.CaseStageId == s.Id && a.ReleasedAtUtc == null)
-                            .Select(a => (Guid?)a.UserId).FirstOrDefault()).FirstOrDefault() ??
-                        db.ApertureValidations.Where(v =>
-                            v.CaseStage.CaseId == c.Id && v.Status == "PENDING")
-                            .OrderBy(v => v.Slot).Select(v => (Guid?)v.UserId).FirstOrDefault(),
+                    UnassignedDepartments = c.Stages.Where(s =>
+                        (c.Status == "ACTIVE" || c.Status == "OPEN" || c.Status == "APERTURA_VALIDADA") &&
+                        s.DepartmentCode != "APERTURAS" &&
+                        (s.Status == "PENDING" || s.Status == "READY" || s.Status == "IN_PROGRESS") &&
+                        !db.StageAssignments.Any(a => a.CaseStageId == s.Id && a.ReleasedAtUtc == null))
+                        .Select(s => s.DepartmentCode).ToArray(),
+                    PendingValidatorIds = db.ApertureValidations.Where(v => v.CaseStage.CaseId == c.Id &&
+                        v.Status == "PENDING" && v.CaseStage.Status == "PENDING_VALIDATION" &&
+                        c.Status == "PENDING_VALIDATION").OrderBy(v => v.Slot).Take(1).Select(v => v.UserId).ToArray(),
+                    Stages = c.Stages.Select(s => new
+                    {
+                        s.Id, s.DepartmentCode, s.Status, s.StartedAtUtc,
+                        TeamName = db.Teams.Where(t => t.Id == s.TeamId).Select(t => t.Name).FirstOrDefault(),
+                        AssignedUserId = db.StageAssignments.Where(a => a.CaseStageId == s.Id && a.ReleasedAtUtc == null)
+                            .Select(a => (Guid?)a.UserId).FirstOrDefault()
+                    }).ToArray(),
                     OriginStatusCode = db.OriginProgress.Where(p =>
                             p.CaseStage.CaseId == c.Id &&
                             p.CaseStage.DepartmentCode == "COORDINACION_ORIGEN")
                         .Select(p => p.StatusCode).FirstOrDefault()
                 }).ToArrayAsync(ct);
-            return Results.Ok(new { page = currentPage, pageSize = size, total, items });
+            var items = rawItems.Select(c =>
+            {
+                var currentStageId = OperationsResponsibilityPolicy.Select(c.Stages.Select(s =>
+                    new OperationsResponsibilityPolicy.Stage(s.Id, s.DepartmentCode, s.Status, s.StartedAtUtc)));
+                var stage = c.Stages.FirstOrDefault(s => s.Id == currentStageId);
+                return new
+                {
+                    c.Id, c.Idtra, c.AccountId, c.ExecutiveUserId, c.ModalityCode,
+                    c.OriginCountryCode, c.DestinationCountryCode, c.ApertureType, c.SourceQuoteId,
+                    c.SourceQuoteOptionId, c.QuoteNumber, c.Status, c.Priority, c.CreatedAtUtc, c.UpdatedAtUtc,
+                    c.UnassignedDepartments, c.PendingValidatorIds, CurrentStageId = currentStageId,
+                    DepartmentCode = stage?.DepartmentCode, DepartmentStatus = stage?.Status, TeamName = stage?.TeamName,
+                    AssignedUserId = stage?.AssignedUserId ?? (stage?.DepartmentCode == "APERTURAS"
+                        ? c.PendingValidatorIds.Select(x => (Guid?)x).FirstOrDefault() : null),
+                    c.OriginStatusCode
+                };
+            }).ToArray();
+            // The page is already case-authorized. Return only customer labels, never raw commercial JSON.
+            var caseIds = items.Select(x => x.Id).ToArray();
+            var savedNames = await db.AcceptedQuoteSnapshots.AsNoTracking()
+                .Where(s => caseIds.Contains(s.CaseId))
+                .OrderByDescending(s => s.CommercialRevision)
+                .Select(s => new { s.CaseId, s.SnapshotJson }).ToArrayAsync(ct);
+            var clientNames = savedNames.GroupBy(x => x.CaseId).ToDictionary(gr => gr.Key,
+                gr => OperationsCommercialSnapshotReader.ClientName(gr.First().SnapshotJson));
+            var people = await labels.ReadAsync(items.SelectMany(x => x.PendingValidatorIds)
+                .Concat(items.Where(x => x.AssignedUserId.HasValue).Select(x => x.AssignedUserId!.Value)), ct);
+            var gcfOwners = caseIds.Select(id => "case:" + id.ToString()).ToArray();
+            var gcfRows = await db.GcfReferences.AsNoTracking()
+                .Where(g => gcfOwners.Contains(g.OwnerKey))
+                .Select(g => new { g.OwnerKey, g.Code, g.RetiredAtUtc }).ToArrayAsync(ct);
+            var legacyRows = await db.Cases.AsNoTracking().Where(c => caseIds.Contains(c.Id))
+                .Select(c => new { c.Id, c.OpeningDataJson }).ToArrayAsync(ct);
+            var gcfByCase = legacyRows.ToDictionary(c => c.Id, c =>
+            {
+                var refs = gcfRows.Where(g => g.OwnerKey == "case:" + c.Id.ToString()).ToArray();
+                var current = refs.FirstOrDefault(g => g.RetiredAtUtc == null)?.Code ??
+                    OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(c.OpeningDataJson))["gcf"]?.ToString();
+                var matched = string.IsNullOrWhiteSpace(q) ? null :
+                    refs.Where(g => g.Code.Contains(q.Trim(), StringComparison.OrdinalIgnoreCase))
+                        .OrderByDescending(g => g.Code.Equals(q.Trim(), StringComparison.OrdinalIgnoreCase))
+                        .ThenBy(g => g.RetiredAtUtc != null).Select(g => g.Code).FirstOrDefault();
+                if (matched is null && !string.IsNullOrWhiteSpace(q) && current?.Contains(q.Trim(), StringComparison.OrdinalIgnoreCase) == true)
+                    matched = current;
+                return new { current, matched };
+            });
+            return Results.Ok(new { page = currentPage, pageSize = size, total, items, clientNames, people, gcfByCase });
         });
 
         api.MapPost("/cases/{id:guid}/stages/{stageId:guid}/assign", async (
@@ -265,6 +432,8 @@ public static class OperationsEndpoints
             if (input.CompanyId == Guid.Empty || string.IsNullOrWhiteSpace(input.Name) ||
                 input.Name.Length > 150 || string.IsNullOrWhiteSpace(input.DepartmentCode) ||
                 input.DepartmentCode.Length > 30) return Results.BadRequest();
+            if (OperationsOriginRouting.IsRetiredLandTeam(input.DepartmentCode.Trim().ToUpperInvariant(), input.Name.Trim()))
+                return Results.Conflict(new { code = "OPERATIONS_TEAM_RETIRED" });
             var team = new OperationsTeam
             {
                 CompanyId = input.CompanyId, DepartmentCode = input.DepartmentCode.Trim().ToUpperInvariant(),
@@ -281,22 +450,28 @@ public static class OperationsEndpoints
 
         api.MapGet("/teams", async (HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
         {
-            if (!OperationsCaseAccess.HasScope(http.User, "operations.team.manage")) return Results.Forbid();
+            if (!OperationsCaseAccess.HasTeamPermission(http.User, "operations.team.read")) return Results.Forbid();
             var company = await access.ResolveCompanyIdAsync(http.User, ct);
             if (!OperationsCaseAccess.IsSystemAdministrator(http.User) && company is null) return Results.Forbid();
             var query = db.Teams.AsNoTracking();
             if (!OperationsCaseAccess.IsSystemAdministrator(http.User)) query = query.Where(x => x.CompanyId == company);
-            return Results.Ok(await query.OrderBy(x => x.DepartmentCode).ThenBy(x => x.Name)
+            var teams = await query.OrderBy(x => x.DepartmentCode).ThenBy(x => x.Name)
                 .Select(x => new { x.Id, x.CompanyId, x.DepartmentCode, x.Name, x.IsActive,
-                    Members = x.Members.Select(m => new { m.UserId, m.CapacityPoints, m.IsAvailable, m.IsSupervisor }) })
-                .ToArrayAsync(ct));
+                    Members = x.Members.Select(m => new { m.UserId, m.CapacityPoints, m.IsAvailable, m.IsSupervisor, m.RoleCode }) })
+                .ToArrayAsync(ct);
+            return Results.Ok(teams.Where(t => t.IsActive || !OperationsOriginRouting.IsRetiredLandTeam(t.DepartmentCode, t.Name))
+                .Select(t => new { t.Id, t.CompanyId, t.DepartmentCode, t.Name, t.IsActive,
+                t.Members, OrganizationKey = OperationsTeamMemberBatchPolicy.OrganizationKey(t.DepartmentCode, t.Name),
+                OperatorScopes = OperationsTeamCatalogEndpoints.OperatorScopes(t.DepartmentCode, t.Name),
+                SupervisorScopes = OperationsTeamCatalogEndpoints.SupervisorScopes(t.DepartmentCode, t.Name),
+                RoleProfiles = OperationsTeamCatalogEndpoints.RoleProfiles(t.DepartmentCode, t.Name) }));
         });
 
         api.MapPost("/teams/{teamId:guid}/members", async (
             Guid teamId, NewMemberRequest input, HttpContext http, OperationsCaseAccess access, OperationsDbContext db,
             OperationsAuthUserVerifier auth, CancellationToken ct) =>
         {
-            if (!OperationsCaseAccess.HasScope(http.User, "operations.team.manage")) return Results.Forbid();
+            if (!OperationsCaseAccess.HasTeamPermission(http.User, "operations.team.member.assign")) return Results.Forbid();
             var team = await db.Teams.FindAsync([teamId], ct);
             if (team is null) return Results.NotFound();
             if (!OperationsCaseAccess.IsSystemAdministrator(http.User) && team.CompanyId != await access.ResolveCompanyIdAsync(http.User, ct))
@@ -315,8 +490,13 @@ public static class OperationsEndpoints
             catch (TaskCanceledException) when (!ct.IsCancellationRequested)
                 { return Results.Problem(statusCode: 503, title: "Auth eligibility timed out"); }
             var member = await db.TeamMembers.FirstOrDefaultAsync(x => x.TeamId == teamId && x.UserId == input.UserId, ct);
+            var role = OperationsTeamResponsibility.Resolve(input.RoleCode, input.IsSupervisor, member?.RoleCode);
+            if (!OperationsTeamResponsibility.IsValid(role, team.DepartmentCode))
+                return Results.BadRequest(new { code = "OPERATIONS_TEAM_ROLE_INVALID" });
+            if ((OperationsTeamResponsibility.IsLeadership(role) || OperationsTeamResponsibility.IsLeadership(member?.RoleCode)) &&
+                !OperationsCaseAccess.IsSystemAdministrator(http.User)) return Results.Forbid();
             var before = member is null ? null : new {
-                member.CapacityPoints, member.IsAvailable, member.IsSupervisor
+                member.CapacityPoints, member.IsAvailable, member.IsSupervisor, member.RoleCode
             };
             if (member is null)
             {
@@ -324,13 +504,14 @@ public static class OperationsEndpoints
                 db.TeamMembers.Add(member);
             }
             member.CapacityPoints = input.CapacityPoints;
-            member.IsAvailable = input.IsAvailable;
-            member.IsSupervisor = input.IsSupervisor;
+            member.RoleCode = role;
+            member.IsAvailable = OperationsTeamResponsibility.Available(role, input.IsAvailable);
+            member.IsSupervisor = OperationsTeamResponsibility.IsSupervisor(role);
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null) return Results.Forbid();
             OperationsAuditWriter.Team(db, teamId, actor.Value,
                 before is null ? "operations.team.member.added" : "operations.team.member.updated",
-                before, new { member.UserId, member.CapacityPoints, member.IsAvailable, member.IsSupervisor });
+                before, new { member.UserId, member.CapacityPoints, member.IsAvailable, member.IsSupervisor, member.RoleCode });
             await db.SaveChangesAsync(ct);
             return Results.Ok(new { member.Id });
         });
@@ -343,7 +524,7 @@ public static class OperationsEndpoints
             OperationsAuthUserVerifier auth, CancellationToken ct) =>
         {
             var actor = OperationsCaseAccess.UserId(http.User);
-            if (actor is null || !OperationsCaseAccess.HasScope(http.User, "operations.team.manage"))
+            if (actor is null || !OperationsCaseAccess.HasTeamPermission(http.User, "operations.team.member.assign"))
                 return Results.Forbid();
             var team = await db.Teams.SingleOrDefaultAsync(t => t.Id == teamId, ct);
             if (team is null) return Results.NotFound();
@@ -353,6 +534,12 @@ public static class OperationsEndpoints
 
             var invalid = OperationsTeamMemberBatchPolicy.Validate(input.UserIds, input.CapacityPoints);
             if (invalid is not null) return Results.BadRequest(new { code = invalid });
+
+            var role = OperationsTeamResponsibility.Resolve(input.RoleCode, input.IsSupervisor);
+            if (!OperationsTeamResponsibility.IsValid(role, team.DepartmentCode))
+                return Results.BadRequest(new { code = "OPERATIONS_TEAM_ROLE_INVALID" });
+            if (OperationsTeamResponsibility.IsLeadership(role) &&
+                !OperationsCaseAccess.IsSystemAdministrator(http.User)) return Results.Forbid();
 
             var ids = input.UserIds;
             var existing = await db.TeamMembers.AsNoTracking()
@@ -381,16 +568,81 @@ public static class OperationsEndpoints
             {
                 var member = new OperationsTeamMember {
                     TeamId = teamId, UserId = id, CapacityPoints = input.CapacityPoints,
-                    IsSupervisor = input.IsSupervisor, IsAvailable = input.IsAvailable
+                    RoleCode = role, IsSupervisor = OperationsTeamResponsibility.IsSupervisor(role),
+                    IsAvailable = OperationsTeamResponsibility.Available(role, input.IsAvailable)
                 };
                 db.TeamMembers.Add(member);
                 OperationsAuditWriter.Team(db, teamId, actor.Value,
                     "operations.team.member.added", null,
-                    new { member.UserId, member.CapacityPoints, member.IsAvailable, member.IsSupervisor });
+                    new { member.UserId, member.CapacityPoints, member.IsAvailable, member.IsSupervisor, member.RoleCode });
             }
             if (pending.Length > 0) await db.SaveChangesAsync(ct);
             return Results.Ok(new { assigned = pending.Length,
                 skippedExisting = existingIds.Count, total = ids.Length });
+        });
+
+        // Add explicitly chosen operational responsibilities in one transaction.
+        // Never infer that joining an organizational team grants every country or inventory scope.
+        api.MapPost("/teams/organization/members/bulk", async (
+            OrganizationMembersRequest input, HttpContext http, OperationsCaseAccess access,
+            OperationsDbContext db, OperationsAuthUserVerifier auth, CancellationToken ct) =>
+        {
+            var actor = OperationsCaseAccess.UserId(http.User);
+            if (actor is null || !OperationsCaseAccess.HasTeamPermission(http.User, "operations.team.member.assign"))
+                return Results.Forbid();
+            var invalid = OperationsTeamMemberBatchPolicy.Validate(input.UserIds, input.CapacityPoints);
+            if (invalid is not null) return Results.BadRequest(new { code = invalid });
+            invalid = OperationsTeamMemberBatchPolicy.ValidateResponsibilities(input.TeamIds, input.UserIds.Length);
+            if (invalid is not null) return Results.BadRequest(new { code = invalid });
+            var company = await access.ResolveCompanyIdAsync(http.User, ct);
+            var isAdmin = OperationsCaseAccess.IsSystemAdministrator(http.User);
+            if (!isAdmin && company is null) return Results.Forbid();
+            try
+            {
+                foreach (var userId in input.UserIds)
+                    if (!await auth.IsEligibleAsync(userId, http.Request.Headers.Authorization.ToString(), ct))
+                        return Results.BadRequest(new { code = "AUTH_USER_NOT_ELIGIBLE", userId });
+            }
+            catch (UnauthorizedAccessException) { return Results.Forbid(); }
+            catch (HttpRequestException) { return Results.Problem(statusCode: 503, title: "Auth eligibility unavailable"); }
+            catch (TaskCanceledException) when (!ct.IsCancellationRequested)
+                { return Results.Problem(statusCode: 503, title: "Auth eligibility timed out"); }
+
+            try
+            {
+                await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct);
+                var selected = await db.Teams.Where(t => input.TeamIds.Contains(t.Id)).ToArrayAsync(ct);
+                if (selected.Length != input.TeamIds.Length || selected.Any(t => !isAdmin && t.CompanyId != company))
+                    return Results.Forbid();
+                var group = OperationsTeamMemberBatchPolicy.OrganizationKey(selected[0].DepartmentCode, selected[0].Name);
+                if (group is null || selected.Any(t => !t.IsActive || t.CompanyId != selected[0].CompanyId ||
+                    OperationsTeamMemberBatchPolicy.OrganizationKey(t.DepartmentCode, t.Name) != group))
+                    return Results.BadRequest(new { code = "TEAM_RESPONSIBILITY_GROUP_INVALID" });
+                var existing = await db.TeamMembers.AsNoTracking()
+                    .Where(m => input.TeamIds.Contains(m.TeamId) && input.UserIds.Contains(m.UserId))
+                    .Select(m => new { m.TeamId, m.UserId }).ToArrayAsync(ct);
+                var present = existing.Select(m => (m.TeamId, m.UserId)).ToHashSet();
+                var assigned = 0;
+                foreach (var team in selected)
+                foreach (var userId in input.UserIds)
+                {
+                    if (present.Contains((team.Id, userId))) continue; // never overwrite existing role or capacity
+                    var member = new OperationsTeamMember { TeamId = team.Id, UserId = userId,
+                        CapacityPoints = input.CapacityPoints, RoleCode = OperationsTeamResponsibility.Operator,
+                        IsSupervisor = false, IsAvailable = input.IsAvailable };
+                    db.TeamMembers.Add(member);
+                    OperationsAuditWriter.Team(db, team.Id, actor.Value, "operations.team.member.added", null,
+                        new { member.UserId, member.CapacityPoints, member.IsAvailable, member.IsSupervisor, member.RoleCode });
+                    assigned++;
+                }
+                if (assigned > 0) await db.SaveChangesAsync(ct);
+                await tx.CommitAsync(ct);
+                return Results.Ok(new { assigned, skippedExisting = existing.Length, total = input.TeamIds.Length * input.UserIds.Length });
+            }
+            catch (Npgsql.PostgresException e) when (e.SqlState is "23505" or "40001" or "40P01")
+                { return Results.Conflict(new { code = "TEAM_RESPONSIBILITY_CONFLICT" }); }
+            catch (DbUpdateException e) when (e.InnerException is Npgsql.PostgresException p && p.SqlState is "23505" or "40001" or "40P01")
+                { return Results.Conflict(new { code = "TEAM_RESPONSIBILITY_CONFLICT" }); }
         });
 
         api.MapPost("/assignment-rules", async (
@@ -401,6 +653,8 @@ public static class OperationsEndpoints
             if (team is null) return Results.NotFound();
             if (!OperationsCaseAccess.IsSystemAdministrator(http.User) && team.CompanyId != await access.ResolveCompanyIdAsync(http.User, ct))
                 return Results.Forbid();
+            if (OperationsOriginRouting.IsRetiredLandTeam(team.DepartmentCode, team.Name))
+                return Results.Conflict(new { code = "OPERATIONS_TEAM_RETIRED" });
             if (!string.Equals(team.DepartmentCode, input.DepartmentCode, StringComparison.OrdinalIgnoreCase) ||
                 input.ModalityCode?.Length > 30 || input.OriginCountryCode?.Length > 2 ||
                 input.DestinationCountryCode?.Length > 2) return Results.BadRequest();
@@ -427,6 +681,7 @@ public static class OperationsEndpoints
             Guid id, NewDocumentRequest input, HttpContext http, OperationsCaseAccess access,
             RegisterDocumentHandler handler, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.documents.create-legacy")) return Results.Forbid();
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null || !OperationsCaseAccess.HasScope(http.User, "operations.document.manage") ||
                 !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
@@ -442,11 +697,17 @@ public static class OperationsEndpoints
 
         api.MapPost("/cases/{id:guid}/document-versions/{versionId:guid}/extractions", async (
             Guid id, Guid versionId, HttpContext http, OperationsCaseAccess access,
-            QueueDocumentExtractionHandler handler, CancellationToken ct) =>
+            QueueDocumentExtractionHandler handler, OperationsDbContext db, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.documents.create-extraction")) return Results.Forbid();
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null || !OperationsCaseAccess.HasScope(http.User, "operations.document.manage") ||
                 !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
+            // The legacy extraction integration does not carry protected stage authorization.
+            // Do not send protected files to this consumer until its contract is migrated.
+            if (await db.DocumentVersions.AsNoTracking().AnyAsync(v => v.Id == versionId &&
+                v.Document.CaseId == id && v.Document.OwnerStageId != null, ct))
+                return Results.Forbid();
             try
             {
                 var job = await handler.HandleAsync(
@@ -459,6 +720,7 @@ public static class OperationsEndpoints
         api.MapGet("/cases/{id:guid}/extraction-jobs", async (
             Guid id, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
         {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.cases.view-extraction-jobs")) return Results.Forbid();
             if (!await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
             var jobs = await db.ExtractionJobs.AsNoTracking().Where(x => x.DocumentVersion.Document.CaseId == id)
                 .OrderByDescending(x => x.RequestedAtUtc)

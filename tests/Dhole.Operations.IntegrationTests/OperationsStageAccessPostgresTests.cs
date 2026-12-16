@@ -1,0 +1,223 @@
+using System.Security.Claims;
+using Dhole.Operations.Api.Endpoints;
+using Microsoft.AspNetCore.Http;
+using Dhole.Operations.Api.Security;
+using Dhole.Operations.Domain.Models;
+using Dhole.Operations.Domain.Services;
+using Dhole.Operations.Persistence;
+using Microsoft.EntityFrameworkCore;
+
+namespace Dhole.Operations.IntegrationTests;
+
+[TestClass]
+public sealed class OperationsStageAccessPostgresTests
+{
+    private static ClaimsPrincipal User(Guid userId, Guid companyId, string scopes = "operations.case.read operations.origin.update") =>
+        new(new ClaimsIdentity(new[]
+        {
+            new Claim(ClaimTypes.NameIdentifier, userId.ToString()),
+            new Claim("company_id", companyId.ToString()),
+            new Claim("scope", scopes)
+        }, "integration-test"));
+
+    [TestMethod]
+    public async Task StageEditRequiresCurrentTeamMembershipEvenWhenAnotherStageKeepsCaseVisible()
+    {
+        var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
+        if (string.IsNullOrWhiteSpace(connection))
+            Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
+        await using var db = new OperationsDbContext(new DbContextOptionsBuilder<OperationsDbContext>()
+            .UseNpgsql(connection!).Options);
+        await db.Database.MigrateAsync();
+        await using var tx = await db.Database.BeginTransactionAsync();
+
+        var actor = Guid.NewGuid();
+        var company = Guid.NewGuid();
+        var originTeam = new OperationsTeam { CompanyId = company, DepartmentCode = "COORDINACION_ORIGEN", Name = "Origin-" + Guid.NewGuid() };
+        var transitTeam = new OperationsTeam { CompanyId = company, DepartmentCode = "TRANSITO", Name = "Transit-" + Guid.NewGuid() };
+        var originMember = new OperationsTeamMember { UserId = actor, Team = originTeam, TeamId = originTeam.Id };
+        var transitMember = new OperationsTeamMember { UserId = actor, Team = transitTeam, TeamId = transitTeam.Id };
+        var operation = new OperationsCase
+        {
+            CompanyId = company, AccountId = Guid.NewGuid(), ExecutiveUserId = actor,
+            Idtra = "IDTRA" + Guid.NewGuid().ToString("N")[..24], SeriesCode = "IDTRA",
+            ModalityCode = "FCL", Status = "APERTURA_VALIDADA", CreatedBy = actor
+        };
+        var origin = new OperationsCaseStage { Case = operation, CaseId = operation.Id,
+            TeamId = originTeam.Id, DepartmentCode = "COORDINACION_ORIGEN", Status = "READY" };
+        var transit = new OperationsCaseStage { Case = operation, CaseId = operation.Id,
+            TeamId = transitTeam.Id, DepartmentCode = "TRANSITO", Status = "READY" };
+        var originAssignment = new OperationsStageAssignment { CaseStage = origin, CaseStageId = origin.Id,
+            TeamId = originTeam.Id, UserId = actor, AssignedBy = actor, AssignedPoints = 1m };
+        var transitAssignment = new OperationsStageAssignment { CaseStage = transit, CaseStageId = transit.Id,
+            TeamId = transitTeam.Id, UserId = actor, AssignedBy = actor, AssignedPoints = 1m };
+        db.AddRange(originTeam, transitTeam, originMember, transitMember, operation, origin, transit, originAssignment, transitAssignment);
+        await db.SaveChangesAsync();
+
+        var access = new OperationsCaseAccess(db);
+        var user = User(actor, company);
+        Assert.IsTrue(await access.CanEditAssignedStageAsync(origin.Id, user, CancellationToken.None));
+        Assert.IsFalse(await access.CanAccessLegacyOriginNotesAsync(operation.Id, user, CancellationToken.None),
+            "An assigned operator must not read leadership-only Origin notes.");
+        originMember.RoleCode = OperationsTeamResponsibility.OriginSupervisor;
+        originMember.IsSupervisor = true;
+        await db.SaveChangesAsync();
+        Assert.IsTrue(await access.CanAccessLegacyOriginNotesAsync(operation.Id, user, CancellationToken.None));
+        Assert.IsFalse(await access.CanAccessLegacyOriginNotesAsync(operation.Id, User(actor, Guid.NewGuid()), CancellationToken.None));
+        originMember.RoleCode = OperationsTeamResponsibility.Operator;
+        originMember.IsSupervisor = false;
+        await db.SaveChangesAsync();
+        Assert.IsFalse(await access.CanEditAssignedStageAsync(origin.Id, User(actor, Guid.NewGuid()), CancellationToken.None));
+        Assert.IsFalse(await access.CanEditAssignedStageAsync(origin.Id, User(actor, company, "operations.origin.update"), CancellationToken.None));
+        Assert.IsFalse(await access.CanEditAssignedStageAsync(Guid.NewGuid(), user, CancellationToken.None));
+
+        originTeam.IsActive = false;
+        await db.SaveChangesAsync();
+        Assert.IsTrue(await access.CanReadAsync(operation.Id, user, CancellationToken.None));
+        Assert.IsFalse(await access.CanEditAssignedStageAsync(origin.Id, user, CancellationToken.None));
+
+        originTeam.IsActive = true;
+        await db.SaveChangesAsync();
+        Assert.IsTrue(await access.CanEditAssignedStageAsync(origin.Id, user, CancellationToken.None));
+
+        // A completed stage cannot become editable solely because an old assignment survives.
+        origin.Status = "COMPLETED";
+        originAssignment.ReleasedAtUtc = DateTimeOffset.UtcNow;
+        await db.SaveChangesAsync();
+        Assert.IsFalse(await access.CanEditAssignedStageAsync(origin.Id, user, CancellationToken.None));
+        Assert.IsTrue(await access.CanReadTrackingStageAsync(operation.Id, "COORDINACION_ORIGEN", user, CancellationToken.None));
+        var admin = User(actor, company);
+        ((ClaimsIdentity)admin.Identity!).AddClaim(new Claim(ClaimTypes.Role, "SuperAdmin"));
+        Assert.IsTrue(await access.CanReadTrackingStageAsync(operation.Id, "COORDINACION_ORIGEN", admin, CancellationToken.None));
+        Assert.IsFalse(await access.CanEditAssignedStageAsync(origin.Id, admin, CancellationToken.None));
+        Assert.IsFalse(await access.CanReadTrackingStageAsync(operation.Id, "COORDINACION_ORIGEN", User(actor, Guid.NewGuid()), CancellationToken.None));
+        originTeam.IsActive = false;
+        await db.SaveChangesAsync();
+        Assert.IsFalse(await access.CanReadTrackingStageAsync(operation.Id, "COORDINACION_ORIGEN", user, CancellationToken.None));
+        originTeam.IsActive = true;
+        origin.Status = "READY";
+        originAssignment.ReleasedAtUtc = null;
+        await db.SaveChangesAsync();
+
+        db.TeamMembers.Remove(originMember);
+        await db.SaveChangesAsync();
+        Assert.IsTrue(await access.CanReadAsync(operation.Id, user, CancellationToken.None),
+            "The transit assignment still grants legitimate access to the IDTRA.");
+        Assert.IsFalse(await access.CanEditAssignedStageAsync(origin.Id, user, CancellationToken.None),
+            "Revoked membership must defeat the stale origin assignment.");
+
+        await tx.RollbackAsync();
+    }
+    [TestMethod]
+    public async Task CollaborationCatalogIncludesFutureTeamsWithoutExpandingCaseOrTenantAccess()
+    {
+        var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
+        if (string.IsNullOrWhiteSpace(connection)) Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
+        await using var db = new OperationsDbContext(new DbContextOptionsBuilder<OperationsDbContext>().UseNpgsql(connection!).Options);
+        await db.Database.MigrateAsync();
+        await using var tx = await db.Database.BeginTransactionAsync();
+        var company = Guid.NewGuid(); var actor = Guid.NewGuid();
+        var opening = new OperationsTeam { CompanyId = company, DepartmentCode = "APERTURAS", Name = "Aperturas" };
+        var future = new OperationsTeam { CompanyId = company, DepartmentCode = "COORDINACION_ORIGEN", Name = "Origen" };
+        var disabled = new OperationsTeam { CompanyId = company, DepartmentCode = "TRANSITO", Name = "Disabled", IsActive = false };
+        var foreign = new OperationsTeam { CompanyId = Guid.NewGuid(), DepartmentCode = "TRANSITO", Name = "Foreign" };
+        var operation = new OperationsCase { CompanyId = company, AccountId = Guid.NewGuid(), ExecutiveUserId = actor,
+            Idtra = "IDTRA" + Guid.NewGuid().ToString("N")[..24], SeriesCode = "IDTRA", ModalityCode = "FCL", Status = "APERTURA_VALIDADA", CreatedBy = actor };
+        var stage = new OperationsCaseStage { Case = operation, CaseId = operation.Id, TeamId = opening.Id, DepartmentCode = "APERTURAS", Status = "READY" };
+        var member = new OperationsTeamMember { UserId = actor, Team = opening, TeamId = opening.Id, IsSupervisor = true, RoleCode = OperationsTeamResponsibility.LogisticsManager };
+        db.AddRange(opening, future, disabled, foreign, operation, stage, member);
+        await db.SaveChangesAsync();
+        var access = new OperationsCaseAccess(db);
+        var http = new DefaultHttpContext { User = User(actor,company,"operations.case.read operations.case.read-all") };
+        var catalog = await OperationsCollaborationEndpoints.Permissions(operation.Id,http,access,db,CancellationToken.None);
+        CollectionAssert.AreEquivalent(new[] {opening.Id,future.Id},catalog.Select(t => t.Id).ToArray());
+        var origin = catalog.Single(t => t.Id == future.Id);
+        Assert.IsTrue(origin.CanManage && origin.CanNote && origin.CanFollow);
+        Assert.IsEmpty(origin.StageIds);
+        var task = new OperationsCaseTask { CaseId = operation.Id, OwnerTeamId = future.Id, Title = "Future team task", CreatedBy = actor };
+        db.CaseTasks.Add(task); await db.SaveChangesAsync();
+        Assert.IsNull(task.CaseStageId);
+        Assert.AreEqual(1,await db.CaseStages.CountAsync(t => t.CaseId == operation.Id));
+        http.User = User(actor,Guid.NewGuid(),"operations.case.read operations.case.read-all");
+        Assert.IsEmpty(await OperationsCollaborationEndpoints.Permissions(operation.Id,http,access,db,CancellationToken.None));
+        await tx.RollbackAsync();
+    }
+
+    [TestMethod]
+    public async Task CostLeadershipAccessDoesNotRequireStageButRequiresActiveCompanyResponsibility()
+    {
+        var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
+        if (string.IsNullOrWhiteSpace(connection)) Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
+        await using var db = new OperationsDbContext(new DbContextOptionsBuilder<OperationsDbContext>().UseNpgsql(connection!).Options);
+        await db.Database.MigrateAsync();
+        await using var tx = await db.Database.BeginTransactionAsync();
+        var actor = Guid.NewGuid(); var company = Guid.NewGuid();
+        var team = new OperationsTeam { CompanyId = company, DepartmentCode = "APERTURAS", Name = "Cost-lead-" + Guid.NewGuid() };
+        var member = new OperationsTeamMember { UserId = actor, Team = team, TeamId = team.Id,
+            RoleCode = OperationsTeamResponsibility.LogisticsManager, IsSupervisor = true };
+        var operation = new OperationsCase { CompanyId = company, AccountId = Guid.NewGuid(), ExecutiveUserId = actor,
+            Idtra = "IDTRA" + Guid.NewGuid().ToString("N")[..24], SeriesCode = "IDTRA", ModalityCode = "FCL",
+            Status = "APERTURA_VALIDADA", CreatedBy = actor };
+        db.AddRange(team, member, operation); await db.SaveChangesAsync();
+        var access = new OperationsCaseAccess(db);
+        const string scopes = "operations.case.read operations.case.read-all operations.cost.read operations.cost.validate";
+        var user = User(actor, company, scopes);
+        var ct = CancellationToken.None;
+        Assert.IsTrue(await access.CanValidateAllCostsAsync(operation.Id, user, ct));
+        Assert.IsFalse(await db.CaseStages.AnyAsync(s => s.CaseId == operation.Id));
+        member.RoleCode = OperationsTeamResponsibility.OperationsHead;
+        await db.SaveChangesAsync();
+        Assert.IsTrue(await access.CanValidateAllCostsAsync(operation.Id, user, ct));
+        Assert.IsFalse(await access.CanValidateAllCostsAsync(operation.Id, User(actor, Guid.NewGuid(), scopes), ct));
+        Assert.IsFalse(await access.CanValidateAllCostsAsync(operation.Id, User(actor, company, "operations.case.read operations.case.read-all operations.cost.read"), ct));
+        member.RoleCode = OperationsTeamResponsibility.Operator;
+        await db.SaveChangesAsync();
+        Assert.IsFalse(await access.CanValidateAllCostsAsync(operation.Id, user, ct));
+        member.RoleCode = OperationsTeamResponsibility.OriginSupervisor;
+        await db.SaveChangesAsync();
+        Assert.IsFalse(await access.CanValidateAllCostsAsync(operation.Id, user, ct));
+        member.RoleCode = OperationsTeamResponsibility.OperationsHead; team.IsActive = false;
+        await db.SaveChangesAsync();
+        Assert.IsFalse(await access.CanValidateAllCostsAsync(operation.Id, user, ct));
+        var admin = User(actor, company);
+        ((ClaimsIdentity)admin.Identity!).AddClaim(new Claim(ClaimTypes.Role, "SuperAdmin"));
+        Assert.IsTrue(await access.CanValidateAllCostsAsync(operation.Id, admin, ct));
+        operation.Status = "COMPLETED"; await db.SaveChangesAsync();
+        Assert.IsFalse(await access.CanValidateAllCostsAsync(operation.Id, admin, ct));
+        await tx.RollbackAsync();
+    }
+
+    [TestMethod]
+    public async Task RoadDocumentPreparationUsesRealAuthorizedOwnerBeforeDocumentationStageExists()
+    {
+        var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
+        if (string.IsNullOrWhiteSpace(connection)) Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
+        await using var db = new OperationsDbContext(new DbContextOptionsBuilder<OperationsDbContext>().UseNpgsql(connection!).Options);
+        await db.Database.MigrateAsync();
+        await using var tx = await db.Database.BeginTransactionAsync();
+        var company = Guid.NewGuid(); var actor = Guid.NewGuid();
+        var team = new OperationsTeam { CompanyId = company, DepartmentCode = "COORDINACION_ORIGEN", Name = "Road-origin-" + Guid.NewGuid() };
+        var member = new OperationsTeamMember { UserId = actor, Team = team, TeamId = team.Id, IsSupervisor = true };
+        var operation = new OperationsCase { CompanyId = company, AccountId = Guid.NewGuid(), ExecutiveUserId = actor,
+            Idtra = "IDTRA" + Guid.NewGuid().ToString("N")[..24], SeriesCode = "IDTRA", ModalityCode = "FTL", Status = "APERTURA_VALIDADA", CreatedBy = actor };
+        var origin = new OperationsCaseStage { Case = operation, CaseId = operation.Id, TeamId = team.Id,
+            DepartmentCode = "COORDINACION_ORIGEN", Status = "READY" };
+        db.AddRange(team, member, operation, origin); await db.SaveChangesAsync();
+        var access = new OperationsCaseAccess(db); var ct = CancellationToken.None;
+        const string scopes = "operations.case.read operations.document.upload";
+        var user = User(actor, company, scopes);
+        Assert.AreEqual(origin.Id, (await OperationsRoadDocumentAccess.EditOwnerAsync(operation.Id, user, access, db, ct))?.Id);
+        Assert.IsTrue(await OperationsRoadDocumentAccess.CanReadAsync(operation.Id, user, access, db, ct));
+        Assert.IsNull(await OperationsRoadDocumentAccess.EditOwnerAsync(operation.Id, User(actor, company), access, db, ct));
+        Assert.IsNull(await OperationsRoadDocumentAccess.EditOwnerAsync(operation.Id, User(actor, Guid.NewGuid(), scopes), access, db, ct));
+        var documentation = new OperationsCaseStage { Case = operation, CaseId = operation.Id, DepartmentCode = "DOCUMENTACION", Status = "READY" };
+        db.CaseStages.Add(documentation); await db.SaveChangesAsync();
+        Assert.IsNull(await OperationsRoadDocumentAccess.EditOwnerAsync(operation.Id, user, access, db, ct),
+            "An actual active documentation stage must not be bypassed.");
+        var admin = User(actor, company);
+        ((ClaimsIdentity)admin.Identity!).AddClaim(new Claim(ClaimTypes.Role, "SuperAdmin"));
+        Assert.IsTrue(await OperationsRoadDocumentAccess.CanReadAsync(operation.Id, admin, access, db, ct));
+        Assert.AreEqual(documentation.Id, (await OperationsRoadDocumentAccess.EditOwnerAsync(operation.Id, admin, access, db, ct))?.Id);
+        await tx.RollbackAsync();
+    }
+}

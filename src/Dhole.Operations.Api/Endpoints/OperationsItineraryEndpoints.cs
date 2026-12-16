@@ -1,0 +1,417 @@
+using System.Data;
+using System.Text.Json;
+using Dhole.Operations.Api.Integrations;
+using Dhole.Operations.Api.Security;
+using Dhole.Operations.Domain.Models;
+using Dhole.Operations.Domain.Services;
+using Dhole.Operations.Persistence;
+using Dhole.Operations.Persistence.Audit;
+using Dhole.Operations.Persistence.Cases;
+using Dhole.Operations.Persistence.Messaging;
+using Microsoft.EntityFrameworkCore;
+using Npgsql;
+
+namespace Dhole.Operations.Api.Endpoints;
+
+public static class OperationsItineraryEndpoints
+{
+    public sealed record CreateDraft(Guid RequestId, long ExpectedCaseVersion, OperationsItineraryPolicy.LegInput[] Legs);
+    public sealed record UpdateEstimates(long ExpectedCaseVersion, long ExpectedLegVersion, string? Etd, string? Eta);
+
+    private static bool Enabled(IConfiguration config) => config.GetValue<bool>("OperationsItinerary:Enabled");
+    private static bool Has(HttpContext http, string scope) => OperationsCaseAccess.HasScope(http.User, scope);
+    private static bool CountryGrant(HttpContext http, string country) =>
+        Has(http, "operations.destination.all") ||
+        (OperationsOriginRouting.Country(country, null) is not null && Has(http, "operations.destination." + country.ToLowerInvariant()));
+
+    // The caller has already passed country and stage access checks. Expose only
+    // the stored profile values, not internal evidence or actor identifiers.
+    private static Dictionary<string,string> CompletedFields(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return [];
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            if (document.RootElement.ValueKind != JsonValueKind.Object ||
+                !document.RootElement.TryGetProperty("fields",out var fields) || fields.ValueKind != JsonValueKind.Object) return [];
+            var result = new Dictionary<string,string>(StringComparer.Ordinal);
+            foreach (var field in fields.EnumerateObject())
+                if (field.Value.ValueKind == JsonValueKind.String && field.Value.GetString() is { } value)
+                    result[field.Name] = value;
+            return result;
+        }
+        catch (JsonException) { return []; }
+    }
+
+    private static Dictionary<string,string> CurrentDraft(string? json, Guid? profileId, int? version)
+    {
+        if (string.IsNullOrWhiteSpace(json) || profileId is null || version is null) return [];
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object ||
+                !root.TryGetProperty("ProfileId", out var id) || !id.TryGetGuid(out var savedId) || savedId != profileId ||
+                !root.TryGetProperty("ProfileVersion", out var revision) || !revision.TryGetInt32(out var savedRevision) || savedRevision != version)
+                return [];
+            return CompletedFields(json);
+        }
+        catch (JsonException) { return []; }
+    }
+
+    public static IEndpointRouteBuilder MapOperationsItineraryEndpoints(this IEndpointRouteBuilder app)
+    {
+        var api = app.MapGroup("/api/operations").RequireAuthorization();
+        api.MapGet("/cases/{id:guid}/itinerary", async (Guid id, HttpContext http,
+            OperationsCaseAccess access, OperationsDbContext db, IConfiguration config, OperationsItineraryCatalog catalog, CancellationToken ct) =>
+        {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.itinerary.view")) return Results.Forbid();
+            if (!await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
+            var operation = await db.Cases.AsNoTracking().SingleOrDefaultAsync(c => c.Id == id, ct);
+            if (operation is null) return Results.NotFound();
+            http.Response.Headers.CacheControl = "private, no-store";
+            if (!Enabled(config)) return Results.Ok(new { caseId = id, caseVersion = operation.Version, enabled = false,
+                transit = Array.Empty<object>(), destinations = Array.Empty<object>() });
+
+            var company = OperationsCaseAccess.IsSystemAdministrator(http.User) ? null : await access.ResolveCompanyIdAsync(http.User, ct);
+            var visible = db.Cases.AsNoTracking().Where(c => c.Id == id);
+            var stages = await db.CaseStages.AsNoTracking().Where(s => s.CaseId == id && s.Status != "SKIPPED").ToArrayAsync(ct);
+            var authorized = new HashSet<Guid>();
+            foreach (var stage in stages)
+                if (await access.FilterVisibleCases(visible, http.User, company, department: stage.DepartmentCode).AnyAsync(ct))
+                    authorized.Add(stage.Id);
+
+            var workflowEnabled = config.GetValue<bool>("OperationsWorkflow2027:Enabled");
+            var canPrepare = workflowEnabled && await OperationsWorkflow2027Endpoints.CanPlanAsync(http, db, operation, ct) && operation.Status is ("ACTIVE" or "OPEN" or "APERTURA_VALIDADA");
+            var editableDestinations = new HashSet<Guid>();
+            if (workflowEnabled && Has(http, "operations.destination.update"))
+                foreach (var stage in stages.Where(s => authorized.Contains(s.Id) && OperationsItineraryPolicy.DestinationCountry(s.DepartmentCode) != null && s.Status is ("READY" or "IN_PROGRESS")))
+                    if (await access.CanEditAssignedStageAsync(stage.Id, http.User, ct)) editableDestinations.Add(stage.Id);
+            var documentation = stages.SingleOrDefault(s => s.DepartmentCode == "DOCUMENTACION");
+            var canCompleteDocumentation = workflowEnabled && documentation != null && documentation.Status is ("READY" or "IN_PROGRESS") &&
+                Has(http, "operations.document.manage") && await access.CanEditAssignedStageAsync(documentation.Id, http.User, ct);
+            var editableTransit = new HashSet<Guid>();
+            if (Has(http, "operations.transit.read") && Has(http, "operations.transit.update"))
+                foreach (var stage in stages.Where(s => authorized.Contains(s.Id) && s.DepartmentCode == "TRANSITO" &&
+                    (s.Status is "READY" or "IN_PROGRESS")))
+                    if (await access.CanEditAssignedStageAsync(stage.Id, http.User, ct)) editableTransit.Add(stage.Id);
+            var legs = await db.ItineraryLegs.AsNoTracking().Where(x => x.CaseId == id).OrderBy(x => x.Sequence).ToArrayAsync(ct);
+            var actualScope = Has(http, "dhole.operations.itinerary.confirm-actuals");
+            var originCompleted = stages.Any(s => s.DepartmentCode == "COORDINACION_ORIGEN" && s.Status == "COMPLETED");
+            var now = DateTimeOffset.UtcNow;
+            var panamaRoute = OperationsPanamaHandoffPolicy.Route(legs);
+            var panamaHandoff = OperationsPanamaHandoffPolicy.TransferRecorded(panamaRoute,
+                stages.SingleOrDefault(s => s.Id == panamaRoute?.Entry.TransitStageId)?.Status,
+                stages.SingleOrDefault(s => s.Id == panamaRoute?.Entry.DestinationStageId && s.DepartmentCode == "PANAMA")?.Status, now);
+            bool IsPanamaLeg(OperationsItineraryLeg leg) => OperationsPanamaHandoffPolicy.PanamaOwns(leg, panamaRoute, now);
+            Guid OwnerId(OperationsItineraryLeg leg) => OperationsPanamaHandoffPolicy.OwnerStageId(leg, panamaRoute, now);
+            bool CanEditLeg(OperationsItineraryLeg leg) => IsPanamaLeg(leg)
+                ? workflowEnabled && OperationsWorkflow2027Endpoints.HasPanamaRoadAccess(http) &&
+                  editableDestinations.Contains(OwnerId(leg)) && stages.Any(s => s.Id == OwnerId(leg) && s.DepartmentCode == "PANAMA")
+                : editableTransit.Contains(leg.TransitStageId);
+            string? ActualBlock(OperationsItineraryLeg leg)
+            {
+                if (!workflowEnabled) return "OPERATIONS_WORKFLOW_DISABLED";
+                if (!actualScope || !CanEditLeg(leg) ||
+                    operation.Status is not ("ACTIVE" or "OPEN" or "APERTURA_VALIDADA")) return "OPERATIONS_ACTUAL_NOT_AUTHORIZED";
+                if (leg.ActualDepartureAtUtc.HasValue)
+                    return OperationsWorkflow2027Policy.CanArrive(leg.Status, leg.ActualDepartureAtUtc, leg.ActualArrivalAtUtc, now, now)
+                        ? null : "OPERATIONS_ARRIVAL_BLOCKED";
+                var previous = legs.LastOrDefault(x => x.Sequence < leg.Sequence);
+                return OperationsWorkflow2027Policy.DepartureBlockCode(leg.Status, leg.ActualDepartureAtUtc,
+                    previous?.ActualArrivalAtUtc, leg.Sequence == 1, previous?.DestinationKind == "NONE" || previous?.DestinationExecutionJson != null,
+                    originCompleted, now, now);
+            }
+            // Panama receives only its road leg; no other country's destination profile is exposed.
+            var transit = legs.Where(x => IsPanamaLeg(x)
+                    ? Has(http, "operations.destination.read") && CountryGrant(http, "PA") &&
+                      authorized.Contains(OwnerId(x)) && stages.Any(s => s.Id == OwnerId(x) && s.DepartmentCode == "PANAMA")
+                    : (Has(http, "operations.transit.read") || Has(http, "operations.transit.manage")) &&
+                      authorized.Contains(x.TransitStageId) && stages.Any(s => s.Id == x.TransitStageId && s.DepartmentCode == "TRANSITO"))
+                .Select(x => new {
+                    x.Id, x.Sequence, x.TransportCode, x.FromLocationId, x.ToLocationId, x.FromLabel, x.ToLabel,
+                    x.FromCountryCode, x.ToCountryCode, x.Status, x.Version,
+                    x.PlannedDepartureAtUtc, x.PlannedArrivalAtUtc, x.EstimatedDepartureAtUtc, x.EstimatedArrivalAtUtc,
+                    x.ActualDepartureAtUtc, x.ActualArrivalAtUtc,
+                    x.EstimatedDepartureOffsetMinutes, x.EstimatedArrivalOffsetMinutes, x.EstimatedDepartureSource, x.EstimatedArrivalSource,
+                    x.TransitStageId,
+                    ownerStageId = OwnerId(x),
+                    ownerDepartment = IsPanamaLeg(x) ? "PANAMA" : "TRANSITO",
+                    checklistHandoffRequired = !(panamaRoute != null && (panamaRoute.Entry.Id == x.Id || IsPanamaLeg(x))) && x.DestinationKind != "FINAL" && legs.Where(l => l.TransitStageId == x.TransitStageId && l.Id != x.Id).All(l => l.Status == "COMPLETED"),
+                    canConfirmActuals = ActualBlock(x) is null,
+                    actualConfirmationBlockCode = x.Status is ("DRAFT" or "IN_PROGRESS") ? ActualBlock(x) : null,
+                    canEditEstimates = CanEditLeg(x) && (!IsPanamaLeg(x) || Has(http, "dhole.operations.itinerary.edit-estimates")) && x.Status is not ("COMPLETED" or "CANCELLED") &&
+                        operation.Status is not ("COMPLETED" or "CANCELLED"),
+                    estimatedTransit = OperationsOriginTransitDuration.Calculate(x.EstimatedDepartureAtUtc?.ToString("O"), x.EstimatedArrivalAtUtc?.ToString("O")),
+                    actualTransit = OperationsOriginTransitDuration.Calculate(x.ActualDepartureAtUtc?.ToString("O"), x.ActualArrivalAtUtc?.ToString("O")),
+                    arrivalDeviationDays = OperationsTransitMetrics.ArrivalDeviationDays(x.PlannedArrivalAtUtc, x.ActualArrivalAtUtc, x.EstimatedArrivalAtUtc)
+                }).Cast<object>().ToArray();
+            // No full itinerary, other-country location, provider, price or task
+            // data is included in the country-specific projection.
+            var destinations = legs.Where(x => x.DestinationStageId.HasValue && (x.DestinationKind is "FINAL" or "ENTRY_TRANSFER") &&
+                OperationsItineraryPolicy.CanReadDestination(x.ToCountryCode, Has(http, "operations.destination.read"),
+                    CountryGrant(http, x.ToCountryCode), false, authorized.Contains(x.DestinationStageId.Value)) &&
+                stages.Any(s => s.Id == x.DestinationStageId && s.DepartmentCode == OperationsItineraryPolicy.DestinationDepartment(x.ToCountryCode)))
+                .Select(x => new { legId = x.Id, x.Sequence, countryCode = x.ToCountryCode, locationId = x.ToLocationId,
+                    locationLabel = x.ToLabel, kind = x.DestinationKind, stageId = x.DestinationStageId,
+                    stageStatus = stages.Single(s => s.Id == x.DestinationStageId).Status, x.Status, x.Version,
+                    x.EstimatedArrivalAtUtc, x.ActualArrivalAtUtc, x.TransportCode, x.DestinationDraftJson, destinationCompleted = x.DestinationExecutionJson != null, completedFields = CompletedFields(x.DestinationExecutionJson) }).ToArray();
+            var selections = destinations.Select(x => new OperationsItineraryCatalog.ProfileSelection(x.countryCode, x.kind)).Distinct().ToArray();
+            var profiles = await catalog.ResolveProfilesAsync(selections, http.Request.Headers.Authorization.ToString(), ct);
+            var sections = destinations.Select(x =>
+            {
+                var key = new OperationsItineraryCatalog.ProfileSelection(x.countryCode, x.kind);
+                var profile = profiles is not null && profiles.TryGetValue(key, out var resolved) ? resolved : null;
+                return new { x.legId, x.Sequence, x.countryCode, x.locationId, x.locationLabel, x.kind, x.stageId, x.stageStatus,
+                    configurationState = profile?.State ?? "CONFIG_UNAVAILABLE", profileId = profile?.ProfileId,
+                    profileVersion = profile?.Version, fields = profile?.Fields ?? Array.Empty<string>(),
+                    legStatus = x.Status, legVersion = x.Version, x.EstimatedArrivalAtUtc, x.ActualArrivalAtUtc, x.TransportCode, x.destinationCompleted, x.completedFields,
+                    draftFields = x.destinationCompleted ? new Dictionary<string,string>() : CurrentDraft(x.DestinationDraftJson, profile?.ProfileId, profile?.Version),
+                    canComplete = workflowEnabled && editableDestinations.Contains(x.stageId!.Value) && Has(http, "operations.destination.update") &&
+                        x.stageStatus is ("READY" or "IN_PROGRESS") && x.Status == "COMPLETED" && !x.destinationCompleted &&
+                        profile?.State == "APPROVED_METADATA" };
+            }).ToArray();
+            return Results.Ok(new { caseId = id, caseVersion = operation.Version, enabled = true, workflowEnabled, canPrepare,
+                canCompleteDocumentation, documentationStageVersion = canCompleteDocumentation ? documentation!.Version : (long?)null,
+                transit, destinations = sections, panamaHandoff });
+        });
+
+        api.MapPost("/cases/{id:guid}/itinerary/draft", async (Guid id, CreateDraft input, HttpContext http,
+            OperationsCaseAccess access, OperationsDbContext db, IConfiguration config, OperationsItineraryCatalog catalog, CancellationToken ct) =>
+        {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.itinerary.save-draft")) return Results.Forbid();
+            if (!Enabled(config)) return Results.Conflict(new { code = "OPERATIONS_ITINERARY_DISABLED" });
+            var actor = OperationsCaseAccess.UserId(http.User);
+            if (actor is null || !Has(http, "operations.itinerary.configure") ||
+                !(Has(http, "operations.case.update") || Has(http, "operations.case.read-all")) ||
+                !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
+            if (input.RequestId == Guid.Empty || input.ExpectedCaseVersion < 1 ||
+                input.Legs is null || input.Legs.Length is < 1 or > 20 || input.Legs.Any(x => x is null))
+                return Results.BadRequest(new { code = "OPERATIONS_ITINERARY_INVALID" });
+
+            var ids = input.Legs.SelectMany(x => new[] { x.FromLocationId, x.ToLocationId }).Distinct().ToArray();
+            if (ids.Contains(Guid.Empty)) return Results.BadRequest(new { code = "OPERATIONS_LOCATION_INVALID" });
+            // Resolve historical references from the persisted case, never from client-supplied labels.
+            var routeSnapshot = await db.Cases.AsNoTracking().SingleOrDefaultAsync(c => c.Id == id, ct);
+            if (routeSnapshot is null) return Results.NotFound();
+            var saved = OperationsCargoMeasurements.Parse(routeSnapshot.OpeningDataJson);
+            var anchors = new List<OperationsItineraryPolicy.RouteAnchor>();
+            foreach (var role in new[] { "pol", "poe", "pod" })
+            {
+                if (!Guid.TryParse(saved[role + "CatalogId"]?.ToString(), out var historic) || !ids.Contains(historic)) continue;
+                var label = saved[role]?.ToString();
+                if (string.IsNullOrWhiteSpace(label) || Guid.TryParse(label, out _)) label = saved[role + "Name"]?.ToString();
+                if (string.IsNullOrWhiteSpace(label) || Guid.TryParse(label, out _)) continue;
+                var country = role == "pol" ? routeSnapshot.OriginCountryCode : role == "pod" ? routeSnapshot.DestinationCountryCode : null;
+                if (anchors.All(a => a.Id != historic)) anchors.Add(new(historic, role, label, country));
+            }
+            var locations = await catalog.ResolveAsync(ids, http.Request.Headers.Authorization.ToString(), ct, anchors.ToArray());
+            if (locations is null) return Results.Conflict(new { code = "OPERATIONS_LOCATION_UNVERIFIED" });
+            Guid Canonical(Guid locationId) => locations[locationId].CanonicalId ?? locationId;
+
+            try
+            {
+                await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+                await OperationsStageChecklistGate.LockAsync(db, id, ct);
+                var key = "itinerary-draft:" + id.ToString("N");
+                await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0));", ct);
+                if (!await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
+                var operation = await db.Cases.SingleOrDefaultAsync(c => c.Id == id, ct);
+                if (operation is null || operation.Status is "COMPLETED" or "CANCELLED") return Results.Forbid();
+                if (operation.Version != routeSnapshot.Version) return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" });
+                var validation = OperationsItineraryPolicy.Validate(input.Legs, locations, operation.OriginCountryCode, operation.DestinationCountryCode);
+                if (input.Legs.Any(l => Canonical(l.FromLocationId) == Canonical(l.ToLocationId)))
+                    return Results.Conflict(new { code = "OPERATIONS_ITINERARY_ROUTE_CONFLICT" });
+                if (validation is not null) return Results.BadRequest(new { code = validation });
+                // Preserve explicit commercial route anchors. Missing legacy IDs
+                // are not inferred from labels and require an explicit draft.
+                var opening = OperationsCargoMeasurements.Parse(operation.OpeningDataJson);
+                bool Anchor(string name, Guid actual) => !Guid.TryParse(opening[name]?.ToString(), out var expected) ||
+                    expected == Guid.Empty || expected == actual;
+                if (!Anchor("polCatalogId", input.Legs[0].FromLocationId) ||
+                    !Anchor("podCatalogId", input.Legs[^1].ToLocationId) ||
+                    (Guid.TryParse(opening["poeCatalogId"]?.ToString(), out var poe) && poe != Guid.Empty &&
+                        !input.Legs.Any(x => x.ToLocationId == poe)))
+                    return Results.Conflict(new { code = "OPERATIONS_ITINERARY_ROUTE_CONFLICT" });
+
+                var stages = await db.CaseStages.AsNoTracking().Where(s => s.CaseId == id && s.Status != "COMPLETED" && s.Status != "SKIPPED").ToArrayAsync(ct);
+                if (stages.Any(s => s.DepartmentCode == "TRANSITO" && TransitTracking.Read(s.TransitTrackingJson).LegacyArrivalAt.HasValue))
+                    return Results.Conflict(new { code = "OPERATIONS_LEGACY_ARRIVAL_ALREADY_RECORDED" });
+                foreach (var leg in input.Legs)
+                {
+                    if (!Has(http, "operations.transit.read") || !stages.Any(s => s.Id == leg.TransitStageId && s.DepartmentCode == "TRANSITO") ||
+                        !(await access.CanEditAssignedStageAsync(leg.TransitStageId, http.User, ct) ||
+                            await OperationsWorkflow2027Endpoints.CanPlanAsync(http, db, operation, ct))) return Results.Forbid();
+                    if (leg.DestinationStageId.HasValue)
+                    {
+                        var country = locations[leg.ToLocationId].CountryCode;
+                        if (stages.Any(s => s.Id == leg.DestinationStageId && OperationsDestinationCommonPolicy.Read(s.DestinationCommonJson).ContainsKey(OperationsDestinationCommonPolicy.LocalExportKey)))
+                            return Results.Conflict(new { code = "OPERATIONS_DESTINATION_SCOPE_INVALID" });
+                        if (!Has(http, "operations.destination.read") || !CountryGrant(http, country) ||
+                            !stages.Any(s => s.Id == leg.DestinationStageId && s.DepartmentCode == OperationsItineraryPolicy.DestinationDepartment(country)) ||
+                            !(await access.CanEditAssignedStageAsync(leg.DestinationStageId.Value, http.User, ct) ||
+                                (stages.Any(s => s.Id == leg.DestinationStageId && s.Status == "WAITING_ARRIVAL") &&
+                                    await OperationsWorkflow2027Endpoints.CanPlanAsync(http, db, operation, ct)))) return Results.Forbid();
+                    }
+                    if (leg.DestinationServiceLineId.HasValue && !await db.CaseServiceLines.AsNoTracking().AnyAsync(s =>
+                        s.Id == leg.DestinationServiceLineId && s.CaseId == id && !s.RequiresPricingReview, ct))
+                        return Results.Conflict(new { code = "OPERATIONS_ITINERARY_SERVICE_UNVERIFIED" });
+                }
+                var serviceIds = input.Legs.Where(x => x.DestinationServiceLineId.HasValue).Select(x => x.DestinationServiceLineId).ToArray();
+                if (serviceIds.Distinct().Count() != serviceIds.Length)
+                    return Results.Conflict(new { code = "OPERATIONS_ITINERARY_SERVICE_ALLOCATION_REVIEW" });
+
+                var existing = await db.ItineraryLegs.AsNoTracking().Where(x => x.CaseId == id).OrderBy(x => x.Sequence).ToArrayAsync(ct);
+                if (existing.Length > 0)
+                {
+                    // Create-only: exact replay can return existing IDs; never
+                    // replace legs referenced by later observations/documents.
+                    var same = existing.Length == input.Legs.Length && existing.Zip(input.Legs).All(pair =>
+                        pair.First.PlanRequestId == input.RequestId && pair.First.CreatedBy == actor.Value &&
+                        pair.First.FromLocationId == Canonical(pair.Second.FromLocationId) && pair.First.ToLocationId == Canonical(pair.Second.ToLocationId) &&
+                        pair.First.TransportCode == pair.Second.TransportCode && pair.First.TransitStageId == pair.Second.TransitStageId &&
+                        pair.First.DestinationKind == pair.Second.DestinationKind && pair.First.DestinationStageId == pair.Second.DestinationStageId &&
+                        pair.First.DestinationServiceLineId == pair.Second.DestinationServiceLineId);
+                    return same ? Results.Ok(new { caseId = id, caseVersion = operation.Version, duplicate = true, legIds = existing.Select(x => x.Id) })
+                        : Results.Conflict(new { code = "OPERATIONS_ITINERARY_ALREADY_EXISTS" });
+                }
+                if (operation.Version != input.ExpectedCaseVersion) return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" });
+                var now = DateTimeOffset.UtcNow;
+                var legs = input.Legs.Select((x, i) => new OperationsItineraryLeg {
+                    CaseId = id, PlanRequestId = input.RequestId, Sequence = i + 1, TransportCode = x.TransportCode,
+                    FromLocationId = Canonical(x.FromLocationId), ToLocationId = Canonical(x.ToLocationId),
+                    FromLabel = locations[x.FromLocationId].Label, ToLabel = locations[x.ToLocationId].Label,
+                    FromCountryCode = locations[x.FromLocationId].CountryCode, ToCountryCode = locations[x.ToLocationId].CountryCode,
+                    TransitStageId = x.TransitStageId, DestinationKind = x.DestinationKind,
+                    DestinationStageId = x.DestinationStageId, DestinationServiceLineId = x.DestinationServiceLineId,
+                    CreatedBy = actor.Value, CreatedAtUtc = now
+                }).ToArray();
+                // A catalog-verified first leg may reuse the already confirmed Origin departure.
+                var first = legs[0];
+                if (Guid.TryParse(opening["polCatalogId"]?.ToString(), out var pol) && pol == input.Legs[0].FromLocationId &&
+                    first.TransportCode == OperationsTransportOwnership.Transport(operation) &&
+                    stages.Any(s => s.Id == first.TransitStageId && s.Status is ("READY" or "IN_PROGRESS")))
+                {
+                    var departure = await (from p in db.OriginProgress.AsNoTracking()
+                        join s in db.CaseStages.AsNoTracking() on p.CaseStageId equals s.Id
+                        where s.CaseId == id && s.DepartmentCode == "COORDINACION_ORIGEN" && s.Status == "COMPLETED"
+                        select p.ActualDepartureAtUtc).SingleOrDefaultAsync(ct);
+                    if (departure.HasValue && departure.Value <= now)
+                    {
+                        first.ActualDepartureAtUtc = departure;
+                        first.Status = "IN_PROGRESS";
+                        OperationsAuditWriter.Case(db, id, first.TransitStageId, actor.Value, "operations.itinerary.actual.inherited", null,
+                            new { legId = first.Id, actual = departure, source = "CONFIRMED_ORIGIN" });
+                    }
+                }
+                db.ItineraryLegs.AddRange(legs);
+                operation.Version++; operation.UpdatedAtUtc = now;
+                OperationsAuditWriter.Case(db, id, null, actor.Value, "operations.itinerary.draft.created", null,
+                    new { requestId = input.RequestId, legIds = legs.Select(x => x.Id), operation.Version,
+                        recoveredLocations = locations.Values.Where(l => l.CanonicalId.HasValue).Select(l => new { historicalId = l.Id, l.CanonicalId }) });
+                db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.itinerary.changed.v1",
+                    JsonSerializer.Serialize(new { caseId = id, version = operation.Version })));
+                await db.SaveChangesAsync(ct);
+                await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);
+                await db.SaveChangesAsync(ct);
+                await tx.CommitAsync(ct);
+                return Results.Created($"/api/operations/cases/{id}/itinerary", new { caseId = id, caseVersion = operation.Version,
+                    duplicate = false, legIds = legs.Select(x => x.Id) });
+            }
+            catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code = "OPERATIONS_ITINERARY_VERSION_CONFLICT" }); }
+            catch (DbUpdateException e) when (e.InnerException is PostgresException p && p.SqlState is "23505" or "40001" or "40P01")
+            { return Results.Conflict(new { code = "OPERATIONS_ITINERARY_RETRY_REQUIRED" }); }
+            catch (PostgresException e) when (e.SqlState is "40001" or "40P01")
+            { return Results.Conflict(new { code = "OPERATIONS_ITINERARY_RETRY_REQUIRED" }); }
+        });
+        // Estimates only: no legacy ACT mutation, stage completion, commercial
+        // change or implicit transfer from a date update.
+        api.MapPost("/cases/{id:guid}/itinerary/{legId:guid}/estimates", async (Guid id, Guid legId,
+            UpdateEstimates input, HttpContext http, OperationsCaseAccess access, OperationsDbContext db,
+            IConfiguration config, CancellationToken ct) =>
+        {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.itinerary.edit-estimates")) return Results.Forbid();
+            if (!Enabled(config)) return Results.Conflict(new { code = "OPERATIONS_ITINERARY_DISABLED" });
+            var actor = OperationsCaseAccess.UserId(http.User);
+            if (actor is null || !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
+            if (input.ExpectedCaseVersion < 1 || input.ExpectedLegVersion < 1 ||
+                (input.Etd is null && input.Eta is null)) return Results.BadRequest(new { code = "OPERATIONS_ESTIMATES_INVALID" });
+            try
+            {
+                await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+                await OperationsStageChecklistGate.LockAsync(db, id, ct);
+                var allLegs = await db.ItineraryLegs.Where(x => x.CaseId == id).ToArrayAsync(ct);
+                var leg = allLegs.SingleOrDefault(x => x.Id == legId);
+                var operation = await db.Cases.SingleOrDefaultAsync(c => c.Id == id, ct);
+                if (leg is null || operation is null || operation.Status is "CANCELLED" or "COMPLETED" ||
+                    leg.Status is "COMPLETED" or "CANCELLED") return Results.Forbid();
+                var route = OperationsPanamaHandoffPolicy.Route(allLegs);
+                var now = DateTimeOffset.UtcNow;
+                var panamaOwns = OperationsPanamaHandoffPolicy.PanamaOwns(leg, route, now);
+                var ownerId = OperationsPanamaHandoffPolicy.OwnerStageId(leg, route, now);
+                if (!(panamaOwns ? config.GetValue<bool>("OperationsWorkflow2027:Enabled") && OperationsWorkflow2027Endpoints.HasPanamaRoadAccess(http) :
+                    Has(http, "operations.transit.read") && Has(http, "operations.transit.update")) ||
+                    !await db.CaseStages.AsNoTracking().AnyAsync(s => s.Id == ownerId && s.CaseId == id &&
+                    s.DepartmentCode == (panamaOwns ? "PANAMA" : "TRANSITO") && (s.Status == "READY" || s.Status == "IN_PROGRESS"), ct) ||
+                    !await access.CanEditAssignedStageAsync(ownerId, http.User, ct)) return Results.Forbid();
+                if (leg.Version != input.ExpectedLegVersion || operation.Version != input.ExpectedCaseVersion)
+                    return Results.Conflict(new { code = "OPERATIONS_ITINERARY_VERSION_CONFLICT" });
+                if (!TryEstimate(input.Etd, leg.EstimatedDepartureAtUtc, leg.EstimatedDepartureOffsetMinutes, out var etd, out var etdOffset) ||
+                    !TryEstimate(input.Eta, leg.EstimatedArrivalAtUtc, leg.EstimatedArrivalOffsetMinutes, out var eta, out var etaOffset) ||
+                    (etd.HasValue && eta.HasValue && eta.Value < etd.Value))
+                    return Results.BadRequest(new { code = "OPERATIONS_ESTIMATES_INVALID" });
+                if (etd == leg.EstimatedDepartureAtUtc && eta == leg.EstimatedArrivalAtUtc &&
+                    etdOffset == leg.EstimatedDepartureOffsetMinutes && etaOffset == leg.EstimatedArrivalOffsetMinutes)
+                    return Results.Ok(new { caseId = id, legId, caseVersion = operation.Version, legVersion = leg.Version, changed = false });
+                var before = new { leg.EstimatedDepartureAtUtc, leg.EstimatedArrivalAtUtc,
+                    leg.EstimatedDepartureOffsetMinutes, leg.EstimatedArrivalOffsetMinutes,
+                    leg.EstimatedDepartureSource, leg.EstimatedArrivalSource, leg.Version };
+                if (input.Etd is not null)
+                {
+                    leg.EstimatedDepartureAtUtc = etd; leg.EstimatedDepartureOffsetMinutes = etdOffset;
+                    leg.EstimatedDepartureSource = "MANUAL";
+                }
+                if (input.Eta is not null)
+                {
+                    leg.EstimatedArrivalAtUtc = eta; leg.EstimatedArrivalOffsetMinutes = etaOffset;
+                    leg.EstimatedArrivalSource = "MANUAL";
+                }
+                leg.Version++;
+                operation.Version++; operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
+                OperationsAuditWriter.Case(db, id, ownerId, actor.Value, "operations.itinerary.estimates.updated", before,
+                    new { legId, leg.EstimatedDepartureAtUtc, leg.EstimatedArrivalAtUtc,
+                        leg.EstimatedDepartureOffsetMinutes, leg.EstimatedArrivalOffsetMinutes,
+                        leg.EstimatedDepartureSource, leg.EstimatedArrivalSource, leg.Version });
+                db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.itinerary.changed.v1",
+                    JsonSerializer.Serialize(new { caseId = id, version = operation.Version })));
+                if (before.EstimatedDepartureAtUtc != leg.EstimatedDepartureAtUtc)
+                    await OperationsOutboxFactory.QueueScheduleChangeAsync(db, operation, "ETD",
+                        before.EstimatedDepartureAtUtc?.ToString("O"), leg.EstimatedDepartureAtUtc?.ToString("O"), "Itinerario · tramo", ct, leg.Id);
+                if (before.EstimatedArrivalAtUtc != leg.EstimatedArrivalAtUtc)
+                    await OperationsOutboxFactory.QueueScheduleChangeAsync(db, operation, "ETA",
+                        before.EstimatedArrivalAtUtc?.ToString("O"), leg.EstimatedArrivalAtUtc?.ToString("O"), panamaOwns ? "Panamá · tramo" : "Tránsito · tramo", ct, leg.Id);
+                await db.SaveChangesAsync(ct);
+                await tx.CommitAsync(ct);
+                return Results.Ok(new { caseId = id, legId, caseVersion = operation.Version, legVersion = leg.Version, changed = true });
+            }
+            catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code = "OPERATIONS_ITINERARY_VERSION_CONFLICT" }); }
+            catch (PostgresException e) when (e.SqlState is "40001" or "40P01")
+            { return Results.Conflict(new { code = "OPERATIONS_ITINERARY_RETRY_REQUIRED" }); }
+        });
+        return app;
+    }
+
+    private static bool TryEstimate(string? input, DateTimeOffset? current, short? currentOffset,
+        out DateTimeOffset? value, out short? offset)
+    {
+        value = current; offset = currentOffset;
+        if (input is null) return true;
+        // Blank/unknown is not an instruction to erase a persisted estimate.
+        if (OperationsOriginTransitDuration.Calculate(input, input).Precision != "INSTANT" ||
+            !DateTimeOffset.TryParse(input, System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None, out var parsed)) return false;
+        value = parsed.ToUniversalTime();
+        offset = checked((short)parsed.Offset.TotalMinutes);
+        return true;
+    }
+}

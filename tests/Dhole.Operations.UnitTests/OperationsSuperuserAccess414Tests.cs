@@ -21,6 +21,16 @@ public sealed class OperationsSuperuserAccess414Tests
     }
 
     [TestMethod]
+    public void ApertureReviewAuthorityRequiresScopeAndAssignedOrExplicitLeadership()
+    {
+        Assert.IsFalse(Dhole.Operations.Api.Endpoints.OperationsTeamValidationEndpoints.MayDecide(false, true, true, true));
+        Assert.IsFalse(Dhole.Operations.Api.Endpoints.OperationsTeamValidationEndpoints.MayDecide(true, false, false, false));
+        Assert.IsTrue(Dhole.Operations.Api.Endpoints.OperationsTeamValidationEndpoints.MayDecide(true, true, false, false));
+        Assert.IsTrue(Dhole.Operations.Api.Endpoints.OperationsTeamValidationEndpoints.MayDecide(true, false, true, false));
+        Assert.IsTrue(Dhole.Operations.Api.Endpoints.OperationsTeamValidationEndpoints.MayDecide(true, false, false, true));
+    }
+
+    [TestMethod]
     public void NormalUserDoesNotInheritAdministrativeScopes()
     {
         var principal = new ClaimsPrincipal(new ClaimsIdentity(

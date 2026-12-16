@@ -40,6 +40,8 @@ public sealed class OperationsCaseStage
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid CaseId { get; set; }
     public OperationsCase Case { get; set; } = null!;
+    public string? TransitTrackingJson { get; set; }
+    public string? DestinationCommonJson { get; set; }
     public string DepartmentCode { get; set; } = "APERTURAS";
     public string Status { get; set; } = "PENDING";
     public Guid? TeamId { get; set; }
@@ -65,6 +67,7 @@ public sealed class OperationsTeamMember
     public OperationsTeam Team { get; set; } = null!;
     public Guid UserId { get; set; }
     public bool IsSupervisor { get; set; }
+    public string? RoleCode { get; set; }
     public bool IsAvailable { get; set; } = true;
     public decimal CapacityPoints { get; set; } = 10m;
 }

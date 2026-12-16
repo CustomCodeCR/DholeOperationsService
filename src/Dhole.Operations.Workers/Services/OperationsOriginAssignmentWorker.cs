@@ -1,0 +1,229 @@
+using Dhole.Operations.Application.Cases;
+using Dhole.Operations.Domain.Services;
+using Dhole.Operations.Persistence;
+using Dhole.Operations.Persistence.Cases;
+using Microsoft.EntityFrameworkCore;
+
+namespace Dhole.Operations.Workers.Services;
+
+/// <summary>
+/// Durable reconciliation of the validated Aperturas -> Origen handoff.
+/// The API attempts the assignment immediately, while this worker recovers
+/// crashes and pool changes without duplicating a stage or an assignment.
+/// A missing eligible team leaves the stage pending for supervisor action.
+/// </summary>
+public sealed class OperationsOriginAssignmentWorker(
+    IServiceScopeFactory scopeFactory,
+    ILogger<OperationsOriginAssignmentWorker> logger, IConfiguration configuration) : BackgroundService
+{
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            try
+            {
+                using var scope = scopeFactory.CreateScope();
+                var db = scope.ServiceProvider.GetRequiredService<OperationsDbContext>();
+                var candidates = await db.CaseStages.AsNoTracking()
+                    .Where(stage => stage.DepartmentCode == "COORDINACION_ORIGEN"
+                        && stage.Status == "PENDING"
+                        && (stage.Case.Status == "APERTURA_VALIDADA" ||
+                            (stage.Case.ApertureType == "MANUAL" && stage.Case.Status == "OPEN")))
+                    .OrderBy(stage => stage.StartedAtUtc)
+                    .ThenBy(stage => stage.Id)
+                    .Select(stage => new { stage.Id, stage.CaseId, stage.Case.ApertureType, stage.Case.CreatedBy })
+                    .ToArrayAsync(stoppingToken);
+
+                foreach (var stage in candidates)
+                {
+                    // The final validator is the actual author of the transition.
+                    // Do not fabricate a shared Operations user for the worker.
+                    var actor = stage.ApertureType == "MANUAL" ? stage.CreatedBy : await db.ApertureValidations.AsNoTracking()
+                        .Where(validation =>
+                            validation.CaseStage.CaseId == stage.CaseId
+                            && validation.Status == "APPROVED")
+                        .OrderByDescending(validation => validation.ReviewedAtUtc)
+                        .Select(validation => validation.UserId)
+                        .FirstOrDefaultAsync(stoppingToken);
+                    if (actor == Guid.Empty) continue;
+                    try
+                    {
+                        // PostgreSQL advisory locking and the partial unique
+                        // index on the active stage assignment ensure idempotence.
+                        using var assignmentScope = scopeFactory.CreateScope();
+                        var caseAssigner = assignmentScope.ServiceProvider.GetRequiredService<AssignStageHandler>();
+                        await caseAssigner.HandleAsync(
+                            new AssignStageCommand(stage.CaseId, stage.Id, actor),
+                            stoppingToken);
+                    }
+                    catch (Exception error) when (error is not OperationCanceledException)
+                    {
+                        logger.LogError(error,
+                            "Unable to reconcile Origin pool for case {CaseId}", stage.CaseId);
+                    }
+                }
+
+                // Repair historical confirmed departures before processing the Transit pool.
+                // A short, targeted retry uses the same collaboration lock and persisted facts
+                // as the API; the broad checklist backfill is not on the critical path.
+                var confirmedOrigins = await (from progress in db.OriginProgress.AsNoTracking()
+                    join stage in db.CaseStages.AsNoTracking() on progress.CaseStageId equals stage.Id
+                    where stage.DepartmentCode == "COORDINACION_ORIGEN" && stage.TeamId != null &&
+                        (stage.Status == "READY" || stage.Status == "IN_PROGRESS" ||
+                         (stage.Status == "COMPLETED" &&
+                          db.CaseAuditEntries.Any(a => a.CaseStageId == stage.Id && a.ActionCode == "operations.origin.prealert.dispatch.registered") &&
+                          !db.CaseAuditEntries.Any(a => a.CaseStageId == stage.Id && a.ActionCode == "operations.origin.prealert.queued"))) &&
+                        stage.Case.Status != "CANCELLED" && stage.Case.Status != "COMPLETED" &&
+                        progress.ActualDepartureAtUtc != null && progress.DepartureEventId != null
+                    select stage.CaseId).Distinct().ToArrayAsync(stoppingToken);
+                foreach (var caseId in confirmedOrigins)
+                {
+                    try
+                    {
+                        using var repairScope = scopeFactory.CreateScope();
+                        var repair = repairScope.ServiceProvider.GetRequiredService<OperationsDbContext>();
+                        await using var tx = await repair.Database.BeginTransactionAsync(stoppingToken);
+                        await OperationsChecklistSynchronizer.ReconcileAsync(repair, caseId, stoppingToken);
+                        await repair.SaveChangesAsync(stoppingToken);
+                        await tx.CommitAsync(stoppingToken);
+                    }
+                    catch (Exception error) when (error is not OperationCanceledException)
+                    {
+                        logger.LogWarning(error, "Unable to reconcile confirmed Origin for case {CaseId}", caseId);
+                    }
+                }
+
+                // Recover confirmed Panama arrivals that were left under Transit by the old workflow.
+                if (configuration.GetValue<bool>("OperationsWorkflow2027:Enabled") &&
+                    configuration.GetValue<bool>("OperationsItinerary:Enabled"))
+                {
+                    var panamaCases = await (from leg in db.ItineraryLegs.AsNoTracking()
+                        join stage in db.CaseStages.AsNoTracking() on leg.TransitStageId equals stage.Id
+                        where leg.TransportCode == "MARITIME" && leg.ToCountryCode == "PA" &&
+                            leg.DestinationKind == "ENTRY_TRANSFER" && leg.Status == "COMPLETED" && leg.ActualArrivalAtUtc != null &&
+                            stage.DepartmentCode == "TRANSITO" && (stage.Status == "PENDING" || stage.Status == "READY" || stage.Status == "IN_PROGRESS" ||
+                                (stage.Status == "COMPLETED" &&
+                                    (db.CaseStages.Any(receiver => receiver.Id == leg.DestinationStageId && receiver.Status == "WAITING_ARRIVAL") ||
+                                     db.CaseTasks.Any(task => task.CaseStageId == stage.Id && task.RuleCode == "TRANSIT_2027_DESTINATION_HANDOVER" &&
+                                        (task.Status == "PENDING" || task.Status == "IN_PROGRESS"))))) &&
+                            stage.Case.Status != "COMPLETED" && stage.Case.Status != "CANCELLED"
+                        select leg.CaseId).Distinct().ToArrayAsync(stoppingToken);
+                    foreach (var id in panamaCases)
+                    {
+                        try
+                        {
+                            using var repairScope = scopeFactory.CreateScope();
+                            await OperationsPanamaHandoff.RepairAsync(repairScope.ServiceProvider.GetRequiredService<OperationsDbContext>(), id, stoppingToken);
+                        }
+                        catch (Exception error) when (error is not OperationCanceledException)
+                        { logger.LogWarning(error, "Unable to reconcile Panama handoff for {CaseId}", id); }
+                    }
+                }
+
+                // Repair already assigned direct land/air cases before the maritime pool runs.
+                var historical = await db.CaseStages.AsNoTracking()
+                    .Where(s => s.DepartmentCode == "TRANSITO" && (s.Status == "PENDING" || s.Status == "READY" || s.Status == "IN_PROGRESS") &&
+                        s.Case.Status != "CANCELLED" && s.Case.Status != "COMPLETED")
+                    .Select(s => s.Case).ToArrayAsync(stoppingToken);
+                foreach (var operation in historical)
+                {
+                    try
+                    {
+                        if (OperationsTransportOwnership.Transport(operation) is not ("ROAD" or "AIR")) continue;
+                        using var repairScope = scopeFactory.CreateScope();
+                        var repair = repairScope.ServiceProvider.GetRequiredService<OperationsDbContext>();
+                        await OperationsDirectOwnershipRepair.RepairAsync(repair, operation.Id, stoppingToken);
+                    }
+                    catch (Exception error) when (error is not OperationCanceledException)
+                    { logger.LogWarning(error, "Unable to repair direct tracking ownership for {CaseId}", operation.Id); }
+                }
+                var recovered = await (from audit in db.CaseAuditEntries.AsNoTracking()
+                    join stage in db.CaseStages.AsNoTracking() on audit.CaseStageId equals (Guid?)stage.Id
+                    where audit.ActionCode == OperationsTransportOwnership.Reassigned && audit.ActorUserId != null &&
+                        stage.DepartmentCode == "COORDINACION_ORIGEN" && stage.Status == "PENDING" &&
+                        stage.Case.Status != "CANCELLED" && stage.Case.Status != "COMPLETED"
+                    orderby audit.OccurredAtUtc descending
+                    select new { stage.CaseId, StageId = stage.Id, Actor = audit.ActorUserId!.Value }).ToArrayAsync(stoppingToken);
+                foreach (var item in recovered.DistinctBy(x => x.StageId))
+                {
+                    try
+                    {
+                        using var assignmentScope = scopeFactory.CreateScope();
+                        await assignmentScope.ServiceProvider.GetRequiredService<AssignStageHandler>().HandleAsync(
+                            new AssignStageCommand(item.CaseId, item.StageId, item.Actor), stoppingToken);
+                    }
+                    catch (Exception error) when (error is not OperationCanceledException)
+                    { logger.LogWarning(error, "Unable to assign responsible direct tracking team for {CaseId}", item.CaseId); }
+                }
+
+                // Only durable receipts from the opt-in transfer command qualify.
+                // Reuse the same assignment handler, advisory pool lock and retry.
+                var pendingTransit = await (from transfer in db.OriginTransfers.AsNoTracking()
+                    join stage in db.CaseStages.AsNoTracking() on transfer.TransitStageId equals stage.Id
+                    where stage.CaseId == transfer.CaseId && stage.DepartmentCode == "TRANSITO" &&
+                        stage.Status == "PENDING" && stage.Case.Status == "ACTIVE"
+                    orderby transfer.TransferredAtUtc, transfer.Id
+                    select new { transfer.CaseId, StageId = stage.Id, transfer.ActorUserId }).ToArrayAsync(stoppingToken);
+                var automaticFclTransit = await (from entry in db.CaseAuditEntries.AsNoTracking()
+                    join stage in db.CaseStages.AsNoTracking() on entry.CaseStageId equals (Guid?)stage.Id
+                    where entry.CaseId == stage.CaseId && (entry.ActionCode == "operations.origin.fcl.transit.queued" || entry.ActionCode == "operations.origin.lcl.transit.queued" || entry.ActionCode == "operations.origin.road.transit.queued" || entry.ActionCode == "operations.origin.air.transit.queued") && entry.ActorUserId != null &&
+                        stage.DepartmentCode == "TRANSITO" && stage.Status == "PENDING" && stage.Case.Status == "ACTIVE"
+                    select new { stage.CaseId, StageId = stage.Id, ActorUserId = entry.ActorUserId!.Value }).ToArrayAsync(stoppingToken);
+                foreach (var stage in pendingTransit.Concat(automaticFclTransit).DistinctBy(x => x.StageId))
+                {
+                    try
+                    {
+                        using var assignmentScope = scopeFactory.CreateScope();
+                        var caseAssigner = assignmentScope.ServiceProvider.GetRequiredService<AssignStageHandler>();
+                        await caseAssigner.HandleAsync(new AssignStageCommand(stage.CaseId, stage.StageId, stage.ActorUserId),
+                            stoppingToken);
+                    }
+                    catch (Exception error) when (error is not OperationCanceledException)
+                    {
+                        logger.LogError(error, "Unable to reconcile Transit pool for case {CaseId}", stage.CaseId);
+                    }
+                }
+                if (configuration.GetValue<bool>("OperationsWorkflow2027:Enabled"))
+                {
+                    // Only stages with a durable queue receipt from the workflow API.
+                    // Select stages rather than audit rows. An old unstaffed pool must not
+                    // consume the first 500 receipts indefinitely and starve later stages.
+                    // Recover active stages only when they have a durable queue receipt.
+                    var queued = await db.CaseStages.AsNoTracking()
+                        .Where(stage => (stage.Status == "PENDING" || stage.Status == "READY" || stage.Status == "IN_PROGRESS") &&
+                            (stage.Case.Status == "ACTIVE" || stage.Case.Status == "APERTURA_VALIDADA" || stage.Case.Status == "OPEN") &&
+                            !db.StageAssignments.Any(a => a.CaseStageId == stage.Id && a.ReleasedAtUtc == null))
+                        .Select(stage => new {
+                            stage.CaseId, StageId = stage.Id,
+                            Actor = db.CaseAuditEntries.AsNoTracking()
+                                .Where(entry => entry.CaseId == stage.CaseId && entry.CaseStageId == stage.Id &&
+                                    entry.ActionCode == "operations.workflow.stage.queued" && entry.ActorUserId != null)
+                                .OrderByDescending(entry => entry.OccurredAtUtc).ThenByDescending(entry => entry.Id)
+                                .Select(entry => entry.ActorUserId).FirstOrDefault()
+                        })
+                        .Where(item => item.Actor != null && item.Actor != Guid.Empty)
+                        .OrderBy(item => item.StageId).ToArrayAsync(stoppingToken);
+                    foreach (var item in queued)
+                    {
+                        try
+                        {
+                            using var assignmentScope = scopeFactory.CreateScope();
+                            await assignmentScope.ServiceProvider.GetRequiredService<AssignStageHandler>().HandleAsync(
+                                new AssignStageCommand(item.CaseId, item.StageId, item.Actor!.Value), stoppingToken);
+                        }
+                        catch (Exception error) when (error is not OperationCanceledException)
+                        {
+                            logger.LogError(error, "Unable to reconcile workflow stage {StageId}", item.StageId);
+                        }
+                    }
+                }
+            }
+            catch (Exception error) when (!stoppingToken.IsCancellationRequested)
+            {
+                logger.LogError(error, "Origin assignment reconciliation cycle failed");
+            }
+
+            await Task.Delay(TimeSpan.FromSeconds(15), stoppingToken);
+        }
+    }
+}

@@ -4,6 +4,7 @@ using System.Text.Json;
 using Dhole.Operations.Application.Cases;
 using Dhole.Operations.Persistence.Messaging;
 using Dhole.Operations.Domain.Models;
+using Dhole.Operations.Domain.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
@@ -11,14 +12,14 @@ using Npgsql;
 namespace Dhole.Operations.Persistence.Cases;
 
 /// <summary>Transactional Operations writes. External CRM/Pricing/Storage identifiers are references only.</summary>
-public sealed class OperationsCaseStore(OperationsDbContext db) : IOperationsCaseStore
+public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssignmentEligibility? eligibility = null) : IOperationsCaseStore
 {
     public async Task<CaseCreatedResult> CreateManualAsync(CreateManualCaseCommand input, CancellationToken ct)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
         var next = await NextSequenceAsync("00000", ct);
-        // One global, server-owned counter. Minimum five digits, never a series cap.
-        var idtra = $"IDTRA{next:D5}";
+        // One global, server-owned counter. No forced zeros or series in the visible IDTRA.
+        var idtra = $"IDTRA{next}";
         var operation = new OperationsCase
         {
             CompanyId = input.CompanyId,
@@ -33,20 +34,627 @@ public sealed class OperationsCaseStore(OperationsDbContext db) : IOperationsCas
             DestinationCountryCode = input.DestinationCountryCode?.ToUpperInvariant(),
             Priority = input.Priority,
             ComplexityPoints = input.ComplexityPoints,
-            Status = "DRAFT",
+            Status = input.SendDirectlyToOrigin ? "OPEN" : "DRAFT",
             CreatedBy = input.ActorUserId
         };
+        var gcfData = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
+        if (!await OperationsGcfStore.SyncCaseAsync(db, operation, gcfData, null, null,
+            input.ActorUserId, DateTimeOffset.UtcNow, ct))
+            throw new ArgumentException("GCF reference already used.");
+        operation.OpeningDataJson = gcfData.ToJsonString();
         var openingStage = new OperationsCaseStage { CaseId = operation.Id, DepartmentCode = "APERTURAS" };
+        if (input.SendDirectlyToOrigin)
+        {
+            openingStage.Status = "SKIPPED";
+            openingStage.CompletedAtUtc = DateTimeOffset.UtcNow;
+        }
         operation.Stages.Add(openingStage);
+        var initialStage = openingStage;
+        if (input.SendDirectlyToOrigin)
+        {
+            initialStage = new OperationsCaseStage {
+                CaseId = operation.Id, DepartmentCode = "COORDINACION_ORIGEN", Status = "PENDING"
+            };
+            operation.Stages.Add(initialStage);
+        }
         db.Cases.Add(operation);
+        using (var opening = JsonDocument.Parse(operation.OpeningDataJson))
+        {
+            foreach (var service in ArrayProperty(opening.RootElement, "serviceSelections"))
+            {
+                var id = GuidProperty(service, "id");
+                var code = StringProperty(service, "code");
+                var label = StringProperty(service, "label");
+                if (id == Guid.Empty || code.Length is < 1 or > 60 || label.Length is < 1 or > 200)
+                    throw new ArgumentException("Invalid opening service reference.");
+                db.CaseServiceLines.Add(new OperationsCaseServiceLine
+                {
+                    CaseId = operation.Id, PricingServiceId = id, ServiceCode = code, ServiceName = label,
+                    Source = "OPERATIONS_ADDED", CreatedBy = input.ActorUserId
+                });
+            }
+        }
         OperationsAuditWriter.Case(db, operation.Id, openingStage.Id, input.ActorUserId,
             "operations.case.created", null, new {
                 operation.Idtra, operation.CompanyId, operation.AccountId, operation.ModalityCode
             });
+        if (input.QuoteRateId is Guid rateId)
+        {
+            // Reserve the explicit option in the same transaction as the manual IDTRA.
+            // Pricing remains authoritative for the accepted status, account and modality.
+            var siblings = await db.Cases.AsNoTracking().Where(x => x.SourceQuoteOptionId == rateId &&
+                x.CompanyId == operation.CompanyId && x.AccountId == operation.AccountId)
+                .Select(x => x.Idtra).Distinct().Take(30).ToArrayAsync(ct);
+            var link = new OperationsCaseQuoteLink
+            {
+                CaseId = operation.Id, QuoteId = rateId, QuoteOptionId = rateId,
+                IsPrimary = false, Status = "PENDING_LINK", LinkedBy = input.ActorUserId
+            };
+            db.CaseQuoteLinks.Add(link);
+            OperationsAuditWriter.Case(db, operation.Id, null, input.ActorUserId, "operations.quote-link.requested", null,
+                new { requestId = link.Id, RateId = rateId, operation.Idtra });
+            Enqueue("operations.quote-link.requested.v1", new { requestId = link.Id, caseId = operation.Id,
+                operation.AccountId, operation.CompanyId, rateId, requestedBy = input.ActorUserId,
+                operation.Idtra, operation.ModalityCode, existingIdtras = siblings });
+        }
         Enqueue("operations.case.created.v1", new { caseId = operation.Id, idtra, actorId = input.ActorUserId, version = operation.Version });
+        if (input.SendDirectlyToOrigin)
+        {
+            OperationsAuditWriter.Case(db, operation.Id, initialStage.Id, input.ActorUserId,
+                "operations.manual.origin.queued", null, new { initialStage.DepartmentCode });
+            Enqueue("operations.manual.origin.queued.v1", new {
+                caseId = operation.Id, stageId = initialStage.Id, actorId = input.ActorUserId,
+                operation.CompanyId, version = operation.Version
+            });
+        }
         await db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
-        return new CaseCreatedResult(operation.Id, idtra, operation.Status, openingStage.Id);
+        return new CaseCreatedResult(operation.Id, idtra, operation.Status, initialStage.Id);
+    }
+
+    /// <summary>
+    /// Atomically materialize exactly one Operations case for a definitively
+    /// accepted parent QUO. PostgreSQL is the final authority for event Inbox,
+    /// business idempotency, IDTRA sequence and historical Pricing snapshot.
+    /// CRM actor/company must be resolved by the ingestion worker first.
+    /// </summary>
+    public async Task<AcceptedQuoteCaseCreatedResult> CreateAcceptedQuoteAsync(
+        CreateAcceptedQuoteCaseCommand input, CancellationToken ct)
+    {
+        if (new[] { input.CompanyId, input.AccountId, input.ExecutiveUserId,
+                input.ActorUserId, input.QuoteId, input.AcceptedOptionId, input.SourceEventId }
+                .Any(x => x == Guid.Empty) ||
+            string.IsNullOrWhiteSpace(input.QuoteNumber) ||
+            input.QuoteNumber.Length > 60 ||
+            input.CommercialRevision <= 0 ||
+            string.IsNullOrWhiteSpace(input.ModalityCode) ||
+            input.ModalityCode.Length > 30 ||
+            input.AcceptedAtUtc.Year < 2000 ||
+            input.CommercialSnapshotJson.Length > 1_000_000)
+            throw new InvalidOperationException("Verified Pricing acceptance metadata is incomplete.");
+
+        using var snapshot = JsonDocument.Parse(input.CommercialSnapshotJson);
+        var accepted = snapshot.RootElement;
+        if (accepted.ValueKind != JsonValueKind.Object ||
+            !GuidProperty(accepted, "quoteId").Equals(input.QuoteId) ||
+            !GuidProperty(accepted, "acceptedOptionId").Equals(input.AcceptedOptionId) ||
+            (GuidProperty(accepted, "crmAccountId") != Guid.Empty && !GuidProperty(accepted, "crmAccountId").Equals(input.AccountId)) ||
+            !(GuidProperty(accepted, "acceptedByUserId") == input.ActorUserId ||
+                (!string.IsNullOrWhiteSpace(StringProperty(accepted, "historicalIdtra")) &&
+                 GuidProperty(accepted, "historicalSourceActorId") == input.ActorUserId)) ||
+            IntProperty(accepted, "commercialRevision") != input.CommercialRevision ||
+            !StringProperty(accepted, "shipmentMode")
+                .Equals(input.ModalityCode, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Accepted QUO payload does not match the CRM-verified identity.");
+
+        var historicalIdtra = StringProperty(accepted, "historicalIdtra");
+        long? historicalNumber = null;
+        if (!string.IsNullOrEmpty(historicalIdtra))
+        {
+            if (!TryHistoricalNumber(historicalIdtra, out var number))
+                throw new InvalidOperationException("Historical IDTRA requires an unambiguous numeric identifier.");
+            historicalNumber = number;
+        }
+        var listedIdtras = ArrayProperty(accepted, "historicalIdtras");
+        var explicitIds = new Dictionary<long, string>();
+        foreach (var item in listedIdtras)
+        {
+            if (item.ValueKind != JsonValueKind.String || item.GetString() is not { } id ||
+                !TryHistoricalNumber(id, out var numeric) || !explicitIds.TryAdd(numeric, id))
+                throw new InvalidOperationException("Ambiguous explicit IDTRA list.");
+        }
+        var multi = explicitIds.Count > 1;
+        if (explicitIds.Count > 0 && (!historicalNumber.HasValue ||
+            !explicitIds.TryGetValue(historicalNumber.Value, out var declared) || declared != historicalIdtra))
+            throw new InvalidOperationException("IDTRA is not in the accepted quote list.");
+
+        var services = ArrayProperty(accepted, "services").Select(element => new
+        {
+            Id = GuidProperty(element, "serviceId"),
+            Code = StringProperty(element, "serviceCode"),
+            Name = StringProperty(element, "serviceName")
+        }).ToArray();
+        if (services.Any(x => x.Id == Guid.Empty || x.Code.Length is < 1 or > 60 ||
+            x.Name.Length is < 1 or > 200))
+            throw new InvalidOperationException("Accepted quotation has incomplete service lines.");
+
+        var equipment = ArrayProperty(accepted, "equipment").Select(element => new
+        {
+            Id = GuidProperty(element, "equipmentId"),
+            Code = StringProperty(element, "equipmentCode"),
+            Name = StringProperty(element, "equipmentName"),
+            Quantity = IntProperty(element, "quantity"),
+            WeightJson = element.TryGetProperty("unitWeightsKg", out var weights)
+                && weights.ValueKind == JsonValueKind.Array ? weights.GetRawText() : "[]"
+        }).ToArray();
+        if (equipment.Any(x => x.Id == Guid.Empty || x.Code.Length is < 1 or > 50 ||
+            x.Name.Length is < 1 or > 200 || x.Quantity <= 0))
+            throw new InvalidOperationException("Accepted quotation has an invalid equipment combination.");
+
+        var costs = ArrayProperty(accepted, "costLines").Select(element => new
+        {
+            RateDetailId = GuidProperty(element, "rateDetailId"),
+            SourceCostId = GuidProperty(element, "sourceCostId"),
+            Description = StringProperty(element, "description"),
+            CostCode = StringProperty(element, "costType"),
+            CurrencyCode = StringProperty(element, "currencyCode").ToUpperInvariant(),
+            Quantity = OptionalDecimalProperty(element, "commercialQuantity") ?? DecimalProperty(element, "quantity"),
+            UnitCost = OptionalDecimalProperty(element, "commercialUnitCost") ?? DecimalProperty(element, "unitCost"),
+            UnitSale = OptionalDecimalProperty(element, "commercialUnitSale") ?? DecimalProperty(element, "unitSale"),
+            SupplierName = StringProperty(element, "supplierName")
+        }).ToArray();
+        // Pricing is the authority for accepted historical commercial data. A
+        // malformed legacy row must not prevent materializing the operational case.
+        // Preserve every row verbatim in the immutable snapshot. Only rows that
+        // fit the local financial schema are projected; exceptions remain visible
+        // as a reconciliation task and cannot be treated as settled costs.
+        var rejectedCosts = costs.Where(x => x.RateDetailId == Guid.Empty ||
+            x.Description.Length is < 1 or > 500 ||
+            x.CurrencyCode.Length != 3 || !x.CurrencyCode.All(char.IsAsciiLetterUpper) ||
+            x.Quantity < 0 || x.UnitCost < 0 || x.UnitSale < 0 ||
+            x.CostCode.Length is < 1 or > 60).ToArray();
+        var projectableCosts = costs.Except(rejectedCosts).ToArray();
+
+        // Serialize under a shared business key, not just EventId: two distinct
+        // retries of the same accepted A/B quotation cannot generate two IDTRA.
+        await using var transaction = await db.Database.BeginTransactionAsync(
+            IsolationLevel.ReadCommitted, ct);
+        var lockKey = "accepted-quote:" + input.QuoteId.ToString("N");
+        await db.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT pg_advisory_xact_lock(hashtextextended({lockKey}, 0));", ct);
+
+        var processed = await db.InboxMessages.AsNoTracking().AnyAsync(x =>
+            x.ConsumerService == "operations-pricing-quote" &&
+            x.EventId == input.SourceEventId, ct);
+        var manualCaseId = GuidProperty(accepted, "manualCaseId");
+        var requestId = GuidProperty(accepted, "quoteLinkRequestId");
+        if (manualCaseId != Guid.Empty || requestId != Guid.Empty)
+        {
+            if (manualCaseId == Guid.Empty || requestId == Guid.Empty || !historicalNumber.HasValue)
+                throw new InvalidOperationException("Manual quote link identity incomplete.");
+            var caseLock = "operations-quote-link:" + manualCaseId.ToString("N");
+            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({caseLock}, 0));", ct);
+            var target = await db.Cases.SingleOrDefaultAsync(x => x.Id == manualCaseId && x.ApertureType == "MANUAL", ct);
+            var pending = await db.CaseQuoteLinks.SingleOrDefaultAsync(x => x.Id == requestId && x.CaseId == manualCaseId, ct);
+            if (target is null || pending is null || target.AccountId != input.AccountId ||
+                target.CompanyId != input.CompanyId || target.Idtra != historicalIdtra ||
+                !string.Equals(target.ModalityCode, input.ModalityCode, StringComparison.OrdinalIgnoreCase) ||
+                pending.LinkedBy != input.ActorUserId || pending.QuoteOptionId != input.AcceptedOptionId)
+                throw new InvalidOperationException("Manual quote link does not match its reserved case.");
+            if (pending.Status == "ACCEPTED" && target.SourceQuoteId == input.QuoteId && target.SourceQuoteOptionId == input.AcceptedOptionId)
+            {
+                if (!processed) { AddPricingInboxReceipt(input.SourceEventId, "pricing.quote.linked.v1"); await db.SaveChangesAsync(ct); }
+                await transaction.CommitAsync(ct);
+                return new AcceptedQuoteCaseCreatedResult(target.Id, target.Idtra, true);
+            }
+            if (processed || pending.Status != "PENDING_LINK" || target.SourceQuoteId.HasValue)
+                throw new InvalidOperationException("Manual quote link is no longer reserved.");
+            target.SourceQuoteId = input.QuoteId;
+            target.SourceQuoteOptionId = input.AcceptedOptionId;
+            target.UpdatedAtUtc = DateTimeOffset.UtcNow;
+            target.Version++;
+            pending.QuoteId = input.QuoteId;
+            pending.QuoteNumber = input.QuoteNumber;
+            pending.IsPrimary = true;
+            pending.Status = "ACCEPTED";
+            pending.SnapshotVersion = input.CommercialRevision;
+            db.AcceptedQuoteSnapshots.Add(new OperationsAcceptedQuoteSnapshot {
+                CaseId = target.Id, EventId = input.SourceEventId, QuoteId = input.QuoteId,
+                AcceptedOptionId = input.AcceptedOptionId, CommercialRevision = input.CommercialRevision,
+                SnapshotJson = input.CommercialSnapshotJson, AcceptedAtUtc = input.AcceptedAtUtc
+            });
+            // Retain manual opening data, operational assignments, documents and
+            // services. Commercial cost lines are a separate immutable snapshot.
+            var uniqueCostIds = new HashSet<Guid>();
+            foreach (var item in projectableCosts)
+                db.CaseQuoteCosts.Add(new OperationsCaseQuoteCost {
+                    QuoteLinkId = pending.Id,
+                    SourceCostId = item.SourceCostId != Guid.Empty && uniqueCostIds.Add(item.SourceCostId) ? item.SourceCostId : null,
+                    Description = item.Description, CostCode = item.CostCode, CurrencyCode = item.CurrencyCode,
+                    SupplierName = string.IsNullOrWhiteSpace(item.SupplierName) || item.SupplierName.Length > 200 ? null : item.SupplierName,
+                    CostAmount = item.UnitCost * item.Quantity, SaleAmount = item.UnitSale * item.Quantity
+                });
+            AddPricingInboxReceipt(input.SourceEventId, "pricing.quote.linked.v1");
+            OperationsAuditWriter.Case(db, target.Id, null, input.ActorUserId, "operations.quote-link.confirmed", null,
+                new { requestId, input.QuoteId, input.AcceptedOptionId, input.CommercialRevision, target.Idtra,
+                    sharedQuote = multi, costsPendingReconciliation = rejectedCosts.Length });
+            Enqueue("operations.case.updated.v1", new { caseId = target.Id, version = target.Version, quoteId = input.QuoteId });
+            await db.SaveChangesAsync(ct);
+            await transaction.CommitAsync(ct);
+            return new AcceptedQuoteCaseCreatedResult(target.Id, target.Idtra, true);
+        }
+
+        var siblings = await db.Cases.AsNoTracking()
+            .Where(x => x.SourceQuoteId == input.QuoteId)
+            .OrderBy(x => x.SequenceNumber)
+            .Select(x => new { x.Id, x.Idtra, x.SequenceNumber, x.CompanyId, x.SourceQuoteOptionId })
+            .ToArrayAsync(ct);
+        if (siblings.Any(x => x.SourceQuoteOptionId != input.AcceptedOptionId || x.CompanyId != input.CompanyId))
+            throw new InvalidOperationException("A different commercial option or company already owns this parent QUO.");
+        var previous = historicalNumber.HasValue
+            ? siblings.FirstOrDefault(x => x.SequenceNumber == historicalNumber.Value)
+            : siblings.FirstOrDefault();
+        if (historicalNumber.HasValue && previous is null && siblings.Length > 0 &&
+            (!multi || siblings.Any(x => !explicitIds.ContainsKey(x.SequenceNumber))))
+            throw new InvalidOperationException("Existing QUO IDTRA does not match the verified explicit list; reconciliation required.");
+
+        if (processed || previous is not null)
+        {
+            if (previous is null)
+                throw new InvalidOperationException(
+                    "Inbox event exists without an accepted quote Operations case.");
+            if (!processed)
+            {
+                AddPricingInboxReceipt(input.SourceEventId);
+                await db.SaveChangesAsync(ct);
+            }
+            await transaction.CommitAsync(ct);
+            return new AcceptedQuoteCaseCreatedResult(previous.Id, previous.Idtra, true);
+        }
+
+        long next;
+        if (historicalNumber.HasValue)
+        {
+            await LockSequenceAsync(db, ct);
+            next = historicalNumber.Value;
+            if (await db.Cases.AsNoTracking().AnyAsync(c => c.Idtra == historicalIdtra || c.SequenceNumber == next, ct))
+                throw new InvalidOperationException("Historical IDTRA is already assigned to another case; reconciliation required.");
+            await RaiseSequenceFloorAsync(db, next, ct);
+        }
+        else next = await NextSequenceAsync("00000", ct);
+        var route = ObjectProperty(accepted, "route");
+        var cargo = ObjectProperty(accepted, "cargo");
+        var providers = ObjectProperty(accepted, "providers");
+        var description = CargoDescription(cargo);
+        var pickups = QuotePickupPoints(accepted);
+        var incoterm = StringProperty(accepted, "incoterm");
+        var requiresPickup = incoterm.Equals("EXW", StringComparison.OrdinalIgnoreCase) || services.Any(item => OperationsOpeningDraftPolicy.IsPickupService(item.Code, item.Name));
+        var requiresDelivery = services.Any(item => OperationsOpeningDraftPolicy.IsDeliveryService(item.Code, item.Name));
+        var deliveries = requiresDelivery ? QuoteDeliveryPoints(accepted) : Array.Empty<OpeningPickupPoint>();
+        var opening = new {
+            source = historicalNumber.HasValue ? "PRICING_HISTORICAL" : "PRICING",
+            historicalIdtra = historicalNumber.HasValue ? historicalIdtra : null,
+            sharedQuoteIdtras = explicitIds.Values.ToArray(),
+            quoteId = input.QuoteId,
+            acceptedOptionId = input.AcceptedOptionId,
+            commercialRevision = input.CommercialRevision,
+            commercialCostReconciliationRequired = rejectedCosts.Length > 0,
+            commercialCostReconciliationCount = rejectedCosts.Length,
+            shipmentType = input.ModalityCode.ToUpperInvariant(),
+            incoterm = StringProperty(accepted, "incoterm"),
+            incotermName = StringProperty(accepted, "incotermName"),
+            provenance = StringProperty(accepted, "operationType"),
+            pickupAddress = requiresPickup ? pickups.FirstOrDefault()?.address ?? "" : "",
+            pickupLocations = requiresPickup ? pickups : [],
+            requiresPickup,
+            requiresDelivery,
+            deliveryLocations = deliveries,
+            destinationAddress = deliveries.FirstOrDefault()?.address ?? "",
+            isImo = OptionalBoolean(cargo, "isImo") ?? OptionalBoolean(accepted, "isImo"),
+            imoClass = StringProperty(cargo, "imoClass"),
+            unNumber = StringProperty(cargo, "unNumber"),
+            stackable = input.ModalityCode.Trim().ToUpperInvariant() is "LCL" or "LTL" or "AIR" or "AIRCONSOL" ? QuoteStackability(cargo) : null,
+            overweight = OptionalBoolean(cargo, "overweight") ?? OptionalBoolean(accepted, "overweight"),
+            overweightNotes = StringProperty(cargo, "overweightNotes"),
+            consolidationId = input.ModalityCode.Trim().ToUpperInvariant() == "LCL"
+                ? StringProperty(accepted, "consolidationId") : "",
+            consolidationNumber = input.ModalityCode.Trim().ToUpperInvariant() == "LCL"
+                ? OptionalDecimalProperty(accepted, "consolidationNumber") : null,
+            consolidationReference = input.ModalityCode.Trim().ToUpperInvariant() is "LCL" or "LTL"
+                ? StringProperty(accepted, "consolidationReference") : "",
+            warehouseId = StringProperty(accepted, "warehouseId"),
+            carrierRoute = StringProperty(accepted, "carrierRoute"),
+            transitTime = StringProperty(accepted, "transitTime"),
+            quoteReferences = StringProperty(accepted, "otherReferences"),
+            executiveName = StringProperty(accepted, "commercialExecutiveName"),
+            polCatalogId = StringProperty(route, "polId"),
+            poeCatalogId = StringProperty(route, "poeId"),
+            podCatalogId = StringProperty(route, "podId"),
+            pol = StringProperty(route, "polName"),
+            pod = StringProperty(route, "podName"),
+            poe = StringProperty(route, "poeName"),
+            cargoDescription = description,
+            volumeCbm = DecimalProperty(cargo, "volumeCbm"),
+            volumeValue = DecimalProperty(cargo, "volumeCbm"),
+            volumeUnit = "CBM",
+            quotedWeightKg = DecimalProperty(cargo, "weightKg"),
+            estimatedWeightValue = DecimalProperty(cargo, "weightKg"),
+            estimatedWeightUnit = "KG",
+            estimatedWeightKg = DecimalProperty(cargo, "weightKg"),
+            packageCount = DecimalProperty(cargo, "packages"),
+            packages = DecimalProperty(cargo, "packages"),
+            carrierId = StringProperty(providers, "carrierId"),
+            carrierReference = StringProperty(providers, "carrierName"),
+            agentId = StringProperty(providers, "agentId"),
+            agentReference = StringProperty(providers, "agentName"),
+            agentName = StringProperty(providers, "agentName"),
+            lclGroupAgentReference = StringProperty(providers, "lclGroupAgentName"),
+            merchantReference = StringProperty(providers, "merchantName"),
+            palletCount = OptionalDecimalProperty(cargo, "pallets"),
+            chargeableQuantity = OptionalDecimalProperty(cargo, "chargeableQuantity"),
+            services = services.Select(item => new {
+                serviceId = item.Id, serviceCode = item.Code,
+                name = item.Name, source = "QUOTED"
+            }).ToArray(),
+            equipment = equipment.Select(item => new {
+                equipmentType = item.Code, quantity = item.Quantity,
+                equipmentId = item.Id, equipmentName = item.Name
+            }).ToArray()
+        };
+        var operation = new OperationsCase
+        {
+            CompanyId = input.CompanyId, SeriesCode = "00000",
+            SequenceNumber = next, Idtra = historicalNumber.HasValue ? historicalIdtra : $"IDTRA{next}",
+            AccountId = input.AccountId, ExecutiveUserId = input.ExecutiveUserId,
+            SourceQuoteId = input.QuoteId, SourceQuoteOptionId = input.AcceptedOptionId,
+            ApertureType = "AUTOMATIC", ModalityCode = input.ModalityCode.Trim().ToUpperInvariant(),
+            OriginCountryCode = OperationsOriginRouting.Country(StringProperty(route, "originCountryCode"), StringProperty(route, "polName")),
+            DestinationCountryCode = OperationsOriginRouting.Country(StringProperty(route, "destinationCountryCode"), StringProperty(route, "podName")),
+            Status = "PENDING_VALIDATION", Priority = 3, ComplexityPoints = 1m,
+            OpeningDataJson = JsonSerializer.Serialize(opening),
+            CreatedBy = input.ActorUserId
+        };
+        var stage = new OperationsCaseStage {
+            CaseId = operation.Id, DepartmentCode = "APERTURAS",
+            Status = "PENDING"
+        };
+        operation.Stages.Add(stage);
+        db.Cases.Add(operation);
+        db.AcceptedQuoteSnapshots.Add(new OperationsAcceptedQuoteSnapshot {
+            CaseId = operation.Id, EventId = input.SourceEventId,
+            QuoteId = input.QuoteId, AcceptedOptionId = input.AcceptedOptionId,
+            CommercialRevision = input.CommercialRevision,
+            SnapshotJson = input.CommercialSnapshotJson,
+            AcceptedAtUtc = input.AcceptedAtUtc
+        });
+        db.CaseServiceLines.AddRange(services.Select(item => new OperationsCaseServiceLine
+        {
+            CaseId = operation.Id, PricingServiceId = item.Id,
+            ServiceCode = item.Code, ServiceName = item.Name,
+            Source = "QUOTED", CreatedBy = input.ActorUserId
+        }));
+        db.CaseEquipmentLines.AddRange(equipment.Select(item => new OperationsCaseEquipmentLine
+        {
+            CaseId = operation.Id, EquipmentTypeId = item.Id,
+            EquipmentCode = item.Code, EquipmentName = item.Name,
+            Quantity = item.Quantity, UnitWeightsKgJson = item.WeightJson
+        }));
+        var quoteLink = new OperationsCaseQuoteLink
+        {
+            CaseId = operation.Id, QuoteId = input.QuoteId,
+            QuoteOptionId = input.AcceptedOptionId,
+            QuoteNumber = input.QuoteNumber,
+            IsPrimary = true, Status = "ACCEPTED",
+            SnapshotVersion = input.CommercialRevision, LinkedBy = input.ActorUserId
+        };
+        // Old source_cost_id index is unique per link. Preserve every repeated
+        // cost row; when several details refer to the same catalog cost, keep
+        // the unique catalog reference only once and all other details in the
+        // immutable JSON snapshot. No Pricing row is mutated.
+        var seenCostIds = new HashSet<Guid>();
+        foreach (var item in projectableCosts)
+        {
+            var catalogCostId = item.SourceCostId != Guid.Empty &&
+                seenCostIds.Add(item.SourceCostId)
+                    ? item.SourceCostId : (Guid?)null;
+            quoteLink.Costs.Add(new OperationsCaseQuoteCost
+            {
+                QuoteLinkId = quoteLink.Id,
+                SourceCostId = catalogCostId,
+                Description = item.Description,
+                CostCode = item.CostCode, CurrencyCode = item.CurrencyCode,
+                SupplierName = string.IsNullOrWhiteSpace(item.SupplierName) || item.SupplierName.Length > 200 ? null : item.SupplierName,
+                CostAmount = item.UnitCost * item.Quantity,
+                SaleAmount = item.UnitSale * item.Quantity
+            });
+        }
+        db.CaseQuoteLinks.Add(quoteLink);
+        if (rejectedCosts.Length > 0)
+        {
+            db.CaseTasks.Add(new OperationsCaseTask {
+                CaseId = operation.Id, CaseStageId = stage.Id,
+                Title = "Conciliar rubros comerciales históricos",
+                Details = $"{rejectedCosts.Length} rubros no cumplen el contrato local. Todos se conservan en el snapshot inmutable de Pricing. Revisar antes de conciliación financiera.",
+                Status = "PENDING", Priority = 1
+            });
+        }
+
+        if (multi)
+            db.CaseTasks.Add(new OperationsCaseTask {
+                CaseId = operation.Id, CaseStageId = stage.Id,
+                Title = "Conciliar distribución de QUO compartida",
+                Details = "La QUO corresponde a varios IDTRA. Los valores comerciales son referencias de la QUO completa, no una distribución individual. Verificar costos y carga antes de conciliación financiera.",
+                Status = "PENDING", Priority = 1
+            });
+
+        AddPricingInboxReceipt(input.SourceEventId);
+        OperationsAuditWriter.Case(db, operation.Id, stage.Id, input.ActorUserId,
+            "operations.case.accepted-quote.created", null,
+            new { operation.Idtra, input.QuoteId, input.AcceptedOptionId,
+                input.CommercialRevision, input.SourceEventId,
+                services = services.Length, equipment = equipment.Sum(x => x.Quantity),
+                costs = costs.Length, projectedCosts = projectableCosts.Length,
+                costsPendingReconciliation = rejectedCosts.Length });
+        Enqueue("operations.case.created.v1", new {
+            caseId = operation.Id, operation.Idtra, operation.CompanyId,
+            quoteId = input.QuoteId, quoteOptionId = input.AcceptedOptionId,
+            status = operation.Status, version = operation.Version
+        });
+
+        await db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
+        return new AcceptedQuoteCaseCreatedResult(operation.Id, operation.Idtra, false);
+    }
+
+    private void AddPricingInboxReceipt(Guid eventId, string eventName = "pricing.quote.accepted.v1")
+    {
+        var receipt = new CustomCodeFramework.Messaging.Inbox.InboxMessage
+        {
+            EventId = eventId,
+            EventType = eventName,
+            EventName = eventName,
+            SourceService = "DholePricingService",
+            ConsumerService = "operations-pricing-quote",
+            Status = CustomCodeFramework.Messaging.Inbox.InboxMessageStatus.Processed,
+            CreatedAtUtc = DateTime.UtcNow,
+            ProcessedAtUtc = DateTime.UtcNow
+        };
+        db.InboxMessages.Add(receipt);
+        db.Entry(receipt).Property("PayloadJson").CurrentValue = "{}";
+    }
+
+    private static JsonElement ObjectProperty(JsonElement item, string name) =>
+        item.ValueKind == JsonValueKind.Object &&
+        item.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Object
+            ? value : default;
+
+    private static JsonElement[] ArrayProperty(JsonElement item, string name) =>
+        item.ValueKind == JsonValueKind.Object &&
+        item.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Array
+            ? value.EnumerateArray().ToArray() : [];
+
+    private static Guid GuidProperty(JsonElement item, string name) =>
+        item.ValueKind == JsonValueKind.Object &&
+        item.TryGetProperty(name, out var value) &&
+        value.ValueKind == JsonValueKind.String &&
+        Guid.TryParse(value.GetString(), out var parsed)
+            ? parsed : Guid.Empty;
+
+    private static string StringProperty(JsonElement item, string name) =>
+        item.ValueKind == JsonValueKind.Object &&
+        item.TryGetProperty(name, out var value) &&
+        value.ValueKind == JsonValueKind.String
+            ? value.GetString()?.Trim() ?? "" : "";
+
+    private static int IntProperty(JsonElement item, string name) =>
+        item.ValueKind == JsonValueKind.Object &&
+        item.TryGetProperty(name, out var value) &&
+        value.ValueKind == JsonValueKind.Number &&
+        value.TryGetInt32(out var parsed)
+            ? parsed : 0;
+
+    private static decimal? OptionalDecimalProperty(JsonElement item, string name) =>
+        item.ValueKind == JsonValueKind.Object &&
+        item.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number &&
+        value.TryGetDecimal(out var parsed) ? parsed : null;
+
+    private static decimal DecimalProperty(JsonElement item, string name) =>
+        item.ValueKind == JsonValueKind.Object &&
+        item.TryGetProperty(name, out var value) &&
+        value.ValueKind == JsonValueKind.Number &&
+        value.TryGetDecimal(out var parsed)
+            ? parsed : 0m;
+
+    private static bool? OptionalBoolean(JsonElement item, string key)
+    {
+        if (item.ValueKind != JsonValueKind.Object) return null;
+        foreach (var property in item.EnumerateObject())
+            if (property.Name.Equals(key, StringComparison.OrdinalIgnoreCase))
+                return property.Value.ValueKind switch
+                {
+                    JsonValueKind.True => true,
+                    JsonValueKind.False => false,
+                    _ => null
+                };
+        return null;
+    }
+
+    private static JsonElement ParseOptionalJson(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return default;
+        try { using var document = JsonDocument.Parse(json); return document.RootElement.Clone(); }
+        catch (JsonException) { return default; }
+    }
+
+    private static bool? QuoteStackability(JsonElement cargo)
+    {
+        var explicitValue = OptionalBoolean(cargo, "stackable");
+        if (explicitValue.HasValue) return explicitValue;
+        var lines = ParseOptionalJson(StringProperty(cargo, "cargoLinesJson"));
+        if (lines.ValueKind != JsonValueKind.Array || lines.GetArrayLength() == 0) return null;
+        var flags = lines.EnumerateArray().Select(line => OptionalBoolean(line, "isStackable")).ToArray();
+        return flags.Any(value => value == false) ? false : flags.All(value => value == true) ? true : null;
+    }
+
+    private sealed record OpeningPickupPoint(string address, decimal? latitude, decimal? longitude, string? cargoCondition, string? billingParty);
+
+    private static OpeningPickupPoint[] QuotePickupPoints(JsonElement accepted)
+    {
+        var inland = ParseOptionalJson(StringProperty(accepted, "inlandServiceLocationsJson"));
+        var candidates = ArrayProperty(inland, "pickups");
+        if (candidates.Length == 0 && ObjectProperty(inland, "pickup") is var single && single.ValueKind == JsonValueKind.Object)
+            candidates = [single];
+        if (candidates.Length == 0)
+        {
+            var legacy = ParseOptionalJson(StringProperty(accepted, "pickupLocationsJson"));
+            if (legacy.ValueKind == JsonValueKind.Array) candidates = legacy.EnumerateArray().ToArray();
+        }
+        string Text(JsonElement point, string key) => StringProperty(point, key) is { Length: > 0 } value
+            ? value : StringProperty(point, char.ToUpperInvariant(key[0]) + key[1..]);
+        decimal? Number(JsonElement point, string key) => OptionalDecimalProperty(point, key)
+            ?? OptionalDecimalProperty(point, char.ToUpperInvariant(key[0]) + key[1..]);
+        var points = candidates.Select(point => new OpeningPickupPoint(
+            Text(point, "address"), Number(point, "latitude"), Number(point, "longitude"),
+            Text(point, "cargoCondition"), Text(point, "billingParty")))
+            .Where(point => !string.IsNullOrWhiteSpace(point.address)).ToArray();
+        if (points.Length > 0) return points;
+        var address = StringProperty(accepted, "pickupAddress");
+        return string.IsNullOrWhiteSpace(address) ? [] : [new(address, null, null, null, null)];
+    }
+
+    private static OpeningPickupPoint[] QuoteDeliveryPoints(JsonElement accepted)
+    {
+        var inland = ParseOptionalJson(StringProperty(accepted, "inlandServiceLocationsJson"));
+        var candidates = ArrayProperty(inland, "deliveries");
+        if (candidates.Length == 0 && ObjectProperty(inland, "delivery") is var single && single.ValueKind == JsonValueKind.Object)
+            candidates = [single];
+        string Text(JsonElement point, string key) => StringProperty(point, key) is { Length: > 0 } value
+            ? value : StringProperty(point, char.ToUpperInvariant(key[0]) + key[1..]);
+        decimal? Number(JsonElement point, string key) => OptionalDecimalProperty(point, key)
+            ?? OptionalDecimalProperty(point, char.ToUpperInvariant(key[0]) + key[1..]);
+        return candidates.Select(point => new OpeningPickupPoint(Text(point, "address"), Number(point, "latitude"),
+            Number(point, "longitude"), Text(point, "cargoCondition"), Text(point, "billingParty")))
+            .Where(point => !string.IsNullOrWhiteSpace(point.address)).ToArray();
+    }
+
+    private static string CargoDescription(JsonElement cargo)
+    {
+        var json = StringProperty(cargo, "cargoLinesJson");
+        if (string.IsNullOrWhiteSpace(json)) return "";
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            if (document.RootElement.ValueKind == JsonValueKind.Array)
+                return string.Join(" · ", document.RootElement.EnumerateArray()
+                    .Select(line => {
+                        var lower = StringProperty(line, "description");
+                        return !string.IsNullOrWhiteSpace(lower)
+                            ? lower : StringProperty(line, "Description");
+                    })
+                    .Where(line => !string.IsNullOrWhiteSpace(line)).Distinct(StringComparer.OrdinalIgnoreCase));
+        }
+        catch (JsonException) { }
+        return "";
     }
 
     public async Task<StageAssignedResult?> AssignStageAsync(AssignStageCommand input, CancellationToken ct)
@@ -55,7 +663,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db) : IOperationsCas
         var stage = await db.CaseStages.SingleOrDefaultAsync(
             x => x.Id == input.StageId && x.CaseId == input.CaseId, ct);
         var operation = await db.Cases.SingleOrDefaultAsync(x => x.Id == input.CaseId, ct);
-        if (stage is null || operation is null || stage.Status is "COMPLETED" or "SKIPPED")
+        if (stage is null || operation is null || stage.Status is "COMPLETED" or "SKIPPED" or "WAITING_ARRIVAL")
             return null;
 
         // Serialize assignments for this department: no simultaneous stale workload calculations.
@@ -63,50 +671,414 @@ public sealed class OperationsCaseStore(OperationsDbContext db) : IOperationsCas
         await db.Database.ExecuteSqlInterpolatedAsync(
             $"SELECT pg_advisory_xact_lock(hashtextextended({lockKey}, 0));", ct);
 
-        if (await db.StageAssignments.AnyAsync(x => x.CaseStageId == stage.Id && x.ReleasedAtUtc == null, ct))
+        await db.Entry(stage).ReloadAsync(ct);
+        await db.Entry(operation).ReloadAsync(ct);
+        if (operation.Status is "CANCELLED" or "COMPLETED" ||
+            stage.Status is "COMPLETED" or "SKIPPED" or "WAITING_ARRIVAL" or "CANCELLED" ||
+            await db.StageAssignments.AnyAsync(x => x.CaseStageId == stage.Id && x.ReleasedAtUtc == null, ct))
             return null;
 
         // Routing predicates always derive from persisted case data, not caller-supplied assign parameters.
         var origin = operation.OriginCountryCode;
-        var destination = operation.DestinationCountryCode;
+        var destination = OperationsItineraryPolicy.DestinationCountry(stage.DepartmentCode) ?? operation.DestinationCountryCode;
+        var isOrigin = stage.DepartmentCode == "COORDINACION_ORIGEN";
+        var directMode = OperationsTransportOwnership.Transport(operation) is ("ROAD" or "AIR") &&
+            !await db.ItineraryLegs.AnyAsync(l => l.CaseId == operation.Id && l.Status != "CANCELLED", ct);
+        if (directMode && stage.DepartmentCode == "TRANSITO") return null;
+        var recoveredOrigin = directMode && isOrigin && await db.CaseAuditEntries.AnyAsync(a =>
+            a.CaseStageId == stage.Id && a.ActionCode == OperationsTransportOwnership.Reassigned, ct);
+        var transfer = stage.DepartmentCode == "TRANSITO"
+            ? await db.OriginTransfers.AsNoTracking().SingleOrDefaultAsync(t => t.TransitStageId == stage.Id && t.CaseId == operation.Id, ct)
+            : null;
+        var automaticFclTransit = stage.DepartmentCode == "TRANSITO" ? await db.CaseAuditEntries.AsNoTracking().FirstOrDefaultAsync(a => a.CaseStageId == stage.Id && a.CaseId == operation.Id && (a.ActionCode == "operations.origin.fcl.transit.queued" || a.ActionCode == "operations.origin.lcl.transit.queued" || a.ActionCode == "operations.origin.road.transit.queued" || a.ActionCode == "operations.origin.air.transit.queued"), ct) : null;
+        var transitHandoff = transfer is not null || automaticFclTransit is not null;
+        if (transitHandoff && (stage.Status != "PENDING" || operation.Status != "ACTIVE"))
+            return null;
+        if (isOrigin && operation.ApertureType == "AUTOMATIC" && (origin == null || destination == null))
+        {
+            var snapshotJson = await db.AcceptedQuoteSnapshots.AsNoTracking()
+                .Where(x => x.CaseId == operation.Id).Select(x => x.SnapshotJson).SingleOrDefaultAsync(ct);
+            if (!string.IsNullOrWhiteSpace(snapshotJson))
+            {
+                using var snapshot = JsonDocument.Parse(snapshotJson);
+                var route = ObjectProperty(snapshot.RootElement, "route");
+                origin ??= OperationsOriginRouting.Country(StringProperty(route, "originCountryCode"), StringProperty(route, "polName"));
+                destination ??= OperationsOriginRouting.Country(StringProperty(route, "destinationCountryCode"), StringProperty(route, "podName"));
+            }
+        }
+        var terrestrialOrigin = isOrigin && operation.ModalityCode is ("FTL" or "LTL");
+        var manualRouting = false;
+        string? expectedTeamName = null;
+        if (isOrigin && operation.ApertureType == "MANUAL")
+        {
+            using var opening = JsonDocument.Parse(operation.OpeningDataJson);
+            var data = opening.RootElement;
+            manualRouting = data.TryGetProperty("openingValidationVersion", out var revision) &&
+                revision.ValueKind == JsonValueKind.Number && revision.TryGetInt32(out var version) && version >= 6;
+            if (manualRouting)
+            {
+                origin = OperationsOriginRouting.Country(origin, StringProperty(data, "pol"));
+                var lastStop = StringProperty(data, "pod");
+                destination = OperationsOriginRouting.Country(destination,
+                    string.IsNullOrWhiteSpace(lastStop) ? StringProperty(data, "poe") : lastStop);
+                expectedTeamName = OperationsOriginRouting.ManualTeamName(OperationsOriginRouting.RoutingModality(operation.ModalityCode, StringProperty(data, "shipmentType")), origin,
+                    destination, StringProperty(data, "operationDirection"));
+            }
+        }
+        // For explicitly identified, new non-historical routes use the 2027 coverage matrix.
+        // Retain historical quote handling and the explicit OTHER transit review queue.
+        if (isOrigin && operation.ApertureType is ("MANUAL" or "AUTOMATIC"))
+        {
+            using var opening = JsonDocument.Parse(operation.OpeningDataJson);
+            var data = opening.RootElement;
+            var isHistorical = StringProperty(data, "source") == "PRICING_HISTORICAL";
+            var direction = StringProperty(data, "operationDirection").Trim().ToUpperInvariant();
+            if (!isHistorical && ((operation.ApertureType == "MANUAL" && manualRouting && direction is ("IMPORT" or "EXPORT")) ||
+                (operation.ApertureType == "AUTOMATIC" && !string.IsNullOrWhiteSpace(StringProperty(data, "source")) && StringProperty(data, "source") == "PRICING")))
+            {
+                manualRouting = true;
+                expectedTeamName = OperationsOriginRouting.TeamName2027(OperationsOriginRouting.RoutingModality(operation.ModalityCode, StringProperty(data, "shipmentType")), origin, destination);
+            }
+        }
+        if (recoveredOrigin)
+        {
+            manualRouting = true;
+            expectedTeamName = OperationsTransportOwnership.ResponsibleOriginTeam(operation);
+        }
+        if (isOrigin)
+        {
+            operation.OriginCountryCode = origin;
+            operation.DestinationCountryCode = destination;
+        }
         var rules = await db.AssignmentRules.AsNoTracking()
             .Include(x => x.Team).ThenInclude(x => x.Members)
             .Where(x => x.IsActive && x.Team.IsActive && x.Team.CompanyId == operation.CompanyId &&
-                x.DepartmentCode == stage.DepartmentCode &&
+                x.DepartmentCode == stage.DepartmentCode && x.Team.DepartmentCode == stage.DepartmentCode &&
                 (x.ModalityCode == null || x.ModalityCode == operation.ModalityCode) &&
                 (x.OriginCountryCode == null || x.OriginCountryCode == origin) &&
                 (x.DestinationCountryCode == null || x.DestinationCountryCode == destination))
             .ToListAsync(ct);
 
+        if (isOrigin)
+            rules = rules.Where(r => OperationsOriginRouting.CanRouteToTeam(r.Team.DepartmentCode, r.Team.Name, r.Team.Id, stage.TeamId)).ToList();
+
+        if (!manualRouting && isOrigin && OperationsOriginRouting.IsSpecialized(operation.ModalityCode))
+        {
+            // US routes must never fall through to the international pool; unknown countries require review.
+            if (origin is null) rules.Clear();
+            else if (origin == "US") rules = rules.Where(r => r.OriginCountryCode == "US").ToList();
+        }
+        if (!manualRouting && isOrigin && rules.Count > 0)
+        {
+            // Geographic/modality specificity precedes load. Only compare users within the best routing tier.
+            int Specificity(OperationsAssignmentRule r) =>
+                (r.OriginCountryCode != null ? 4 : 0) + (r.ModalityCode != null ? 2 : 0) + (r.DestinationCountryCode != null ? 1 : 0);
+            var best = rules.Max(Specificity);
+            rules = rules.Where(r => Specificity(r) == best).ToList();
+            var priority = rules.Max(r => r.Priority);
+            rules = rules.Where(r => r.Priority == priority).ToList();
+        }
+
+        if (transitHandoff && rules.Count > 0)
+        {
+            // Geographic/modality match before load, as in the existing Origin pool.
+            int Specificity(OperationsAssignmentRule r) =>
+                (r.OriginCountryCode != null ? 1 : 0) + (r.ModalityCode != null ? 1 : 0) + (r.DestinationCountryCode != null ? 1 : 0);
+            var best = rules.Max(Specificity);
+            rules = rules.Where(r => Specificity(r) == best).ToList();
+            var priority = rules.Max(r => r.Priority);
+            rules = rules.Where(r => r.Priority == priority).ToList();
+        }
+
+        // Deterministic coverage targets the standard active team; historical and
+        // subsequent stages continue to use configured rules.
+        // Never fall back to an unrelated team when the designated pool is empty.
+        var pools = rules.Select(rule => (Team: rule.Team, Priority: rule.Priority)).ToList();
+        // Repair legacy FCL cases when the standard Transit team exists but its default rule was never seeded.
+        // Never override explicit (including disabled or nonmatching) routing rules or pick between ambiguous teams.
+        if (automaticFclTransit is not null && pools.Count == 0 && !await db.AssignmentRules.AnyAsync(x => x.Team.CompanyId == operation.CompanyId && x.DepartmentCode == "TRANSITO", ct))
+        {
+            var teams = await db.Teams.AsNoTracking().Include(t => t.Members).Where(t => t.CompanyId == operation.CompanyId && t.DepartmentCode == "TRANSITO" && t.IsActive).ToListAsync(ct);
+            if (stage.TeamId is Guid designatedTeam)
+                teams = teams.Where(t => t.Id == designatedTeam).ToList();
+            if (teams.Count == 1) pools.Add((teams[0], 0));
+        }
+        if (manualRouting)
+        {
+            pools.Clear();
+            if (expectedTeamName is not null)
+            {
+                var teams = await db.Teams.AsNoTracking().Include(t => t.Members)
+                    .Where(t => t.CompanyId == operation.CompanyId && t.DepartmentCode == stage.DepartmentCode &&
+                        t.IsActive && t.Name == expectedTeamName).ToListAsync(ct);
+                pools.AddRange(teams.Select(team => (Team: team, Priority: 0)));
+            }
+            // Explicit, active route-specific rules are the only fallback for land
+            // when the standard coverage team is undefined or not configured.
+            // Never guess coverage or use a generic maritime/unrelated pool.
+            if (terrestrialOrigin && pools.Count == 0 && origin != null && destination != null)
+            {
+                var explicitLandRules = rules.Where(r => r.ModalityCode == operation.ModalityCode &&
+                    r.OriginCountryCode == origin && r.DestinationCountryCode == destination).ToArray();
+                if (explicitLandRules.Length > 0)
+                {
+                    var priority = explicitLandRules.Max(r => r.Priority);
+                    pools.AddRange(explicitLandRules.Where(r => r.Priority == priority)
+                        .Select(r => (Team: r.Team, Priority: r.Priority)));
+                }
+            }
+        }
+
+        // The team is known independently of the availability of its operators.
+        // Keep the stage pending when the pool cannot supply an authorized user.
+        if (terrestrialOrigin && stage.TeamId.HasValue)
+            pools = pools.Where(pool => pool.Team.Id == stage.TeamId.Value).ToList();
+        var workflowStage = stage.DepartmentCode is "DOCUMENTACION" or "FINANZAS" ||
+            OperationsItineraryPolicy.DestinationCountry(stage.DepartmentCode) is not null;
+        // Standard workflow teams have an unrestricted department rule in the catalog.
+        // Older tenants can have the team and membership but no rule at all. Recover only
+        // a unique standard team, never an ambiguous/custom pool, and never override any
+        // existing rule (including disabled or nonmatching rules).
+        var standardWorkflowTeam = stage.DepartmentCode switch
+        {
+            "DOCUMENTACION" => "Documentación",
+            "FINANZAS" => "Finanzas",
+            "PANAMA" => "Operaciones Panamá",
+            "COSTA_RICA" => "Operaciones Costa Rica",
+            "DESTINO_NI" => "Operaciones Nicaragua",
+            "DESTINO_HN" => "Operaciones Honduras",
+            "DESTINO_SV" => "Operaciones El Salvador",
+            "DESTINO_GT" => "Operaciones Guatemala",
+            "DESTINO_CO" => "Operaciones Colombia",
+            "DESTINO_CW" => "Operaciones Curazao",
+            OperationsDestinationCommonPolicy.RegionalCrDepartment => "Regional · Costa Rica parcial",
+            _ => null
+        };
+        if (workflowStage && pools.Count == 0 && standardWorkflowTeam is not null &&
+            !await db.AssignmentRules.AnyAsync(r => r.Team.CompanyId == operation.CompanyId &&
+                r.DepartmentCode == stage.DepartmentCode, ct))
+        {
+            var teams = await db.Teams.AsNoTracking().Include(t => t.Members)
+                .Where(t => t.CompanyId == operation.CompanyId && t.DepartmentCode == stage.DepartmentCode && t.IsActive)
+                .ToListAsync(ct);
+            if (teams.Count == 1 && teams[0].Name == standardWorkflowTeam &&
+                (!stage.TeamId.HasValue || stage.TeamId.Value == teams[0].Id))
+                pools.Add((teams[0], 100));
+        }
+        // A previously designated workflow owner is not silently replaced by another pool.
+        if (workflowStage && stage.TeamId.HasValue)
+            pools = pools.Where(pool => pool.Team.Id == stage.TeamId.Value).ToList();
         var load = await db.StageAssignments.AsNoTracking()
-            .Where(x => x.ReleasedAtUtc == null)
+            .Where(x => x.ReleasedAtUtc == null && x.CaseStage.Case.CompanyId == operation.CompanyId &&
+                x.CaseStage.Status != "COMPLETED" && x.CaseStage.Status != "SKIPPED")
             .GroupBy(x => x.UserId).Select(g => new { UserId = g.Key, Points = g.Sum(x => x.AssignedPoints) })
             .ToDictionaryAsync(x => x.UserId, x => x.Points, ct);
 
-        var candidates = rules.SelectMany(rule => rule.Team.Members
+        if (automaticFclTransit is not null && stage.TeamId.HasValue)
+            pools = pools.Where(pool => pool.Team.Id == stage.TeamId.Value).ToList();
+        var candidates = pools.SelectMany(pool => pool.Team.Members
                 .Where(member => member.IsAvailable && member.CapacityPoints > 0)
                 .Select(member => new
                 {
-                    rule.TeamId, member.UserId, rule.Priority,
+                    TeamId = pool.Team.Id, member.UserId, pool.Priority,
                     RelativeLoad = (load.GetValueOrDefault(member.UserId) + operation.ComplexityPoints)
                         / member.CapacityPoints
                 }))
             .OrderBy(x => x.RelativeLoad).ThenByDescending(x => x.Priority)
             .ThenBy(x => x.UserId).ThenBy(x => x.TeamId).ToList();
 
-        if (candidates.Count == 0) return null;
-        var selected = candidates[0];
+        var selected = candidates.FirstOrDefault();
+        OperationsAssignmentRecipient? recipient = null;
+        if (isOrigin || transitHandoff || workflowStage)
+        {
+            selected = null;
+            if (eligibility != null)
+                foreach (var candidate in candidates)
+                {
+                    recipient = await eligibility.GetRecipientAsync(candidate.UserId, ct);
+                    if (recipient is not null) { selected = candidate; break; }
+                }
+        }
+        if (selected is null)
+        {
+            if ((terrestrialOrigin || recoveredOrigin || workflowStage) && stage.TeamId == null)
+            {
+                var teamIds = pools.Select(p => p.Team.Id).Distinct().ToArray();
+                if (teamIds.Length == 1)
+                {
+                    stage.TeamId = teamIds[0];
+                    stage.Version++;
+                    operation.Version++;
+                    operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
+                    OperationsAuditWriter.Case(db, operation.Id, stage.Id, input.ActorUserId,
+                        workflowStage ? "operations.workflow.team.assigned" : "operations.origin.team.assigned",
+                        null, new { teamId = stage.TeamId, operation.ModalityCode, stage.DepartmentCode });
+                    Enqueue("operations.case.updated.v1", new { caseId = operation.Id, stageId = stage.Id, version = operation.Version, teamId = stage.TeamId });
+                    await db.SaveChangesAsync(ct);
+                    await OperationsChecklistSynchronizer.ReconcileAsync(db, operation.Id, ct);
+                    await db.SaveChangesAsync(ct);
+                }
+            }
+            if (isOrigin && !await db.CaseTasks.AnyAsync(t => t.CaseStageId == stage.Id &&
+                t.Title == "Pendiente de asignación a Coordinación Origen" && t.Status == "PENDING", ct))
+            {
+                db.CaseTasks.Add(new OperationsCaseTask { CaseId = operation.Id, CaseStageId = stage.Id,
+                    Title = "Pendiente de asignación a Coordinación Origen",
+                    Details = manualRouting
+                        ? expectedTeamName is null ? "Confirmar ruta y sentido de operación." : $"Revisar disponibilidad y autorización del equipo {expectedTeamName}."
+                        : origin is null ? "Confirmar país de origen del tramo operativo." : "Revisar reglas, disponibilidad y autorización de los operativos.",
+                    Priority = 1, Status = "PENDING" });
+                OperationsAuditWriter.Case(db, operation.Id, stage.Id, input.ActorUserId,
+                    "operations.origin.assignment.pending", null, new { origin, operation.ModalityCode, expectedTeamName });
+                operation.Version++;
+                operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
+                Enqueue("operations.case.updated.v1", new { caseId = operation.Id, stageId = stage.Id, version = operation.Version });
+                await db.SaveChangesAsync(ct);
+            }
+            if (workflowStage && stage.Status is ("PENDING" or "READY" or "IN_PROGRESS"))
+            {
+                // Persist one actionable reason, independent of whether anyone is eligible to receive an alert.
+                const string pendingAction = "operations.workflow.assignment.pending";
+                var reason = pools.Count == 0 ? "NO_MATCHING_RULE" :
+                    candidates.Count == 0 ? "NO_AVAILABLE_MEMBER" : "NO_AUTHORIZED_MEMBER";
+                if (!await db.CaseAuditEntries.AnyAsync(a => a.CaseStageId == stage.Id && a.ActionCode == pendingAction, ct))
+                {
+                    OperationsAuditWriter.Case(db, operation.Id, stage.Id, input.ActorUserId, pendingAction,
+                        null, new { stage.DepartmentCode, stage.TeamId, reason });
+                    operation.Version++;
+                    operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
+                    Enqueue("operations.case.updated.v1", new { caseId = operation.Id, stageId = stage.Id, version = operation.Version });
+                    await db.SaveChangesAsync(ct);
+                }
+                const string notifiedAction = "operations.workflow.assignment.pending.notified";
+                if (eligibility is not null && !await db.CaseAuditEntries.AnyAsync(a => a.CaseStageId == stage.Id && a.ActionCode == notifiedAction, ct))
+                {
+                    var supervisors = pools.SelectMany(p => p.Team.Members)
+                        .Where(m => m.IsSupervisor && (m.IsAvailable || OperationsTeamResponsibility.IsLeadership(m.RoleCode)))
+                        .Select(m => m.UserId).Distinct().ToArray();
+                    if (supervisors.Length == 0)
+                        supervisors = await db.TeamMembers.AsNoTracking().Where(m => m.Team.IsActive &&
+                            m.Team.CompanyId == operation.CompanyId &&
+                            (m.RoleCode == OperationsTeamResponsibility.OperationsHead ||
+                             m.RoleCode == OperationsTeamResponsibility.LogisticsManager))
+                            .Select(m => m.UserId).Distinct().ToArrayAsync(ct);
+                    var count = 0;
+                    foreach (var supervisor in supervisors)
+                    {
+                        var contact = await eligibility.GetRecipientAsync(supervisor, ct);
+                        if (contact is null) continue;
+                        db.OutboxMessages.Add(OperationsOutboxFactory.CreateWorkflowPendingNotification(
+                            operation.Id, operation.Idtra, stage.DepartmentCode, stage.Id, supervisor));
+                        if (System.Net.Mail.MailAddress.TryCreate(contact.Email, out var email))
+                            db.OutboxMessages.Add(OperationsOutboxFactory.CreateWorkflowPendingNotification(
+                                operation.Id, operation.Idtra, stage.DepartmentCode, stage.Id, supervisor, email.Address));
+                        count++;
+                    }
+                    if (count > 0)
+                    {
+                        OperationsAuditWriter.Case(db, operation.Id, stage.Id, input.ActorUserId, notifiedAction,
+                            null, new { stage.DepartmentCode, reason, recipientCount = count });
+                        await db.SaveChangesAsync(ct);
+                    }
+                }
+            }
+            if (transitHandoff && eligibility is not null)
+            {
+                // Notify only an available supervisor from a matching pool, or an
+                // explicit company operations head/manager when no pool supervisor exists.
+                // The audit marker and stable notification keys prevent repeated sends.
+                var action = "operations.transit.assignment.pending.notified";
+                if (!await db.CaseAuditEntries.AnyAsync(a => a.CaseStageId == stage.Id && a.ActionCode == action, ct))
+                {
+                    var supervisors = pools.SelectMany(p => p.Team.Members)
+                        .Where(m => m.IsAvailable && m.IsSupervisor).Select(m => m.UserId).Distinct().ToArray();
+                    if (supervisors.Length == 0)
+                        supervisors = await db.TeamMembers.AsNoTracking().Where(m => m.Team.IsActive &&
+                            m.Team.CompanyId == operation.CompanyId && m.IsAvailable &&
+                            (m.RoleCode == OperationsTeamResponsibility.OperationsHead ||
+                             m.RoleCode == OperationsTeamResponsibility.LogisticsManager))
+                            .Select(m => m.UserId).Distinct().ToArrayAsync(ct);
+                    var notified = new List<Guid>();
+                    foreach (var supervisor in supervisors)
+                    {
+                        if (await eligibility.GetRecipientAsync(supervisor, ct) is null) continue;
+                        db.OutboxMessages.Add(OperationsOutboxFactory.CreateTransitNotification(
+                            operation.Id, operation.Idtra, transfer?.Id ?? automaticFclTransit!.EventId, supervisor, pending: true));
+                        notified.Add(supervisor);
+                    }
+                    if (notified.Count > 0)
+                    {
+                        OperationsAuditWriter.Case(db, operation.Id, stage.Id, transfer?.ActorUserId ?? automaticFclTransit!.ActorUserId!.Value, action, null,
+                            new { transferId = transfer?.Id, recipientCount = notified.Count });
+                        await db.SaveChangesAsync(ct);
+                    }
+                }
+            }
+            await transaction.CommitAsync(ct);
+            return null;
+        }
         var assignment = new OperationsStageAssignment
         {
             CaseStageId = stage.Id, TeamId = selected.TeamId, UserId = selected.UserId,
             AssignedPoints = operation.ComplexityPoints, AssignedBy = input.ActorUserId
         };
         stage.TeamId = selected.TeamId;
-        stage.Status = "READY";
+        // A confirmed maritime departure already starts Transit; assigning the
+        // authorized operator is not a second manual start requirement.
+        var resumedTracking = recoveredOrigin && await db.OriginProgress.AnyAsync(p => p.CaseStageId == stage.Id && p.ActualDepartureAtUtc != null, ct);
+        // Restoring an assignment on an already active workflow stage must not reset its progress.
+        if (!workflowStage || stage.Status == "PENDING")
+            stage.Status = automaticFclTransit is not null || resumedTracking ? "IN_PROGRESS" : "READY";
+        if (automaticFclTransit is not null || resumedTracking) stage.StartedAtUtc ??= DateTimeOffset.UtcNow;
         stage.Version++;
         operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
         operation.Version++;
         db.StageAssignments.Add(assignment);
+        if (stage.DepartmentCode == "COORDINACION_ORIGEN")
+        {
+            foreach (var task in await db.CaseTasks.Where(t => t.CaseStageId == stage.Id &&
+                t.Title == "Pendiente de asignación a Coordinación Origen" && t.Status == "PENDING").ToListAsync(ct))
+                task.Status = "COMPLETED";
+            if (!await db.OriginProgress.AnyAsync(x => x.CaseStageId == stage.Id, ct))
+                db.OriginProgress.Add(new OperationsOriginProgress {
+                    CaseStageId = stage.Id, StatusCode = "ORIGIN_COORDINATION"
+                });
+            db.OutboxMessages.Add(OperationsOutboxFactory.CreateOriginAssignedNotification(
+                operation.Id, operation.Idtra, assignment.Id, assignment.UserId));
+            if (System.Net.Mail.MailAddress.TryCreate(recipient?.Email, out var email))
+                db.OutboxMessages.Add(OperationsOutboxFactory.CreateOriginAssignedNotification(
+                    operation.Id, operation.Idtra, assignment.Id, assignment.UserId, email.Address));
+            else
+                OperationsAuditWriter.Case(db, operation.Id, stage.Id, input.ActorUserId,
+                    "operations.origin.notification.email.unavailable", null, new { assignment.UserId });
+            Enqueue("operations.origin.assigned.v1", new {
+                caseId = operation.Id, stageId = stage.Id,
+                version = operation.Version, teamId = assignment.TeamId,
+                assignedUserId = assignment.UserId
+            });
+        }
+        if (transitHandoff)
+        {
+            foreach (var task in await db.CaseTasks.Where(t => t.CaseStageId == stage.Id &&
+                t.Title == "Pendiente de asignación a Tránsito" && t.Status == "PENDING").ToListAsync(ct))
+            {
+                task.Status = "COMPLETED"; task.CompletedAtUtc = DateTimeOffset.UtcNow;
+                task.UpdatedAtUtc = DateTimeOffset.UtcNow; task.Version++;
+            }
+            db.OutboxMessages.Add(OperationsOutboxFactory.CreateTransitNotification(
+                operation.Id, operation.Idtra, assignment.Id, assignment.UserId, pending: false));
+            if (System.Net.Mail.MailAddress.TryCreate(recipient?.Email, out var transitEmail))
+                db.OutboxMessages.Add(OperationsOutboxFactory.CreateTransitNotification(
+                    operation.Id, operation.Idtra, assignment.Id, assignment.UserId, pending: false, email: transitEmail.Address));
+        }
+        if (workflowStage)
+        {
+            db.OutboxMessages.Add(OperationsOutboxFactory.CreateWorkflowAssignedNotification(
+                operation.Id, operation.Idtra, stage.DepartmentCode, assignment.Id, assignment.UserId));
+            if (System.Net.Mail.MailAddress.TryCreate(recipient?.Email, out var workflowEmail))
+                db.OutboxMessages.Add(OperationsOutboxFactory.CreateWorkflowAssignedNotification(
+                    operation.Id, operation.Idtra, stage.DepartmentCode, assignment.Id, assignment.UserId, workflowEmail.Address));
+        }
         OperationsAuditWriter.Case(db, operation.Id, stage.Id, input.ActorUserId,
             "operations.stage.assigned", null, new {
                 assignment.TeamId, assignment.UserId, stage.DepartmentCode
@@ -114,6 +1086,12 @@ public sealed class OperationsCaseStore(OperationsDbContext db) : IOperationsCas
         Enqueue("operations.case.assigned.v1",
             new { caseId = operation.Id, stageId = stage.Id, actorId = input.ActorUserId, version = operation.Version });
         await db.SaveChangesAsync(ct);
+        if (terrestrialOrigin || workflowStage)
+        {
+            // Generate the receiving checklist in the assignment transaction, not on a later refresh.
+            await OperationsChecklistSynchronizer.ReconcileAsync(db, operation.Id, ct);
+            await db.SaveChangesAsync(ct);
+        }
         await transaction.CommitAsync(ct);
         return new StageAssignedResult(assignment.Id, selected.TeamId, selected.UserId, selected.RelativeLoad);
     }
@@ -175,8 +1153,60 @@ public sealed class OperationsCaseStore(OperationsDbContext db) : IOperationsCas
         return new DocumentExtractionQueuedResult(job.Id, job.Status);
     }
 
+    public const long MaximumIdtra = 999999999999L;
+    public static bool TryHistoricalNumber(string value, out long number)
+    {
+        number = 0;
+        if (value.Length > 32) return false;
+        var match = System.Text.RegularExpressions.Regex.Match(value, @"^IDTRA(?:999\.)?([0-9]+)$",
+            System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+        return match.Success && long.TryParse(match.Groups[1].Value, out number)
+            && number > 0 && number <= MaximumIdtra;
+    }
+
+    private static Task LockSequenceAsync(OperationsDbContext db, CancellationToken ct) =>
+        db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(hashtextextended('operations-idtra-global', 0));", ct);
+
+    private static Task RaiseSequenceFloorAsync(OperationsDbContext db, long number, CancellationToken ct) =>
+        db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO operations.operations_case_sequences (id, series_code, last_number, updated_at_utc)
+            VALUES ({Guid.NewGuid()}, '00000', {number}, now())
+            ON CONFLICT (series_code) DO UPDATE SET
+              last_number = GREATEST(operations_case_sequences.last_number, EXCLUDED.last_number), updated_at_utc = now();
+            """, ct);
+
+    public static async Task<long> ReadNextIdtraAsync(OperationsDbContext db, CancellationToken ct)
+    {
+        var last = await db.CaseSequences.AsNoTracking().Where(x => x.SeriesCode == "00000")
+            .Select(x => (long?)x.LastNumber).SingleOrDefaultAsync(ct) ?? 0;
+        var used = await db.Cases.AsNoTracking().Select(x => (long?)x.SequenceNumber).MaxAsync(ct) ?? 0;
+        return checked(Math.Max(last, used) + 1);
+    }
+
+    public static async Task<long?> ConfigureNextIdtraAsync(OperationsDbContext db, long next, long expectedNext,
+        Guid actor, string reason, CancellationToken ct)
+    {
+        if (next < 1 || next > MaximumIdtra || reason.Trim().Length is < 3 or > 500)
+            throw new ArgumentException("Invalid next IDTRA or reason.");
+        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+        await LockSequenceAsync(db, ct);
+        var current = await ReadNextIdtraAsync(db, ct);
+        if (current != expectedNext || next < current) return null;
+        await RaiseSequenceFloorAsync(db, next - 1, ct);
+        var sequence = await db.CaseSequences.AsNoTracking().SingleAsync(x => x.SeriesCode == "00000", ct);
+        OperationsAuditWriter.Entity(db, "OperationsIdtraSequence", sequence.Id, actor,
+            "operations.idtra.sequence.configured", new { nextNumber = current }, new { nextNumber = next, reason = reason.Trim() });
+        await db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
+        return next;
+    }
+
     private async Task<long> NextSequenceAsync(string seriesCode, CancellationToken ct)
     {
+        await LockSequenceAsync(db, ct);
+        var currentNext = await ReadNextIdtraAsync(db, ct);
+        if (currentNext > MaximumIdtra) throw new InvalidOperationException("IDTRA sequence exhausted.");
+        await RaiseSequenceFloorAsync(db, currentNext - 1, ct);
         var connection = (NpgsqlConnection)db.Database.GetDbConnection();
         await using var cmd = new NpgsqlCommand("""
             INSERT INTO operations.operations_case_sequences (id, series_code, last_number, updated_at_utc)

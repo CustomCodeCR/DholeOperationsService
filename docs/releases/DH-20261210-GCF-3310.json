@@ -1,0 +1,33 @@
+{
+  "releaseId": "DH-20261210-GCF-3310",
+  "ecosystemVersion": "3.31.0",
+  "releaseType": "MINOR",
+  "status": "candidate-ci-staging-pending",
+  "components": [
+    {
+      "component": "DholeOperationsService",
+      "previousVersion": "0.75.1",
+      "version": "0.76.0"
+    },
+    {
+      "component": "DholeWeb",
+      "previousVersion": "3.30.2",
+      "version": "3.31.0"
+    },
+    {
+      "component": "DholeSystem",
+      "previousVersion": "3.30.2",
+      "version": "3.31.0"
+    }
+  ],
+  "unchangedComponents": [
+    "DholeAuthService (existing stage and administrator permissions)",
+    "DholeApiGateway (existing /api/operations route)",
+    "DholePricingService (maritime hierarchy not in scope)"
+  ],
+  "validation": {
+    "ci": "pending",
+    "staging": "pending"
+  },
+  "productionAuthorized": false
+}

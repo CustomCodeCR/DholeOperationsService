@@ -44,4 +44,155 @@ test "$legacy" = "0" || { echo "Legacy public operations tables still present: $
 contract="$(docker exec "$container" psql -X -A -t -v ON_ERROR_STOP=1 -U "$user" -d "$db" -c \
   "SELECT count(*) FROM information_schema.columns WHERE table_schema='operations' AND ((table_name='outbox_messages' AND column_name IN ('event_id','event_type','source_service','payload_json','status','created_at')) OR (table_name='inbox_messages' AND column_name IN ('id','event_id','event_type','source_service','consumer_service','status','created_at','payload_json')));" | tr -d '\r')"
 test "$contract" = "14" || { echo "Operations framework messaging contract mismatch" >&2; exit 1; }
-echo "Operations schema verified: 18 tables under operations, Config-compatible inbox/outbox and DH-186 migration ($COMPOSE_PROJECT)"
+road_table="$(docker exec "$container" psql -X -A -t -v ON_ERROR_STOP=1 -U "$user" -d "$db" -c "SELECT count(*) FROM information_schema.tables WHERE table_schema='operations' AND table_name='operations_road_document_drafts';" | tr -d '\r')"
+test "$road_table" = "1" || { echo "Road document draft table missing" >&2; exit 1; }
+road_migration="$(docker exec "$container" psql -X -A -t -v ON_ERROR_STOP=1 -U "$user" -d "$db" -c 'SELECT count(*) FROM "__EFMigrationsHistory" WHERE "MigrationId" = '\''202612101900_OperationsRoadDocumentDraft'\'';' | tr -d '\r')"
+test "$road_migration" = "1" || { echo "Road document migration not recorded" >&2; exit 1; }
+echo "Operations schema verified: base tables, road document draft and migration, Config-compatible inbox/outbox ($COMPOSE_PROJECT)"
+
+transit_column="$(docker exec "$container" psql -X -A -t -v ON_ERROR_STOP=1 -U "$user" -d "$db" -c "SELECT count(*) FROM information_schema.columns WHERE table_schema='operations' AND table_name='operations_case_stages' AND column_name='transit_tracking_json' AND data_type='jsonb';" | tr -d '\r')"
+test "$transit_column" = "1" || { echo "Transit tracking migration missing" >&2; exit 1; }
+
+# Verify the actual running containers, not just the rendered Compose file.
+# Never print credentials or the container environment.
+expected_workflow="${OPERATIONS_WORKFLOW_2027_ENABLED:-$(read_key OPERATIONS_WORKFLOW_2027_ENABLED)}"
+expected_workflow="${expected_workflow:-false}"
+case "$expected_workflow" in true|false) ;; *) echo "Invalid Operations workflow feature flag" >&2; exit 1;; esac
+if [[ "$COMPOSE_PROJECT" == "dhole-staging" && "$expected_workflow" != "true" ]]; then
+  echo "Operations workflow recovery must be enabled in staging" >&2
+  exit 1
+fi
+expected_itinerary="${OPERATIONS_ITINERARY_ENABLED:-$(read_key OPERATIONS_ITINERARY_ENABLED)}"
+expected_itinerary="${expected_itinerary:-false}"
+case "$expected_itinerary" in true|false) ;; *) echo "Invalid Operations itinerary feature flag" >&2; exit 1;; esac
+if [[ "$COMPOSE_PROJECT" == "dhole-staging" && "$expected_itinerary" != "true" ]]; then
+  echo "Operations itinerary recovery must be enabled in staging" >&2
+  exit 1
+fi
+for service in operations-api operations-workers; do
+  mapfile -t ids < <(docker ps -q --filter "label=com.docker.compose.project=$COMPOSE_PROJECT" --filter "label=com.docker.compose.service=$service")
+  (( ${#ids[@]} > 0 )) || { echo "Missing running $service ($COMPOSE_PROJECT)" >&2; exit 1; }
+  for id in "${ids[@]}"; do
+    actual="$(docker exec "$id" sh -c 'printf "%s" "${OperationsWorkflow2027__Enabled:-}"')"
+    [[ "$actual" == "$expected_workflow" ]] || { echo "$service workflow flag mismatch ($COMPOSE_PROJECT)" >&2; exit 1; }
+    actual_itinerary="$(docker exec "$id" sh -c 'printf "%s" "${OperationsItinerary__Enabled:-}"')"
+    [[ "$actual_itinerary" == "$expected_itinerary" ]] || { echo "$service itinerary flag mismatch ($COMPOSE_PROJECT)" >&2; exit 1; }
+  done
+done
+echo "Operations workflow flag verified on API and all workers: $expected_workflow ($COMPOSE_PROJECT)"
+echo "Operations itinerary flag verified on API and all workers: $expected_itinerary ($COMPOSE_PROJECT)"
+
+# Read-only aggregate evidence for assignment recovery. This is diagnostics,
+# not a business mutation or proof that every configured pool is eligible.
+if [[ "$COMPOSE_PROJECT" == "dhole-staging" ]]; then
+  docker exec "$container" psql -X -v ON_ERROR_STOP=1 -U "$user" -d "$db" -c "
+    SELECT s.department_code, s.status, count(*) AS unassigned,
+      count(*) FILTER (WHERE s.team_id IS NULL) AS without_team,
+      count(*) FILTER (WHERE EXISTS (
+        SELECT 1 FROM operations.operations_case_audit_entries a
+        WHERE a.case_stage_id=s.id AND a.action_code='operations.workflow.stage.queued'
+          AND a.actor_user_id IS NOT NULL AND a.actor_user_id <> '00000000-0000-0000-0000-000000000000'
+      )) AS queued_for_recovery
+    FROM operations.operations_case_stages s
+    JOIN operations.operations_cases c ON c.id=s.case_id
+    WHERE c.status IN ('ACTIVE','OPEN','APERTURA_VALIDADA')
+      AND s.status IN ('PENDING','READY','IN_PROGRESS')
+      AND (s.department_code IN ('DOCUMENTACION','FINANZAS','PANAMA','COSTA_RICA') OR s.department_code LIKE 'DESTINO_%')
+      AND NOT EXISTS (SELECT 1 FROM operations.operations_stage_assignments x WHERE x.case_stage_id=s.id AND x.released_at_utc IS NULL)
+    GROUP BY s.department_code,s.status ORDER BY s.department_code,s.status;"
+fi
+
+# Optional, staging-only, read-only acceptance evidence for a reported regression.
+# Report status and counts only; do not print client, user, or document data.
+if [[ "$COMPOSE_PROJECT" == "dhole-staging" && -n "${OPERATIONS_WORKFLOW_QA_CASE_ID:-}" ]]; then
+  qa_case="$OPERATIONS_WORKFLOW_QA_CASE_ID"
+  [[ "$qa_case" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] || { echo "Invalid workflow QA case identifier" >&2; exit 1; }
+  qa_sql="
+    WITH target AS (
+      SELECT id, company_id, status, version, modality_code, origin_country_code, destination_country_code
+      FROM operations.operations_cases WHERE id='$qa_case'::uuid
+    ), departments AS (
+      SELECT c.id AS case_id, 'DOCUMENTACION' AS department FROM target c
+      UNION ALL
+      SELECT c.id, CASE c.destination_country_code WHEN 'CR' THEN 'COSTA_RICA'
+        WHEN 'PA' THEN 'PANAMA' ELSE 'DESTINO_' || c.destination_country_code END FROM target c
+      WHERE c.destination_country_code IS NOT NULL
+    )
+    SELECT d.department, coalesce(s.status,'ABSENT'), s.team_id IS NOT NULL,
+      (SELECT count(*) FROM operations.operations_stage_assignments x
+        WHERE x.case_stage_id=s.id AND x.released_at_utc IS NULL),
+      EXISTS (SELECT 1 FROM operations.operations_case_audit_entries a
+        WHERE a.case_stage_id=s.id AND a.action_code='operations.workflow.stage.queued'
+          AND a.actor_user_id IS NOT NULL AND a.actor_user_id <> '00000000-0000-0000-0000-000000000000'),
+      coalesce((SELECT a.after_json->>'reason' FROM operations.operations_case_audit_entries a
+        WHERE a.case_stage_id=s.id AND a.action_code='operations.workflow.assignment.pending'
+        ORDER BY a.occurred_at_utc DESC LIMIT 1),'-'),
+      (SELECT count(*) FROM operations.operations_assignment_rules r
+        JOIN operations.operations_teams t ON t.id=r.team_id
+        WHERE t.company_id=c.company_id AND t.department_code=d.department AND t.is_active
+          AND r.department_code=d.department AND r.is_active
+          AND (r.modality_code IS NULL OR r.modality_code=c.modality_code)
+          AND (r.origin_country_code IS NULL OR r.origin_country_code=c.origin_country_code)
+          AND (r.destination_country_code IS NULL OR r.destination_country_code=CASE WHEN d.department='DOCUMENTACION' THEN c.destination_country_code
+            WHEN d.department='COSTA_RICA' THEN 'CR' WHEN d.department='PANAMA' THEN 'PA' ELSE substring(d.department from 9) END)),
+      (SELECT count(*) FROM operations.operations_team_members m JOIN operations.operations_teams t ON t.id=m.team_id
+        WHERE t.company_id=c.company_id AND t.department_code=d.department AND t.is_active
+          AND m.is_available AND m.capacity_points>0), c.status, c.version
+    FROM departments d JOIN target c ON c.id=d.case_id
+    LEFT JOIN operations.operations_case_stages s ON s.case_id=c.id AND s.department_code=d.department
+    ORDER BY d.department;"
+  qa_ready=false
+  for attempt in 1 2 3 4; do
+    qa_result="$(docker exec -e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=5000' "$container" psql -X -A -t -F '|' -v ON_ERROR_STOP=1 -U "$user" -d "$db" -c "$qa_sql")"
+    if printf '%s\n' "$qa_result" | awk -F '|' '$3=="t" && ($4>0 || $2=="COMPLETED") { ready++ } END { exit !(NR==2 && ready==2) }'; then
+      qa_ready=true
+      break
+    fi
+    [[ "$attempt" == "4" ]] || sleep 10
+  done
+  echo "Staging workflow acceptance (department|stage_status|has_team|active_assignments|queue_receipt|historical_pending_reason|matching_rules|available_department_members|case_status|case_version):"
+  printf '%s\n' "$qa_result"
+  if [[ "$qa_ready" == "true" ]]; then
+    echo "Staging workflow assignment acceptance: PASS"
+  else
+    echo "::warning::Staging workflow assignment acceptance: NOT RESOLVED for the configured QA case"
+  fi
+fi
+
+# The reported Panama arrival must not be accepted as a completed transfer merely
+# because the maritime itinerary leg has arrived. This probe never changes data.
+if [[ "$COMPOSE_PROJECT" == "dhole-staging" && -n "${OPERATIONS_TRANSIT_HANDOFF_QA_CASE_ID:-}" ]]; then
+  handoff_case="$OPERATIONS_TRANSIT_HANDOFF_QA_CASE_ID"
+  [[ "$handoff_case" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] || { echo "Invalid Transit QA case identifier" >&2; exit 1; }
+  handoff_sql="
+    SELECT s.department_code, s.status, s.team_id IS NOT NULL,
+      (SELECT count(*) FROM operations.operations_stage_assignments x WHERE x.case_stage_id=s.id AND x.released_at_utc IS NULL),
+      (SELECT count(*) FROM operations.operations_case_tasks t WHERE t.case_stage_id=s.id AND t.rule_code='TRANSIT_2027_DESTINATION_HANDOVER' AND t.status='COMPLETED'),
+      (SELECT count(*) FROM operations.operations_case_tasks t WHERE t.case_stage_id=s.id AND t.rule_code='TRANSIT_2027_DESTINATION_HANDOVER' AND t.status IN ('PENDING','IN_PROGRESS'))
+    FROM operations.operations_case_stages s
+    WHERE s.case_id='$handoff_case'::uuid ORDER BY s.department_code;"
+  leg_sql="
+    SELECT l.sequence, l.transport_code, l.destination_kind, l.to_country_code,
+      l.status, l.actual_departure_at_utc IS NOT NULL, l.actual_arrival_at_utc IS NOT NULL,
+      EXISTS (SELECT 1 FROM operations.operations_case_service_lines x WHERE x.id=l.destination_service_line_id AND x.case_id=l.case_id AND NOT x.requires_pricing_review)
+    FROM operations.operations_itinerary_legs l WHERE l.case_id='$handoff_case'::uuid ORDER BY l.sequence;"
+  read_qa() { docker exec -e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=5000' "$container" psql -X -A -t -F '|' -v ON_ERROR_STOP=1 -U "$user" -d "$db" -c "$1"; }
+  handoff_ready=false
+  for attempt in 1 2 3 4; do
+    handoff_result="$(read_qa "$handoff_sql")"
+    if printf '%s\n' "$handoff_result" | awk -F '|' '$1=="TRANSITO" && $2=="COMPLETED" && $4==0 && $5>0 && $6==0 { transit=1 } $1=="PANAMA" && (($2=="READY" || $2=="IN_PROGRESS") && $3=="t" && $4>0 || $2=="COMPLETED") { receiver=1 } END { exit !(transit && receiver) }'; then
+      handoff_ready=true
+      break
+    fi
+    [[ "$attempt" == "4" ]] || sleep 10
+  done
+  echo "Transit acceptance (department|stage_status|has_team|active_assignments|completed_handoff_checks|pending_handoff_checks):"
+  printf '%s\n' "$handoff_result"
+  echo "Transit acceptance (leg_sequence|transport|destination_kind|country|leg_status|has_actual_departure|has_actual_arrival|verified_service):"
+  read_qa "$leg_sql"
+  if [[ "$handoff_ready" != "true" ]]; then
+    echo "::error::Reported Panama handoff remains unresolved; Transit closure, checklist and receiving assignment must agree."
+    exit 1
+  fi
+  echo "Reported Panama handoff acceptance: PASS"
+fi

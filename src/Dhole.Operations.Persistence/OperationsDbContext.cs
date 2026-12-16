@@ -11,7 +11,17 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
 {
     public DbSet<OutboxMessage> OutboxMessages => Set<OutboxMessage>();
     public DbSet<InboxMessage> InboxMessages => Set<InboxMessage>();
+    public DbSet<OperationsConsolidationSchedule> ConsolidationSchedules => Set<OperationsConsolidationSchedule>();
+    public DbSet<OperationsGcfAnnualSequence> GcfAnnualSequences => Set<OperationsGcfAnnualSequence>();
+    public DbSet<OperationsGcfReference> GcfReferences => Set<OperationsGcfReference>();
+    public DbSet<OperationsRoadDocumentDraft> RoadDocumentDrafts => Set<OperationsRoadDocumentDraft>();
+    public DbSet<OperationsHouseBillDraft> HouseBillDrafts => Set<OperationsHouseBillDraft>();
+    public DbSet<OperationsInventoryItem> InventoryItems => Set<OperationsInventoryItem>();
+    public DbSet<OperationsInventoryMovement> InventoryMovements => Set<OperationsInventoryMovement>();
+    public DbSet<OperationsInventoryCount> InventoryCounts => Set<OperationsInventoryCount>();
     public DbSet<OperationsCase> Cases => Set<OperationsCase>();
+    public DbSet<OperationsClosureApproval> ClosureApprovals => Set<OperationsClosureApproval>();
+    public DbSet<OperationsManualOpeningDraft> ManualOpeningDrafts => Set<OperationsManualOpeningDraft>();
     public DbSet<OperationsCaseSequence> CaseSequences => Set<OperationsCaseSequence>();
     public DbSet<OperationsCaseStage> CaseStages => Set<OperationsCaseStage>();
     public DbSet<OperationsTeam> Teams => Set<OperationsTeam>();
@@ -21,6 +31,12 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
     public DbSet<OperationsDocument> Documents => Set<OperationsDocument>();
     public DbSet<OperationsDocumentVersion> DocumentVersions => Set<OperationsDocumentVersion>();
     public DbSet<OperationsDocumentExtractionJob> ExtractionJobs => Set<OperationsDocumentExtractionJob>();
+    public DbSet<OperationsAcceptedQuoteSnapshot> AcceptedQuoteSnapshots => Set<OperationsAcceptedQuoteSnapshot>();
+    public DbSet<OperationsCaseServiceLine> CaseServiceLines => Set<OperationsCaseServiceLine>();
+    public DbSet<OperationsCommercialAlert> CommercialAlerts => Set<OperationsCommercialAlert>();
+    public DbSet<OperationsPricingReviewRequest> PricingReviewRequests => Set<OperationsPricingReviewRequest>();
+    public DbSet<OperationsQuoteDiscrepancyReview> QuoteDiscrepancyReviews => Set<OperationsQuoteDiscrepancyReview>();
+    public DbSet<OperationsCaseEquipmentLine> CaseEquipmentLines => Set<OperationsCaseEquipmentLine>();
     public DbSet<OperationsCaseQuoteLink> CaseQuoteLinks => Set<OperationsCaseQuoteLink>();
     public DbSet<OperationsCaseQuoteCost> CaseQuoteCosts => Set<OperationsCaseQuoteCost>();
     public DbSet<OperationsCaseMilestone> CaseMilestones => Set<OperationsCaseMilestone>();
@@ -28,6 +44,12 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
     public DbSet<OperationsCaseNote> CaseNotes => Set<OperationsCaseNote>();
     public DbSet<OperationsCaseAuditEntry> CaseAuditEntries => Set<OperationsCaseAuditEntry>();
     public DbSet<OperationsOriginProgress> OriginProgress => Set<OperationsOriginProgress>();
+    public DbSet<OperationsOriginTransfer> OriginTransfers => Set<OperationsOriginTransfer>();
+    public DbSet<OperationsItineraryLeg> ItineraryLegs => Set<OperationsItineraryLeg>();
+    public DbSet<OperationsCustomerNotification> CustomerNotifications => Set<OperationsCustomerNotification>();
+    public DbSet<OperationsSpecialInstruction> SpecialInstructions => Set<OperationsSpecialInstruction>();
+    public DbSet<OperationsInstructionFollowup> InstructionFollowups => Set<OperationsInstructionFollowup>();
+    public DbSet<OperationsNoteAttachment> NoteAttachments => Set<OperationsNoteAttachment>();
     public DbSet<OperationsInternalNote> InternalNotes => Set<OperationsInternalNote>();
     public DbSet<OperationsCarrierConnection> CarrierConnections => Set<OperationsCarrierConnection>();
     public DbSet<OperationsCarrierCapability> CarrierCapabilities => Set<OperationsCarrierCapability>();
@@ -46,6 +68,80 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
         m.Entity<InboxMessage>().Property<string>("PayloadJson")
             .HasColumnName("payload_json").HasColumnType("text").IsRequired();
 
+        m.Entity<OperationsInventoryItem>(e =>
+        {
+            e.ToTable("operations_inventory_items"); e.HasKey(x=>x.Id);
+            e.Property(x=>x.Country).HasMaxLength(2); e.Property(x=>x.Reference).HasMaxLength(160);
+            e.Property(x=>x.WarehouseLabel).HasMaxLength(255); e.Property(x=>x.Version).IsConcurrencyToken();
+            e.HasIndex(x=>new {x.CompanyId,x.Country,x.AccountId,x.WarehouseId,x.Reference}).IsUnique();
+        });
+        m.Entity<OperationsInventoryMovement>(e =>
+        {
+            e.ToTable("operations_inventory_movements"); e.HasKey(x=>x.Id);
+            e.Property(x=>x.Delta).HasPrecision(18,3); e.Property(x=>x.Kind).HasMaxLength(12);
+            e.Property(x=>x.DocumentName).HasMaxLength(255); e.Property(x=>x.Reason).HasMaxLength(2000);
+            e.HasOne<OperationsInventoryItem>().WithMany().HasForeignKey(x=>x.ItemId).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x=>new {x.ItemId,x.RecordedAtUtc}); e.HasIndex(x=>x.DocumentId).IsUnique();
+        });
+        m.Entity<OperationsInventoryCount>(e =>
+        {
+            e.ToTable("operations_inventory_counts"); e.HasKey(x=>x.Id);
+            e.Property(x=>x.Registered).HasPrecision(18,3); e.Property(x=>x.Physical).HasPrecision(18,3);
+            e.Property(x=>x.DocumentName).HasMaxLength(255); e.Property(x=>x.Resolution).HasMaxLength(2000);
+            e.HasOne<OperationsInventoryItem>().WithMany().HasForeignKey(x=>x.ItemId).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x=>new {x.ItemId,x.CountedAtUtc}); e.HasIndex(x=>x.DocumentId).IsUnique();
+        });
+        m.Entity<OperationsManualOpeningDraft>(e =>
+        {
+            e.ToTable("operations_manual_opening_drafts");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.PayloadJson).HasColumnName("payload_json")
+                .HasColumnType("jsonb").IsRequired();
+            e.Property(x => x.Version).IsConcurrencyToken();
+            e.HasIndex(x => new { x.CompanyId, x.CreatedBy }).IsUnique();
+        });
+        m.Entity<OperationsConsolidationSchedule>(e =>
+        {
+            e.ToTable("operations_consolidation_schedules");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Version).IsConcurrencyToken();
+        });
+        m.Entity<OperationsGcfAnnualSequence>(e =>
+        {
+            e.ToTable("operations_gcf_annual_sequences");
+            e.HasKey(x => x.Year);
+            e.Property(x => x.Year).ValueGeneratedNever();
+        });
+        m.Entity<OperationsGcfReference>(e =>
+        {
+            e.ToTable("operations_gcf_references");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Code).HasMaxLength(120).IsRequired();
+            e.Property(x => x.OwnerKey).HasMaxLength(180).IsRequired();
+            e.Property(x => x.Kind).HasMaxLength(20).IsRequired();
+            e.Property(x => x.ParentCode).HasMaxLength(120);
+            e.HasIndex(x => x.Code).IsUnique();
+            e.HasIndex(x => x.OwnerKey).IsUnique().HasFilter("retired_at_utc IS NULL");
+            e.HasIndex(x => new { x.ParentCode, x.ChildNumber }).IsUnique().HasFilter("child_number IS NOT NULL");
+        });
+        m.Entity<OperationsRoadDocumentDraft>(e =>
+        {
+            e.ToTable("operations_road_document_drafts");
+            e.HasKey(x => x.CaseId);
+            e.Property(x => x.CaseId).ValueGeneratedNever();
+            e.Property(x => x.PayloadJson).HasColumnType("jsonb").IsRequired();
+            e.Property(x => x.Version).IsConcurrencyToken();
+            e.HasOne(x => x.Case).WithOne().HasForeignKey<OperationsRoadDocumentDraft>(x => x.CaseId).OnDelete(DeleteBehavior.Restrict);
+        });
+        m.Entity<OperationsHouseBillDraft>(e =>
+        {
+            e.ToTable("operations_house_bill_drafts");
+            e.HasKey(x => x.CaseId);
+            e.Property(x => x.CaseId).ValueGeneratedNever();
+            e.Property(x => x.PayloadJson).HasColumnType("jsonb").IsRequired();
+            e.Property(x => x.Version).IsConcurrencyToken();
+            e.HasOne(x => x.Case).WithOne().HasForeignKey<OperationsHouseBillDraft>(x => x.CaseId).OnDelete(DeleteBehavior.Restrict);
+        });
         m.Entity<OperationsCase>(e =>
         {
             e.ToTable("operations_cases", t => t.HasCheckConstraint("ck_operations_case_points", "complexity_points > 0 AND priority BETWEEN 1 AND 5"));
@@ -66,6 +162,17 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
             e.HasIndex(x => x.SourceQuoteId);
             e.HasIndex(x => x.ExecutiveUserId);
         });
+        m.Entity<OperationsClosureApproval>(e =>
+        {
+            e.ToTable("operations_closure_approvals");
+            e.HasKey(x => x.RequestId);
+            e.Property(x => x.Kind).HasMaxLength(20);
+            e.Property(x => x.Evidence).HasMaxLength(2000);
+            e.Property(x => x.ChecklistJson).HasColumnType("jsonb");
+            e.Property(x => x.Fingerprint).HasMaxLength(64);
+            e.HasIndex(x => new { x.CaseId, x.Kind, x.ApprovedAtCaseVersion });
+            e.HasOne<OperationsCase>().WithMany().HasForeignKey(x => x.CaseId).OnDelete(DeleteBehavior.Restrict);
+        });
         m.Entity<OperationsCaseSequence>(e =>
         {
             e.ToTable("operations_case_sequences");
@@ -73,9 +180,51 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
             e.Property(x => x.SeriesCode).HasMaxLength(5);
             e.HasIndex(x => x.SeriesCode).IsUnique();
         });
+        m.Entity<OperationsItineraryLeg>(e =>
+        {
+            e.ToTable("operations_itinerary_legs");
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => new { x.CaseId, x.Sequence }).IsUnique();
+            e.HasIndex(x => x.PlanRequestId);
+            e.Property(x => x.TransportCode).HasMaxLength(20).IsRequired();
+            e.Property(x => x.FromLabel).HasMaxLength(250).IsRequired();
+            e.Property(x => x.ToLabel).HasMaxLength(250).IsRequired();
+            e.Property(x => x.FromCountryCode).HasMaxLength(2).IsRequired();
+            e.Property(x => x.ToCountryCode).HasMaxLength(2).IsRequired();
+            e.Property(x => x.DestinationKind).HasMaxLength(20).IsRequired();
+            e.Property(x => x.DestinationExecutionJson).HasColumnType("jsonb");
+            e.Property(x => x.DestinationDraftJson).HasColumnType("jsonb");
+            e.Property(x => x.EstimatedDepartureSource).HasMaxLength(30);
+            e.Property(x => x.EstimatedArrivalSource).HasMaxLength(30);
+            e.Property(x => x.Status).HasMaxLength(30).IsRequired();
+            e.Property(x => x.Version).IsConcurrencyToken();
+            e.HasOne<OperationsCase>().WithMany().HasForeignKey(x => x.CaseId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<OperationsCaseStage>().WithMany().HasForeignKey(x => new { x.TransitStageId, x.CaseId })
+                .HasPrincipalKey(x => new { x.Id, x.CaseId }).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<OperationsCaseStage>().WithMany().HasForeignKey(x => new { x.DestinationStageId, x.CaseId })
+                .HasPrincipalKey(x => new { x.Id, x.CaseId }).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<OperationsCaseServiceLine>().WithMany().HasForeignKey(x => new { x.DestinationServiceLineId, x.CaseId })
+                .HasPrincipalKey(x => new { x.Id, x.CaseId }).OnDelete(DeleteBehavior.Restrict);
+        });
+        m.Entity<OperationsOriginTransfer>(e =>
+        {
+            e.ToTable("operations_origin_transfers");
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => x.RequestId).IsUnique();
+            e.HasIndex(x => x.OriginStageId).IsUnique();
+            e.HasIndex(x => x.TransitStageId).IsUnique();
+            e.Property(x => x.RuleFingerprint).HasMaxLength(64).IsRequired();
+            e.Property(x => x.RuleSnapshotJson).HasColumnType("jsonb").IsRequired();
+            e.Property(x => x.ChecklistJson).HasColumnType("jsonb").IsRequired();
+            e.HasOne<OperationsCase>().WithMany().HasForeignKey(x => x.CaseId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<OperationsCaseStage>().WithMany().HasForeignKey(x => x.OriginStageId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<OperationsCaseStage>().WithMany().HasForeignKey(x => x.TransitStageId).OnDelete(DeleteBehavior.Restrict);
+        });
         m.Entity<OperationsCaseStage>(e =>
         {
             e.ToTable("operations_case_stages");
+            e.Property(x => x.TransitTrackingJson).HasColumnType("jsonb");
+            e.Property(x => x.DestinationCommonJson).HasColumnType("jsonb");
             e.HasKey(x => x.Id);
             e.Property(x => x.DepartmentCode).HasMaxLength(30);
             e.Property(x => x.Status).HasMaxLength(30);
@@ -98,6 +247,7 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
             e.ToTable("operations_team_members", t => t.HasCheckConstraint("ck_operations_member_capacity", "capacity_points > 0"));
             e.HasKey(x => x.Id);
             e.HasOne(x => x.Team).WithMany(x => x.Members).HasForeignKey(x => x.TeamId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.RoleCode).HasMaxLength(30);
             e.Property(x => x.CapacityPoints).HasPrecision(10, 2);
             e.HasIndex(x => new { x.TeamId, x.UserId }).IsUnique();
         });
@@ -129,6 +279,11 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
             e.HasOne(x => x.Case).WithMany().HasForeignKey(x => x.CaseId).OnDelete(DeleteBehavior.Cascade);
             e.Property(x => x.DocumentTypeCode).HasMaxLength(60);
             e.Property(x => x.Status).HasMaxLength(30);
+            e.Property(x => x.AccessClass).HasMaxLength(30);
+            e.Property(x => x.DocumentDepartmentCode).HasColumnName("document_department_code").HasMaxLength(40);
+            e.Property(x => x.Version).IsConcurrencyToken();
+            e.HasOne(x => x.OwnerStage).WithMany().HasForeignKey(x => x.OwnerStageId).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x => x.OwnerStageId);
             e.HasIndex(x => new { x.CaseId, x.DocumentTypeCode });
         });
         m.Entity<OperationsDocumentVersion>(e =>
@@ -139,6 +294,7 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
             e.Property(x => x.FileName).HasMaxLength(255);
             e.Property(x => x.MimeType).HasMaxLength(150);
             e.Property(x => x.Sha256).HasMaxLength(64);
+            e.Property(x => x.Comment).HasColumnName("comment").HasMaxLength(2000);
             e.Property(x => x.ReviewStatus).HasMaxLength(30);
             e.HasIndex(x => new { x.DocumentId, x.VersionNumber }).IsUnique();
             e.HasIndex(x => x.StorageFileId).IsUnique();
@@ -155,6 +311,91 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
             e.HasIndex(x => new { x.Status, x.RequestedAtUtc });
         });
 
+
+        m.Entity<OperationsAcceptedQuoteSnapshot>(e =>
+        {
+            e.ToTable("operations_accepted_quote_snapshots");
+            e.HasKey(x => x.Id);
+            e.HasOne(x => x.Case).WithMany().HasForeignKey(x => x.CaseId)
+                .OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.SnapshotJson).HasColumnName("snapshot_json")
+                .HasColumnType("jsonb").IsRequired();
+            e.HasIndex(x => x.CaseId).IsUnique();
+            e.HasIndex(x => x.EventId).IsUnique();
+            e.HasIndex(x => new { x.QuoteId, x.AcceptedOptionId, x.CommercialRevision });
+        });
+        m.Entity<OperationsCaseServiceLine>(e =>
+        {
+            e.ToTable("operations_case_service_lines", table => table.HasCheckConstraint(
+                "ck_operations_case_service_lines_source", "source IN ('QUOTED','OPERATIONS_ADDED','QUOTE_PROPOSAL')"));
+            e.HasKey(x => x.Id);
+            e.HasOne(x => x.Case).WithMany().HasForeignKey(x => x.CaseId)
+                .OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.ServiceCode).HasMaxLength(60).IsRequired();
+            e.Property(x => x.ServiceName).HasMaxLength(200).IsRequired();
+            e.Property(x => x.Source).HasMaxLength(30).IsRequired();
+            e.Property(x => x.ReviewStatus).HasMaxLength(40).IsRequired();
+            e.HasIndex(x => x.CaseId);
+            e.HasIndex(x => new { x.CaseId, x.IdempotencyKey }).IsUnique()
+                .HasFilter("source = 'OPERATIONS_ADDED' AND idempotency_key IS NOT NULL");
+            e.HasIndex(x => new { x.CaseId, x.IdempotencyKey }, "QuoteProposalIdempotency").IsUnique()
+                .HasDatabaseName("ux_operations_quote_proposal_idempotency")
+                .HasFilter("source = 'QUOTE_PROPOSAL' AND idempotency_key IS NOT NULL");
+        });
+        m.Entity<OperationsCaseEquipmentLine>(e =>
+        {
+            e.ToTable("operations_case_equipment_lines");
+            e.HasKey(x => x.Id);
+            e.HasOne(x => x.Case).WithMany().HasForeignKey(x => x.CaseId)
+                .OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.EquipmentCode).HasMaxLength(50).IsRequired();
+            e.Property(x => x.EquipmentName).HasMaxLength(200).IsRequired();
+            e.Property(x => x.UnitWeightsKgJson).HasColumnName("unit_weights_kg_json")
+                .HasColumnType("jsonb").IsRequired();
+            e.HasIndex(x => x.CaseId);
+        });
+
+        m.Entity<OperationsCommercialAlert>(e =>
+        {
+            e.ToTable("operations_commercial_alerts");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Code).HasMaxLength(50);
+            e.Property(x => x.Severity).HasMaxLength(20);
+            e.Property(x => x.Status).HasMaxLength(40);
+            e.HasOne<OperationsCaseServiceLine>().WithMany()
+                .HasForeignKey(x => x.ServiceLineId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne<OperationsCase>().WithMany()
+                .HasForeignKey(x => x.CaseId).OnDelete(DeleteBehavior.Cascade);
+            e.HasIndex(x => x.ServiceLineId).IsUnique();
+            e.HasIndex(x => new { x.CaseId, x.Status });
+        });
+        m.Entity<OperationsPricingReviewRequest>(e =>
+        {
+            e.ToTable("operations_pricing_review_requests");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Reason).HasColumnType("text").IsRequired();
+            e.Property(x => x.Status).HasMaxLength(40);
+            e.HasOne<OperationsCaseServiceLine>().WithMany()
+                .HasForeignKey(x => x.ServiceLineId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne<OperationsCase>().WithMany()
+                .HasForeignKey(x => x.CaseId).OnDelete(DeleteBehavior.Cascade);
+            e.HasIndex(x => x.ServiceLineId).IsUnique();
+            e.HasIndex(x => new { x.CaseId, x.Status });
+        });
+
+        m.Entity<OperationsQuoteDiscrepancyReview>(e =>
+        {
+            e.ToTable("operations_quote_discrepancy_reviews");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Fingerprint).HasMaxLength(64).IsRequired();
+            e.Property(x => x.DifferencesJson).HasColumnType("jsonb").IsRequired();
+            e.Property(x => x.ReconciledSnapshotJson).HasColumnType("jsonb");
+            e.Property(x => x.Reason).HasColumnType("text").IsRequired();
+            e.Property(x => x.Status).HasMaxLength(40);
+            e.HasOne<OperationsCase>().WithMany().HasForeignKey(x => x.CaseId).OnDelete(DeleteBehavior.Cascade);
+            e.HasIndex(x => new { x.CaseId, x.Fingerprint }).IsUnique();
+            e.HasIndex(x => new { x.CaseId, x.Status });
+        });
 
         m.Entity<OperationsCaseQuoteLink>(e =>
         {
@@ -209,6 +450,9 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
             e.Property(x => x.Details).HasColumnType("text");
             e.Property(x => x.Status).HasMaxLength(30).IsRequired();
             e.Property(x => x.Version).IsConcurrencyToken();
+            e.HasOne<OperationsTeam>().WithMany().HasForeignKey(x => x.OwnerTeamId).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x => new { x.CaseId, x.OwnerTeamId });
+            e.HasIndex(x => new { x.CaseStageId, x.RuleCode }).IsUnique();
             e.HasIndex(x => new { x.CaseId, x.Status, x.DueAtUtc });
             e.HasIndex(x => new { x.AssignedUserId, x.Status, x.DueAtUtc });
             e.HasIndex(x => x.CaseStageId);
@@ -250,12 +494,46 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
             e.Property(x => x.DepartureSource).HasMaxLength(40);
             e.Property(x => x.Version).IsConcurrencyToken();
         });
+        m.Entity<OperationsCustomerNotification>(e =>
+        {
+            e.ToTable("operations_customer_notifications");
+            e.HasKey(x => x.Id);
+            e.HasOne(x => x.Case).WithMany().HasForeignKey(x => x.CaseId).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x => x.NotificationId).IsUnique();
+            e.HasIndex(x => new { x.CaseId,x.CreatedAtUtc });
+        });
+        m.Entity<OperationsSpecialInstruction>(e =>
+        {
+            e.ToTable("operations_special_instructions");
+            e.HasKey(x => x.Id);
+            e.HasOne(x => x.Case).WithMany().HasForeignKey(x => x.CaseId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne(x => x.Team).WithMany().HasForeignKey(x => x.TeamId).OnDelete(DeleteBehavior.Restrict);
+            e.Property(x => x.Version).IsConcurrencyToken();
+            e.HasIndex(x => new { x.GroupId, x.TeamId }).IsUnique();
+            e.HasIndex(x => new { x.CaseId, x.TeamId });
+        });
+        m.Entity<OperationsInstructionFollowup>(e =>
+        {
+            e.ToTable("operations_instruction_followups");
+            e.HasKey(x => x.Id);
+            e.HasOne(x => x.Instruction).WithMany(x => x.Followups).HasForeignKey(x => x.InstructionId).OnDelete(DeleteBehavior.Cascade);
+            e.HasIndex(x => new { x.InstructionId, x.CreatedAtUtc });
+        });
+        m.Entity<OperationsNoteAttachment>(e =>
+        {
+            e.ToTable("operations_note_attachments");
+            e.HasKey(x => x.Id);
+            e.HasOne(x => x.Note).WithMany(n => n.Attachments).HasForeignKey(x => x.NoteId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.FileName).HasMaxLength(255).IsRequired();
+            e.HasIndex(x => x.StorageFileId).IsUnique();
+        });
         m.Entity<OperationsInternalNote>(e =>
         {
             e.ToTable("operations_internal_notes");
             e.HasKey(x => x.Id);
             e.HasOne(x => x.Case).WithMany().HasForeignKey(x => x.CaseId).OnDelete(DeleteBehavior.Cascade);
             e.HasOne<OperationsCaseStage>().WithMany().HasForeignKey(x => x.CaseStageId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<OperationsTeam>().WithMany().HasForeignKey(x => x.OwnerTeamId).OnDelete(DeleteBehavior.Restrict);
             e.Property(x => x.Body).HasColumnType("text").IsRequired();
             e.Property(x => x.Version).IsConcurrencyToken();
             e.HasIndex(x => new { x.CaseId, x.CreatedAtUtc });
@@ -307,6 +585,26 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
             e.Property(x => x.AfterJson).HasColumnType("jsonb");
             e.HasIndex(x => x.EventId).IsUnique();
             e.HasIndex(x => new { x.TeamId, x.OccurredAtUtc });
+        });
+
+        m.Entity<OperationsCostCheck>(e =>
+        {
+            e.ToTable("operations_cost_checks");
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => new { x.SnapshotId, x.CommercialRevision, x.LineId }).IsUnique();
+            e.Property(x => x.LineId).HasMaxLength(36).IsRequired();
+            e.Property(x => x.Status).HasMaxLength(20).IsRequired();
+            e.Property(x => x.CurrencyCode).HasMaxLength(60).IsRequired();
+            e.Property(x => x.Reason).HasMaxLength(2000);
+            e.Property(x => x.ExtraDescription).HasMaxLength(200);
+            e.Property(x => x.ExtraSupplierName).HasMaxLength(200);
+            e.Property(x => x.ExtraArea).HasMaxLength(20);
+            e.Property(x => x.ExtraChargeBasis).HasMaxLength(40);
+            e.Property(x => x.ExtraQuantity).HasColumnType("numeric");
+            e.Property(x => x.ExtraUnitCost).HasColumnType("numeric");
+            e.Property(x => x.QuotedAmount).HasColumnType("numeric");
+            e.Property(x => x.ActualAmount).HasColumnType("numeric");
+            e.Property(x => x.Difference).HasColumnType("numeric");
         });
 
         // Business entities use the established snake_case convention from Config.

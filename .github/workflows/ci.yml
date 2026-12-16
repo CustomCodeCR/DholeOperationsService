@@ -10,7 +10,8 @@ permissions:
   packages: read
 jobs:
   build-test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
     services:
       postgres:
         image: postgres:16
@@ -42,4 +43,87 @@ jobs:
       - name: Build
         run: dotnet build DholeOperationsService.slnx -c Release --no-restore --warnaserror
       - name: Test
+        env:
+          DHOLE_ROAD_RENDER_QA_DIR: ${{ runner.temp }}/road-render-qa
         run: dotnet test DholeOperationsService.slnx -c Release --no-build --logger trx
+      - name: Select road renderer package cache
+        id: road-apt
+        run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+      - name: Cache road renderer package downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/dhole-road-apt
+          key: road-apt-ubuntu-24.04-${{ runner.arch }}-${{ steps.road-apt.outputs.week }}-${{ hashFiles('.github/workflows/ci.yml') }}
+          restore-keys: |
+            road-apt-ubuntu-24.04-${{ runner.arch }}-
+      - name: Prepare road document rendering dependencies
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          set -euo pipefail
+          packages=(libreoffice-writer fonts-liberation fonts-crosextra-carlito fonts-crosextra-caladea fontconfig poppler-utils)
+          missing=()
+          for package in "${packages[@]}"; do
+            if ! dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -qx 'install ok installed'; then
+              missing+=("$package")
+            fi
+          done
+          if (( ${#missing[@]} )); then
+            apt_opts=(-o Acquire::Retries=1 -o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10 -o DPkg::Lock::Timeout=15)
+            sudo timeout --kill-after=5s 45s apt-get "${apt_opts[@]}" -o APT::Update::Error-Mode=any update
+            cache="$HOME/.cache/dhole-road-apt"
+            mkdir -p "$cache"
+            # Reuse packages only through APT, which checks the current signed indexes.
+            find "$cache" -maxdepth 1 -type f -name '*.deb' -exec sudo cp -t /var/cache/apt/archives/ -- {} +
+            sudo timeout --kill-after=5s 65s apt-get "${apt_opts[@]}" install -y --download-only --no-install-recommends "${missing[@]}"
+            find /var/cache/apt/archives -maxdepth 1 -type f -name '*.deb' -exec cp -t "$cache" -- {} +
+            sudo timeout --kill-after=5s 45s apt-get "${apt_opts[@]}" install -y --no-install-recommends "${missing[@]}"
+          fi
+          command -v libreoffice
+          command -v pdfinfo
+          command -v pdftoppm
+          command -v pdftotext
+          command -v pdffonts
+      - name: Render both original layouts and populated synthetic forms
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          fc-match -f '%{family}\n' Calibri | grep -Eiq '^(Calibri|Carlito)(,|$)'
+          fc-match -f '%{family}\n' Cambria | grep -Eiq '^(Cambria|Caladea)(,|$)'
+          work="$RUNNER_TEMP/road-render-qa"
+          libreoffice "-env:UserInstallation=file://$work/profile" --headless --convert-to pdf:writer_pdf_Export --outdir "$work" "$work/"*.docx
+          for form in carta-porte manifiesto; do
+            for kind in template filled; do
+              pdf="$work/$form-$kind.pdf"
+              test -s "$pdf"
+              test "$(pdfinfo "$pdf" | awk '/^Pages:/ {print $2}')" = 1
+              pdftoppm -f 1 -l 1 -r 120 -png "$pdf" "$work/$form-$kind"
+              pdffonts "$pdf"
+            done
+            test "$(pdfinfo "$work/$form-template.pdf" | grep '^Page size:')" = "$(pdfinfo "$work/$form-filled.pdf" | grep '^Page size:')"
+            pdftotext "$work/$form-filled.pdf" - | grep -q 'BORRADOR'
+            # Confirm printed decimal formatting in the actual rendered PDF.
+            pdftotext -layout "$work/$form-filled.pdf" "$work/$form-filled.txt"
+            grep -Eq '(^|[[:space:]])23,57([[:space:]]|$)' "$work/$form-filled.txt"
+            if grep -Eq '(^|[[:space:]])(18\.567|18\.500|5\.000|23\.500|50\.00|12\.00|62\.00)([[:space:]]|$)' "$work/$form-filled.txt"; then
+              echo "Unexpected unlocalized or padded decimal in $form"; exit 1
+            fi
+            if [ "$form" = carta-porte ]; then
+              for number in '18,57' '50,25' '62,25'; do
+                grep -Eq "(^|[[:space:]])$number([[:space:]]|$)" "$work/$form-filled.txt"
+              done
+            fi
+            # A different font in the generated PDF is a release regression.
+            pdffonts "$work/$form-filled.pdf" | awk 'NR > 2 { name=$1; sub(/^.*[+]/, "", name); seen=1; if (name !~ /^(Calibri|Carlito)([-,].*)?$/) { print "Unexpected PDF font: " name > "/dev/stderr"; bad=1 } } END { exit (!seen || bad) }'
+          done
+          rm -rf "$work/profile"
+      - name: Upload road layout comparison (synthetic data only)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: road-layout-comparison
+          path: |
+            ${{ runner.temp }}/road-render-qa/*.pdf
+            ${{ runner.temp }}/road-render-qa/*.png
+            ${{ runner.temp }}/road-render-qa/*.docx
+          if-no-files-found: warn
