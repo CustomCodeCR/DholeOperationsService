@@ -1,3 +1,7 @@
+## [1.11.8] - 2026-12-16
+
+- Preserve administrator navigation, prepare real documentary checklist stages independently of itinerary, allow administrator completion of persisted documentary tasks, support explicit protected document replacement and audited logical removal with retained history; exclude withdrawn documents from current evidence. CI and authenticated staging pending.
+
 ## [1.11.7] - 2026-12-16
 
 - Allow case-authorized documentary uploads in active and aperture-review states without changing workflow assignments. CI and staging pending.

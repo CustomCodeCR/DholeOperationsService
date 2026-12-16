@@ -18,7 +18,7 @@ public sealed class OperationsChecklistBackfillWorker(IServiceScopeFactory scope
                     using var scope = scopes.CreateScope();
                     var db = scope.ServiceProvider.GetRequiredService<OperationsDbContext>();
                     var ids = await db.Cases.AsNoTracking().Where(c => c.Status != "CANCELLED" && c.Status != "COMPLETED" &&
-                        c.Stages.Any(s => s.TeamId != null && s.Status != "SKIPPED")).Select(c => c.Id).ToArrayAsync(ct);
+                        c.Stages.Any(s => (s.TeamId != null || s.DepartmentCode == "DOCUMENTACION") && s.Status != "SKIPPED")).Select(c => c.Id).ToArrayAsync(ct);
                     foreach (var id in ids)
                     {
                         try

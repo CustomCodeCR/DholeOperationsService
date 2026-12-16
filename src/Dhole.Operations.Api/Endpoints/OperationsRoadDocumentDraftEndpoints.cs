@@ -70,7 +70,7 @@ public static class OperationsRoadDocumentDraftEndpoints
             .Select(r => r.Code).SingleOrDefaultAsync(ct) ?? "";
         // Only current APPROVED versions of protected, classified documents count.
         // A generic upload, a historic unowned attachment or a generated shipping order is not evidence.
-        var evidence = await db.Documents.AsNoTracking().Where(d => d.CaseId == id &&
+        var evidence = await db.Documents.AsNoTracking().Where(d => d.Status != "REMOVED" && d.CaseId == id &&
             d.OwnerStageId != null && d.OwnerStage != null && d.OwnerStage.CaseId == id &&
             d.AccessClass == OperationsDocumentPolicy.Operational && d.Status == "APPROVED" &&
             (d.DocumentTypeCode == "COMMERCIAL_INVOICE" || d.DocumentTypeCode == "PACKING_LIST" || d.DocumentTypeCode == "LOADING_ORDER"))
@@ -300,7 +300,7 @@ public static class OperationsRoadDocumentDraftEndpoints
             }
             if (next.OcrSourceVersionIds is { Length: > 0 } sourceIds)
             {
-                var count = await db.Documents.AsNoTracking().Where(d => d.CaseId == id &&
+                var count = await db.Documents.AsNoTracking().Where(d => d.Status != "REMOVED" && d.CaseId == id &&
                     d.OwnerStageId != null && d.OwnerStage != null && d.OwnerStage.CaseId == id &&
                     d.AccessClass == OperationsDocumentPolicy.Operational && d.Status != "REJECTED" &&
                     (d.DocumentTypeCode == "COMMERCIAL_INVOICE" || d.DocumentTypeCode == "PACKING_LIST" || d.DocumentTypeCode == "LOADING_ORDER"))

@@ -17,7 +17,7 @@ namespace Dhole.Operations.Api.Endpoints;
 /// cannot enter the transversal projection until ownership is verified.</summary>
 public static class OperationsDocumentEndpoints
 {
-    public sealed record RegisterRequest(Guid OwnerStageId, Guid StorageFileId, string DocumentTypeCode, long ExpectedVersion, string? DocumentDepartmentCode = null, string? Comment = null);
+    public sealed record RegisterRequest(Guid OwnerStageId, Guid StorageFileId, string DocumentTypeCode, long ExpectedVersion, string? DocumentDepartmentCode = null, string? Comment = null, Guid? DocumentId = null, Guid? ExpectedLatestVersionId = null);
     public sealed record ReviewRequest(long ExpectedVersion, string Decision, string Reason);
     internal sealed record StorageMetadata(Guid Id, string FileName, string MimeType, string? Sha256, long SizeInBytes);
 
@@ -170,9 +170,22 @@ public static class OperationsDocumentEndpoints
                     totals = Dhole.Operations.Application.MaritimeDocuments.HouseBillDraftRules.Totals(draft),
                     blockers = Dhole.Operations.Application.MaritimeDocuments.HouseBillDraftRules.ReadinessBlockers(draft, operation.ModalityCode == "FCL") });
             }
+            var removableOwners = new List<Guid>();
+            if (OperationsCaseAccess.HasScope(http.User, "dhole.operations.documents.review") &&
+                OperationsCaseAccess.HasScope(http.User, "operations.document.validate") &&
+                OperationsCaseAccess.HasScope(http.User, "operations.document.manage") &&
+                await db.Cases.AnyAsync(c => c.Id == id && c.Status != "COMPLETED" && c.Status != "CANCELLED", ct))
+            {
+                var candidates = await db.CaseStages.AsNoTracking().Where(s => s.CaseId == id &&
+                    (s.Status == "READY" || s.Status == "IN_PROGRESS" || s.Status == "PENDING_VALIDATION" || s.Status == "CHANGES_REQUIRED"))
+                    .Select(s => s.Id).ToArrayAsync(ct);
+                foreach (var stageId in candidates)
+                    if (await access.CanEditAssignedStageAsync(stageId, http.User, ct)) removableOwners.Add(stageId);
+            }
+            var removeOwnerIds = removableOwners.ToArray();
             var items = await Transversal(db, id).OrderBy(d => d.CreatedAtUtc)
                 .Select(d => new { d.Id, d.DocumentTypeCode, d.OwnerStageId, departmentCode = d.DocumentDepartmentCode ?? d.OwnerStage!.DepartmentCode,
-                    d.Status, d.Version, d.CreatedAtUtc, versions = d.Versions.OrderByDescending(v => v.VersionNumber)
+                    d.Status, d.Version, d.CreatedAtUtc, canRemove = d.Status != "REMOVED" && d.OwnerStageId.HasValue && removeOwnerIds.Contains(d.OwnerStageId.Value), versions = d.Versions.OrderByDescending(v => v.VersionNumber)
                         .Select(v => new { v.Id, v.VersionNumber, v.StorageFileId, v.FileName, v.MimeType, v.UploadedBy,
                             v.UploadedAtUtc, v.ReviewStatus, v.Comment }).ToArray() }).ToArrayAsync(ct);
             // Documentation is transversal for case-authorized users with explicit document-write scopes.
@@ -202,7 +215,9 @@ public static class OperationsDocumentEndpoints
             if (comment is { Length: > 2000 })
                 return Results.BadRequest(new { code = "OPERATIONS_DOCUMENT_COMMENT_TOO_LONG" });
             var type = OperationsDocumentPolicy.NormalizeType(input.DocumentTypeCode);
-            if (type is null || input.StorageFileId == Guid.Empty || input.ExpectedVersion < 1)
+            if (type is null || input.StorageFileId == Guid.Empty || input.ExpectedVersion < 1 ||
+                input.DocumentId.HasValue != input.ExpectedLatestVersionId.HasValue ||
+                input.DocumentId == Guid.Empty || input.ExpectedLatestVersionId == Guid.Empty)
                 return Results.BadRequest(new { code = "OPERATIONS_DOCUMENT_INVALID" });
             var ownerDepartment = await db.CaseStages.AsNoTracking().Where(s => s.Id == input.OwnerStageId && s.CaseId == id)
                 .Select(s => s.DepartmentCode).SingleOrDefaultAsync(ct);
@@ -223,7 +238,8 @@ public static class OperationsDocumentEndpoints
             if (previous is not null)
             {
                 if (previous.CaseId != id || previous.OwnerStageId != input.OwnerStageId ||
-                    previous.DocumentTypeCode != type || previous.Department != department || previous.AccessClass != OperationsDocumentPolicy.Operational || previous.Comment != comment)
+                    previous.DocumentTypeCode != type || previous.Department != department || previous.AccessClass != OperationsDocumentPolicy.Operational || previous.Comment != comment ||
+                    (input.DocumentId.HasValue && previous.DocumentId != input.DocumentId.Value))
                     return Results.Conflict(new { code = "OPERATIONS_DOCUMENT_ALREADY_REGISTERED" });
                 await tx.CommitAsync(ct);
                 return Results.Ok(new { documentId = previous.DocumentId, versionId = previous.Id, duplicate = true });
@@ -234,10 +250,20 @@ public static class OperationsDocumentEndpoints
             if (operation.Version != input.ExpectedVersion)
                 return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT", currentVersion = operation.Version });
             OperationsDocument? doc = null;
-            if (type is "PRE_ALERT" or "DRAFT_PRE_ALERT" or "GENERATED_PRE_ALERT")
+            if (input.DocumentId is Guid documentId)
+            {
+                doc = await db.Documents.Include(x => x.Versions).SingleOrDefaultAsync(x => x.Id == documentId && x.CaseId == id &&
+                    x.OwnerStageId == input.OwnerStageId && x.AccessClass == OperationsDocumentPolicy.Operational &&
+                    x.DocumentTypeCode == type && (x.DocumentDepartmentCode ?? ownerDepartment) == department, ct);
+                if (doc is null) return Results.NotFound();
+                if (doc.Status == "REMOVED") return Results.Conflict(new { code = "OPERATIONS_DOCUMENT_REMOVED" });
+                if (doc.Versions.OrderByDescending(x => x.VersionNumber).FirstOrDefault()?.Id != input.ExpectedLatestVersionId)
+                    return Results.Conflict(new { code = "OPERATIONS_DOCUMENT_VERSION_CONFLICT" });
+            }
+            else if (type is "PRE_ALERT" or "DRAFT_PRE_ALERT" or "GENERATED_PRE_ALERT")
                 doc = await db.Documents.Include(x => x.Versions).Where(x => x.CaseId == id &&
                     x.OwnerStageId == input.OwnerStageId && x.DocumentDepartmentCode == department &&
-                    x.AccessClass == OperationsDocumentPolicy.Operational && x.DocumentTypeCode == type)
+                    x.AccessClass == OperationsDocumentPolicy.Operational && x.DocumentTypeCode == type && x.Status != "REMOVED")
                     .OrderByDescending(x => x.CreatedAtUtc).FirstOrDefaultAsync(ct);
             if (doc is null)
             {
@@ -286,21 +312,29 @@ public static class OperationsDocumentEndpoints
                 !OperationsCaseAccess.HasScope(http.User, "operations.document.validate") ||
                 !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
             var decision = input.Decision?.Trim().ToUpperInvariant();
-            if (decision is not ("APPROVED" or "REJECTED") ||
+            if (decision is not ("APPROVED" or "REJECTED" or "REMOVED") ||
                 string.IsNullOrWhiteSpace(input.Reason) || input.Reason.Trim().Length > 500 || input.ExpectedVersion < 1)
                 return Results.BadRequest(new { code = "OPERATIONS_DOCUMENT_REVIEW_INVALID" });
 
+            if (decision == "REMOVED" && !OperationsCaseAccess.HasScope(http.User, "operations.document.manage")) return Results.Forbid();
             var visible = await Transversal(db, id).Where(d => d.Id == documentId)
                 .Select(d => new { d.OwnerStageId, StageStatus = d.OwnerStage!.Status }).SingleOrDefaultAsync(ct);
             if (visible is null || !visible.OwnerStageId.HasValue ||
-                visible.StageStatus is not ("READY" or "IN_PROGRESS") ||
+                (decision == "REMOVED" ? visible.StageStatus is not ("READY" or "IN_PROGRESS" or "PENDING_VALIDATION" or "CHANGES_REQUIRED") : visible.StageStatus is not ("READY" or "IN_PROGRESS")) ||
                 !await access.CanEditAssignedStageAsync(visible.OwnerStageId.Value, http.User, ct))
                 return Results.Forbid();
             await using var tx = await db.Database.BeginTransactionAsync(ct);
             await OperationsStageChecklistGate.LockAsync(db, id, ct);
+            if (!await access.CanEditAssignedStageAsync(visible.OwnerStageId.Value, http.User, ct)) return Results.Forbid();
+            var operation = await db.Cases.SingleOrDefaultAsync(c => c.Id == id, ct);
+            if (operation is null || operation.Status is "CANCELLED" or "COMPLETED") return Results.Forbid();
+            if (!await db.CaseStages.AnyAsync(st => st.Id == visible.OwnerStageId && st.CaseId == id &&
+                (st.Status == "READY" || st.Status == "IN_PROGRESS" || decision == "REMOVED" && (st.Status == "PENDING_VALIDATION" || st.Status == "CHANGES_REQUIRED")), ct)) return Results.Forbid();
             var doc = await db.Documents.Include(d => d.Versions).SingleOrDefaultAsync(d =>
                 d.Id == documentId && d.CaseId == id && d.OwnerStageId == visible.OwnerStageId, ct);
             if (doc is null) return Results.NotFound();
+            if (doc.Status == "REMOVED")
+                return decision == "REMOVED" ? Results.Ok(new { documentId, doc.Status, doc.Version }) : Results.Conflict(new { code = "OPERATIONS_DOCUMENT_REMOVED" });
             if (doc.Version != input.ExpectedVersion)
                 return Results.Conflict(new { code = "OPERATIONS_DOCUMENT_VERSION_CONFLICT", currentVersion = doc.Version });
             var current = doc.Versions.OrderByDescending(v => v.VersionNumber).FirstOrDefault();
@@ -308,11 +342,15 @@ public static class OperationsDocumentEndpoints
             // Preserve review decisions as audit evidence; no file or past version is removed.
             var before = new { doc.Status, current.ReviewStatus, doc.Version };
             doc.Status = decision;
-            current.ReviewStatus = decision;
+            // Removal archives the whole logical document; keep original files and every review unchanged.
+            if (decision != "REMOVED") current.ReviewStatus = decision;
             doc.Version++;
-            OperationsAuditWriter.Case(db, id, visible.OwnerStageId, actor.Value, "operations.document.reviewed", before,
+            operation.Version++;
+            operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
+            OperationsAuditWriter.Case(db, id, visible.OwnerStageId, actor.Value, decision == "REMOVED" ? "operations.document.removed" : "operations.document.reviewed", before,
                 new { documentId, versionId = current.Id, decision, reason = input.Reason.Trim(), doc.Version });
             // Only IDs/versions in realtime; no names, bytes or review reasons.
+            db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1", JsonSerializer.Serialize(new { caseId = id, version = operation.Version })));
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.document.reviewed.v1",
                 JsonSerializer.Serialize(new { caseId = id, documentId, versionId = current.Id, version = doc.Version })));
             try

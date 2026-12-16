@@ -31,6 +31,15 @@ public sealed class OperationsSuperuserAccess414Tests
     }
 
     [TestMethod]
+    public void AdminCanInspectUnstartedDepartmentWithoutGrantingWorkflowWrites()
+    {
+        Assert.AreEqual("READ_ONLY", Dhole.Operations.Api.Endpoints.OperationsCaseWorkspaceEndpoints.DepartmentNavigationLevel(true, false, false));
+        Assert.AreEqual("LOCKED", Dhole.Operations.Api.Endpoints.OperationsCaseWorkspaceEndpoints.DepartmentNavigationLevel(false, false, false));
+        Assert.AreEqual("READ_ONLY", Dhole.Operations.Api.Endpoints.OperationsCaseWorkspaceEndpoints.DepartmentNavigationLevel(false, true, false));
+        Assert.AreEqual("EDITABLE", Dhole.Operations.Api.Endpoints.OperationsCaseWorkspaceEndpoints.DepartmentNavigationLevel(true, true, true));
+    }
+
+    [TestMethod]
     public void NormalUserDoesNotInheritAdministrativeScopes()
     {
         var principal = new ClaimsPrincipal(new ClaimsIdentity(

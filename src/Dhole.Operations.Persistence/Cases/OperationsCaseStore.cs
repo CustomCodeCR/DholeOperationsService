@@ -1211,7 +1211,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
     public async Task<DocumentExtractionQueuedResult> QueueDocumentExtractionAsync(QueueDocumentExtractionCommand input, CancellationToken ct)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
-        var doc = await db.DocumentVersions.Where(x => x.Id == input.DocumentVersionId)
+        var doc = await db.DocumentVersions.Where(x => x.Id == input.DocumentVersionId && x.Document.Status != "REMOVED")
             .Select(x => new { x.Id, x.StorageFileId, x.Document.CaseId }).SingleOrDefaultAsync(ct);
         if (doc is null || doc.CaseId != input.CaseId)
             throw new KeyNotFoundException("Document version not found in case.");
