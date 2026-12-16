@@ -20,16 +20,11 @@ public static class OperationsRoadDocumentAccess
         var operation = await db.Cases.AsNoTracking().SingleOrDefaultAsync(c => c.Id == caseId, ct);
         if (operation is null || operation.Status is "COMPLETED" or "CANCELLED") return null;
         var stages = await db.CaseStages.AsNoTracking().Where(s => s.CaseId == caseId).ToArrayAsync(ct);
-        var documentStages = stages.Where(s => s.DepartmentCode == "DOCUMENTACION").ToArray();
-        // A real active/completed documentation stage retains its workflow ownership.
-        // Before that stage exists or is activated, preparation uses the same real
-        // document owner policy as the transversal upload registry.
-        var candidates = documentStages.Any(s => s.Status is "READY" or "IN_PROGRESS" or "COMPLETED")
-            ? documentStages.AsEnumerable()
-            : stages.AsEnumerable();
+        // Prefer a real Documentation owner, otherwise retain the actor's authorized active owner.
+        var candidates = stages.AsEnumerable();
         foreach (var stage in candidates.OrderBy(s => s.DepartmentCode == "DOCUMENTACION" ? 0 : s.DepartmentCode == "COORDINACION_ORIGEN" ? 1 : 2).ThenBy(s => s.Id))
             if (OperationsDocumentPolicy.CanRegister(caseId, stage.CaseId, stage.DepartmentCode, stage.Status, operation.Status, "LOADING_ORDER") &&
-                await access.CanEditAssignedStageAsync(stage.Id, user, ct))
+                await access.CanEditDocumentOwnerAsync(stage.Id, user, ct))
                 return stage;
         return null;
     }
@@ -37,11 +32,6 @@ public static class OperationsRoadDocumentAccess
     public static async Task<bool> CanReadAsync(Guid caseId, ClaimsPrincipal user, OperationsCaseAccess access,
         OperationsDbContext db, CancellationToken ct)
     {
-        if (!await access.CanReadAsync(caseId, user, ct)) return false;
-        if (OperationsCaseAccess.IsSystemAdministrator(user)) return true;
-        var company = await access.ResolveCompanyIdAsync(user, ct);
-        if (await access.FilterVisibleCases(db.Cases.AsNoTracking().Where(c => c.Id == caseId), user, company,
-            department: "DOCUMENTACION").AnyAsync(ct)) return true;
-        return await EditOwnerAsync(caseId, user, access, db, ct) is not null;
+        return await access.CanReadAsync(caseId, user, ct);
     }
 }

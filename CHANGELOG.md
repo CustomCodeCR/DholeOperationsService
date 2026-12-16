@@ -1,3 +1,7 @@
+## [1.11.6] - 2026-12-16
+
+- Candidate: transversal document access, production registry configuration and/or authorized PDF/image preview. Manual linked-document classification persistence and authenticated staging acceptance remain pending. Do not promote this incomplete candidate.
+
 ## [1.11.5] - 2026-12-16
 
 - Recover missing, identity-verified historical QUO document references without mutating the accepted snapshot, IDTRA, ACL or existing documents; include them in the existing workspace projection and publish transactional realtime invalidation. CI and staging pending.

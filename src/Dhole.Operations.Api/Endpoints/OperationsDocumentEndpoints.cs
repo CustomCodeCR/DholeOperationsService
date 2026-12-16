@@ -32,7 +32,7 @@ public static class OperationsDocumentEndpoints
             .Select(s => new { s.CaseId, s.DepartmentCode, s.Status, CaseStatus = s.Case.Status }).SingleOrDefaultAsync(ct);
         return stage is not null && OperationsDocumentPolicy.CanRegister(stage.CaseId, stage.CaseId,
             stage.DepartmentCode, stage.Status, stage.CaseStatus, "HBL") &&
-            await access.CanEditAssignedStageAsync(stageId, http.User, ct);
+            await access.CanEditDocumentOwnerAsync(stageId, http.User, ct);
     }
 
     // Filter is built from persisted document ownership, not a caller's department.
