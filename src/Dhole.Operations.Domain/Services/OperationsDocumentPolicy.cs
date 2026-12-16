@@ -33,9 +33,11 @@ public static class OperationsDocumentPolicy
         ownerStageId.Value != Guid.Empty && ownerCaseId == caseId && accessClass == Operational &&
         NormalizeType(type) == type && type is not null && SupportsOwner(department);
 
+    public static bool IsOpenOwnerStatus(string? status) => status is "READY" or "IN_PROGRESS" or "PENDING_VALIDATION" or "CHANGES_REQUIRED";
+
     public static bool CanRegister(Guid caseId, Guid ownerCaseId, string? department, string? stageStatus,
         string? caseStatus, string? type) =>
         caseId != Guid.Empty && caseId == ownerCaseId && SupportsOwner(department) &&
-        stageStatus is "READY" or "IN_PROGRESS" &&
+        IsOpenOwnerStatus(stageStatus) &&
         caseStatus is not ("CANCELLED" or "COMPLETED") && NormalizeType(type) is not null;
 }

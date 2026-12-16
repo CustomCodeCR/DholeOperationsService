@@ -70,7 +70,10 @@ public sealed class OperationsDocumentPolicyTests
     public void RegisterRejectsClosedCaseAndWrongStage()
     {
         var id = Guid.NewGuid();
-        Assert.IsTrue(OperationsDocumentPolicy.CanRegister(id, id, "COORDINACION_ORIGEN", "READY", "APERTURA_VALIDADA", "HBL"));
+        foreach (var status in new[] { "READY", "IN_PROGRESS", "PENDING_VALIDATION", "CHANGES_REQUIRED" })
+            Assert.IsTrue(OperationsDocumentPolicy.CanRegister(id, id, "COORDINACION_ORIGEN", status, "APERTURA_VALIDADA", "HBL"));
+        Assert.IsFalse(OperationsDocumentPolicy.CanRegister(id, id, "DOCUMENTACION", "PLANNED", "APERTURA_VALIDADA", "HBL"));
+        Assert.IsFalse(OperationsDocumentPolicy.CanRegister(id, id, "DOCUMENTACION", "SKIPPED", "APERTURA_VALIDADA", "HBL"));
         Assert.IsFalse(OperationsDocumentPolicy.CanRegister(id, Guid.NewGuid(), "COORDINACION_ORIGEN", "READY", "APERTURA_VALIDADA", "HBL"));
         Assert.IsFalse(OperationsDocumentPolicy.CanRegister(id, id, "COORDINACION_ORIGEN", "COMPLETED", "APERTURA_VALIDADA", "HBL"));
         Assert.IsFalse(OperationsDocumentPolicy.CanRegister(id, id, "COORDINACION_ORIGEN", "READY", "CANCELLED", "HBL"));

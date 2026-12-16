@@ -24,15 +24,16 @@ public static class OperationsDocumentEndpoints
     private static bool Enabled(IConfiguration config) =>
         bool.TryParse(config["OperationsDocuments:Enabled"], out var enabled) && enabled;
 
-    private static async Task<bool> CanUpload(Guid stageId, HttpContext http, OperationsCaseAccess access,
+    internal static async Task<bool> CanUpload(Guid stageId, HttpContext http, OperationsCaseAccess access,
         OperationsDbContext db, CancellationToken ct)
     {
-        if (!OperationsCaseAccess.HasScope(http.User, "operations.document.upload")) return false;
+        if (!OperationsCaseAccess.HasScope(http.User, "operations.document.upload") ||
+            !OperationsCaseAccess.HasScope(http.User, "dhole.operations.documents.create")) return false;
         var stage = await db.CaseStages.AsNoTracking().Where(s => s.Id == stageId)
             .Select(s => new { s.CaseId, s.DepartmentCode, s.Status, CaseStatus = s.Case.Status }).SingleOrDefaultAsync(ct);
         return stage is not null && OperationsDocumentPolicy.CanRegister(stage.CaseId, stage.CaseId,
             stage.DepartmentCode, stage.Status, stage.CaseStatus, "HBL") &&
-            await access.CanEditAssignedStageAsync(stageId, http.User, ct);
+            await access.CanReadAsync(stage.CaseId, http.User, ct);
     }
 
     // Filter is built from persisted document ownership, not a caller's department.
@@ -174,12 +175,13 @@ public static class OperationsDocumentEndpoints
                     d.Status, d.Version, d.CreatedAtUtc, versions = d.Versions.OrderByDescending(v => v.VersionNumber)
                         .Select(v => new { v.Id, v.VersionNumber, v.StorageFileId, v.FileName, v.MimeType, v.UploadedBy,
                             v.UploadedAtUtc, v.ReviewStatus, v.Comment }).ToArray() }).ToArrayAsync(ct);
-            // The selected UI tab never confers write access. Return only owners the server authorizes.
+            // Documentation is transversal for case-authorized users with explicit document-write scopes.
+            // A selected tab never grants case access or changes a stage assignment.
             var uploadOwners = new List<object>();
             if (OperationsCaseAccess.HasScope(http.User, "operations.document.upload") && OperationsCaseAccess.HasScope(http.User, "dhole.operations.documents.create"))
             {
                 var candidates = await db.CaseStages.AsNoTracking().Where(s => s.CaseId == id &&
-                    (s.Status == "READY" || s.Status == "IN_PROGRESS"))
+                    (s.Status == "READY" || s.Status == "IN_PROGRESS" || s.Status == "PENDING_VALIDATION" || s.Status == "CHANGES_REQUIRED"))
                     .Select(s => new { s.Id, s.DepartmentCode }).ToArrayAsync(ct);
                 foreach (var candidate in candidates)
                     if (await CanUpload(candidate.Id, http, access, db, ct))
