@@ -13,6 +13,7 @@ concurrency:
   group: dhole-operations-production-${{ github.event_name == 'pull_request' && github.ref || 'deploy' }}
   cancel-in-progress: false
 env:
+  OPERATIONS_DOCUMENTS_ENABLED: 'true'
   COMPOSE_BASE: .dhole-system/deploy/docker-compose.services.yml
   COMPOSE_OPERATIONS: deploy/docker-compose.operations.yml
   DHOLE_IMAGE_TAG: latest

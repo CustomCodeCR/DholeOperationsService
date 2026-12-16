@@ -189,6 +189,27 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
                            previous.Status == "PENDING" && previous.Slot < v.Slot))))))), ct);
     }
 
+    // Document preparation is transversal; do not grant general workflow mutation.
+    public async Task<bool> CanEditDocumentOwnerAsync(Guid stageId, ClaimsPrincipal user, CancellationToken ct)
+    {
+        if (!HasScope(user, "operations.document.upload")) return false;
+        if (await CanEditAssignedStageAsync(stageId, user, ct)) return true;
+        var actor = UserId(user);
+        if (actor is null) return false;
+        var company = await ResolveCompanyIdAsync(user, ct);
+        var visible = FilterVisibleCases(db.Cases.AsNoTracking(), user, company);
+        return await db.CaseStages.AsNoTracking().AnyAsync(s => s.Id == stageId &&
+            (s.Status == "READY" || s.Status == "IN_PROGRESS") &&
+            visible.Any(c => c.Id == s.CaseId && c.Status != "CANCELLED" && c.Status != "COMPLETED") &&
+            db.TeamMembers.Any(m => m.UserId == actor.Value && m.Team.IsActive &&
+                m.Team.CompanyId == s.Case.CompanyId &&
+                (m.RoleCode == OperationsTeamResponsibility.OperationsHead ||
+                 m.RoleCode == OperationsTeamResponsibility.LogisticsManager ||
+                 (m.RoleCode == OperationsTeamResponsibility.OriginSupervisor &&
+                  m.Team.DepartmentCode == "COORDINACION_ORIGEN" &&
+                  s.DepartmentCode == "COORDINACION_ORIGEN"))), ct);
+    }
+
     // Legacy notes have no owner team column; they belong exclusively to Origin.
     // A personal stage assignment is not a leadership authorization.
     public async Task<bool> CanAccessLegacyOriginNotesAsync(Guid caseId, ClaimsPrincipal user, CancellationToken ct)

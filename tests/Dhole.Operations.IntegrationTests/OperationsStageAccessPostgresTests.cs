@@ -248,8 +248,8 @@ public sealed class OperationsStageAccessPostgresTests
         Assert.IsNull(await OperationsRoadDocumentAccess.EditOwnerAsync(operation.Id, User(actor, Guid.NewGuid(), scopes), access, db, ct));
         var documentation = new OperationsCaseStage { Case = operation, CaseId = operation.Id, DepartmentCode = "DOCUMENTACION", Status = "READY" };
         db.CaseStages.Add(documentation); await db.SaveChangesAsync();
-        Assert.IsNull(await OperationsRoadDocumentAccess.EditOwnerAsync(operation.Id, user, access, db, ct),
-            "An actual active documentation stage must not be bypassed.");
+        Assert.AreEqual(origin.Id, (await OperationsRoadDocumentAccess.EditOwnerAsync(operation.Id, user, access, db, ct))?.Id,
+            "A transversal document must retain the authorized active owner even when Documentation exists.");
         var admin = User(actor, company);
         ((ClaimsIdentity)admin.Identity!).AddClaim(new Claim(ClaimTypes.Role, "SuperAdmin"));
         Assert.IsTrue(await OperationsRoadDocumentAccess.CanReadAsync(operation.Id, admin, access, db, ct));
