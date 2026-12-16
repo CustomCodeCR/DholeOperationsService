@@ -296,7 +296,58 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             : siblings.FirstOrDefault();
         if (historicalNumber.HasValue && previous is null && siblings.Length > 0 &&
             (!multi || siblings.Any(x => !explicitIds.ContainsKey(x.SequenceNumber))))
+        {
+            // A legacy single-ID acceptance omitted its historical identifier.
+            // Re-key the untouched automatic opening, not its immutable UUID or relations.
+            // Never merge or delete a case that already has another authoritative IDTRA.
+            if (!processed && !multi && siblings.Length == 1 && explicitIds.Count == 1)
+            {
+                await LockSequenceAsync(db, ct);
+                var candidate = await db.Cases.SingleAsync(x => x.Id == siblings[0].Id, ct);
+                var original = await db.AcceptedQuoteSnapshots.AsNoTracking()
+                    .SingleOrDefaultAsync(x => x.CaseId == candidate.Id, ct);
+                using var originalPayload = JsonDocument.Parse(original?.SnapshotJson ?? "{}");
+                var recoveredOpening = System.Text.Json.Nodes.JsonNode.Parse(candidate.OpeningDataJson)
+                    as System.Text.Json.Nodes.JsonObject;
+                if (candidate.AccountId == input.AccountId &&
+                    candidate.ApertureType == "AUTOMATIC" && candidate.Status == "PENDING_VALIDATION" &&
+                    original is not null && recoveredOpening is not null &&
+                    StringProperty(originalPayload.RootElement, "historicalIdtra") == "" &&
+                    ArrayProperty(originalPayload.RootElement, "historicalIdtras").Length == 0 &&
+                    !await db.CaseStages.AnyAsync(x => x.CaseId == candidate.Id &&
+                        (x.DepartmentCode != "APERTURAS" || x.CompletedAtUtc != null), ct) &&
+                    !await db.Documents.AnyAsync(x => x.CaseId == candidate.Id, ct) &&
+                    !await db.RoadDocumentDrafts.AnyAsync(x => x.CaseId == candidate.Id, ct) &&
+                    !await db.HouseBillDrafts.AnyAsync(x => x.CaseId == candidate.Id, ct) &&
+                    !await db.Cases.AnyAsync(x => x.Id != candidate.Id &&
+                        (x.Idtra == historicalIdtra || x.SequenceNumber == historicalNumber.Value), ct))
+                {
+                    var oldIdtra = candidate.Idtra;
+                    var oldSequence = candidate.SequenceNumber;
+                    candidate.Idtra = historicalIdtra;
+                    candidate.SequenceNumber = historicalNumber.Value;
+                    recoveredOpening["source"] = "PRICING_HISTORICAL";
+                    recoveredOpening["historicalIdtra"] = historicalIdtra;
+                    recoveredOpening["sharedQuoteIdtras"] = System.Text.Json.JsonSerializer.SerializeToNode(explicitIds.Values.ToArray());
+                    candidate.OpeningDataJson = recoveredOpening.ToJsonString();
+                    candidate.UpdatedAtUtc = DateTimeOffset.UtcNow;
+                    candidate.Version++;
+                    await RaiseSequenceFloorAsync(db, historicalNumber.Value, ct);
+                    AddPricingInboxReceipt(input.SourceEventId);
+                    OperationsAuditWriter.Case(db, candidate.Id, null, input.ActorUserId,
+                        "operations.case.historical-idtra.reconciled",
+                        new { idtra = oldIdtra, sequenceNumber = oldSequence },
+                        new { candidate.Idtra, candidate.SequenceNumber, input.QuoteId, input.SourceEventId });
+                    Enqueue("operations.case.updated.v1", new {
+                        caseId = candidate.Id, candidate.Idtra, previousIdtra = oldIdtra,
+                        candidate.Version, quoteId = input.QuoteId });
+                    await db.SaveChangesAsync(ct);
+                    await transaction.CommitAsync(ct);
+                    return new AcceptedQuoteCaseCreatedResult(candidate.Id, candidate.Idtra, true);
+                }
+            }
             throw new InvalidOperationException("Existing QUO IDTRA does not match the verified explicit list; reconciliation required.");
+        }
 
         if (processed || previous is not null)
         {
