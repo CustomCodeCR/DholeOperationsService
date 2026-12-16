@@ -1,3 +1,7 @@
+## [1.11.3] - 2026-12-16
+
+- Enable production checklist reconciliation and allow the active, assigned automatic-opening reviewer to complete authorized checklist tasks.
+
 ## [1.11.2] - 2026-12-16
 
 - Reconcile a single verified historical IDTRA with an unstarted automatic opening under the same QUO, preserving case UUID, relations, audit and realtime. Never overwrite an occupied IDTRA or reduce the global sequence. CI and staging pending.
