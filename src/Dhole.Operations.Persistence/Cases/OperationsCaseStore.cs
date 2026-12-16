@@ -307,11 +307,11 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                 var original = await db.AcceptedQuoteSnapshots.AsNoTracking()
                     .SingleOrDefaultAsync(x => x.CaseId == candidate.Id, ct);
                 using var originalPayload = JsonDocument.Parse(original?.SnapshotJson ?? "{}");
-                var opening = System.Text.Json.Nodes.JsonNode.Parse(candidate.OpeningDataJson)
+                var recoveredOpening = System.Text.Json.Nodes.JsonNode.Parse(candidate.OpeningDataJson)
                     as System.Text.Json.Nodes.JsonObject;
                 if (candidate.AccountId == input.AccountId &&
                     candidate.ApertureType == "AUTOMATIC" && candidate.Status == "PENDING_VALIDATION" &&
-                    original is not null && opening is not null &&
+                    original is not null && recoveredOpening is not null &&
                     StringProperty(originalPayload.RootElement, "historicalIdtra") == "" &&
                     ArrayProperty(originalPayload.RootElement, "historicalIdtras").Length == 0 &&
                     !await db.CaseStages.AnyAsync(x => x.CaseId == candidate.Id &&
@@ -326,10 +326,10 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                     var oldSequence = candidate.SequenceNumber;
                     candidate.Idtra = historicalIdtra;
                     candidate.SequenceNumber = historicalNumber.Value;
-                    opening["source"] = "PRICING_HISTORICAL";
-                    opening["historicalIdtra"] = historicalIdtra;
-                    opening["sharedQuoteIdtras"] = System.Text.Json.JsonSerializer.SerializeToNode(explicitIds.Values.ToArray());
-                    candidate.OpeningDataJson = opening.ToJsonString();
+                    recoveredOpening["source"] = "PRICING_HISTORICAL";
+                    recoveredOpening["historicalIdtra"] = historicalIdtra;
+                    recoveredOpening["sharedQuoteIdtras"] = System.Text.Json.JsonSerializer.SerializeToNode(explicitIds.Values.ToArray());
+                    candidate.OpeningDataJson = recoveredOpening.ToJsonString();
                     candidate.UpdatedAtUtc = DateTimeOffset.UtcNow;
                     candidate.Version++;
                     await RaiseSequenceFloorAsync(db, historicalNumber.Value, ct);
