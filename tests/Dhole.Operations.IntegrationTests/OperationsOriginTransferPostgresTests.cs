@@ -140,6 +140,26 @@ public sealed class OperationsOriginTransferPostgresTests
             await OperationsChecklistSynchronizer.ReconcileAsync(repair, created.Id, CancellationToken.None);
             await repair.SaveChangesAsync(); await tx.CommitAsync();
         }
+        // Departure and prealert are not sufficient to hand off a manual case.
+        await using (var blocked = Db())
+        {
+            Assert.AreEqual("IN_PROGRESS", await blocked.CaseStages.Where(x => x.Id == origin.Id).Select(x => x.Status).SingleAsync());
+            Assert.IsFalse(await blocked.CaseStages.AnyAsync(x => x.CaseId == created.Id && x.DepartmentCode == "TRANSITO"));
+            var linked = await blocked.Cases.SingleAsync(x => x.Id == created.Id);
+            Assert.IsFalse(await OperationsTransitCommercialGate.IsReadyAsync(blocked, linked, CancellationToken.None));
+            var quoteId = Guid.NewGuid(); var optionId = Guid.NewGuid();
+            linked.SourceQuoteId = quoteId; linked.SourceQuoteOptionId = optionId;
+            blocked.CaseQuoteLinks.Add(new OperationsCaseQuoteLink { CaseId = linked.Id, QuoteId = quoteId,
+                QuoteOptionId = optionId, IsPrimary = true, Status = "ACCEPTED", SnapshotVersion = 1, LinkedBy = actor });
+            blocked.AcceptedQuoteSnapshots.Add(new OperationsAcceptedQuoteSnapshot { CaseId = linked.Id,
+                QuoteId = quoteId, AcceptedOptionId = optionId, EventId = Guid.NewGuid(), CommercialRevision = 1,
+                AcceptedAtUtc = DateTimeOffset.UtcNow, SnapshotJson = """{"shipmentMode":"FCL","transportType":"MARITIME","incoterm":"FOB","route":{"polName":"Qingdao","poeName":"Balboa","podName":"San Jose"},"cargo":{"packages":1,"weightKg":100,"volumeCbm":1},"equipment":[{"equipmentCode":"40HC","quantity":1}]}""" });
+            await blocked.SaveChangesAsync();
+            Assert.IsTrue(await OperationsTransitCommercialGate.IsReadyAsync(blocked, linked, CancellationToken.None));
+            await using var tx = await blocked.Database.BeginTransactionAsync();
+            await OperationsChecklistSynchronizer.ReconcileAsync(blocked, created.Id, CancellationToken.None);
+            await blocked.SaveChangesAsync(); await tx.CommitAsync();
+        }
         await using var verify = Db();
         Assert.AreEqual("COMPLETED", await verify.CaseStages.Where(x => x.Id == origin.Id).Select(x => x.Status).SingleAsync());
         var transit = await verify.CaseStages.SingleAsync(x => x.CaseId == created.Id && x.DepartmentCode == "TRANSITO");

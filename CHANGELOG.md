@@ -1,3 +1,7 @@
+## [1.11.6] - 2026-12-16
+
+- Permit deferred opening data and PO reference; gate handoff on accepted commercial evidence; version prealert documents and allow authorized active teams to prepare documentation; enable protected documents in production. CI and staging pending.
+
 ## [1.11.5] - 2026-12-16
 
 - Recover missing, identity-verified historical QUO document references without mutating the accepted snapshot, IDTRA, ACL or existing documents; include them in the existing workspace projection and publish transactional realtime invalidation. CI and staging pending.

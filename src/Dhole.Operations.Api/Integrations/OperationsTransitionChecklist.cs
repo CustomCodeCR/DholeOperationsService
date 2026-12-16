@@ -108,14 +108,10 @@ public sealed class OperationsTransitionChecklist(IHttpClientFactory factory, IC
                 ? new("CONFIRMED", "OPERATIONS_DOCUMENTS", "APPROVED_DOCUMENT")
                 : new("PENDING", "OPERATIONS_DOCUMENTS", "APPROVED_DOCUMENT_REQUIRED");
 
-        var outstanding = await db.PricingReviewRequests.AsNoTracking().AnyAsync(r =>
-            r.CaseId == operation.Id && r.Status != "RESOLVED_NO_PRICE_CHANGE", ct) ||
-            await db.QuoteDiscrepancyReviews.AsNoTracking().AnyAsync(r =>
-                r.CaseId == operation.Id && r.Status != "RESOLVED_NO_PRICE_CHANGE", ct) ||
-            await db.CommercialAlerts.AsNoTracking().AnyAsync(r => r.CaseId == operation.Id && r.Status != "RESOLVED", ct);
-        facts["PRICING_RESOLVED"] = outstanding
-            ? new("PENDING", "PRICING_REVIEW", "REGISTERED_REVIEW_OUTSTANDING")
-            : new("CONFIRMED", "PRICING_REVIEW", "NO_OUTSTANDING_REGISTERED_REVIEW");
+        var commercialReady = await OperationsTransitCommercialGate.IsReadyAsync(db, operation, ct);
+        facts["PRICING_RESOLVED"] = commercialReady
+            ? new("CONFIRMED", "PRICING_REVIEW", "ACCEPTED_QUOTE_RECONCILED")
+            : new("PENDING", "PRICING_REVIEW", "ACCEPTED_QUOTE_REQUIRED_OR_UNRESOLVED");
         // Other fields are explicitly UNVERIFIED until their source contracts
         // from F2/F3 exist. No guessed completion from an opening label.
         return Evaluate(rules, new Context(dimensions, services), facts, DateTimeOffset.UtcNow);

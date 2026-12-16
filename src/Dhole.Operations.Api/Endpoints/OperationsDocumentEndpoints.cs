@@ -231,13 +231,28 @@ public static class OperationsDocumentEndpoints
             if (operation is null || operation.Status is "COMPLETED" or "CANCELLED") return Results.Forbid();
             if (operation.Version != input.ExpectedVersion)
                 return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT", currentVersion = operation.Version });
-            var doc = new OperationsDocument { CaseId = id, OwnerStageId = input.OwnerStageId,
-                AccessClass = OperationsDocumentPolicy.Operational, DocumentTypeCode = type, DocumentDepartmentCode = department };
+            OperationsDocument? doc = null;
+            if (type is "PRE_ALERT" or "DRAFT_PRE_ALERT" or "GENERATED_PRE_ALERT")
+                doc = await db.Documents.Include(x => x.Versions).Where(x => x.CaseId == id &&
+                    x.OwnerStageId == input.OwnerStageId && x.DocumentDepartmentCode == department &&
+                    x.AccessClass == OperationsDocumentPolicy.Operational && x.DocumentTypeCode == type)
+                    .OrderByDescending(x => x.CreatedAtUtc).FirstOrDefaultAsync(ct);
+            if (doc is null)
+            {
+                doc = new OperationsDocument { CaseId = id, OwnerStageId = input.OwnerStageId,
+                    AccessClass = OperationsDocumentPolicy.Operational, DocumentTypeCode = type, DocumentDepartmentCode = department };
+                db.Documents.Add(doc);
+            }
+            else
+            {
+                doc.Version++;
+                doc.Status = "PENDING_REVIEW";
+            }
             var version = new OperationsDocumentVersion { DocumentId = doc.Id, StorageFileId = metadata.Id,
-                VersionNumber = 1, FileName = metadata.FileName, MimeType = metadata.MimeType,
+                VersionNumber = doc.Versions.Select(v => v.VersionNumber).DefaultIfEmpty(0).Max() + 1,
+                FileName = metadata.FileName, MimeType = metadata.MimeType,
                 Sha256 = metadata.Sha256, UploadedBy = actor.Value, Comment = comment };
             doc.Versions.Add(version);
-            db.Documents.Add(doc);
             operation.Version++;
             operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
             if (department == "COORDINACION_ORIGEN" && OperationsOriginBookingPolicy.IsShippingOrder(type))

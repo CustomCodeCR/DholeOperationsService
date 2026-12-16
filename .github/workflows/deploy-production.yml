@@ -19,6 +19,7 @@ env:
   DHOLE_NETWORK: dhole
   COMPOSE_PROJECT: dhole
   OPERATIONS_CHECKLIST_ENABLED: 'true'
+  OPERATIONS_DOCUMENTS_ENABLED: 'true'
 jobs:
   build:
     runs-on: ubuntu-latest

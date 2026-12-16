@@ -95,6 +95,17 @@ public sealed class OperationsCargoMeasurementsTests
     }
 
     [TestMethod]
+    public void ManualOpeningAcceptsCommercialReferenceButNotOriginMeasurements()
+    {
+        var data = OperationsCargoMeasurements.Parse("""{"clientPoReference":" PO-123 ","observations":"Instrucciones"}""");
+        OperationsCargoMeasurements.RejectOriginOnCreate(data);
+        Assert.AreEqual("PO-123", data["clientPoReference"]!.GetValue<string>());
+        Assert.AreEqual("Instrucciones", data["observations"]!.GetValue<string>());
+        data["clientPoReference"] = new string('X', 251);
+        Assert.ThrowsExactly<ArgumentException>(() => OperationsCargoMeasurements.RejectOriginOnCreate(data));
+    }
+
+    [TestMethod]
     public void AperturasCannotReplaceOrEraseConfirmedWeight()
     {
         var old = OperationsCargoMeasurements.Parse("""{"estimatedWeightValue":1000,"actualWeightValue":1150,"actualWeightUnit":"KG","actualWeightKg":1150}""");
