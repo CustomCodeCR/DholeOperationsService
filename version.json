@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "1.11.0",
-  "ecosystemVersion": "7.9.0",
-  "releaseId": "DH-20261215-HBL-DOCUMENT-CHARGES-790",
+  "version": "1.11.1",
+  "ecosystemVersion": "7.9.5",
+  "releaseId": "DH-20261215-PRODUCTION-RECOVERY-795",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261215-HBL-DOCUMENT-CHARGES-790"
+  "businessReleaseId": "DH-20261215-PRODUCTION-RECOVERY-795"
 }

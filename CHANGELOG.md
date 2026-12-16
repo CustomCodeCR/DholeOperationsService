@@ -1,3 +1,7 @@
+## [1.11.1] - 2026-12-15
+
+- Align component and native build metadata with coordinated Dhole 7.9.5 recovery; preserve existing application behavior and require CI/staging before production promotion.
+
 ## [1.11.0] - 2026-12-15
 
 - Persist EXW and THC/D selections and manual THC/D amount in the existing HBL draft, recover separate QUO sales and verified Panama–Costa Rica multimodal road freight, and render charge rows without altering the pinned template.
