@@ -169,6 +169,7 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
         if (!admin && company is null) return false;
 
         var visible = FilterVisibleCases(db.Cases.AsNoTracking(), user, company);
+        var mayReviewAperture = HasScope(user, "operations.aperture.validation.review");
         return await db.CaseStages.AsNoTracking().AnyAsync(s =>
             s.Id == stageId && s.Status != "COMPLETED" && s.Status != "SKIPPED" &&
             visible.Any(c => c.Id == s.CaseId && c.Status != "CANCELLED" && c.Status != "COMPLETED") &&
@@ -178,7 +179,14 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
                 m.Team.DepartmentCode == s.DepartmentCode &&
                 ((m.IsSupervisor && m.IsAvailable) || db.StageAssignments.Any(a =>
                     a.CaseStageId == s.Id && a.TeamId == m.TeamId &&
-                    a.UserId == actor.Value && a.ReleasedAtUtc == null))))), ct);
+                    a.UserId == actor.Value && a.ReleasedAtUtc == null) ||
+                  (mayReviewAperture && s.DepartmentCode == "APERTURAS" &&
+                   s.Case.ApertureType == "AUTOMATIC" && s.Case.Status == "PENDING_VALIDATION" &&
+                   s.Status == "PENDING_VALIDATION" &&
+                   db.ApertureValidations.Any(v => v.CaseStageId == s.Id && v.TeamId == m.TeamId &&
+                       v.UserId == actor.Value && v.Status == "PENDING" &&
+                       !db.ApertureValidations.Any(previous => previous.CaseStageId == s.Id &&
+                           previous.Status == "PENDING" && previous.Slot < v.Slot))))))), ct);
     }
 
     // Legacy notes have no owner team column; they belong exclusively to Origin.

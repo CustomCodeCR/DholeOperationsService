@@ -150,6 +150,10 @@ public static class OperationsAutomaticAperturePool
                     "operations.aperture.notification.email.unavailable", null, new { userId = selectedUser });
         }
         await db.SaveChangesAsync(ct);
+        // Materialize the assigned stage's generated checklist within this transaction;
+        // the existing durable backfill also repairs previously missed openings.
+        await OperationsChecklistSynchronizer.ReconcileAsync(db, caseId, ct);
+        await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
         return true;
     }

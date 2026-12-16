@@ -21,6 +21,42 @@ public sealed class OperationsStageAccessPostgresTests
         }, "integration-test"));
 
     [TestMethod]
+    public async Task AutomaticOpeningChecklistRequiresTheCurrentAssignedReviewer()
+    {
+        var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
+        if (string.IsNullOrWhiteSpace(connection))
+            Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
+        await using var db = new OperationsDbContext(new DbContextOptionsBuilder<OperationsDbContext>()
+            .UseNpgsql(connection!).Options);
+        await db.Database.MigrateAsync();
+        await using var tx = await db.Database.BeginTransactionAsync();
+        var company = Guid.NewGuid();
+        var actor = Guid.NewGuid();
+        var other = Guid.NewGuid();
+        var team = new OperationsTeam { CompanyId = company, DepartmentCode = "APERTURAS", Name = "Opening-" + Guid.NewGuid() };
+        var member = new OperationsTeamMember { UserId = actor, Team = team, TeamId = team.Id };
+        var otherMember = new OperationsTeamMember { UserId = other, Team = team, TeamId = team.Id };
+        var operation = new OperationsCase { CompanyId = company, AccountId = Guid.NewGuid(), ExecutiveUserId = actor,
+            Idtra = "IDTRA" + Guid.NewGuid().ToString("N")[..24], SeriesCode = "IDTRA",
+            ModalityCode = "LTL", Status = "PENDING_VALIDATION", ApertureType = "AUTOMATIC", CreatedBy = actor };
+        var stage = new OperationsCaseStage { Case = operation, CaseId = operation.Id, TeamId = team.Id,
+            DepartmentCode = "APERTURAS", Status = "PENDING_VALIDATION" };
+        var first = new OperationsApertureValidation { CaseStageId = stage.Id, TeamId = team.Id, UserId = actor, Slot = 1, AssignedBy = actor };
+        var second = new OperationsApertureValidation { CaseStageId = stage.Id, TeamId = team.Id, UserId = other, Slot = 2, AssignedBy = actor };
+        db.AddRange(team, member, otherMember, operation, stage, first, second);
+        await db.SaveChangesAsync();
+        var access = new OperationsCaseAccess(db);
+        const string reviewScopes = "operations.case.read operations.aperture.validation.review dhole.operations.collaboration.complete-task";
+        Assert.IsTrue(await access.CanEditAssignedStageAsync(stage.Id, User(actor, company, reviewScopes), CancellationToken.None));
+        Assert.IsFalse(await access.CanEditAssignedStageAsync(stage.Id, User(other, company, reviewScopes), CancellationToken.None));
+        Assert.IsFalse(await access.CanEditAssignedStageAsync(stage.Id, User(actor, company, "operations.case.read"), CancellationToken.None));
+        db.TeamMembers.Remove(member);
+        await db.SaveChangesAsync();
+        Assert.IsFalse(await access.CanEditAssignedStageAsync(stage.Id, User(actor, company, reviewScopes), CancellationToken.None));
+        await tx.RollbackAsync();
+    }
+
+    [TestMethod]
     public async Task StageEditRequiresCurrentTeamMembershipEvenWhenAnotherStageKeepsCaseVisible()
     {
         var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
