@@ -181,6 +181,32 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
     }
 
     [TestMethod]
+    public async Task HistoricalReplayRekeysOnlyTheUnstartedAutomaticCaseWithoutConsumingSequence()
+    {
+        await using var db = Db();
+        await db.Database.MigrateAsync();
+        var ct = CancellationToken.None;
+        var store = new OperationsCaseStore(db);
+        var number = await OperationsCaseStore.ReadNextIdtraAsync(db, ct);
+        var input = Quote(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+            Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), new[] { Guid.NewGuid() });
+        var created = await store.CreateAcceptedQuoteAsync(input, ct);
+        var historical = $"IDTRA999.{number + 1}";
+        var payload = System.Text.Json.Nodes.JsonNode.Parse(input.CommercialSnapshotJson)!.AsObject();
+        payload["historicalIdtra"] = historical;
+        payload["historicalIdtras"] = JsonSerializer.SerializeToNode(new[] { historical });
+        var replay = input with { SourceEventId = Guid.NewGuid(), CommercialSnapshotJson = payload.ToJsonString() };
+        var result = await store.CreateAcceptedQuoteAsync(replay, ct);
+        Assert.AreEqual(created.Id, result.Id);
+        Assert.AreEqual(historical, result.Idtra);
+        Assert.AreEqual(1, await db.Cases.CountAsync(x => x.SourceQuoteId == input.QuoteId, ct));
+        Assert.AreEqual(number + 2, await OperationsCaseStore.ReadNextIdtraAsync(db, ct));
+        var retry = await store.CreateAcceptedQuoteAsync(replay, ct);
+        Assert.AreEqual(result.Id, retry.Id);
+        Assert.AreEqual(historical, retry.Idtra);
+    }
+
+    [TestMethod]
     public async Task HistoricalIdtraPreservesExactValueAndNextNumberIsConfigurable()
     {
         await using var db = Db();

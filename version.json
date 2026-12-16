@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "1.11.1",
-  "ecosystemVersion": "7.9.5",
-  "releaseId": "DH-20261215-PRODUCTION-RECOVERY-795",
+  "version": "1.11.2",
+  "ecosystemVersion": "7.9.7",
+  "releaseId": "DH-20261216-IDTRA-RECONCILIATION-797",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261215-PRODUCTION-RECOVERY-795"
+  "businessReleaseId": "DH-20261216-IDTRA-RECONCILIATION-797"
 }

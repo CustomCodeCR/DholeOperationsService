@@ -1,3 +1,7 @@
+## [1.11.2] - 2026-12-16
+
+- Reconcile a single verified historical IDTRA with an unstarted automatic opening under the same QUO, preserving case UUID, relations, audit and realtime. Never overwrite an occupied IDTRA or reduce the global sequence. CI and staging pending.
+
 ## [1.11.1] - 2026-12-15
 
 - Align component and native build metadata with coordinated Dhole 7.9.5 recovery; preserve existing application behavior and require CI/staging before production promotion.
