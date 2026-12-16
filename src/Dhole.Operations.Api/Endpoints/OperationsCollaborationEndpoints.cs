@@ -372,7 +372,7 @@ public static class OperationsCollaborationEndpoints
                     if (await access.CanEditAssignedStageAsync(candidate,http.User,ct)) { editable = true; break; }
                 if (!editable) return Results.Forbid();
             }
-            if (task.Version != input.ExpectedVersion || task.Status is not ("PENDING" or "IN_PROGRESS" or "COMPLETED")) return Results.Conflict();
+            if (!stage.HasValue || task.Version != input.ExpectedVersion || task.Status is not ("PENDING" or "IN_PROGRESS" or "COMPLETED")) return Results.Conflict();
             var operation = await db.Cases.AsNoTracking().SingleAsync(c => c.Id == id, ct);
             var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
             if (task.RuleCode == "TRANSIT_2027_ORIGIN_REVIEW" || OperationsTransitTrackingPolicy.FactManaged(task.RuleCode) || OperationsDestinationCommonPolicy.IsRule(task.RuleCode))
