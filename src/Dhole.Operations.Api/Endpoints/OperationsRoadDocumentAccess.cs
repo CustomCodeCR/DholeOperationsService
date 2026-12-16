@@ -20,14 +20,9 @@ public static class OperationsRoadDocumentAccess
         var operation = await db.Cases.AsNoTracking().SingleOrDefaultAsync(c => c.Id == caseId, ct);
         if (operation is null || operation.Status is "COMPLETED" or "CANCELLED") return null;
         var stages = await db.CaseStages.AsNoTracking().Where(s => s.CaseId == caseId).ToArrayAsync(ct);
-        var documentStages = stages.Where(s => s.DepartmentCode == "DOCUMENTACION").ToArray();
-        // A real active/completed documentation stage retains its workflow ownership.
-        // Before that stage exists or is activated, preparation uses the same real
-        // document owner policy as the transversal upload registry.
-        var candidates = documentStages.Any(s => s.Status is "READY" or "IN_PROGRESS" or "COMPLETED")
-            ? documentStages.AsEnumerable()
-            : stages.AsEnumerable();
-        foreach (var stage in candidates.OrderBy(s => s.DepartmentCode == "DOCUMENTACION" ? 0 : s.DepartmentCode == "COORDINACION_ORIGEN" ? 1 : 2).ThenBy(s => s.Id))
+        // Every authorized active owner can prepare documents, independently of
+        // whether the Documentation workflow has started or completed.
+        foreach (var stage in stages.OrderBy(s => s.DepartmentCode == "DOCUMENTACION" ? 0 : s.DepartmentCode == "COORDINACION_ORIGEN" ? 1 : 2).ThenBy(s => s.Id))
             if (OperationsDocumentPolicy.CanRegister(caseId, stage.CaseId, stage.DepartmentCode, stage.Status, operation.Status, "LOADING_ORDER") &&
                 await access.CanEditAssignedStageAsync(stage.Id, user, ct))
                 return stage;
