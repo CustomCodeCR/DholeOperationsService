@@ -2,6 +2,10 @@ using Dhole.Operations.Application.Cases;
 using Dhole.Operations.Domain.Services;
 using Dhole.Operations.Persistence;
 using Dhole.Operations.Persistence.Cases;
+using Dhole.Operations.Domain.Models;
+using Dhole.Operations.Persistence.Audit;
+using Dhole.Operations.Persistence.Messaging;
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 
 namespace Dhole.Operations.Workers.Services;
@@ -185,13 +189,47 @@ public sealed class OperationsOriginAssignmentWorker(
                 }
                 if (configuration.GetValue<bool>("OperationsWorkflow2027:Enabled"))
                 {
-                    // Only stages with a durable queue receipt from the workflow API.
+                    // Documentation is transversal from opening, independent of itinerary/arrival.
+                    // Serialize the backfill with workflow preparation and publish a durable invalidation.
+                    var missingDocumentation = await db.Cases.AsNoTracking().Where(c =>
+                        (c.Status == "PENDING_VALIDATION" || c.Status == "APERTURA_REQUIERE_CAMBIOS" || c.Status == "APERTURA_VALIDADA" || c.Status == "OPEN" || c.Status == "ACTIVE" || c.Status == "DRAFT") &&
+                        !c.Stages.Any(s => s.DepartmentCode == "DOCUMENTACION"))
+                        .Select(c => c.Id).ToArrayAsync(stoppingToken);
+                    foreach (var id in missingDocumentation)
+                    {
+                        try
+                        {
+                            using var repairScope = scopeFactory.CreateScope();
+                            var repair = repairScope.ServiceProvider.GetRequiredService<OperationsDbContext>();
+                            await using var tx = await repair.Database.BeginTransactionAsync(stoppingToken);
+                            var key = "operations-collaboration:" + id.ToString("N");
+                            await repair.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0));", stoppingToken);
+                            var workflowKey = "operations-workflow-2027:" + id.ToString("N");
+                            await repair.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({workflowKey}, 0));", stoppingToken);
+                            var operation = await repair.Cases.SingleOrDefaultAsync(c => c.Id == id, stoppingToken);
+                            if (operation is null || operation.Status is "CANCELLED" or "COMPLETED" ||
+                                await repair.CaseStages.AnyAsync(s => s.CaseId == id && s.DepartmentCode == "DOCUMENTACION", stoppingToken)) continue;
+                            var stage = new OperationsCaseStage { CaseId = id, DepartmentCode = "DOCUMENTACION", Status = "PENDING" };
+                            repair.CaseStages.Add(stage);
+                            operation.Version++; operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
+                            OperationsAuditWriter.Case(repair, id, stage.Id, operation.CreatedBy, "operations.workflow.stage.queued", null, new { stage.DepartmentCode, stage.Status });
+                            repair.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1", JsonSerializer.Serialize(new { caseId = id, stageId = stage.Id, version = operation.Version })));
+                            await repair.SaveChangesAsync(stoppingToken);
+                            await OperationsChecklistSynchronizer.ReconcileAsync(repair, id, stoppingToken);
+                            await repair.SaveChangesAsync(stoppingToken);
+                            await tx.CommitAsync(stoppingToken);
+                        }
+                        catch (Exception error) when (error is not OperationCanceledException)
+                        { logger.LogWarning(error, "Unable to prepare documentary checklist for {CaseId}", id); }
+                    }
+                    // Only stages with a durable queue receipt from the workflow API or documentary preparation.
                     // Select stages rather than audit rows. An old unstaffed pool must not
                     // consume the first 500 receipts indefinitely and starve later stages.
                     // Recover active stages only when they have a durable queue receipt.
                     var queued = await db.CaseStages.AsNoTracking()
                         .Where(stage => (stage.Status == "PENDING" || stage.Status == "READY" || stage.Status == "IN_PROGRESS") &&
-                            (stage.Case.Status == "ACTIVE" || stage.Case.Status == "APERTURA_VALIDADA" || stage.Case.Status == "OPEN") &&
+                            (stage.Case.Status == "ACTIVE" || stage.Case.Status == "APERTURA_VALIDADA" || stage.Case.Status == "OPEN" ||
+                             stage.DepartmentCode == "DOCUMENTACION" && (stage.Case.Status == "PENDING_VALIDATION" || stage.Case.Status == "APERTURA_REQUIERE_CAMBIOS" || stage.Case.Status == "DRAFT")) &&
                             !db.StageAssignments.Any(a => a.CaseStageId == stage.Id && a.ReleasedAtUtc == null))
                         .Select(stage => new {
                             stage.CaseId, StageId = stage.Id,

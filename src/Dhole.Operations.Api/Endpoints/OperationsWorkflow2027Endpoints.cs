@@ -303,7 +303,7 @@ public static class OperationsWorkflow2027Endpoints
                     !OperationsWorkflow2027Policy.ValidProfileFields(profile.Fields, input.Fields))
                     return Results.Conflict(new { code = "OPERATIONS_DESTINATION_PROFILE_UNVERIFIED" });
                 var commonServices=await db.CaseServiceLines.AsNoTracking().Where(s=>s.CaseId==id).ToArrayAsync(ct);
-                var commonDocs=await db.Documents.AsNoTracking().Where(d=>d.CaseId==id && d.AccessClass==OperationsDocumentPolicy.Operational).ToArrayAsync(ct);
+                var commonDocs=await db.Documents.AsNoTracking().Where(d=>d.Status != "REMOVED" && d.CaseId==id && d.AccessClass==OperationsDocumentPolicy.Operational).ToArrayAsync(ct);
                 var commonTasks=await db.CaseTasks.AsNoTracking().Where(t=>t.CaseId==id).ToArrayAsync(ct);
                 var commonScope=OperationsDestinationCommonPolicy.Scopes(operation,stage,legs,commonServices,stages).SingleOrDefault(s=>s.LegId==leg.Id);
                 var commonProgress=OperationsDestinationCommonPolicy.Read(stage.DestinationCommonJson).GetValueOrDefault(leg.Id.ToString("D"));
@@ -362,8 +362,8 @@ public static class OperationsWorkflow2027Endpoints
                     !OperationsTransportOwnership.TransitSatisfied(operation, stages) ||
                     !stages.Any(s => OperationsItineraryPolicy.DestinationCountry(s.DepartmentCode) == operation.DestinationCountryCode && s.Status == "COMPLETED") ||
                     stages.Any(s => OperationsItineraryPolicy.DestinationCountry(s.DepartmentCode) != null && s.Status != "COMPLETED") ||
-                    !await db.Documents.AnyAsync(d => d.CaseId == id && d.OwnerStageId != null, ct) ||
-                    await db.Documents.AnyAsync(d => d.CaseId == id && (d.Status != "APPROVED" || d.OwnerStageId == null), ct))
+                    !await db.Documents.AnyAsync(d => d.Status != "REMOVED" && d.CaseId == id && d.OwnerStageId != null, ct) ||
+                    await db.Documents.AnyAsync(d => d.Status != "REMOVED" && d.CaseId == id && (d.Status != "APPROVED" || d.OwnerStageId == null), ct))
                     return Results.Conflict(new { code = "OPERATIONS_DOCUMENTATION_PENDING" });
                 var checklistBlocked = await OperationsStageChecklistGate.CheckAsync(db, operation, stage, actor.Value, null, ct);
                 if (checklistBlocked is not null) return checklistBlocked;

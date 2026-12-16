@@ -18,7 +18,7 @@ public static class OperationsChecklistSynchronizer
         var operation = await db.Cases.AsNoTracking().SingleOrDefaultAsync(c => c.Id == caseId && c.Status != "CANCELLED" && c.Status != "COMPLETED",ct);
         if (operation is null) return;
         var allStages = await db.CaseStages.AsNoTracking().Where(s => s.CaseId == caseId && s.Status != "SKIPPED").ToArrayAsync(ct);
-        var stages = allStages.Where(s=>s.TeamId.HasValue).ToArray();
+        var stages = allStages.Where(s => s.TeamId.HasValue || s.DepartmentCode == "DOCUMENTACION" && s.Status != "CANCELLED").ToArray();
         var tasks = await db.CaseTasks.Where(t => t.CaseId == caseId && (t.CaseStageId != null || t.OwnerTeamId != null)).ToListAsync(ct);
         var serviceEntities = await db.CaseServiceLines.AsNoTracking().Where(s => s.CaseId == caseId).ToArrayAsync(ct);
         var serviceRows = serviceEntities.Select(s=>new OperationsChecklistPolicy.Service(s.ServiceCode,s.ServiceName)).ToArray();
@@ -47,7 +47,7 @@ public static class OperationsChecklistSynchronizer
         var itineraryTransports = itinerary.Where(l => l.Status != "CANCELLED").Select(l => l.TransportCode).ToArray();
         var directNonMaritime = OperationsTransportOwnership.DirectNonMaritime(operation, itineraryTransports);
         var teamNames = await db.Teams.AsNoTracking().Where(t => t.CompanyId == operation.CompanyId).ToDictionaryAsync(t => t.Id, t => t.Name, ct);
-        var documents = await db.Documents.AsNoTracking().Where(d => d.CaseId == caseId &&
+        var documents = await db.Documents.AsNoTracking().Where(d => d.Status != "REMOVED" && d.CaseId == caseId &&
             d.AccessClass == OperationsDocumentPolicy.Operational).ToArrayAsync(ct);
         foreach (var stage in stages)
         {

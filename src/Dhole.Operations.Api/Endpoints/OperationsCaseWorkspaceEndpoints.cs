@@ -18,6 +18,10 @@ namespace Dhole.Operations.Api.Endpoints;
 /// </summary>
 public static class OperationsCaseWorkspaceEndpoints
 {
+    // Administrative navigation may inspect an unstarted department, but never grants a workflow write.
+    public static string DepartmentNavigationLevel(bool administrator, bool canRead, bool canEdit) =>
+        canEdit ? "EDITABLE" : administrator || canRead ? "READ_ONLY" : "LOCKED";
+
     public sealed record UpdateCaseRequest(
         long ExpectedVersion,
         string ModalityCode,
@@ -130,7 +134,7 @@ public static class OperationsCaseWorkspaceEndpoints
                         OperationsCaseAccess.HasScope(http.User, "operations.origin.update") &&
                         await db.OriginProgress.AnyAsync(p => p.CaseStageId == owner.Id && p.ActualDepartureAtUtc != null, ct) &&
                         await access.CanEditAssignedStageAsync(owner.Id, http.User, ct);
-                    level = canEditOwner ? "EDITABLE" : canReadOwner ? "READ_ONLY" : "LOCKED";
+                    level = DepartmentNavigationLevel(OperationsCaseAccess.IsSystemAdministrator(http.User), canReadOwner, canEditOwner);
                 }
                 tabs.Add(new { code, accessLevel = level, ownerDepartment = code == "TRANSITO" && directNonMaritime ? "COORDINACION_ORIGEN" : code });
             }
@@ -162,6 +166,7 @@ public static class OperationsCaseWorkspaceEndpoints
             async Task<bool> CanReadDepartment(string code, bool hasPermission)
             {
                 if (!hasPermission || !stages.Any(s => s.DepartmentCode == code)) return false;
+                if (admin) return true; // Case-wide admin ACL was verified before projecting department history.
                 return await access.FilterVisibleCases(cases, http.User, company,
                     department: code).AnyAsync(ct);
             }
@@ -244,9 +249,9 @@ public static class OperationsCaseWorkspaceEndpoints
                 new { code = "RESUMEN", accessLevel = canEditSummary ? "EDITABLE" : "READ_ONLY" },
                 new { code = "QUO", accessLevel = "LOCKED" },
                 new { code = "DOCUMENTACION", accessLevel = "READ_ONLY" },
-                new { code = "COORDINACION_ORIGEN", accessLevel = originEdit ? "EDITABLE" : originRead ? "READ_ONLY" : "LOCKED" },
-                new { code = "TRANSITO", accessLevel = transitEdit ? "EDITABLE" : transitRead ? "READ_ONLY" : "LOCKED" },
-                new { code = "DESTINO", accessLevel = destinationStages.Count > 0 ? "READ_ONLY" : "LOCKED" }
+                new { code = "COORDINACION_ORIGEN", accessLevel = DepartmentNavigationLevel(admin, originRead, originEdit) },
+                new { code = "TRANSITO", accessLevel = DepartmentNavigationLevel(admin, transitRead, transitEdit) },
+                new { code = "DESTINO", accessLevel = DepartmentNavigationLevel(admin, destinationStages.Count > 0, false) }
             };
             return Results.Ok(new { caseId = id, contractVersion = 2, tabs, destinationStages, transitOwnerDepartment = directNonMaritime ? "COORDINACION_ORIGEN" : "TRANSITO" });
         });
@@ -1084,7 +1089,7 @@ public static class OperationsCaseWorkspaceEndpoints
             OperationsFclChecklistPolicy.Applies(operation.ModalityCode, data) && OperationsFclChecklistPolicy.TerminalDelivered(data, DateTimeOffset.UtcNow);
         if (!advanceBooking && !advanceTerminal) return;
         var hasShippingOrder = incomingShippingOrder || await db.Documents.AsNoTracking().AnyAsync(d =>
-            d.CaseId == operation.Id && d.OwnerStageId != null && d.OwnerStage != null &&
+            d.Status != "REMOVED" && d.CaseId == operation.Id && d.OwnerStageId != null && d.OwnerStage != null &&
             d.OwnerStage.CaseId == operation.Id && d.AccessClass == OperationsDocumentPolicy.Operational &&
             (d.DocumentDepartmentCode ?? d.OwnerStage.DepartmentCode) == "COORDINACION_ORIGEN" &&
             (d.DocumentTypeCode == "SHIPPING_ORDER" || d.DocumentTypeCode == "GENERATED_SHIPPING_ORDER") &&

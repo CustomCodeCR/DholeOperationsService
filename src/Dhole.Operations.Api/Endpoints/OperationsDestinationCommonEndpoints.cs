@@ -50,7 +50,7 @@ public static class OperationsDestinationCommonEndpoints
         await db.CaseStages.AsNoTracking().Where(s=>s.CaseId==id).ToArrayAsync(ct),
         await db.ItineraryLegs.AsNoTracking().Where(l=>l.CaseId==id && l.Status!="CANCELLED").ToArrayAsync(ct),
         await db.CaseServiceLines.AsNoTracking().Where(s=>s.CaseId==id).ToArrayAsync(ct),
-        await db.Documents.AsNoTracking().Where(d=>d.CaseId==id && d.AccessClass==OperationsDocumentPolicy.Operational).Include(d=>d.Versions).ToArrayAsync(ct),
+        await db.Documents.AsNoTracking().Where(d=>d.Status != "REMOVED" && d.CaseId==id && d.AccessClass==OperationsDocumentPolicy.Operational).Include(d=>d.Versions).ToArrayAsync(ct),
         await db.CaseTasks.AsNoTracking().Where(t=>t.CaseId==id).ToArrayAsync(ct));
     private static async Task<OperationsDestinationCatalog.Option[]> CostOptions(OperationsDbContext db,Guid id,HttpContext http,CancellationToken ct)
     {

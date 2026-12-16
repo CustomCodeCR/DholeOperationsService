@@ -153,7 +153,7 @@ public static class OperationsClosureEndpoints
         var stages=fullStages.Select(x=>new {x.Id,x.DepartmentCode,x.Status,x.Version}).ToArray();
         var legs = await db.ItineraryLegs.AsNoTracking().Where(x => x.CaseId == id).OrderBy(x => x.Id)
             .Select(x => new { x.Id, x.Status, x.Version, x.DestinationKind, x.ToCountryCode, x.DestinationStageId, x.ActualDepartureAtUtc, x.ActualArrivalAtUtc, x.DestinationExecutionJson }).ToArrayAsync(ct);
-        var docs = await db.Documents.AsNoTracking().Where(x => x.CaseId == id).OrderBy(x => x.Id)
+        var docs = await db.Documents.AsNoTracking().Where(x => x.Status != "REMOVED" && x.CaseId == id).OrderBy(x => x.Id)
             .Select(x => new { x.Id, x.Status, x.Version, x.OwnerStageId }).ToArrayAsync(ct);
         var tasks = await db.CaseTasks.AsNoTracking().Where(x => x.CaseId == id).OrderBy(x => x.Id)
             .Select(x => new { x.Id, x.Status, x.Version }).ToArrayAsync(ct);
@@ -184,7 +184,7 @@ public static class OperationsClosureEndpoints
             if(finalStage is not null)
             {
                 var serviceEntities=await db.CaseServiceLines.AsNoTracking().Where(s=>s.CaseId==id).ToArrayAsync(ct);
-                var operationalDocs=await db.Documents.AsNoTracking().Where(d=>d.CaseId==id && d.AccessClass==OperationsDocumentPolicy.Operational).ToArrayAsync(ct);
+                var operationalDocs=await db.Documents.AsNoTracking().Where(d=>d.Status != "REMOVED" && d.CaseId==id && d.AccessClass==OperationsDocumentPolicy.Operational).ToArrayAsync(ct);
                 var allTasks=await db.CaseTasks.AsNoTracking().Where(t=>t.CaseId==id).ToArrayAsync(ct);
                 var checks=OperationsDestinationCommonPolicy.StageChecks(operation,finalStage,[],serviceEntities,fullStages,operationalDocs,allTasks,DateTimeOffset.UtcNow);
                 directDestinationComplete=OperationsTransportOwnership.TransitSatisfied(operation,fullStages) && checks.Length>0 && checks.All(c=>c.Complete);
