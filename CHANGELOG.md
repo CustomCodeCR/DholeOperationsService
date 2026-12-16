@@ -1,3 +1,7 @@
+## [1.11.8] - 2026-12-16
+
+- Candidate: preserve SuperAdmin read-only navigation for unstarted Transit and Destination; allow administrative inspection of existing department history without bypassing operational workflow write guards. CI, staging, documentary checklist and document history work remain pending.
+
 ## [1.11.7] - 2026-12-16
 
 - Allow case-authorized documentary uploads in active and aperture-review states without changing workflow assignments. CI and staging pending.
