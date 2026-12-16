@@ -1,3 +1,7 @@
+## [1.11.5] - 2026-12-16
+
+- Recover missing, identity-verified historical QUO document references without mutating the accepted snapshot, IDTRA, ACL or existing documents; include them in the existing workspace projection and publish transactional realtime invalidation. CI and staging pending.
+
 ## [1.11.4] - 2026-12-16
 
 - Recover the specifically authorized invalid IDTRA13073 only after matching historical reconciliation audit, QUO-00000-000722, free tail and predecessor; retain ordinary monotonic configuration and audit the one-time repair. CI and staging pending.

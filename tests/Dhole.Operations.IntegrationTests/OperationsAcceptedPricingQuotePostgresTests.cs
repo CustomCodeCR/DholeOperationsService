@@ -207,6 +207,50 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
     }
 
     [TestMethod]
+    public async Task HistoricalDocumentReplayRecoversReferencesWithoutChangingOriginalSnapshot()
+    {
+        await using var db = Db();
+        await db.Database.MigrateAsync();
+        var ct = CancellationToken.None;
+        var store = new OperationsCaseStore(db);
+        var number = await OperationsCaseStore.ReadNextIdtraAsync(db, ct);
+        var input = Quote(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+            Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), []);
+        var historical = $"IDTRA999.{number}";
+        var payload = System.Text.Json.Nodes.JsonNode.Parse(input.CommercialSnapshotJson)!.AsObject();
+        payload["historicalIdtra"] = historical;
+        payload["historicalIdtras"] = JsonSerializer.SerializeToNode(new[] { historical });
+        var existingFile = Guid.NewGuid();
+        var recoveredFile = Guid.NewGuid();
+        payload["documentStorageIds"] = JsonSerializer.SerializeToNode(new[] { existingFile });
+        input = input with { CommercialSnapshotJson = payload.ToJsonString() };
+        var created = await store.CreateAcceptedQuoteAsync(input, ct);
+        var original = await db.AcceptedQuoteSnapshots.AsNoTracking().SingleAsync(x => x.CaseId == created.Id, ct);
+        payload["documentStorageIds"] = JsonSerializer.SerializeToNode(new[] { existingFile, recoveredFile, recoveredFile, Guid.Empty });
+        var replay = input with { SourceEventId = Guid.NewGuid(), CommercialSnapshotJson = payload.ToJsonString() };
+        var result = await store.CreateAcceptedQuoteAsync(replay, ct);
+        Assert.AreEqual(created.Id, result.Id);
+        Assert.AreEqual(historical, result.Idtra);
+        var stored = await db.AcceptedQuoteSnapshots.AsNoTracking().SingleAsync(x => x.CaseId == created.Id, ct);
+        Assert.AreEqual(original.SnapshotJson, stored.SnapshotJson);
+        CollectionAssert.AreEqual(new[] { recoveredFile }, stored.RecoveredDocumentStorageIds);
+        var after = await db.Cases.AsNoTracking().SingleAsync(x => x.Id == created.Id, ct);
+        await store.CreateAcceptedQuoteAsync(replay, ct);
+        await store.CreateAcceptedQuoteAsync(replay with { SourceEventId = Guid.NewGuid() }, ct);
+        Assert.AreEqual(after.Version, (await db.Cases.AsNoTracking().SingleAsync(x => x.Id == created.Id, ct)).Version);
+        Assert.AreEqual(1, await db.CaseAuditEntries.CountAsync(x => x.CaseId == created.Id && x.ActionCode == "operations.quote.documents.recovered", ct));
+        // A different account may not append new document references to this case.
+        var unrelated = Guid.NewGuid();
+        payload["crmAccountId"] = JsonSerializer.SerializeToNode(unrelated);
+        payload["documentStorageIds"] = JsonSerializer.SerializeToNode(new[] { Guid.NewGuid() });
+        await store.CreateAcceptedQuoteAsync(replay with { AccountId = unrelated, SourceEventId = Guid.NewGuid(),
+            CommercialSnapshotJson = payload.ToJsonString() }, ct);
+        CollectionAssert.AreEqual(new[] { recoveredFile }, (await db.AcceptedQuoteSnapshots.AsNoTracking()
+            .SingleAsync(x => x.CaseId == created.Id, ct)).RecoveredDocumentStorageIds);
+        Assert.AreEqual(number + 1, await OperationsCaseStore.ReadNextIdtraAsync(db, ct));
+    }
+
+    [TestMethod]
     public async Task ReconciledInvalidTailRecoveryRequiresMatchingAuditAndDoesNotReissueAnOccupiedIdtra()
     {
         await using var db = Db();

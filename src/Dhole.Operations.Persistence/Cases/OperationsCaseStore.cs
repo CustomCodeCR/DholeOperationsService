@@ -14,6 +14,31 @@ namespace Dhole.Operations.Persistence.Cases;
 /// <summary>Transactional Operations writes. External CRM/Pricing/Storage identifiers are references only.</summary>
 public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssignmentEligibility? eligibility = null) : IOperationsCaseStore
 {
+    private async Task<bool> RecoverHistoricalQuoteDocumentsAsync(OperationsCase target,
+        CreateAcceptedQuoteCaseCommand input, CancellationToken ct)
+    {
+        if (target.AccountId != input.AccountId || target.CompanyId != input.CompanyId ||
+            target.SourceQuoteId != input.QuoteId || target.SourceQuoteOptionId != input.AcceptedOptionId ||
+            !await db.CaseQuoteLinks.AsNoTracking().AnyAsync(x => x.CaseId == target.Id &&
+                x.QuoteId == input.QuoteId && x.QuoteOptionId == input.AcceptedOptionId &&
+                x.IsPrimary && x.Status == "ACCEPTED" && x.QuoteNumber == input.QuoteNumber, ct))
+            return false;
+        var stored = await db.AcceptedQuoteSnapshots.SingleOrDefaultAsync(x => x.CaseId == target.Id &&
+            x.QuoteId == input.QuoteId && x.AcceptedOptionId == input.AcceptedOptionId &&
+            x.CommercialRevision == input.CommercialRevision, ct);
+        if (stored is null) return false;
+        var known = OperationsQuoteDocumentReferences.Read(stored.SnapshotJson)
+            .Concat(stored.RecoveredDocumentStorageIds).ToHashSet();
+        var added = OperationsQuoteDocumentReferences.Read(input.CommercialSnapshotJson)
+            .Where(id => known.Add(id)).ToArray();
+        if (added.Length == 0) return false;
+        stored.RecoveredDocumentStorageIds = stored.RecoveredDocumentStorageIds.Concat(added).ToArray();
+        OperationsAuditWriter.Case(db, target.Id, null, input.ActorUserId,
+            "operations.quote.documents.recovered", null,
+            new { input.QuoteId, input.AcceptedOptionId, input.SourceEventId, count = added.Length });
+        return true;
+    }
+
     public async Task<CaseCreatedResult> CreateManualAsync(CreateManualCaseCommand input, CancellationToken ct)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
@@ -332,6 +357,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                     candidate.OpeningDataJson = recoveredOpening.ToJsonString();
                     candidate.UpdatedAtUtc = DateTimeOffset.UtcNow;
                     candidate.Version++;
+                    await RecoverHistoricalQuoteDocumentsAsync(candidate, input, ct);
                     await RaiseSequenceFloorAsync(db, historicalNumber.Value, ct);
                     AddPricingInboxReceipt(input.SourceEventId);
                     OperationsAuditWriter.Case(db, candidate.Id, null, input.ActorUserId,
@@ -356,11 +382,20 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             if (previous is null)
                 throw new InvalidOperationException(
                     "Inbox event exists without an accepted quote Operations case.");
-            if (!processed)
+            // A verified historical replay can supply missing references even after the
+            // IDTRA reconciliation. Do not replace the commercial snapshot or create a case.
+            if (!processed && historicalNumber.HasValue && !multi && explicitIds.Count == 1 && previous.Idtra == historicalIdtra)
             {
-                AddPricingInboxReceipt(input.SourceEventId);
-                await db.SaveChangesAsync(ct);
+                var target = await db.Cases.SingleAsync(x => x.Id == previous.Id, ct);
+                if (await RecoverHistoricalQuoteDocumentsAsync(target, input, ct))
+                {
+                    target.Version++;
+                    target.UpdatedAtUtc = DateTimeOffset.UtcNow;
+                    Enqueue("operations.case.updated.v1", new { caseId = target.Id, target.Version, quoteId = input.QuoteId });
+                }
             }
+            if (!processed) AddPricingInboxReceipt(input.SourceEventId);
+            await db.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
             return new AcceptedQuoteCaseCreatedResult(previous.Id, previous.Idtra, true);
         }

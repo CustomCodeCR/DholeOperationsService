@@ -11,6 +11,8 @@ public sealed class OperationsAcceptedQuoteSnapshot
     public Guid AcceptedOptionId { get; set; }
     public int CommercialRevision { get; set; }
     public string SnapshotJson { get; set; } = "{}";
+    // Separate recovery projection; the original accepted snapshot remains immutable.
+    public Guid[] RecoveredDocumentStorageIds { get; set; } = [];
     public DateTimeOffset AcceptedAtUtc { get; set; }
     public DateTimeOffset CapturedAtUtc { get; set; } = DateTimeOffset.UtcNow;
 }
