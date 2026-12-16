@@ -1,6 +1,6 @@
 ## [1.11.8] - 2026-12-16
 
-- Candidate: preserve SuperAdmin read-only navigation for unstarted Transit and Destination; allow administrative inspection of existing department history without bypassing operational workflow write guards. CI, staging, documentary checklist and document history work remain pending.
+- Candidate: preserve SuperAdmin read-only navigation for unstarted Transit and Destination; allow administrative inspection of existing department history without bypassing operational workflow write guards. Add explicit current-version-bound replacement for protected documents on their authorized active owner; preserve prior versions and idempotency. CI, staging, documentary checklist and deletion remain pending.
 
 ## [1.11.7] - 2026-12-16
 
