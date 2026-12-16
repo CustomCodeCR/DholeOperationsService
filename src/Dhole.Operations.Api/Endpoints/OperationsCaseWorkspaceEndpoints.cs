@@ -1089,7 +1089,7 @@ public static class OperationsCaseWorkspaceEndpoints
             OperationsFclChecklistPolicy.Applies(operation.ModalityCode, data) && OperationsFclChecklistPolicy.TerminalDelivered(data, DateTimeOffset.UtcNow);
         if (!advanceBooking && !advanceTerminal) return;
         var hasShippingOrder = incomingShippingOrder || await db.Documents.AsNoTracking().AnyAsync(d =>
-            d.CaseId == operation.Id && d.OwnerStageId != null && d.OwnerStage != null &&
+            d.Status != "REMOVED" && d.CaseId == operation.Id && d.OwnerStageId != null && d.OwnerStage != null &&
             d.OwnerStage.CaseId == operation.Id && d.AccessClass == OperationsDocumentPolicy.Operational &&
             (d.DocumentDepartmentCode ?? d.OwnerStage.DepartmentCode) == "COORDINACION_ORIGEN" &&
             (d.DocumentTypeCode == "SHIPPING_ORDER" || d.DocumentTypeCode == "GENERATED_SHIPPING_ORDER") &&

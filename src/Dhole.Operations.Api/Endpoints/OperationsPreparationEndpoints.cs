@@ -218,7 +218,7 @@ public static class OperationsPreparationEndpoints
                 (stage.Status is not ("READY" or "IN_PROGRESS") ||
                  !await access.CanEditAssignedStageAsync(stage.Id, http.User, ct))) return Results.Forbid();
             if (!dateOnly && (checklist.EnforcementEnabled || fcl) &&
-                !await db.Documents.AsNoTracking().AnyAsync(d => d.CaseId == id && d.OwnerStageId == stage.Id &&
+                !await db.Documents.AsNoTracking().AnyAsync(d => d.Status != "REMOVED" && d.CaseId == id && d.OwnerStageId == stage.Id &&
                     d.AccessClass == OperationsDocumentPolicy.Operational && d.Status == "APPROVED" &&
                     d.Versions.Any(v => v.StorageFileId == input.EvidenceStorageFileId &&
                         v.ReviewStatus == "APPROVED" && !d.Versions.Any(later => later.VersionNumber > v.VersionNumber)), ct))
@@ -240,7 +240,7 @@ public static class OperationsPreparationEndpoints
             if (!dateOnly && OperationsFtlChecklistPolicy.Applies(operation.ModalityCode, opening) && !OperationsFtlChecklistPolicy.DepartureReady(opening))
                 return Results.BadRequest(new { code = "OPERATIONS_FTL_LOADING_AND_TRACKING_REQUIRED" });
             if (fcl && !OperationsFclChecklistPolicy.BookingReady(opening, DateTimeOffset.UtcNow,
-                OperationsFclChecklistPolicy.HasShippingOrder(await db.Documents.AsNoTracking().Where(d => d.CaseId == id).ToArrayAsync(ct), stage.Id)))
+                OperationsFclChecklistPolicy.HasShippingOrder(await db.Documents.AsNoTracking().Where(d => d.Status != "REMOVED" && d.CaseId == id).ToArrayAsync(ct), stage.Id)))
                 return Results.Conflict(new { code = "OPERATIONS_BOOKING_REQUIRED" });
             if (!checklist.EnforcementEnabled && !unifiedOrigin)
             {

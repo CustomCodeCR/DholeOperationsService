@@ -43,7 +43,7 @@ public static class OperationsRoadOcrEndpoints
             var stage = await OperationsRoadDocumentAccess.EditOwnerAsync(id, http.User, access, db, ct);
             if (stage is null) return Results.Forbid();
 
-            var doc = await db.Documents.AsNoTracking().Where(d => d.Id == input.DocumentId && d.CaseId == id &&
+            var doc = await db.Documents.AsNoTracking().Where(d => d.Status != "REMOVED" && d.Id == input.DocumentId && d.CaseId == id &&
                 d.OwnerStageId != null && d.OwnerStage != null && d.OwnerStage.CaseId == id &&
                 d.AccessClass == OperationsDocumentPolicy.Operational && d.Status != "REJECTED" &&
                 (d.DocumentTypeCode == "COMMERCIAL_INVOICE" || d.DocumentTypeCode == "PACKING_LIST" || d.DocumentTypeCode == "LOADING_ORDER"))
@@ -99,7 +99,7 @@ public static class OperationsRoadOcrEndpoints
                 var currentOwner = await OperationsRoadDocumentAccess.EditOwnerAsync(id, http.User, access, db, ct);
                 if (currentOwner?.Id != stage.Id) return Results.Forbid();
                 if (!await db.Cases.AsNoTracking().AnyAsync(c => c.Id == id && c.Version == input.ExpectedCaseVersion, ct) ||
-                    !await db.Documents.AsNoTracking().AnyAsync(d => d.Id == input.DocumentId && d.CaseId == id && d.Status != "REJECTED" &&
+                    !await db.Documents.AsNoTracking().AnyAsync(d => d.Status != "REMOVED" && d.Id == input.DocumentId && d.CaseId == id && d.Status != "REJECTED" &&
                         d.Versions.OrderByDescending(v => v.VersionNumber).Select(v => v.Id).FirstOrDefault() == input.VersionId, ct))
                     return Results.Conflict(new { code = "OPERATIONS_OCR_SOURCE_CHANGED" });
 

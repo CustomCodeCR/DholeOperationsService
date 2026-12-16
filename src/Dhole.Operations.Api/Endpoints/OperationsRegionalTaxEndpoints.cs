@@ -87,7 +87,7 @@ public static class OperationsRegionalTaxEndpoints
                 var saved=Policy.Read(stage.DestinationCommonJson);
                 if(scope is null||!saved.TryGetValue(scopeKey,out var progress)||progress.Tax is not null||!Policy.TaxRequest(progress.Fields,out var amount,out var requested)||
                     input.PaidAt<requested||input.PaidAt>Policy.LocalDate(DateTimeOffset.UtcNow,scope.Country))return Results.Conflict(new {code="OPERATIONS_REGIONAL_TAX_REQUEST_INVALID"});
-                var doc=await db.Documents.AsNoTracking().SingleOrDefaultAsync(d=>d.Id==input.DocumentId&&d.CaseId==id,ct);
+                var doc=await db.Documents.AsNoTracking().SingleOrDefaultAsync(d=>d.Id==input.DocumentId&&d.CaseId==id&&d.Status!="REMOVED",ct);
                 if(doc is null||!Policy.DocumentMatches(scope,"REG_TAX_RECEIPT",doc))return Results.Conflict(new {code="OPERATIONS_DESTINATION_DOCUMENT_UNVERIFIED"});
                 if(saved.Values.Any(x=>x.Tax?.DocumentId==doc.Id || x.Tax?.PaymentReference==reference))
                     return Results.Conflict(new {code="OPERATIONS_REGIONAL_TAX_DUPLICATE_PAYMENT"});

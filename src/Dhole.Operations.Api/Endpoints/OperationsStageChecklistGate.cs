@@ -31,7 +31,7 @@ internal static class OperationsStageChecklistGate
         if(OperationsItineraryPolicy.DestinationCountry(stage.DepartmentCode) is not null)
         {
             var stages=await db.CaseStages.AsNoTracking().Where(s=>s.CaseId==operation.Id).ToArrayAsync(ct);
-            var docs=await db.Documents.AsNoTracking().Where(d=>d.CaseId==operation.Id && d.AccessClass==OperationsDocumentPolicy.Operational).ToArrayAsync(ct);
+            var docs=await db.Documents.AsNoTracking().Where(d=>d.Status != "REMOVED" && d.CaseId==operation.Id && d.AccessClass==OperationsDocumentPolicy.Operational).ToArrayAsync(ct);
             var allTasks=await db.CaseTasks.AsNoTracking().Where(t=>t.CaseId==operation.Id).ToArrayAsync(ct);
             destinationChecks=OperationsDestinationCommonPolicy.StageChecks(operation,stage,legs,serviceEntities,stages,docs,allTasks,DateTimeOffset.UtcNow);
             rules=rules.Concat(destinationChecks.Select(c=>new OperationsChecklistPolicy.Rule(c.Code,c.Title))).ToArray();
@@ -44,7 +44,7 @@ internal static class OperationsStageChecklistGate
         var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
         if (stage.DepartmentCode == "COORDINACION_ORIGEN" && OperationsMaritimeChecklistPolicy.Applies(operation.ModalityCode, opening))
         {
-            var fclDocuments = await db.Documents.AsNoTracking().Where(d => d.CaseId == operation.Id && d.AccessClass == OperationsDocumentPolicy.Operational).ToArrayAsync(ct);
+            var fclDocuments = await db.Documents.AsNoTracking().Where(d => d.Status != "REMOVED" && d.CaseId == operation.Id && d.AccessClass == OperationsDocumentPolicy.Operational).ToArrayAsync(ct);
             var hasShippingOrder = OperationsFclChecklistPolicy.HasShippingOrder(fclDocuments, stage.Id);
             var departureConfirmed = OperationsFclChecklistPolicy.DepartureConfirmed(await db.OriginProgress.AsNoTracking().SingleOrDefaultAsync(p => p.CaseStageId == stage.Id, ct), DateTimeOffset.UtcNow);
             var prealert = await db.CaseAuditEntries.AnyAsync(x => x.CaseStageId == stage.Id && x.ActionCode == "operations.origin.prealert.queued", ct);
@@ -54,13 +54,13 @@ internal static class OperationsStageChecklistGate
         }
         if (stage.DepartmentCode == "COORDINACION_ORIGEN" && OperationsAirChecklistPolicy.Applies(operation.ModalityCode, opening))
         {
-            var airDocuments = await db.Documents.AsNoTracking().Where(d => d.CaseId == operation.Id && d.AccessClass == OperationsDocumentPolicy.Operational).ToArrayAsync(ct);
+            var airDocuments = await db.Documents.AsNoTracking().Where(d => d.Status != "REMOVED" && d.CaseId == operation.Id && d.AccessClass == OperationsDocumentPolicy.Operational).ToArrayAsync(ct);
             return pending.Concat(rules.Where(r => !OperationsAirChecklistPolicy.CurrentFacts(r.Code, opening, airDocuments) ||
                 (OperationsAirChecklistPolicy.NeedsEvidence(r.Code) && !tasks.Any(t => t.RuleCode == r.Code && !string.IsNullOrWhiteSpace(t.Details))))
                 .Select(r => r.Code)).Distinct(StringComparer.Ordinal).ToArray();
         }
         if (!OperationsFtlChecklistPolicy.Applies(operation.ModalityCode, opening)) return pending;
-        var documents = await db.Documents.AsNoTracking().Where(d => d.CaseId == operation.Id && d.OwnerStageId == stage.Id &&
+        var documents = await db.Documents.AsNoTracking().Where(d => d.Status != "REMOVED" && d.CaseId == operation.Id && d.OwnerStageId == stage.Id &&
             d.AccessClass == OperationsDocumentPolicy.Operational).ToArrayAsync(ct);
         return pending.Concat(rules.Where(r => !OperationsFtlChecklistPolicy.CurrentFacts(r.Code, opening, documents) ||
             (OperationsFtlChecklistPolicy.NeedsEvidence(r.Code) && !tasks.Any(t => t.RuleCode == r.Code && !string.IsNullOrWhiteSpace(t.Details))))

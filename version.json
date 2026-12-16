@@ -5,6 +5,6 @@
   "version": "1.11.8",
   "ecosystemVersion": "7.9.14",
   "releaseId": "DH-20261216-OPERATIONS-ADMIN-DOCUMENT-HISTORY-7914",
-  "releaseStatus": "candidate-incomplete-ci-staging-pending",
+  "releaseStatus": "candidate-ci-staging-pending",
   "businessReleaseId": "DH-20261216-OPERATIONS-ADMIN-DOCUMENT-HISTORY-7914"
 }
