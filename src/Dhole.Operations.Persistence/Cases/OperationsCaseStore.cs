@@ -342,6 +342,8 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                         caseId = candidate.Id, candidate.Idtra, previousIdtra = oldIdtra,
                         candidate.Version, quoteId = input.QuoteId });
                     await db.SaveChangesAsync(ct);
+                    // Recover only the explicitly authorized invalid tail, if it is still free.
+                    await RecoverReconciledIdtraTailLockedAsync(db, 13073, "IDTRA999.12950", "QUO-00000-000722", ct);
                     await transaction.CommitAsync(ct);
                     return new AcceptedQuoteCaseCreatedResult(candidate.Id, candidate.Idtra, true);
                 }
@@ -1225,6 +1227,78 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             ON CONFLICT (series_code) DO UPDATE SET
               last_number = GREATEST(operations_case_sequences.last_number, EXCLUDED.last_number), updated_at_utc = now();
             """, ct);
+
+    // Maintenance-only recovery of a proven erroneous tail allocation. The ordinary
+    // configuration endpoint remains monotonic. The immutable case audit is the proof
+    // and the durable once-only marker; the same allocation lock serializes reuse.
+    public static async Task<bool> RecoverReconciledIdtraTailAsync(OperationsDbContext db,
+        long invalidNumber, string historicalIdtra, string quoteNumber, CancellationToken ct)
+    {
+        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+        await LockSequenceAsync(db, ct);
+        var recovered = await RecoverReconciledIdtraTailLockedAsync(db, invalidNumber, historicalIdtra, quoteNumber, ct);
+        await transaction.CommitAsync(ct);
+        return recovered;
+    }
+
+    private static async Task<bool> RecoverReconciledIdtraTailLockedAsync(OperationsDbContext db,
+        long invalidNumber, string historicalIdtra, string quoteNumber, CancellationToken ct)
+    {
+        const string recoveredAction = "operations.idtra.sequence.recovered-invalid-tail";
+        if (invalidNumber <= 1 || invalidNumber >= MaximumIdtra ||
+            !TryHistoricalNumber(historicalIdtra, out var historicalNumber) ||
+            historicalNumber >= invalidNumber ||
+            await ReadNextIdtraAsync(db, ct) != invalidNumber + 1)
+            return false;
+
+        var incorrectIdtra = $"IDTRA{invalidNumber}";
+        // Require the immediate predecessor to be an actual case, and reject
+        // any active occupation by number or visible identifier.
+        if (!await db.Cases.AsNoTracking().AnyAsync(x => x.SequenceNumber == invalidNumber - 1, ct) ||
+            await db.Cases.AsNoTracking().AnyAsync(x => x.SequenceNumber >= invalidNumber || x.Idtra == incorrectIdtra, ct))
+            return false;
+
+        var candidate = await db.Cases.AsNoTracking().SingleOrDefaultAsync(x =>
+            x.Idtra == historicalIdtra && x.SequenceNumber == historicalNumber &&
+            x.ApertureType == "AUTOMATIC" && x.SourceQuoteId != null, ct);
+        if (candidate is null || !await db.CaseQuoteLinks.AsNoTracking().AnyAsync(x =>
+            x.CaseId == candidate.Id && x.QuoteId == candidate.SourceQuoteId && x.IsPrimary &&
+            x.QuoteNumber == quoteNumber, ct))
+            return false;
+
+        if (await db.CaseAuditEntries.AsNoTracking().AnyAsync(x => x.CaseId == candidate.Id &&
+            x.ActionCode == recoveredAction, ct))
+            return false;
+
+        var prior = await db.CaseAuditEntries.AsNoTracking().Where(x => x.CaseId == candidate.Id &&
+            x.ActionCode == "operations.case.historical-idtra.reconciled").ToArrayAsync(ct);
+        if (prior.Length != 1 || prior[0].BeforeJson is null || prior[0].AfterJson is null)
+            return false;
+
+        using var before = JsonDocument.Parse(prior[0].BeforeJson!);
+        using var after = JsonDocument.Parse(prior[0].AfterJson!);
+        if (StringProperty(before.RootElement, "idtra") != incorrectIdtra ||
+            OptionalDecimalProperty(before.RootElement, "sequenceNumber") != invalidNumber ||
+            StringProperty(after.RootElement, "Idtra") != historicalIdtra ||
+            OptionalDecimalProperty(after.RootElement, "SequenceNumber") != historicalNumber ||
+            !Guid.TryParse(StringProperty(after.RootElement, "QuoteId"), out var auditedQuoteId) ||
+            auditedQuoteId != candidate.SourceQuoteId)
+            return false;
+
+        var changed = await db.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE operations.operations_case_sequences
+            SET last_number = {invalidNumber - 1}, updated_at_utc = now()
+            WHERE series_code = '00000' AND last_number = {invalidNumber};
+            """, ct);
+        if (changed != 1) return false;
+
+        OperationsAuditWriter.Case(db, candidate.Id, null, Guid.Empty, recoveredAction,
+            new { nextNumber = invalidNumber + 1, invalidIdtra = incorrectIdtra },
+            new { nextNumber = invalidNumber, historicalIdtra, quoteNumber,
+                reason = "Verified invalid tail allocation; authorized one-time recovery", reconciliationEventId = prior[0].EventId });
+        await db.SaveChangesAsync(ct);
+        return true;
+    }
 
     public static async Task<long> ReadNextIdtraAsync(OperationsDbContext db, CancellationToken ct)
     {

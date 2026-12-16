@@ -1,3 +1,7 @@
+## [1.11.4] - 2026-12-16
+
+- Recover the specifically authorized invalid IDTRA13073 only after matching historical reconciliation audit, QUO-00000-000722, free tail and predecessor; retain ordinary monotonic configuration and audit the one-time repair. CI and staging pending.
+
 ## [1.11.3] - 2026-12-16
 
 - Enable production checklist reconciliation and allow the active, assigned automatic-opening reviewer to complete authorized checklist tasks.
