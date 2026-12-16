@@ -302,10 +302,13 @@ public static class OperationsCaseWorkspaceEndpoints
                 .Select(t => new { t.Id, t.CaseStageId, t.Title, t.Details,
                     t.Status, t.Priority, t.AssignedUserId, t.DueAtUtc,
                     t.CompletedAtUtc }).ToArrayAsync(ct);
-            var snapshotJson = await db.AcceptedQuoteSnapshots.AsNoTracking().Where(x => x.CaseId == id)
-                .OrderByDescending(x => x.CommercialRevision).Select(x => x.SnapshotJson).FirstOrDefaultAsync(ct);
+            var acceptedSnapshot = await db.AcceptedQuoteSnapshots.AsNoTracking().Where(x => x.CaseId == id)
+                .OrderByDescending(x => x.CommercialRevision)
+                .Select(x => new { x.SnapshotJson, x.RecoveredDocumentStorageIds }).FirstOrDefaultAsync(ct);
+            var snapshotJson = acceptedSnapshot?.SnapshotJson;
             var commercialData = OperationsCommercialSnapshotReader.Summary(snapshotJson);
-            var quoteDocumentStorageIds = OperationsQuoteDocumentReferences.Read(snapshotJson);
+            var quoteDocumentStorageIds = OperationsQuoteDocumentReferences.Read(snapshotJson)
+                .Concat(acceptedSnapshot?.RecoveredDocumentStorageIds ?? []).Distinct().ToArray();
             var people = await labels.ReadAsync(validators.Select(v => v.UserId)
                 .Concat(stages.Where(s => s.AssignedUserId.HasValue).Select(s => s.AssignedUserId!.Value))
                 .Concat(stages.SelectMany(s => s.SupervisorUserIds)), ct);

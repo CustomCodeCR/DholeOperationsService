@@ -320,6 +320,7 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
                 .OnDelete(DeleteBehavior.Cascade);
             e.Property(x => x.SnapshotJson).HasColumnName("snapshot_json")
                 .HasColumnType("jsonb").IsRequired();
+            e.Property(x => x.RecoveredDocumentStorageIds).HasColumnName("recovered_document_storage_ids").HasColumnType("uuid[]");
             e.HasIndex(x => x.CaseId).IsUnique();
             e.HasIndex(x => x.EventId).IsUnique();
             e.HasIndex(x => new { x.QuoteId, x.AcceptedOptionId, x.CommercialRevision });
