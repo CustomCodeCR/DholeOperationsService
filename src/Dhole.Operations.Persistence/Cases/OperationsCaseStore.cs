@@ -264,6 +264,18 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         var manualCaseId = GuidProperty(accepted, "manualCaseId");
         var requestId = GuidProperty(accepted, "quoteLinkRequestId");
         var explicitManualEvent = manualCaseId != Guid.Empty || requestId != Guid.Empty;
+        if (!explicitManualEvent && await db.CaseQuoteLinks.AsNoTracking().AnyAsync(l =>
+            l.QuoteOptionId == input.AcceptedOptionId && (l.Status == "REPLACED_OPERATIONAL" || l.Status == "UNLINKED_OPERATIONAL"), ct))
+        {
+            if (!processed) { AddPricingInboxReceipt(input.SourceEventId, "pricing.quote.accepted.v1"); await db.SaveChangesAsync(ct); }
+            var current = await db.Cases.AsNoTracking().FirstOrDefaultAsync(c => c.SourceQuoteOptionId == input.AcceptedOptionId, ct);
+            await transaction.CommitAsync(ct);
+            return new AcceptedQuoteCaseCreatedResult(current?.Id ?? Guid.Empty, current?.Idtra ?? "", true);
+        }
+        if (!processed && !explicitManualEvent && await db.CaseQuoteLinks.AsNoTracking().AnyAsync(l =>
+            l.QuoteOptionId == input.AcceptedOptionId && (l.Status == "PENDING_OPERATIONAL_UNLINK" ||
+                (l.Status == "PENDING_OPERATIONAL" && l.Case.Idtra != historicalIdtra)), ct))
+            throw new InvalidOperationException("Operational IDTRA change pending; retry acceptance after reconciliation.");
         // An acceptance can arrive before Pricing has processed a previously
         // committed link request. The verified acceptance and reservation must
         // agree on the customer, company, option and modality before reuse.
@@ -271,7 +283,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             !await db.Cases.AsNoTracking().AnyAsync(c => c.SourceQuoteId == input.QuoteId, ct))
         {
             var pendingReservations = await db.CaseQuoteLinks.AsNoTracking()
-                .Where(l => l.QuoteOptionId == input.AcceptedOptionId && (l.Status == "PENDING_LINK" || l.Status == "PENDING_REPLACEMENT"))
+                .Where(l => l.QuoteOptionId == input.AcceptedOptionId && (l.Status == "PENDING_LINK" || l.Status == "PENDING_REPLACEMENT" || l.Status == "PENDING_OPERATIONAL"))
                 .Select(l => new { l.Id, l.CaseId, l.Case.Idtra, l.Case.SequenceNumber,
                     l.Case.CompanyId, l.Case.AccountId, l.Case.ModalityCode, l.Case.ApertureType })
                 .Where(l => !historicalNumber.HasValue || l.Idtra == historicalIdtra)
@@ -282,7 +294,6 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             {
                 var reserved = pendingReservations[0];
                 if (reserved.CompanyId != input.CompanyId || reserved.AccountId != input.AccountId ||
-                    reserved.ApertureType != "MANUAL" ||
                     !string.Equals(reserved.ModalityCode, input.ModalityCode, StringComparison.OrdinalIgnoreCase) ||
                     !TryHistoricalNumber(reserved.Idtra, out var reservedNumber) || reserved.SequenceNumber != reservedNumber)
                     throw new InvalidOperationException("Reserved IDTRA does not match accepted QUO.");
@@ -316,7 +327,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                 if (current.SourceQuoteId.HasValue || current.Status is "CANCELLED" or "COMPLETED" ||
                     !string.Equals(current.ModalityCode, input.ModalityCode, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("Historical IDTRA does not match the active manual case.");
-                var reservation = await db.CaseQuoteLinks.SingleOrDefaultAsync(l => l.CaseId == current.Id && (l.Status == "PENDING_LINK" || l.Status == "PENDING_REPLACEMENT"), ct);
+                var reservation = await db.CaseQuoteLinks.SingleOrDefaultAsync(l => l.CaseId == current.Id && (l.Status == "PENDING_LINK" || l.Status == "PENDING_REPLACEMENT" || l.Status == "PENDING_OPERATIONAL"), ct);
                 if (reservation is not null)
                     throw new InvalidOperationException("Historical IDTRA already has a pending quote link.");
                 manualCaseId = current.Id;
@@ -335,23 +346,31 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                 throw new InvalidOperationException("Manual quote link identity incomplete.");
             var caseLock = "operations-quote-link:" + manualCaseId.ToString("N");
             await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({caseLock}, 0));", ct);
-            var target = await db.Cases.SingleOrDefaultAsync(x => x.Id == manualCaseId && x.ApertureType == "MANUAL", ct);
+            var target = await db.Cases.SingleOrDefaultAsync(x => x.Id == manualCaseId, ct);
             var pending = await db.CaseQuoteLinks.SingleOrDefaultAsync(x => x.Id == requestId && x.CaseId == manualCaseId, ct);
-            if (target is null || pending is null || target.AccountId != input.AccountId ||
+            if (target is null || pending is null ||
+                target.AccountId != input.AccountId ||
                 target.CompanyId != input.CompanyId || target.Idtra != historicalIdtra ||
                 !string.Equals(target.ModalityCode, input.ModalityCode, StringComparison.OrdinalIgnoreCase) ||
                 (explicitManualEvent && pending.LinkedBy != input.ActorUserId) || pending.QuoteOptionId != input.AcceptedOptionId)
                 throw new InvalidOperationException("Manual quote link does not match its reserved case.");
+            if (processed)
+            {
+                await transaction.CommitAsync(ct);
+                return new AcceptedQuoteCaseCreatedResult(target.Id, target.Idtra, true);
+            }
             if (pending.Status == "ACCEPTED" && target.SourceQuoteId == input.QuoteId && target.SourceQuoteOptionId == input.AcceptedOptionId)
             {
                 if (!processed) { AddPricingInboxReceipt(input.SourceEventId, explicitManualEvent ? "pricing.quote.linked.v1" : "pricing.quote.accepted.v1"); await db.SaveChangesAsync(ct); }
                 await transaction.CommitAsync(ct);
                 return new AcceptedQuoteCaseCreatedResult(target.Id, target.Idtra, true);
             }
-            if (processed || pending.Status is not ("PENDING_LINK" or "PENDING_REPLACEMENT") || target.SourceQuoteId.HasValue || target.Status is "CANCELLED" or "COMPLETED")
+            if (processed || pending.Status is not ("PENDING_LINK" or "PENDING_REPLACEMENT" or "PENDING_OPERATIONAL") || target.SourceQuoteId.HasValue || target.Status is "CANCELLED" or "COMPLETED")
                 throw new InvalidOperationException("Manual quote link is no longer reserved.");
             if (pending.Status == "PENDING_REPLACEMENT")
                 await OperationsQuoteReservationReplacement.ConfirmAsync(db, pending, ct);
+            if (pending.Status == "PENDING_OPERATIONAL")
+                await OperationsQuoteReservationReplacement.ConfirmOperationalAsync(db, pending, false, ct);
             target.SourceQuoteId = input.QuoteId;
             target.SourceQuoteOptionId = input.AcceptedOptionId;
             target.UpdatedAtUtc = DateTimeOffset.UtcNow;
@@ -361,7 +380,8 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             pending.IsPrimary = true;
             pending.Status = "ACCEPTED";
             pending.SnapshotVersion = input.CommercialRevision;
-            db.AcceptedQuoteSnapshots.Add(new OperationsAcceptedQuoteSnapshot {
+            if (!await db.AcceptedQuoteSnapshots.AnyAsync(x => x.CaseId == target.Id, ct))
+                db.AcceptedQuoteSnapshots.Add(new OperationsAcceptedQuoteSnapshot {
                 CaseId = target.Id, EventId = input.SourceEventId, QuoteId = input.QuoteId,
                 AcceptedOptionId = input.AcceptedOptionId, CommercialRevision = input.CommercialRevision,
                 SnapshotJson = input.CommercialSnapshotJson, AcceptedAtUtc = input.AcceptedAtUtc
@@ -1374,6 +1394,14 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             System.Text.RegularExpressions.RegexOptions.CultureInvariant);
         return match.Success && long.TryParse(match.Groups[1].Value, out number)
             && number > 0 && number <= MaximumIdtra;
+    }
+
+    public static bool TryPricingIdtraSearchNumber(string value, out long number)
+    {
+        var normalized = value.Trim().ToUpperInvariant();
+        if (normalized.Length is > 0 and <= 12 && normalized.All(char.IsAsciiDigit))
+            return long.TryParse(normalized, out number) && number > 0 && number <= MaximumIdtra;
+        return TryHistoricalNumber(normalized, out number);
     }
 
     private static Task LockSequenceAsync(OperationsDbContext db, CancellationToken ct) =>
