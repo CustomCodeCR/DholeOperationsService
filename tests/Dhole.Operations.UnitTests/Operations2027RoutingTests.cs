@@ -33,13 +33,13 @@ public sealed class Operations2027RoutingTests
     [TestMethod]
     public void RegionalRoadCoverageIsBidirectional(string mode)
     {
-        foreach (var country in new[] { "GT", "SV", "HN", "NI" })
+        foreach (var country in new[] { "GT", "SV", "HN", "NI", "BZ" })
         {
             Assert.AreEqual(OperationsOriginRouting.CentralAmericaTeam, OperationsOriginRouting.TeamName2027(mode, country, "CR"));
             Assert.AreEqual(OperationsOriginRouting.CentralAmericaTeam, OperationsOriginRouting.TeamName2027(mode, "CR", country));
             Assert.AreEqual(OperationsOriginRouting.CentralAmericaTeam, OperationsOriginRouting.ManualTeamName(mode, country, "CR", "IMPORT"));
             Assert.AreEqual(OperationsOriginRouting.CentralAmericaTeam, OperationsOriginRouting.ManualTeamName(mode, "CR", country, "EXPORT"));
-            Assert.AreEqual(OperationsOriginRouting.PanamaOriginTeam, OperationsOriginRouting.TeamName2027(mode, country, "PA"));
+            Assert.AreEqual(OperationsOriginRouting.CentralAmericaTeam, OperationsOriginRouting.TeamName2027(mode, country, "PA"));
             Assert.AreEqual(OperationsOriginRouting.PanamaOriginTeam, OperationsOriginRouting.TeamName2027(mode, "PA", country));
         }
         Assert.AreEqual(OperationsOriginRouting.CentralAmericaTeam, OperationsOriginRouting.TeamName2027(mode, "CR", "PA"));

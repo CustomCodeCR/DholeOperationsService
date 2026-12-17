@@ -50,13 +50,16 @@ public static class OperationsDashboardEndpoints
             if (teamId.HasValue && !teams.Any(t => t.Id == teamId.Value))
                 return Results.Forbid();
 
-            var query = access.FilterVisibleCases(db.Cases.AsNoTracking(), http.User, company, teamId);
+            var query = access.FilterVisibleCases(db.Cases.AsNoTracking(), http.User, company, teamId, includeDocumentation: true);
 
             var total = await query.CountAsync(ct);
             var manual = await query.CountAsync(c => c.ApertureType == "MANUAL", ct);
             var automatic = await query.CountAsync(c => c.ApertureType == "AUTOMATIC", ct);
             var awaitingAssignment = await query.CountAsync(c =>
-                c.Stages.Any(s => s.Status == "PENDING" && s.TeamId == null), ct);
+                (c.Status == "ACTIVE" || c.Status == "OPEN" || c.Status == "APERTURA_VALIDADA") &&
+                c.Stages.Any(s => s.DepartmentCode != "APERTURAS" && s.DepartmentCode != "DOCUMENTACION" &&
+                    (s.Status == "PENDING" || s.Status == "READY" || s.Status == "IN_PROGRESS") &&
+                    !db.StageAssignments.Any(a => a.CaseStageId == s.Id && a.ReleasedAtUtc == null)), ct);
             var inReview = await query.CountAsync(c =>
                 db.ApertureValidations.Any(v =>
                     v.CaseStage.CaseId == c.Id && v.Status == "PENDING" &&

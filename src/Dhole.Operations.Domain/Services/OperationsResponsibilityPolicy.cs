@@ -41,9 +41,9 @@ public static class OperationsResponsibilityPolicy
         if (opening is not null) return opening.Id;
 
         // Support work may appear only when no operational responsibility is active or queued.
-        var support = Best(stages.Where(s => !Cargo(s) && s.DepartmentCode != "APERTURAS" && Active(s)));
+        var support = Best(stages.Where(s => !Cargo(s) && s.DepartmentCode is not ("APERTURAS" or "DOCUMENTACION") && Active(s)));
         if (support is not null) return support.Id;
-        var pending = Best(stages.Where(s => !Cargo(s) && s.Status == "PENDING"));
+        var pending = Best(stages.Where(s => !Cargo(s) && s.DepartmentCode != "DOCUMENTACION" && s.Status == "PENDING"));
         if (pending is not null) return pending.Id;
         return Best(stages.Where(s => Cargo(s) && s.Status == "COMPLETED"))?.Id;
     }

@@ -92,9 +92,12 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
         var documentScope = includeDocumentation && HasScope(user, "operations.document.manage") &&
             (department == null || department == "DOCUMENTACION");
         return query.Where(c =>
-            (documentScope && db.TeamMembers.Any(m => m.UserId == actor.Value && m.Team.IsActive &&
-                m.Team.CompanyId == c.CompanyId && m.Team.DepartmentCode == "DOCUMENTACION" &&
-                (!teamId.HasValue || m.TeamId == teamId))) ||
+            (documentScope && (admin
+                ? db.Teams.Any(t => t.CompanyId == c.CompanyId && t.IsActive && t.DepartmentCode == "DOCUMENTACION" &&
+                    (!teamId.HasValue || t.Id == teamId))
+                : db.TeamMembers.Any(m => m.UserId == actor.Value && m.Team.IsActive &&
+                    m.Team.CompanyId == c.CompanyId && m.Team.DepartmentCode == "DOCUMENTACION" &&
+                    (!teamId.HasValue || m.TeamId == teamId)))) ||
             (allScope && db.TeamMembers.Any(m => m.UserId == actor.Value && m.Team.IsActive &&
                 m.Team.CompanyId == c.CompanyId &&
                 (m.RoleCode == OperationsTeamResponsibility.LogisticsManager || m.RoleCode == OperationsTeamResponsibility.OperationsHead)) &&

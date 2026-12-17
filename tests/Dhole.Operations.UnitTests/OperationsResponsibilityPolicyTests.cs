@@ -42,7 +42,7 @@ public class OperationsResponsibilityPolicyTests
         var transit = Stage("TRANSITO", "IN_PROGRESS");
         var waiting = Stage("DESTINO_GT", "WAITING_ARRIVAL");
         Assert.AreEqual<Guid?>(transit.Id, OperationsResponsibilityPolicy.Select(new[] { waiting, doc, transit }));
-        Assert.AreEqual<Guid?>(doc.Id, OperationsResponsibilityPolicy.Select(new[] { doc, transit with { Status = "COMPLETED" } }));
+        Assert.AreEqual<Guid?>(transit.Id, OperationsResponsibilityPolicy.Select(new[] { doc, transit with { Status = "COMPLETED" } }));
     }
 
     [TestMethod]

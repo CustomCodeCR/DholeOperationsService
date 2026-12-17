@@ -24,7 +24,7 @@ public static class OperationsRoadDocumentAccess
         // whether the Documentation workflow has started or completed.
         if (await access.CanWorkDocumentationAsync(caseId, user, ct))
         {
-            var documentary = stages.FirstOrDefault(s => s.DepartmentCode == "DOCUMENTACION" && s.Status is not ("COMPLETED" or "CANCELLED" or "SKIPPED"));
+            var documentary = stages.FirstOrDefault(s => s.DepartmentCode == "DOCUMENTACION" && s.Status is not ("CANCELLED" or "SKIPPED"));
             if (documentary is not null) return documentary;
         }
         foreach (var stage in stages.OrderBy(s => s.DepartmentCode == "DOCUMENTACION" ? 0 : s.DepartmentCode == "COORDINACION_ORIGEN" ? 1 : 2).ThenBy(s => s.Id))
