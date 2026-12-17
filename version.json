@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "1.14.2",
-  "ecosystemVersion": "7.12.2",
-  "releaseId": "DH-20261217-OPERATIONS-DOCUMENTATION-LAND-HOTFIX-7122",
+  "version": "1.14.3",
+  "ecosystemVersion": "7.12.3",
+  "releaseId": "DH-20261217-CRM-PRICING-INBOX-RECOVERY-7123",
   "releaseStatus": "draft-incomplete-not-for-integration",
-  "businessReleaseId": "DH-20261217-OPERATIONS-DOCUMENTATION-LAND-HOTFIX-7122"
+  "businessReleaseId": "DH-20261217-CRM-PRICING-INBOX-RECOVERY-7123"
 }
