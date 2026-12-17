@@ -345,7 +345,7 @@ public static class OperationsWorkflow2027Endpoints
             if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.workflow.complete-documentation")) return Results.Forbid();
             if (!Enabled(config)) return Results.Conflict(new { code = "OPERATIONS_WORKFLOW_DISABLED" });
             var actor = OperationsCaseAccess.UserId(http.User);
-            if (actor is null || !Has(http, "operations.document.manage") || !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
+            if (actor is null || !Has(http, "operations.document.manage") || !await access.CanReadDocumentAsync(id, http.User, ct)) return Results.Forbid();
             if (input.ExpectedCaseVersion < 1 || input.ExpectedStageVersion < 1 || !Evidence(input.Evidence)) return Results.BadRequest();
             try
             {
@@ -356,7 +356,7 @@ public static class OperationsWorkflow2027Endpoints
                 var stages = await db.CaseStages.Where(s => s.CaseId == id).ToListAsync(ct);
                 var stage = stages.SingleOrDefault(s => s.DepartmentCode == "DOCUMENTACION");
                 if (operation is null || !Open(operation) || stage is null ||
-                    !await access.CanEditAssignedStageAsync(stage.Id, http.User, ct)) return Results.Forbid();
+                    (!await access.CanWorkDocumentationAsync(id, http.User, ct) && !await access.CanEditAssignedStageAsync(stage.Id, http.User, ct))) return Results.Forbid();
                 if (operation.Version != input.ExpectedCaseVersion || stage.Version != input.ExpectedStageVersion) return Conflict();
                 if (stage.Status is not ("READY" or "IN_PROGRESS") ||
                     !OperationsTransportOwnership.TransitSatisfied(operation, stages) ||

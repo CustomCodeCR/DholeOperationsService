@@ -252,7 +252,8 @@ public static class OperationsEndpoints
             Guid id, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
         {
             if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.cases.view-detail")) return Results.Forbid();
-            if (!await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
+            if (!await access.CanReadDocumentAsync(id, http.User, ct)) return Results.Forbid();
+            var documentOnly = !await access.CanReadAsync(id, http.User, ct);
             var result = await db.Cases.AsNoTracking().Where(x => x.Id == id)
                 .Select(x => new
                 {
@@ -261,9 +262,21 @@ public static class OperationsEndpoints
                     x.ApertureType, x.SourceQuoteId, x.SourceQuoteOptionId,
                     x.Status, x.Priority, x.ComplexityPoints, x.CreatedBy, x.CreatedAtUtc,
                     x.UpdatedAtUtc, x.Version, x.OpeningDataJson,
-                    Stages = x.Stages.Select(s => new { s.Id, s.DepartmentCode, s.Status, s.TeamId, s.Version })
+                    Stages = x.Stages.Where(s => !documentOnly || s.DepartmentCode == "DOCUMENTACION").Select(s => new { s.Id, s.DepartmentCode, s.Status, s.TeamId, s.Version })
                 }).SingleAsync(ct);
-            return Results.Ok(result with { OpeningDataJson = OperationsOriginDetails.ReadForClient(result.OpeningDataJson) });
+            var opening = OperationsOriginDetails.ReadForClient(result.OpeningDataJson);
+            if (documentOnly)
+            {
+                var shared = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(opening));
+                var permitted = new System.Text.Json.Nodes.JsonObject();
+                foreach (var field in new[] { "clientName", "shipmentType", "pol", "poe", "pod", "polId", "poeId", "podId",
+                    "cargoDescription", "actualWeightValue", "actualWeightUnit", "estimatedWeightValue", "estimatedWeightUnit",
+                    "volumeValue", "volumeUnit", "packageCount", "bookingNumber", "booking", "gcf", "incoterm",
+                    "shipper", "consignee", "notify", "shipperName", "consigneeName", "notifyName", "hbl", "mbl" })
+                    if (shared.TryGetPropertyValue(field, out var value)) permitted[field] = value?.DeepClone();
+                opening = permitted.ToJsonString();
+            }
+            return Results.Ok(result with { OpeningDataJson = opening });
         });
 
         // Server-side filtering is required: a page-local search hides authorized
@@ -285,7 +298,7 @@ public static class OperationsEndpoints
 
             var size = Math.Clamp(pageSize ?? 25, 1, 100);
             var currentPage = Math.Max(1, page ?? 1);
-            var query = access.FilterVisibleCases(db.Cases.AsNoTracking(), http.User, company);
+            var query = access.FilterVisibleCases(db.Cases.AsNoTracking(), http.User, company, includeDocumentation: true);
             if (!string.IsNullOrWhiteSpace(q))
             {
                 var pattern = Dhole.Operations.Persistence.Cases.OperationsGcfReadQuery.Pattern(q.Trim());

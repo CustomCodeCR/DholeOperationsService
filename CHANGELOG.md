@@ -1,3 +1,8 @@
+## [1.13.2] - 2026-12-17
+
+- Transversal documentary ACL, scoped workspace and checklist; audit-based regional Origin pool recovery and route coverage.
+- Candidate; CI and staging validation pending.
+
 ## [1.13.1] - 2026-12-17
 
 - Reserve a replacement separately while retaining the previous reservation; release the old pending link only after authenticated Pricing confirmation. Preserve existing cases, sequence and accepted commercial snapshots.

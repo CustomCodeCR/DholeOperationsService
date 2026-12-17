@@ -256,4 +256,37 @@ public sealed class OperationsStageAccessPostgresTests
         Assert.AreEqual(documentation.Id, (await OperationsRoadDocumentAccess.EditOwnerAsync(operation.Id, admin, access, db, ct))?.Id);
         await tx.RollbackAsync();
     }
+    [TestMethod]
+    public async Task DocumentaryMembershipIsTransversalWithoutGrantingOperationalAccess()
+    {
+        var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
+        if (string.IsNullOrWhiteSpace(connection)) Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
+        await using var db = new OperationsDbContext(new DbContextOptionsBuilder<OperationsDbContext>().UseNpgsql(connection!).Options);
+        await db.Database.MigrateAsync();
+        await using var tx = await db.Database.BeginTransactionAsync();
+        var company = Guid.NewGuid(); var actor = Guid.NewGuid();
+        var team = new OperationsTeam { CompanyId = company, DepartmentCode = "DOCUMENTACION", Name = "Docs" };
+        var member = new OperationsTeamMember { TeamId = team.Id, Team = team, UserId = actor };
+        var operation = new OperationsCase { CompanyId = company, AccountId = Guid.NewGuid(), ExecutiveUserId = actor,
+            Idtra = "IDTRA" + Guid.NewGuid().ToString("N")[..24], SeriesCode = "IDTRA",
+            ModalityCode = "FTL", Status = "ACTIVE", CreatedBy = actor };
+        var origin = new OperationsCaseStage { Case = operation, CaseId = operation.Id, DepartmentCode = "COORDINACION_ORIGEN", Status = "READY" };
+        db.AddRange(team,member,operation,origin);
+        await db.SaveChangesAsync();
+        var access = new OperationsCaseAccess(db);
+        var user = User(actor, company, "operations.case.read operations.document.manage");
+        Assert.IsTrue(await access.CanReadDocumentAsync(operation.Id,user,CancellationToken.None));
+        Assert.IsTrue(await access.CanWorkDocumentationAsync(operation.Id,user,CancellationToken.None));
+        Assert.IsFalse(await access.CanReadAsync(operation.Id,user,CancellationToken.None));
+        Assert.IsFalse(await access.CanEditAssignedStageAsync(origin.Id,user,CancellationToken.None));
+        Assert.IsFalse(await access.CanReadDocumentAsync(operation.Id,User(actor,Guid.NewGuid(),"operations.case.read operations.document.manage"),CancellationToken.None));
+        operation.Status = "COMPLETED";
+        await db.SaveChangesAsync();
+        Assert.IsTrue(await access.CanReadDocumentAsync(operation.Id,user,CancellationToken.None));
+        Assert.IsFalse(await access.CanWorkDocumentationAsync(operation.Id,user,CancellationToken.None));
+        team.IsActive = false;
+        await db.SaveChangesAsync();
+        Assert.IsFalse(await access.CanReadDocumentAsync(operation.Id,user,CancellationToken.None));
+        await tx.RollbackAsync();
+    }
 }

@@ -61,7 +61,7 @@ internal static class HouseBillDocumentDraftEndpoints
             if (!bool.TryParse(config["OperationsDocuments:Enabled"], out var enabled) || !enabled ||
                 actor is null || !OperationsCaseAccess.HasScope(http.User, "dhole.operations.documents.create") ||
                 !OperationsCaseAccess.HasScope(http.User, "dhole.operations.documents.view") ||
-                !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
+                !await access.CanReadDocumentAsync(id, http.User, ct)) return Results.Forbid();
             if (input.ExpectedCaseVersion < 1 || input.ExpectedDraftVersion < 0 ||
                 input.Inputs is null || !input.Inputs.IsValid())
                 return Results.BadRequest(new { code = "OPERATIONS_HBL_DRAFT_INVALID" });
