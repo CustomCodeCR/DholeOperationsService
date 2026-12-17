@@ -27,6 +27,7 @@ public static class OperationsQuoteBindingSnapshot
             "SELECT nextval('operations.quote_binding_version') AS \"Value\"").ToArrayAsync(ct)).Single();
         db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.quote-binding.confirmed.v1",
             JsonSerializer.Serialize(new { rateId, companyId, accountId, actorId, version,
-                complete, allowAutoEnqueue = allowAutoEnqueue && complete, links })));
+                complete, allowAutoEnqueue = allowAutoEnqueue && complete, links }),
+            "operations-quote-binding:" + rateId.ToString("D")));
     }
 }
