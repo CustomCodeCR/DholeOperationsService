@@ -37,7 +37,8 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
         var group = config["Redis:PricingAcceptance:ConsumerGroup"] ??
             "dhole-operations-pricing-acceptance";
         var consumer = config["Redis:PricingAcceptance:ConsumerName"] ??
-            "operations-pricing-acceptance";
+            Environment.MachineName;
+        RedisValue recoveryCursor = "0-0";
         var dbRedis = redis.GetDatabase();
 
         while (!stoppingToken.IsCancellationRequested)
@@ -54,11 +55,14 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
 
                 // Existing pending events AND new events are read on every cycle,
                 // so one malformed older payload cannot block newer work.
-                var pending = await dbRedis.StreamReadGroupAsync(
-                    stream, group, consumer, "0-0", count:20);
+                // Scan the entire pending list, including messages owned by a previous worker.
+                // Idle delay prevents a permanently failing entry from starving succeeding entries.
+                var claimed = await dbRedis.StreamAutoClaimAsync(stream, group, consumer, 60000,
+                    recoveryCursor, count:20);
+                recoveryCursor = claimed.NextStartId;
                 var fresh = await dbRedis.StreamReadGroupAsync(
                     stream, group, consumer, ">", count:20);
-                foreach (var entry in pending.Concat(fresh).DistinctBy(x => x.Id))
+                foreach (var entry in claimed.ClaimedEntries.Concat(fresh).DistinctBy(x => x.Id))
                 {
                     var type = Field(entry, "message_type");
                     if (string.IsNullOrWhiteSpace(type)) type = Field(entry, "type");
@@ -107,8 +111,8 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
                     catch (Exception error)
                     {
                         logger.LogError(error,
-                            "Accepted Pricing event {EventId} not committed. Pending Redis message retained",
-                            eventId);
+                            "Accepted Pricing event {EventId} at Redis entry {EntryId} not committed. Pending Redis message retained",
+                            eventId, entry.Id);
                     }
                 }
             }
@@ -281,7 +285,7 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
         Guid accountId, string clientName, Guid acceptedBy, CancellationToken ct)
     {
         var baseAddress = config["Crm:OperationsAcceptance:BaseAddress"];
-        var serviceKey = config["Crm:OperationsAcceptance:InternalServiceKey"];
+        var serviceKey = config["Crm:OperationsAcceptance:ProjectionKey"];
         if (!Uri.TryCreate(baseAddress, UriKind.Absolute, out var baseUri) ||
             baseUri.Scheme is not ("http" or "https") ||
             !string.IsNullOrWhiteSpace(baseUri.UserInfo) ||
@@ -299,11 +303,22 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
         request.Headers.TryAddWithoutValidation("X-Dhole-Accepted-By", acceptedBy.ToString("D"));
         using var response = await clients.CreateClient("crm-pricing-acceptance")
             .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
-        if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Conflict)
-            throw new InvalidOperationException("CRM account or executive needs correction; " +
-                "name-only quotes require a unique active CRM account.");
+        if (response.StatusCode == HttpStatusCode.Conflict)
+        {
+            // Log only known business conflict codes, never CRM response bodies or credentials.
+            string code = "CRM_ACCOUNT_CONFLICT";
+            try
+            {
+                using var problem = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
+                var reported = ReadString(problem.RootElement, "code");
+                if (reported is "CRM_EXECUTIVE_UNASSIGNED" or "CRM_EXECUTIVE_INACTIVE" or "CRM_ACCOUNT_NAME_AMBIGUOUS")
+                    code = reported;
+            }
+            catch (JsonException) { }
+            throw new InvalidOperationException($"CRM acceptance conflict: {code} (HTTP 409).");
+        }
         if (!response.IsSuccessStatusCode)
-            throw new InvalidOperationException("CRM acceptance identity could not be verified.");
+            throw new InvalidOperationException($"CRM acceptance projection rejected (HTTP {(int)response.StatusCode}).");
 
         var account = await response.Content.ReadFromJsonAsync<CrmAcceptedAccount>(
             cancellationToken: ct);

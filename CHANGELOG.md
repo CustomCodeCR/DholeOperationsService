@@ -1,3 +1,8 @@
+## [1.14.3] - 2026-12-17
+
+- Use the dedicated CRM acceptance credential, reclaim abandoned Redis entries with a cursor and preserve safe structured failure diagnostics.
+- Candidate only: CI, authenticated staging, production recovery evidence and coordinated promotion pending.
+
 ## [1.14.2] - 2026-12-17
 
 - Candidate (incomplete): transversal dashboard predicate, documentary stage and checklist at opening, protected document ownership, team-filter parity and verified Central American Origin coverage. Intermediate CR workflow and staging acceptance pending.
