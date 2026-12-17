@@ -1,3 +1,4 @@
+using Dhole.Operations.Api.Endpoints;
 using Dhole.Operations.Domain.Models;
 using Dhole.Operations.Persistence;
 using Dhole.Operations.Persistence.Cases;
@@ -8,6 +9,35 @@ namespace Dhole.Operations.IntegrationTests;
 [TestClass]
 public sealed class OperationsOperationalIdtraBindingTests
 {
+    [TestMethod]
+    public async Task ConfirmedDiscoveryExcludesReservationsAndBlocksDuringReplacement()
+    {
+        await using var db = new OperationsDbContext(new DbContextOptionsBuilder<OperationsDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        var quote = Guid.NewGuid();
+        var company = Guid.NewGuid();
+        var account = Guid.NewGuid();
+        var actor = Guid.NewGuid();
+        var first = new OperationsCase { CompanyId = company, AccountId = account, ModalityCode = "Fcl",
+            Idtra = "IDTRA999.13060", SequenceNumber = 13060, SourceQuoteId = quote, SourceQuoteOptionId = quote };
+        var second = new OperationsCase { CompanyId = company, AccountId = account, ModalityCode = "Fcl",
+            Idtra = "IDTRA999.13078", SequenceNumber = 13078, SourceQuoteId = quote, SourceQuoteOptionId = quote };
+        var target = new OperationsCase { CompanyId = company, AccountId = account, ModalityCode = "Fcl",
+            Idtra = "IDTRA999.13079", SequenceNumber = 13079 };
+        db.Cases.AddRange(first, second, target);
+        db.CaseQuoteLinks.AddRange(new OperationsCaseQuoteLink { CaseId = first.Id, QuoteId = quote, QuoteOptionId = quote,
+            IsPrimary = true, Status = "ACCEPTED", LinkedBy = actor },
+            new OperationsCaseQuoteLink { CaseId = second.Id, QuoteId = quote, QuoteOptionId = quote,
+                IsPrimary = true, Status = "ACCEPTED", LinkedBy = actor });
+        await db.SaveChangesAsync();
+        var query = OperationsCommercialReviewEndpoints.ConfirmedQuoteIdtraCandidates(db, db.Cases, quote, company);
+        Assert.AreEqual(2, await query.CountAsync());
+        db.CaseQuoteLinks.Add(new OperationsCaseQuoteLink { CaseId = target.Id, QuoteId = quote, QuoteOptionId = quote,
+            Status = "PENDING_OPERATIONAL", LinkedBy = actor });
+        await db.SaveChangesAsync();
+        Assert.AreEqual(0, await query.CountAsync());
+    }
+
     [TestMethod]
     public async Task ConfirmedReplacementArchivesOldLinkAndPreservesBothCases()
     {
