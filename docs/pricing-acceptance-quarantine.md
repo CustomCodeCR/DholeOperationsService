@@ -7,3 +7,5 @@
 - After remediation, use scripts/replay_pricing_acceptance_quarantine.lua in dry-run mode for a selected quarantine ID, then apply only with explicit approval. Preserve the original event ID and verify DB Inbox receipt, QUO binding and single IDTRA. Never replay untrusted source or invented IDs.
 - Historical unassigned land origin preview is default; OperationsHistoricalRecovery:Apply is opt-in. Existing automatic workflows remain unchanged. Verify actual route via the authoritative catalog before applying recovery; no city-name guessing.
 - Required before merge: Redis restart/ack durability and concurrent replay tests, CRM/auth authorization tests, mixed valid/invalid/old PEL tests, compilation, verified route and actual staging recovery. No production deployment authorized.
+
+- Missing documentary stages are previewed independently, then restored only in apply mode with a verified active audit actor (OperationsHistoricalRecovery:ActorUserId). The documentary-only checklist pass never advances the principal stage. Existing documentary stages, assignments and closed cases are not rewritten.

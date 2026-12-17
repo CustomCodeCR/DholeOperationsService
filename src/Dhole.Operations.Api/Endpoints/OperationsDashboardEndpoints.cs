@@ -52,14 +52,24 @@ public static class OperationsDashboardEndpoints
 
             var query = access.FilterVisibleCases(db.Cases.AsNoTracking(), http.User, company, teamId, includeDocumentation: true);
 
+            var documentaryView = teamId.HasValue
+                ? teams.Any(t => t.Id == teamId.Value && t.DepartmentCode == "DOCUMENTACION")
+                : !readAll && teams.Length > 0 && teams.All(t => t.DepartmentCode == "DOCUMENTACION");
+
             var total = await query.CountAsync(ct);
             var manual = await query.CountAsync(c => c.ApertureType == "MANUAL", ct);
             var automatic = await query.CountAsync(c => c.ApertureType == "AUTOMATIC", ct);
-            var awaitingAssignment = await query.CountAsync(c =>
-                (c.Status == "ACTIVE" || c.Status == "OPEN" || c.Status == "APERTURA_VALIDADA") &&
-                c.Stages.Any(s => s.DepartmentCode != "APERTURAS" && s.DepartmentCode != "DOCUMENTACION" &&
-                    (s.Status == "PENDING" || s.Status == "READY" || s.Status == "IN_PROGRESS") &&
-                    !db.StageAssignments.Any(a => a.CaseStageId == s.Id && a.ReleasedAtUtc == null)), ct);
+            var awaitingAssignment = documentaryView
+                ? await query.CountAsync(c => c.Status != "COMPLETED" && c.Status != "CANCELLED" &&
+                    (!c.Stages.Any(s => s.DepartmentCode == "DOCUMENTACION") ||
+                     c.Stages.Any(s => s.DepartmentCode == "DOCUMENTACION" &&
+                         (s.Status == "PENDING" || s.Status == "READY" || s.Status == "IN_PROGRESS") &&
+                         !db.StageAssignments.Any(a => a.CaseStageId == s.Id && a.ReleasedAtUtc == null))), ct)
+                : await query.CountAsync(c =>
+                    (c.Status == "ACTIVE" || c.Status == "OPEN" || c.Status == "APERTURA_VALIDADA") &&
+                    c.Stages.Any(s => s.DepartmentCode != "APERTURAS" && s.DepartmentCode != "DOCUMENTACION" &&
+                        (s.Status == "PENDING" || s.Status == "READY" || s.Status == "IN_PROGRESS") &&
+                        !db.StageAssignments.Any(a => a.CaseStageId == s.Id && a.ReleasedAtUtc == null)), ct);
             var inReview = await query.CountAsync(c =>
                 db.ApertureValidations.Any(v =>
                     v.CaseStage.CaseId == c.Id && v.Status == "PENDING" &&
@@ -89,12 +99,19 @@ public static class OperationsDashboardEndpoints
 
             var items = rawItems.Select(c =>
             {
-                var currentStageId = OperationsResponsibilityPolicy.Select(c.Stages.Select(s =>
-                    new OperationsResponsibilityPolicy.Stage(s.Id, s.DepartmentCode, s.Status, s.StartedAtUtc)));
+                var currentStageId = documentaryView
+                    ? c.Stages.Where(s => s.DepartmentCode == "DOCUMENTACION").Select(s => (Guid?)s.Id).SingleOrDefault()
+                    : OperationsResponsibilityPolicy.Select(c.Stages.Select(s =>
+                        new OperationsResponsibilityPolicy.Stage(s.Id, s.DepartmentCode, s.Status, s.StartedAtUtc)));
                 var stage = c.Stages.FirstOrDefault(s => s.Id == currentStageId);
-                return new { c.Id, c.Idtra, c.ModalityCode, c.Status, c.Priority, c.ApertureType, c.SourceQuoteId,
+                return new { c.Id, c.Idtra, c.ModalityCode,
+                    Status = documentaryView ? stage?.Status ?? "DOCUMENTATION_STAGE_MISSING" : c.Status,
+                    c.Priority, c.ApertureType, c.SourceQuoteId,
                     c.CreatedAtUtc, CurrentStageId = currentStageId, TeamId = stage?.TeamId,
-                    DepartmentCode = stage?.DepartmentCode, c.CanReview, c.ApprovedReviews, c.PendingReviews };
+                    DepartmentCode = documentaryView ? "DOCUMENTACION" : stage?.DepartmentCode,
+                    CanReview = !documentaryView && c.CanReview,
+                    ApprovedReviews = documentaryView ? 0 : c.ApprovedReviews,
+                    PendingReviews = documentaryView ? 0 : c.PendingReviews };
             }).ToArray();
 
             return Results.Ok(new

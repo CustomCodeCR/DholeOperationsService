@@ -51,6 +51,7 @@ services:
       OperationsItinerary__Enabled: ${OPERATIONS_ITINERARY_ENABLED:-false}
       OperationsWorkflow2027__Enabled: ${OPERATIONS_WORKFLOW_2027_ENABLED:-false}
       OperationsHistoricalRecovery__Apply: ${OPERATIONS_HISTORICAL_RECOVERY_APPLY:-false}
+      OperationsHistoricalRecovery__ActorUserId: ${OPERATIONS_HISTORICAL_RECOVERY_ACTOR_USER_ID:-}
     networks: [dhole-runtime]
 networks:
   dhole-runtime:
