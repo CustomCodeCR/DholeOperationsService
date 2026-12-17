@@ -21,7 +21,7 @@ public static class OperationsStageChecklistPolicy
                 !(code == transitionRule && t.Status is ("PENDING" or "IN_PROGRESS"))))
                 missing.Add(code);
         }
-        foreach (var task in rows.Where(t => t.RuleCode == null && t.Status is not ("COMPLETED" or "CANCELLED" or "SKIPPED")))
+        foreach (var task in rows.Where(t => t.RuleCode == null && t.IsBlocking && t.Status is not ("COMPLETED" or "CANCELLED" or "SKIPPED")))
             missing.Add(task.Id.ToString());
         return missing.ToArray();
     }

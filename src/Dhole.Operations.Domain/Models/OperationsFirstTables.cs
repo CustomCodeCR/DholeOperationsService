@@ -54,6 +54,7 @@ public sealed class OperationsCaseMilestone
 public sealed class OperationsCaseTask
 {
     // Explicit owner is independent of workflow assignment. Null preserves legacy stage-owned tasks.
+    public bool IsBlocking { get; set; } = true;
     public Guid? OwnerTeamId { get; set; }
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid CaseId { get; set; }
