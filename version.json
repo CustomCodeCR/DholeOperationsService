@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "1.14.4",
-  "ecosystemVersion": "7.12.4",
-  "releaseId": "DH-20261217-DYNAMICS-LIVE-OPERATIONS-BINDING-7124",
+  "version": "1.15.0",
+  "ecosystemVersion": "7.13.0",
+  "releaseId": "DH-20261217-IDTRA-LAST-UPDATE-7130",
   "releaseStatus": "draft-incomplete-not-for-integration",
-  "businessReleaseId": "DH-20261217-DYNAMICS-LIVE-OPERATIONS-BINDING-7124"
+  "businessReleaseId": "DH-20261217-IDTRA-LAST-UPDATE-7130"
 }

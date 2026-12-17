@@ -1,3 +1,8 @@
+## [1.15.0] - 2026-12-17
+
+- Derive the existing detail updatedAtUtc from persisted case and related audit clocks, without changing case versions, inventing historical dates or mutating data on read.
+- Candidate only; CI, authenticated staging and promotion pending.
+
 ## [1.14.4] - 2026-12-17
 
 - Add private credential-scoped authoritative binding resolution and bounded transactional outbox replay, preserving operational IDs.
