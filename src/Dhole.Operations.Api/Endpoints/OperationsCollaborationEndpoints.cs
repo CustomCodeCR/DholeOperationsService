@@ -21,7 +21,7 @@ public static class OperationsCollaborationEndpoints
     public sealed record TaskEdit(long ExpectedVersion, string Title, string? Details, string? AutomaticTrigger = null, Guid? AssignedUserId = null, DateTimeOffset? DueAtUtc = null, bool? IsBlocking = null);
     public sealed record CustomerStatusInput(long ExpectedVersion, string Body);
     public sealed record TaskComplete(long ExpectedVersion, bool Completed, string? Evidence = null, string? EventDate = null);
-    public sealed record TeamAccess(Guid Id, string Name, string DepartmentCode, bool CanNote, bool CanManage, bool CanFollow, Guid[] StageIds);
+    public sealed record TeamAccess(Guid Id, string Name, string DepartmentCode, bool CanNote, bool CanManage, bool CanFollow, Guid[] StageIds, bool CanCreateNote = false);
     public sealed record ChecklistPlan(string DepartmentCode, string State, OperationsChecklistPolicy.Rule[] Rules);
 
     private static bool Valid(string? value, int max) => !string.IsNullOrWhiteSpace(value) && value.Trim().Length <= max;
@@ -44,14 +44,38 @@ public static class OperationsCollaborationEndpoints
             .OrderBy(t => t.Name).ThenBy(t => t.Id)
             .Select(t => new { t.Id, t.Name, t.DepartmentCode,
                 StageIds = db.CaseStages.Where(s => s.CaseId == caseId && s.TeamId == t.Id && s.Status != "SKIPPED").Select(s => s.Id).ToArray() }).ToArrayAsync(ct);
-        return teams.Select(t => {
+        var result = new List<TeamAccess>();
+        foreach (var t in teams) {
             var member = memberships.Any(m => m.TeamId == t.Id);
             var supervise = memberships.Any(m => m.TeamId == t.Id && m.IsSupervisor && m.RoleCode != OperationsTeamResponsibility.Operator);
             var manage = global || (origin && t.DepartmentCode == "COORDINACION_ORIGEN");
-            if (documentOnly && t.DepartmentCode != "DOCUMENTACION") return new TeamAccess(t.Id,t.Name,t.DepartmentCode,false,false,false,t.StageIds);
-            return new TeamAccess(t.Id, t.Name, t.DepartmentCode, !documentOnly && (manage || supervise), manage, global || member || manage || documental && t.DepartmentCode == "DOCUMENTACION", t.StageIds);
-        }).Where(t => t.CanNote || t.CanManage || t.CanFollow).ToArray();
+            if (documentOnly && t.DepartmentCode != "DOCUMENTACION") continue;
+            var canNote = !documentOnly && (manage || supervise);
+            var canCreateNote = canNote;
+            if (!documentOnly && !canCreateNote && member && OperationalNoteDepartment(t.DepartmentCode))
+                foreach (var stageId in t.StageIds)
+                    if (await access.CanEditAssignedStageAsync(stageId,http.User,ct)) { canCreateNote = true; break; }
+            var entry = new TeamAccess(t.Id, t.Name, t.DepartmentCode, canNote, manage, global || member || manage || documental && t.DepartmentCode == "DOCUMENTACION", t.StageIds, canCreateNote);
+            if (entry.CanNote || entry.CanManage || entry.CanFollow || entry.CanCreateNote) result.Add(entry);
+        }
+        return result.ToArray();
     }
+    // The shared operational log does not grant access to legacy private Origin notes or attachments.
+    private static bool OperationalNoteDepartment(string department) =>
+        department is "APERTURAS" or "COORDINACION_ORIGEN" or "TRANSITO" or "PANAMA" or "COSTA_RICA" or "DESTINO_NI" or "DESTINO_HN" or "DESTINO_SV" or "DESTINO_GT" or "DESTINO_CO" or "DESTINO_CW" or "DESTINO_CR";
+
+    internal static async Task<bool> CanReadInternalLogAsync(Guid caseId, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct)
+    {
+        if (!OperationsCaseAccess.HasScope(http.User,"operations.internal-note.read") || !await access.CanReadAsync(caseId,http.User,ct)) return false;
+        if (OperationsCaseAccess.IsSystemAdministrator(http.User)) return true;
+        var actor = OperationsCaseAccess.UserId(http.User);
+        if (!actor.HasValue) return false;
+        var company = await db.Cases.Where(c => c.Id == caseId).Select(c => c.CompanyId).SingleAsync(ct);
+        var memberships = await db.TeamMembers.AsNoTracking().Where(m => m.UserId == actor.Value && m.Team.IsActive && m.Team.CompanyId == company)
+            .Select(m => new { m.Team.DepartmentCode, m.RoleCode }).ToArrayAsync(ct);
+        return memberships.Any(m => OperationalNoteDepartment(m.DepartmentCode) || m.RoleCode is OperationsTeamResponsibility.LogisticsManager or OperationsTeamResponsibility.OperationsHead);
+    }
+
     private static TeamAccess? TaskTeam(OperationsCaseTask task, TeamAccess[] teams) =>
         task.OwnerTeamId is Guid teamId ? teams.SingleOrDefault(t => t.Id == teamId) :
         task.CaseStageId is Guid stage ? teams.SingleOrDefault(t => t.StageIds.Contains(stage)) : null;
@@ -116,10 +140,13 @@ public static class OperationsCollaborationEndpoints
             foreach (var stage in adminDocumentStages)
                 if (!editableStages.Contains(stage)) editableStages.Add(stage);
             var legacy = await access.CanAccessLegacyOriginNotesAsync(id,http.User,ct);
+            var canReadInternalLog = await CanReadInternalLogAsync(id,http,access,db,ct);
             var notes = await db.InternalNotes.AsNoTracking().Where(n => n.CaseId == id &&
-                    (n.OwnerTeamId.HasValue && noteTeams.Contains(n.OwnerTeamId.Value) || legacy && n.OwnerTeamId == null))
-                .OrderByDescending(n => n.CreatedAtUtc).Select(n => new { n.Id, n.OwnerTeamId, n.Body, n.CreatedBy, n.CreatedAtUtc,
-                    Attachments = n.Attachments.OrderBy(a => a.UploadedAtUtc).Select(a => new { a.Id,a.StorageFileId,a.FileName,a.UploadedBy,a.UploadedAtUtc }).ToArray() }).ToArrayAsync(ct);
+                    (n.OwnerTeamId.HasValue && (canReadInternalLog || noteTeams.Contains(n.OwnerTeamId.Value)) || legacy && n.OwnerTeamId == null))
+                .OrderByDescending(n => n.CreatedAtUtc).ThenByDescending(n => n.Id).Select(n => new { n.Id, n.OwnerTeamId, n.Body, n.CreatedBy, n.CreatedAtUtc,
+                    OwnerTeamName = db.Teams.Where(t => t.Id == n.OwnerTeamId).Select(t => t.Name).FirstOrDefault(),
+                    CanAccessAttachments = n.OwnerTeamId.HasValue && noteTeams.Contains(n.OwnerTeamId.Value),
+                    Attachments = n.Attachments.Where(a => n.OwnerTeamId.HasValue && noteTeams.Contains(n.OwnerTeamId.Value)).OrderBy(a => a.UploadedAtUtc).Select(a => new { a.Id,a.StorageFileId,a.FileName,a.UploadedBy,a.UploadedAtUtc }).ToArray() }).ToArrayAsync(ct);
             var instructions = await db.SpecialInstructions.AsNoTracking().Where(n => n.CaseId == id && followTeams.Contains(n.TeamId))
                 .OrderByDescending(n => n.CreatedAtUtc).Select(n => new { n.Id, n.GroupId, n.TeamId, n.Body, n.Status, n.CreatedBy, n.CreatedAtUtc, n.Version,
                     Followups = n.Followups.OrderBy(f => f.CreatedAtUtc).Select(f => new { f.Id, f.Body, f.Status, f.CreatedBy, f.CreatedAtUtc }).ToArray() }).ToArrayAsync(ct);
@@ -237,7 +264,7 @@ public static class OperationsCollaborationEndpoints
             var customerStatusCanEdit = await CanEditCustomerStatus(id,http,access,db,ct);
             var people = await labels.ReadAsync(notes.Select(n => n.CreatedBy).Concat(notes.SelectMany(n => n.Attachments.Select(a => a.UploadedBy))).Concat(instructions.Select(n => n.CreatedBy))
                 .Concat(instructions.SelectMany(n => n.Followups.Select(f => f.CreatedBy))).Concat(tasks.Where(t => t.CompletedBy.HasValue).Select(t => t.CompletedBy!.Value)).Concat(tasks.Where(t=>t.AssignedUserId.HasValue).Select(t=>t.AssignedUserId!.Value)).Concat(taskMembers.Select(m=>m.UserId)).Concat(customerStatusHistory.Where(a=>a.ActorUserId.HasValue).Select(a=>a.ActorUserId!.Value)), ct);
-            return Results.Ok(new { caseId = id, customerStatus = new { body = documentOnly ? "" : operation.CustomerStatusNotes, version = documentOnly ? 0 : operation.CustomerStatusVersion, canEdit = customerStatusCanEdit, history = customerStatusHistory }, taskMembers, teams = permissions, editableStages, notes, instructions, tasks, checklistPlans = plans, checklistSummary, checklistTaskDepartments, teamChecklistPlans, stageChecklistGates, people, attachmentsEnabled = bool.TryParse(config["OperationsDocuments:Enabled"],out var enabled) && enabled, writable = await Writable(db,id,ct) });
+            return Results.Ok(new { caseId = id, canReadInternalLog, customerStatus = new { body = documentOnly ? "" : operation.CustomerStatusNotes, version = documentOnly ? 0 : operation.CustomerStatusVersion, canEdit = customerStatusCanEdit, history = customerStatusHistory }, taskMembers, teams = permissions, editableStages, notes, instructions, tasks, checklistPlans = plans, checklistSummary, checklistTaskDepartments, teamChecklistPlans, stageChecklistGates, people, attachmentsEnabled = bool.TryParse(config["OperationsDocuments:Enabled"],out var enabled) && enabled, writable = await Writable(db,id,ct) });
         });
         api.MapPut("/customer-status", async (Guid id, CustomerStatusInput input, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
         {
@@ -258,10 +285,11 @@ public static class OperationsCollaborationEndpoints
         {
             if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.collaboration.create-note")) return Results.Forbid();
             var actor = OperationsCaseAccess.UserId(http.User);
-            if (actor is null || !Valid(input.Body,10000) || input.RequestId == Guid.Empty) return Results.BadRequest();
+            if (actor is null || string.IsNullOrWhiteSpace(input.Body) || input.RequestId == Guid.Empty) return Results.BadRequest();
             await using var tx = await db.Database.BeginTransactionAsync(ct); await Lock(db,id,ct);
             var teams = await Permissions(id,http,access,db,ct);
-            var team = teams.SingleOrDefault(t => t.Id == input.TeamId && t.CanNote);
+            var team = teams.SingleOrDefault(t => t.Id == input.TeamId && t.CanCreateNote);
+            if (team is not null && !team.CanNote && !OperationsCaseAccess.HasScope(http.User,"operations.internal-note.create")) return Results.Forbid();
             if (team is null || !await Writable(db,id,ct)) return Results.Forbid();
             var old = await db.InternalNotes.AsNoTracking().SingleOrDefaultAsync(n => n.Id == input.RequestId,ct);
             if (old is not null) return old.CaseId == id && old.OwnerTeamId == team.Id && old.CreatedBy == actor && old.Body == input.Body.Trim() ? Results.Ok(new { old.Id }) : Results.Conflict();

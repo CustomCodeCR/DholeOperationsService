@@ -93,6 +93,10 @@ public sealed class OperationsStageAccessPostgresTests
         var access = new OperationsCaseAccess(db);
         var user = User(actor, company);
         Assert.IsTrue(await access.CanEditAssignedStageAsync(origin.Id, user, CancellationToken.None));
+        var context = new DefaultHttpContext { User = User(actor, company, "operations.case.read operations.internal-note.read operations.internal-note.create dhole.operations.collaboration.create-note") };
+        var permissions = await OperationsCollaborationEndpoints.Permissions(operation.Id, context, access, db, CancellationToken.None);
+        Assert.IsTrue(permissions.Single(t => t.Id == originTeam.Id).CanCreateNote, "Assigned operator can post an internal note.");
+        Assert.IsFalse(permissions.Single(t => t.Id == originTeam.Id).CanNote, "Posting does not grant private attachment access.");
         Assert.IsFalse(await access.CanAccessLegacyOriginNotesAsync(operation.Id, user, CancellationToken.None),
             "An assigned operator must not read leadership-only Origin notes.");
         originMember.RoleCode = OperationsTeamResponsibility.OriginSupervisor;
