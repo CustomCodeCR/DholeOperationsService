@@ -1,3 +1,9 @@
+## [1.13.1] - 2026-12-17
+
+- Candidate: prioritize Regional Origin for FTL/LTL exports from Costa Rica to other Central American countries, including Panama; extend the same country-code check to historical unassigned openings.
+- Retry eligible active pending Origin stages after completed Aperturas using the existing assignment handler.
+- Add regression cases for both shipment types and preserve reverse-route behavior. Full documentary authorization, assigned-case remediation, CI and staging validation are pending; do not merge this partial candidate.
+
 ## [1.13.0] - 2026-12-17
 
 - Persist customer status and immutable audit revisions; extend existing manual checklist commands, stage gate and collaboration outbox events with assignee, due date and blocking flag.

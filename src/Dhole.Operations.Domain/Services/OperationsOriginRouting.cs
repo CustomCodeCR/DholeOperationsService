@@ -75,6 +75,15 @@ public static class OperationsOriginRouting
     private static readonly HashSet<string> RegionalInternationalCountries = new(StringComparer.Ordinal)
         { "GT", "SV", "HN", "NI", "CO", "CW" };
 
+    /// <summary>Road exports from Costa Rica belong to Regional Origin.
+    /// The reverse route retains its own origin coverage.</summary>
+    public static bool IsCostaRicaRegionalRoadExport(string modality, string? origin, string? destination)
+    {
+        var mode = RoutingModality(modality);
+        return (mode is "FTL" or "LTL") && Country(origin, null) == "CR" &&
+            Country(destination, null) is string target && target != "CR" && CentralAmerica.Contains(target);
+    }
+
     /// <summary>2027 origin ownership is distinct from destination ownership.
     /// An undefined coverage returns null and must remain pending for review.
     /// No user names or assumptions about an intermediate port are used.</summary>
@@ -86,6 +95,7 @@ public static class OperationsOriginRouting
         if (origin is null || destination is null ||
             mode is not ("FCL" or "LCL" or "AIR" or "FTL" or "LTL")) return null;
         var land = mode is "FTL" or "LTL";
+        if (IsCostaRicaRegionalRoadExport(mode, origin, destination)) return CentralAmericaTeam;
         if (land && origin != "US" && origin != "MX" && destination == "PA" && CentralAmerica.Contains(origin)) return PanamaOriginTeam;
         if (origin == "US") return !land || destination == "US" ? UnitedStatesTeam : null;
         if (origin == "PA") return PanamaOriginTeam;
