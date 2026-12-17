@@ -455,8 +455,16 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                     original is not null && recoveredOpening is not null &&
                     StringProperty(originalPayload.RootElement, "historicalIdtra") == "" &&
                     ArrayProperty(originalPayload.RootElement, "historicalIdtras").Length == 0 &&
+                    // Creating untouched documentary rules at opening is not actual operational work.
+                    // Any documentary activity, assignment or document still blocks historical rekey.
                     !await db.CaseStages.AnyAsync(x => x.CaseId == candidate.Id &&
-                        (x.DepartmentCode != "APERTURAS" || x.CompletedAtUtc != null), ct) &&
+                        (x.CompletedAtUtc != null || (x.DepartmentCode != "APERTURAS" &&
+                         (x.DepartmentCode != "DOCUMENTACION" || x.Status != "PENDING" ||
+                          x.StartedAtUtc != null || x.TeamId != null ||
+                          db.StageAssignments.Any(a => a.CaseStageId == x.Id) ||
+                          db.CaseTasks.Any(t => t.CaseStageId == x.Id &&
+                            (t.CreatedBy != Guid.Empty || t.Version != 1 || t.Status != "PENDING" ||
+                             t.CompletedAtUtc != null || t.AssignedUserId != null))))), ct) &&
                     !await db.Documents.AnyAsync(x => x.CaseId == candidate.Id, ct) &&
                     !await db.RoadDocumentDrafts.AnyAsync(x => x.CaseId == candidate.Id, ct) &&
                     !await db.HouseBillDrafts.AnyAsync(x => x.CaseId == candidate.Id, ct) &&

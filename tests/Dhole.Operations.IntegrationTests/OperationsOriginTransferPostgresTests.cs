@@ -435,8 +435,12 @@ public sealed class OperationsOriginTransferPostgresTests
             CancellationToken.None);
         var operation = await db.Cases.SingleAsync(x => x.Id == created.Id);
         operation.Status = "ACTIVE";
-        var stage = new OperationsCaseStage { CaseId = created.Id, DepartmentCode = department, Status = "PENDING" };
-        db.CaseStages.Add(stage);
+        var stage = await db.CaseStages.SingleOrDefaultAsync(s => s.CaseId == created.Id && s.DepartmentCode == department);
+        if (stage is null)
+        {
+            stage = new OperationsCaseStage { CaseId = created.Id, DepartmentCode = department, Status = "PENDING" };
+            db.CaseStages.Add(stage);
+        }
         var member = new OperationsTeamMember { UserId = operatorId, IsAvailable = false, CapacityPoints = 10m };
         var team = new OperationsTeam { CompanyId = company, DepartmentCode = department, Name = "Responsible-" + Guid.NewGuid(),
             IsActive = true, Members = [member, new OperationsTeamMember { UserId = supervisorId,
@@ -502,8 +506,12 @@ public sealed class OperationsOriginTransferPostgresTests
             CancellationToken.None);
         var operation = await db.Cases.SingleAsync(x => x.Id == created.Id);
         operation.Status = "ACTIVE";
-        var stage = new OperationsCaseStage { CaseId = created.Id, DepartmentCode = department, Status = "PENDING" };
-        db.CaseStages.Add(stage);
+        var stage = await db.CaseStages.SingleOrDefaultAsync(s => s.CaseId == created.Id && s.DepartmentCode == department);
+        if (stage is null)
+        {
+            stage = new OperationsCaseStage { CaseId = created.Id, DepartmentCode = department, Status = "PENDING" };
+            db.CaseStages.Add(stage);
+        }
         var team = new OperationsTeam { CompanyId = company, DepartmentCode = department, Name = teamName,
             IsActive = true, Members = [new OperationsTeamMember { UserId = operatorId, IsAvailable = true, CapacityPoints = 10m }] };
         db.Teams.Add(team);
