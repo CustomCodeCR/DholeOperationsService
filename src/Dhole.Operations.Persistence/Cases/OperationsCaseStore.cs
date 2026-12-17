@@ -42,6 +42,14 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
     public async Task<CaseCreatedResult> CreateManualAsync(CreateManualCaseCommand input, CancellationToken ct)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+        if (input.QuoteRateId is Guid reservedRateId)
+        {
+            var optionKey = "accepted-quote-option:" + reservedRateId.ToString("N");
+            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({optionKey}, 0));", ct);
+            if (await db.CaseQuoteLinks.AnyAsync(x => x.QuoteOptionId == reservedRateId &&
+                (x.Status == "PENDING_LINK" || x.Status == "PENDING_REPLACEMENT"), ct))
+                throw new ArgumentException("Quote already has an active reservation.");
+        }
         var next = await NextSequenceAsync("00000", ct);
         // One global, server-owned counter. No forced zeros or series in the visible IDTRA.
         var idtra = $"IDTRA{next}";
@@ -263,7 +271,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             !await db.Cases.AsNoTracking().AnyAsync(c => c.SourceQuoteId == input.QuoteId, ct))
         {
             var pendingReservations = await db.CaseQuoteLinks.AsNoTracking()
-                .Where(l => l.QuoteOptionId == input.AcceptedOptionId && l.Status == "PENDING_LINK")
+                .Where(l => l.QuoteOptionId == input.AcceptedOptionId && (l.Status == "PENDING_LINK" || l.Status == "PENDING_REPLACEMENT"))
                 .Select(l => new { l.Id, l.CaseId, l.Case.Idtra, l.Case.SequenceNumber,
                     l.Case.CompanyId, l.Case.AccountId, l.Case.ModalityCode, l.Case.ApertureType })
                 .Where(l => !historicalNumber.HasValue || l.Idtra == historicalIdtra)
@@ -308,7 +316,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                 if (current.SourceQuoteId.HasValue || current.Status is "CANCELLED" or "COMPLETED" ||
                     !string.Equals(current.ModalityCode, input.ModalityCode, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("Historical IDTRA does not match the active manual case.");
-                var reservation = await db.CaseQuoteLinks.SingleOrDefaultAsync(l => l.CaseId == current.Id && l.Status == "PENDING_LINK", ct);
+                var reservation = await db.CaseQuoteLinks.SingleOrDefaultAsync(l => l.CaseId == current.Id && (l.Status == "PENDING_LINK" || l.Status == "PENDING_REPLACEMENT"), ct);
                 if (reservation is not null)
                     throw new InvalidOperationException("Historical IDTRA already has a pending quote link.");
                 manualCaseId = current.Id;
@@ -340,8 +348,10 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                 await transaction.CommitAsync(ct);
                 return new AcceptedQuoteCaseCreatedResult(target.Id, target.Idtra, true);
             }
-            if (processed || pending.Status != "PENDING_LINK" || target.SourceQuoteId.HasValue || target.Status is "CANCELLED" or "COMPLETED")
+            if (processed || pending.Status is not ("PENDING_LINK" or "PENDING_REPLACEMENT") || target.SourceQuoteId.HasValue || target.Status is "CANCELLED" or "COMPLETED")
                 throw new InvalidOperationException("Manual quote link is no longer reserved.");
+            if (pending.Status == "PENDING_REPLACEMENT")
+                await OperationsQuoteReservationReplacement.ConfirmAsync(db, pending, ct);
             target.SourceQuoteId = input.QuoteId;
             target.SourceQuoteOptionId = input.AcceptedOptionId;
             target.UpdatedAtUtc = DateTimeOffset.UtcNow;
@@ -830,9 +840,10 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         await db.Entry(stage).ReloadAsync(ct);
         await db.Entry(operation).ReloadAsync(ct);
         if (operation.Status is "CANCELLED" or "COMPLETED" ||
-            stage.Status is "COMPLETED" or "SKIPPED" or "WAITING_ARRIVAL" or "CANCELLED" ||
-            await db.StageAssignments.AnyAsync(x => x.CaseStageId == stage.Id && x.ReleasedAtUtc == null, ct))
+            stage.Status is "COMPLETED" or "SKIPPED" or "WAITING_ARRIVAL" or "CANCELLED")
             return null;
+        var activeAssignment = await db.StageAssignments.SingleOrDefaultAsync(x => x.CaseStageId == stage.Id && x.ReleasedAtUtc == null, ct);
+        if (activeAssignment is not null && !input.RepairRegionalOrigin) return null;
 
         // Routing predicates always derive from persisted case data, not caller-supplied assign parameters.
         var origin = operation.OriginCountryCode;
@@ -901,6 +912,9 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             manualRouting = true;
             expectedTeamName = OperationsTransportOwnership.ResponsibleOriginTeam(operation);
         }
+        var regionalExport = isOrigin && OperationsOriginRouting.IsCostaRicaRegionalRoadExport(operation.ModalityCode, origin, destination);
+        if (regionalExport) { manualRouting = true; expectedTeamName = OperationsOriginRouting.CentralAmericaTeam; }
+        if (input.RepairRegionalOrigin && !regionalExport) return null;
         if (isOrigin)
         {
             operation.OriginCountryCode = origin;
@@ -987,7 +1001,43 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
 
         // The team is known independently of the availability of its operators.
         // Keep the stage pending when the pool cannot supply an authorized user.
-        if (terrestrialOrigin && stage.TeamId.HasValue)
+        if (regionalExport)
+        {
+            // Exact route coverage is configured by stable TeamId. Legacy labels are
+            // only used during catalog/bootstrap when no matching rule exists.
+            var coverage = rules.Where(r => r.ModalityCode == operation.ModalityCode && r.OriginCountryCode == origin && r.DestinationCountryCode == destination).ToArray();
+            if (coverage.Length > 0)
+            {
+                var priority = coverage.Max(r => r.Priority);
+                pools = coverage.Where(r => r.Priority == priority).Select(r => (Team: r.Team, Priority: r.Priority)).ToList();
+                if (pools.Select(p => p.Team.Id).Distinct().Count() != 1) pools.Clear();
+            }
+        }
+        var repairing = input.RepairRegionalOrigin && regionalExport && stage.TeamId.HasValue &&
+            pools.Count > 0 && !pools.Any(p => p.Team.Id == stage.TeamId.Value);
+        if (repairing)
+        {
+            // Only an assignment created by the pool may be repaired automatically.
+            // Preserve an explicit/manual team assignment without this proof.
+            var receipt = await db.CaseAuditEntries.AsNoTracking()
+                .Where(a => a.CaseStageId == stage.Id &&
+                    (a.ActionCode == "operations.stage.assigned" || a.ActionCode == "operations.origin.team.assigned"))
+                .OrderByDescending(a => a.OccurredAtUtc).ThenByDescending(a => a.Id).FirstOrDefaultAsync(ct);
+            if (receipt?.AfterJson is null) return null;
+            using var proof = JsonDocument.Parse(receipt.AfterJson);
+            var payload = proof.RootElement;
+            if (!Guid.TryParse(StringProperty(payload, "TeamId"), out var receiptTeam) &&
+                !Guid.TryParse(StringProperty(payload, "teamId"), out receiptTeam)) return null;
+            if (receiptTeam != stage.TeamId) return null;
+            if (activeAssignment is not null &&
+                (receipt.ActionCode != "operations.stage.assigned" ||
+                 receipt.OccurredAtUtc < activeAssignment.AssignedAtUtc ||
+                 !Guid.TryParse(StringProperty(payload, "UserId"), out var receiptUser) ||
+                 receiptUser != activeAssignment.UserId || activeAssignment.TeamId != receiptTeam))
+                return null;
+        }
+        if (activeAssignment is not null && !repairing) return null;
+        if (terrestrialOrigin && stage.TeamId.HasValue && !repairing)
             pools = pools.Where(pool => pool.Team.Id == stage.TeamId.Value).ToList();
         var workflowStage = stage.DepartmentCode is "DOCUMENTACION" or "FINANZAS" ||
             OperationsItineraryPolicy.DestinationCountry(stage.DepartmentCode) is not null;
@@ -1173,6 +1223,12 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             await transaction.CommitAsync(ct);
             return null;
         }
+        if (repairing)
+        {
+            if (activeAssignment is not null) { activeAssignment.ReleasedAtUtc = DateTimeOffset.UtcNow; await db.SaveChangesAsync(ct); }
+            OperationsAuditWriter.Case(db, operation.Id, stage.Id, input.ActorUserId, "operations.origin.regional-assignment.repaired",
+                new { teamId = stage.TeamId, userId = activeAssignment?.UserId }, new { teamId = selected.TeamId, userId = selected.UserId });
+        }
         var assignment = new OperationsStageAssignment
         {
             CaseStageId = stage.Id, TeamId = selected.TeamId, UserId = selected.UserId,
@@ -1183,7 +1239,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         // authorized operator is not a second manual start requirement.
         var resumedTracking = recoveredOrigin && await db.OriginProgress.AnyAsync(p => p.CaseStageId == stage.Id && p.ActualDepartureAtUtc != null, ct);
         // Restoring an assignment on an already active workflow stage must not reset its progress.
-        if (!workflowStage || stage.Status == "PENDING")
+        if ((!workflowStage && !repairing) || stage.Status == "PENDING")
             stage.Status = automaticFclTransit is not null || resumedTracking ? "IN_PROGRESS" : "READY";
         if (automaticFclTransit is not null || resumedTracking) stage.StartedAtUtc ??= DateTimeOffset.UtcNow;
         stage.Version++;

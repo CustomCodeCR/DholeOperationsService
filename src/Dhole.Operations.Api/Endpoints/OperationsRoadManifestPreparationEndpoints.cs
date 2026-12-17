@@ -53,7 +53,7 @@ public static class OperationsRoadManifestPreparationEndpoints
             if (schedule is null || schedule.CompanyId is null) return Results.NotFound();
             var linked = db.Cases.AsNoTracking().ForConsolidation(id)
                 .Where(c => c.CompanyId == schedule.CompanyId && c.Status != "CANCELLED");
-            var visible = access.FilterVisibleCases(linked, http.User, company, department: "DOCUMENTACION");
+            var visible = access.FilterVisibleCases(linked, http.User, company, department: "DOCUMENTACION", includeDocumentation: true);
             if (await linked.AnyAsync(c => !visible.Any(v => v.Id == c.Id), ct)) return Results.Forbid();
             // No partial totals: reject an oversized set rather than silently paginate it.
             var cases = await visible.OrderBy(c => c.DestinationCountryCode).ThenBy(c => c.Idtra).Take(501).ToArrayAsync(ct);

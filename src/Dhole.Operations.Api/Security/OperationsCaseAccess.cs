@@ -73,7 +73,7 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
     // An ordinary member needs BOTH the current team membership and a personal
     // assignment. Only a supervisor of that same team can see its other cases.
     public IQueryable<OperationsCase> FilterVisibleCases(IQueryable<OperationsCase> query,
-        ClaimsPrincipal user, Guid? company, Guid? teamId = null, string? department = null)
+        ClaimsPrincipal user, Guid? company, Guid? teamId = null, string? department = null, bool includeDocumentation = false)
     {
         var actor = UserId(user);
         if (actor is null || !HasScope(user, "operations.case.read"))
@@ -89,14 +89,19 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
         var originScope = !admin && HasScope(user, "operations.origin.read-all");
         // Scope claims alone are insufficient: active role membership and company
         // must still match in SQL, including during token refresh/revocation.
+        var documentScope = includeDocumentation && HasScope(user, "operations.document.manage") &&
+            (department == null || department == "DOCUMENTACION");
         return query.Where(c =>
+            (documentScope && db.TeamMembers.Any(m => m.UserId == actor.Value && m.Team.IsActive &&
+                m.Team.CompanyId == c.CompanyId && m.Team.DepartmentCode == "DOCUMENTACION" &&
+                (!teamId.HasValue || m.TeamId == teamId))) ||
             (allScope && db.TeamMembers.Any(m => m.UserId == actor.Value && m.Team.IsActive &&
                 m.Team.CompanyId == c.CompanyId &&
                 (m.RoleCode == OperationsTeamResponsibility.LogisticsManager || m.RoleCode == OperationsTeamResponsibility.OperationsHead)) &&
                 ((!teamId.HasValue && department == null) || c.Stages.Any(s =>
                     (!teamId.HasValue || s.TeamId == teamId) && (department == null || s.DepartmentCode == department)))) ||
             (c.Status != "CANCELLED" && c.Status != "COMPLETED" &&
-            c.Stages.Any(s => s.Status != "COMPLETED" && s.Status != "SKIPPED" &&
+            c.Stages.Any(s => (admin || s.DepartmentCode != "DOCUMENTACION") && s.Status != "COMPLETED" && s.Status != "SKIPPED" &&
                 (!teamId.HasValue || s.TeamId == teamId) &&
                 (department == null || s.DepartmentCode == department) &&
                 (admin || (originScope && s.DepartmentCode == "COORDINACION_ORIGEN" &&
@@ -123,6 +128,31 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
         return await FilterVisibleCases(db.Cases.AsNoTracking().Where(c => c.Id == caseId),
             user, company).AnyAsync(ct);
     }
+
+    // Documentary access is deliberately opt-in: never use it for cost, commercial
+    // or stage-specific operational endpoints.
+    public async Task<bool> CanReadDocumentAsync(Guid caseId, ClaimsPrincipal user, CancellationToken ct)
+    {
+        var company = IsSystemAdministrator(user) ? null : await ResolveCompanyIdAsync(user, ct);
+        return await FilterVisibleCases(db.Cases.AsNoTracking().Where(c => c.Id == caseId),
+            user, company, includeDocumentation: true).AnyAsync(ct);
+    }
+
+    public async Task<bool> IsDocumentationMemberAsync(Guid caseId, ClaimsPrincipal user, CancellationToken ct)
+    {
+        var actor = UserId(user);
+        if (!actor.HasValue || !HasScope(user, "operations.document.manage") ||
+            !HasScope(user, "operations.case.read")) return false;
+        var company = await ResolveCompanyIdAsync(user, ct);
+        if (!company.HasValue) return false;
+        return await db.Cases.AsNoTracking().AnyAsync(c => c.Id == caseId && c.CompanyId == company &&
+            db.TeamMembers.Any(m => m.UserId == actor.Value && m.Team.IsActive &&
+                m.Team.CompanyId == c.CompanyId && m.Team.DepartmentCode == "DOCUMENTACION"), ct);
+    }
+
+    public async Task<bool> CanWorkDocumentationAsync(Guid caseId, ClaimsPrincipal user, CancellationToken ct)
+        => (IsSystemAdministrator(user) || await IsDocumentationMemberAsync(caseId, user, ct)) &&
+            await db.Cases.AsNoTracking().AnyAsync(c => c.Id == caseId && c.Status != "CANCELLED" && c.Status != "COMPLETED", ct);
 
     /// <summary>Tracking history is readable after the responsible stage completes.
     /// This never grants case-wide access, changes assignment, or authorizes a write.</summary>
@@ -223,6 +253,6 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
     {
         var company = IsSystemAdministrator(user) ? null : await ResolveCompanyIdAsync(user, ct);
         return await FilterVisibleCases(db.Cases.AsNoTracking().Where(c => caseIds.Contains(c.Id)),
-            user, company).Select(c => c.Id).ToArrayAsync(ct);
+            user, company, includeDocumentation: true).Select(c => c.Id).ToArrayAsync(ct);
     }
 }

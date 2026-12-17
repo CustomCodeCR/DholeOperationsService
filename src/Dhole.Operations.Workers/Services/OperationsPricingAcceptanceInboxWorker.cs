@@ -1,6 +1,7 @@
 using System.Data;
 using Dhole.Operations.Persistence.Audit;
 using Dhole.Operations.Persistence.Messaging;
+using Dhole.Operations.Persistence.Cases;
 using CustomCodeFramework.Messaging.Inbox;
 using System.Net;
 using System.Net.Http.Json;
@@ -61,7 +62,7 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
                 {
                     var type = Field(entry, "message_type");
                     if (string.IsNullOrWhiteSpace(type)) type = Field(entry, "type");
-                    if (type is not (EventName or "pricing.quote.linked.v1" or "pricing.quote-link.rejected.v1"))
+                    if (type is not (EventName or "pricing.quote.linked.v1" or "pricing.quote-link.rejected.v1" or "pricing.quote-link.reserved.v1"))
                     {
                         await dbRedis.StreamAcknowledgeAsync(stream, group, entry.Id);
                         continue;
@@ -95,6 +96,7 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
                     try
                     {
                         if (type == "pricing.quote-link.rejected.v1") await ConsumeRejectionAsync(eventId, payload, stoppingToken);
+                        else if (type == "pricing.quote-link.reserved.v1") await ConsumeReservationAsync(eventId, payload, stoppingToken);
                         else await ConsumeAcceptanceAsync(eventId, payload, stoppingToken);
                         await dbRedis.StreamAcknowledgeAsync(stream, group, entry.Id);
                     }
@@ -212,12 +214,14 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
         using var scope = scopes.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<OperationsDbContext>();
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+        var optionKey = "accepted-quote-option:" + rateId.ToString("N");
+        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({optionKey}, 0));", ct);
         var key = "operations-quote-link:" + caseId.ToString("N");
         await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0));", ct);
         if (await db.InboxMessages.AnyAsync(x => x.ConsumerService == "operations-pricing-quote" && x.EventId == eventId, ct))
         { await tx.CommitAsync(ct); return; }
         var link = await db.CaseQuoteLinks.SingleAsync(x => x.Id == requestId && x.CaseId == caseId && x.QuoteOptionId == rateId, ct);
-        if (link.Status == "PENDING_LINK")
+        if (link.Status is "PENDING_LINK" or "PENDING_REPLACEMENT")
         {
             var operation = await db.Cases.SingleAsync(x => x.Id == caseId, ct);
             link.Status = "LINK_REJECTED";
@@ -229,6 +233,34 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
         }
         var receipt = new InboxMessage {
             EventId = eventId, EventType = "pricing.quote-link.rejected.v1", EventName = "pricing.quote-link.rejected.v1",
+            ConsumerService = "operations-pricing-quote", SourceService = "DholePricingService", Status = InboxMessageStatus.Processed,
+            CreatedAtUtc = DateTime.UtcNow, ProcessedAtUtc = DateTime.UtcNow
+        };
+        db.InboxMessages.Add(receipt);
+        db.Entry(receipt).Property("PayloadJson").CurrentValue = "{}";
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+    }
+
+    private async Task ConsumeReservationAsync(Guid eventId, string payload, CancellationToken ct)
+    {
+        using var document = JsonDocument.Parse(payload);
+        var root = document.RootElement;
+        var caseId = ReadGuid(root, "caseId");
+        var requestId = ReadGuid(root, "quoteLinkRequestId");
+        var rateId = ReadGuid(root, "rateId");
+        using var scope = scopes.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<OperationsDbContext>();
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+        var optionKey = "accepted-quote-option:" + rateId.ToString("N");
+        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({optionKey}, 0));", ct);
+        if (await db.InboxMessages.AnyAsync(x => x.ConsumerService == "operations-pricing-quote" && x.EventId == eventId, ct))
+        { await tx.CommitAsync(ct); return; }
+        var link = await db.CaseQuoteLinks.SingleAsync(x => x.Id == requestId && x.CaseId == caseId && x.QuoteOptionId == rateId, ct);
+        if (link.Status == "PENDING_REPLACEMENT")
+            await OperationsQuoteReservationReplacement.ConfirmAsync(db, link, ct);
+        var receipt = new InboxMessage {
+            EventId = eventId, EventType = "pricing.quote-link.reserved.v1", EventName = "pricing.quote-link.reserved.v1",
             ConsumerService = "operations-pricing-quote", SourceService = "DholePricingService", Status = InboxMessageStatus.Processed,
             CreatedAtUtc = DateTime.UtcNow, ProcessedAtUtc = DateTime.UtcNow
         };

@@ -15,7 +15,9 @@ public sealed class Operations2027RoutingTests
     [DataRow("LTL", "MX", "CR", OperationsOriginRouting.LclAirTeam)]
     [DataRow("FCL", "CR", "US", OperationsOriginRouting.CostaRicaOriginTeam)]
     [DataRow("FTL", "CR", "GT", OperationsOriginRouting.CentralAmericaTeam)]
-    [DataRow("FTL", "CR", "PA", OperationsOriginRouting.PanamaOriginTeam)]
+    [DataRow("FTL", "CR", "PA", OperationsOriginRouting.CentralAmericaTeam)]
+    [DataRow("LTL", "CR", "PA", OperationsOriginRouting.CentralAmericaTeam)]
+    [DataRow("FTL", "CR", "BZ", OperationsOriginRouting.CentralAmericaTeam)]
     [DataRow("LCL", "PA", "CR", OperationsOriginRouting.PanamaOriginTeam)]
     [DataRow("AIR", "CO", "CR", OperationsOriginRouting.CentralAmericaTeam)]
     [DataRow("FCL", "CW", "CR", OperationsOriginRouting.CentralAmericaTeam)]
@@ -40,6 +42,8 @@ public sealed class Operations2027RoutingTests
             Assert.AreEqual(OperationsOriginRouting.PanamaOriginTeam, OperationsOriginRouting.TeamName2027(mode, country, "PA"));
             Assert.AreEqual(OperationsOriginRouting.PanamaOriginTeam, OperationsOriginRouting.TeamName2027(mode, "PA", country));
         }
+        Assert.AreEqual(OperationsOriginRouting.CentralAmericaTeam, OperationsOriginRouting.TeamName2027(mode, "CR", "PA"));
+        Assert.AreEqual(OperationsOriginRouting.PanamaOriginTeam, OperationsOriginRouting.TeamName2027(mode, "PA", "CR"));
         Assert.AreEqual(OperationsOriginRouting.CentralAmericaTeam, OperationsOriginRouting.TeamName2027(mode, "GT", "HN"));
         Assert.AreEqual(OperationsOriginRouting.CentralAmericaTeam, OperationsOriginRouting.TeamName2027(mode, "HN", "GT"));
         Assert.AreEqual(mode == "FTL" ? OperationsOriginRouting.FclTeam : OperationsOriginRouting.LclAirTeam,

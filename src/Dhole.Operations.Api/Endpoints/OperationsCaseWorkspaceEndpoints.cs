@@ -83,9 +83,11 @@ public static class OperationsCaseWorkspaceEndpoints
             OperationsDbContext db, IConfiguration configuration, CancellationToken ct) =>
         {
             if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.cases.view-tabs")) return Results.Forbid();
-            if (!await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
+            if (!await access.CanReadDocumentAsync(id, http.User, ct)) return Results.Forbid();
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null) return Results.Forbid();
+            if (!await access.CanReadAsync(id, http.User, ct))
+                return Results.Ok(new { caseId = id, tabs = new[] { new { code = "DOCUMENTACION", accessLevel = "READ_ONLY" } } });
             var operation = await db.Cases.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct);
             if (operation is null) return Results.NotFound();
             var directNonMaritime = OperationsTransportOwnership.Transport(operation) is ("ROAD" or "AIR") &&
@@ -149,10 +151,12 @@ public static class OperationsCaseWorkspaceEndpoints
             OperationsDbContext db, CancellationToken ct) =>
         {
             if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.cases.view-tabs-v2")) return Results.Forbid();
-            if (!await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
+            if (!await access.CanReadDocumentAsync(id, http.User, ct)) return Results.Forbid();
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null) return Results.Forbid();
 
+            if (!await access.CanReadAsync(id, http.User, ct))
+                return Results.Ok(new { caseId = id, contractVersion = 2, tabs = new[] { new { code = "DOCUMENTACION", accessLevel = "READ_ONLY" } }, destinationStages = Array.Empty<object>(), transitOwnerDepartment = "TRANSITO" });
             var admin = OperationsCaseAccess.IsSystemAdministrator(http.User);
             var company = admin ? null : await access.ResolveCompanyIdAsync(http.User, ct);
             var cases = db.Cases.AsNoTracking().Where(c => c.Id == id);
@@ -262,9 +266,10 @@ public static class OperationsCaseWorkspaceEndpoints
             OperationsDbContext db, Dhole.Operations.Api.Integrations.OperationsAssignedUserLabels labels, CancellationToken ct) =>
         {
             if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.cases.view-workspace")) return Results.Forbid();
-            if (!await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
+            if (!await access.CanReadDocumentAsync(id, http.User, ct)) return Results.Forbid();
+            var documentOnly = !await access.CanReadAsync(id, http.User, ct);
             var stages = await db.CaseStages.AsNoTracking()
-                .Where(s => s.CaseId == id).Select(s => new
+                .Where(s => s.CaseId == id && (!documentOnly || s.DepartmentCode == "DOCUMENTACION")).Select(s => new
                 {
                     s.Id, s.DepartmentCode, s.Status, s.TeamId,
                     TeamName = db.Teams.Where(t => t.Id == s.TeamId)
@@ -285,23 +290,24 @@ public static class OperationsCaseWorkspaceEndpoints
             // Aperturas uses dual reviewers, not a single stage assignee.
             // Include their identities only after case-level authorization.
             var validators = await db.ApertureValidations.AsNoTracking()
-                .Where(v => v.CaseStage.CaseId == id)
+                .Where(v => v.CaseStage.CaseId == id && !documentOnly)
                 .OrderBy(v => v.Slot)
                 .Select(v => new { v.CaseStageId, v.UserId, v.Slot, v.Status,
                     v.AssignedAtUtc, v.ReviewedAtUtc }).ToArrayAsync(ct);
             var quotes = await db.CaseQuoteLinks.AsNoTracking()
-                .Where(q => q.CaseId == id)
+                .Where(q => q.CaseId == id && !documentOnly)
                 .OrderByDescending(q => q.IsPrimary)
                 .Select(q => new { q.Id, q.QuoteId, q.QuoteOptionId, q.QuoteNumber,
                     q.Status, q.IsPrimary, q.SnapshotVersion, q.LinkedAtUtc })
                 .ToArrayAsync(ct);
             var milestones = await db.CaseMilestones.AsNoTracking()
-                .Where(m => m.CaseId == id).OrderBy(m => m.PlannedAtUtc)
+                .Where(m => m.CaseId == id && !documentOnly).OrderBy(m => m.PlannedAtUtc)
                 .Select(m => new { m.Id, m.CaseStageId, m.MilestoneCode, m.Title,
                     m.Status, m.PlannedAtUtc, m.ActualAtUtc }).ToArrayAsync(ct);
             var taskTeamIds = (await OperationsCollaborationEndpoints.Permissions(id,http,access,db,ct))
                 .Where(t => t.CanFollow).Select(t => t.Id).ToArray();
             var tasks = await db.CaseTasks.AsNoTracking().Where(t => t.CaseId == id &&
+                    (!documentOnly || db.CaseStages.Any(ds => ds.Id == t.CaseStageId && ds.DepartmentCode == "DOCUMENTACION")) &&
                     (!t.OwnerTeamId.HasValue || taskTeamIds.Contains(t.OwnerTeamId.Value)))
                 .OrderBy(t => t.DueAtUtc)
                 .Select(t => new { t.Id, t.CaseStageId, t.Title, t.Details,
@@ -327,7 +333,7 @@ public static class OperationsCaseWorkspaceEndpoints
             var company = OperationsCaseAccess.IsSystemAdministrator(http.User) ? null
                 : await access.ResolveCompanyIdAsync(http.User, ct);
             var relatedCases = await access.FilterVisibleCases(db.Cases.AsNoTracking()
-                .Where(c => c.Id != id && c.CompanyId == currentCase.CompanyId &&
+                .Where(c => !documentOnly && c.Id != id && c.CompanyId == currentCase.CompanyId &&
                     c.AccountId == currentCase.AccountId &&
                     ((c.SourceQuoteId.HasValue && quoteIds.Contains(c.SourceQuoteId.Value)) ||
                      db.CaseQuoteLinks.Any(q => q.CaseId == c.Id && q.Status == "LINKED" && quoteIds.Contains(q.QuoteId)))),

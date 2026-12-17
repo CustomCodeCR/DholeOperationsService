@@ -34,7 +34,7 @@ public static class OperationsRoadOcrEndpoints
                 OperationsCaseAccess.UserId(http.User) is null ||
                 !OperationsCaseAccess.HasScope(http.User, "operations.case.read") ||
                 !OperationsCaseAccess.HasScope(http.User, "operations.document.upload") ||
-                !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
+                !await access.CanReadDocumentAsync(id, http.User, ct)) return Results.Forbid();
             var operation = await db.Cases.AsNoTracking().SingleOrDefaultAsync(c => c.Id == id, ct);
             if (operation is null || !OperationsRoadDocumentDraftEndpoints.Supported(operation.ModalityCode, operation.OpeningDataJson))
                 return Results.NotFound();

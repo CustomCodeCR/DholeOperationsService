@@ -518,6 +518,46 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
     }
 
     [TestMethod]
+    public async Task ReplacementBeforeReservationAcknowledgementKeepsBothCasesAndAcceptsOnlyNewIdtra()
+    {
+        await using var db = Db();
+        await db.Database.MigrateAsync();
+        var ct = CancellationToken.None;
+        var input = Quote(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+            Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), []);
+        var store = new OperationsCaseStore(db);
+        var prior = await store.CreateManualAsync(new CreateManualCaseCommand(input.CompanyId,
+            input.AccountId, input.ExecutiveUserId, "FCL", 1, 1m, input.ActorUserId, "CN", "CR",
+            "{\"cargoDescription\":\"Previous case\"}", SendDirectlyToOrigin: true), ct);
+        var target = await store.CreateManualAsync(new CreateManualCaseCommand(input.CompanyId,
+            input.AccountId, input.ExecutiveUserId, "FCL", 1, 1m, input.ActorUserId, "CN", "CR",
+            "{\"cargoDescription\":\"Chosen case\"}", SendDirectlyToOrigin: true), ct);
+        var oldLink = new Dhole.Operations.Domain.Models.OperationsCaseQuoteLink {
+            CaseId = prior.Id, QuoteId = input.AcceptedOptionId, QuoteOptionId = input.AcceptedOptionId,
+            Status = "PENDING_LINK", LinkedBy = input.ActorUserId
+        };
+        var newLink = new Dhole.Operations.Domain.Models.OperationsCaseQuoteLink {
+            CaseId = target.Id, QuoteId = input.AcceptedOptionId, QuoteOptionId = input.AcceptedOptionId,
+            Status = "PENDING_REPLACEMENT", LinkedBy = input.ActorUserId
+        };
+        db.CaseQuoteLinks.AddRange(oldLink, newLink);
+        await db.SaveChangesAsync(ct);
+        var payload = System.Text.Json.Nodes.JsonNode.Parse(input.CommercialSnapshotJson)!.AsObject();
+        payload["historicalIdtra"] = target.Idtra;
+        payload["historicalIdtras"] = JsonSerializer.SerializeToNode(new[]{ target.Idtra });
+        var linked = input with { CommercialSnapshotJson = payload.ToJsonString() };
+        var next = await OperationsCaseStore.ReadNextIdtraAsync(db, ct);
+        var result = await store.CreateAcceptedQuoteAsync(linked, ct);
+        Assert.AreEqual(target.Id, result.Id);
+        Assert.AreEqual(next, await OperationsCaseStore.ReadNextIdtraAsync(db, ct));
+        Assert.AreEqual("REPLACED", (await db.CaseQuoteLinks.SingleAsync(x => x.Id == oldLink.Id, ct)).Status);
+        Assert.AreEqual("ACCEPTED", (await db.CaseQuoteLinks.SingleAsync(x => x.Id == newLink.Id, ct)).Status);
+        Assert.IsNull((await db.Cases.SingleAsync(x => x.Id == prior.Id, ct)).SourceQuoteId);
+        Assert.AreEqual(1, await db.Cases.CountAsync(x => x.SourceQuoteId == input.QuoteId, ct));
+        Assert.AreEqual(target.Id, (await store.CreateAcceptedQuoteAsync(linked, ct)).Id);
+    }
+
+    [TestMethod]
     public async Task QuoteServiceProposalPersistsOnMigratedPostgresAndRejectsDuplicateRetry()
     {
         await using var db = Db();

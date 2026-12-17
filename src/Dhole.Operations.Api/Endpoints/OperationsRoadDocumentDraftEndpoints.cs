@@ -201,7 +201,7 @@ public static class OperationsRoadDocumentDraftEndpoints
         {
             if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.road-documents.view-reference")) return Results.Forbid();
             if (!Enabled(config) || !OperationsCaseAccess.HasScope(http.User, "operations.case.read") ||
-                !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
+                !await access.CanReadDocumentAsync(id, http.User, ct)) return Results.Forbid();
             var operation = await db.Cases.AsNoTracking().SingleOrDefaultAsync(c => c.Id == id, ct);
             if (operation is null || !Supported(operation.ModalityCode, operation.OpeningDataJson)) return Results.NotFound();
             var saved = await db.RoadDocumentDrafts.AsNoTracking().SingleOrDefaultAsync(d => d.CaseId == id, ct);
@@ -218,7 +218,7 @@ public static class OperationsRoadDocumentDraftEndpoints
         {
             if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.road-documents.view-draft")) return Results.Forbid();
             if (!Enabled(config) || !OperationsCaseAccess.HasScope(http.User, "operations.case.read") ||
-                !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
+                !await access.CanReadDocumentAsync(id, http.User, ct)) return Results.Forbid();
             var operation = await db.Cases.AsNoTracking().SingleOrDefaultAsync(c => c.Id == id, ct);
             if (operation is null || !Supported(operation.ModalityCode, operation.OpeningDataJson)) return Results.NotFound();
             if (!await OperationsRoadDocumentAccess.CanReadAsync(id, http.User, access, db, ct)) return Results.Forbid();
@@ -267,7 +267,7 @@ public static class OperationsRoadDocumentDraftEndpoints
             if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.road-documents.edit-draft")) return Results.Forbid();
             var actor = OperationsCaseAccess.UserId(http.User);
             if (!Enabled(config) || actor is null || !OperationsCaseAccess.HasScope(http.User, "operations.document.upload") ||
-                !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
+                !await access.CanReadDocumentAsync(id, http.User, ct)) return Results.Forbid();
             if (input.ExpectedCaseVersion < 1 || input.ExpectedDraftVersion < 0 || !IsValidDraft(input.Draft))
                 return Results.BadRequest(new { code = "OPERATIONS_ROAD_DRAFT_INVALID" });
             await using var tx = await db.Database.BeginTransactionAsync(ct);
