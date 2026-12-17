@@ -25,7 +25,7 @@ public static class OperationsCommercialReviewEndpoints
 
     public sealed record QuoteProposalItem(Guid CatalogServiceId, Guid IdempotencyKey);
 
-    public sealed record LinkQuoteRequest(Guid RateId, long ExpectedVersion, bool ForAcceptance = false);
+    public sealed record LinkQuoteRequest(Guid RateId, long ExpectedVersion, bool ForAcceptance = false, string? ExpectedPreviousIdtra = null);
 
     public sealed record RequestDiscrepancyReview(long ExpectedVersion, string Fingerprint, string? Comment, Guid? ReviewId = null, bool CostOnly = false, Guid? ExpectedRateId = null, long? LegacyRecoveryPricingVersion = null);
 
@@ -49,7 +49,7 @@ public static class OperationsCommercialReviewEndpoints
             var candidates = db.Cases.AsNoTracking().Where(c => c.CompanyId == company.Value &&
                 c.AccountId == accountId && c.ModalityCode.ToUpper() == mode &&
                 c.ApertureType == "MANUAL" && c.Status != "CANCELLED" && c.Status != "COMPLETED" &&
-                !c.SourceQuoteId.HasValue && !db.CaseQuoteLinks.Any(l => l.CaseId == c.Id && l.Status == "PENDING_LINK"));
+                !c.SourceQuoteId.HasValue && !db.CaseQuoteLinks.Any(l => l.CaseId == c.Id && (l.Status == "PENDING_LINK" || l.Status == "PENDING_REPLACEMENT")));
             if (!string.IsNullOrWhiteSpace(q))
             {
                 var pattern = Dhole.Operations.Persistence.Cases.OperationsGcfReadQuery.Pattern(q.Trim());
@@ -66,7 +66,10 @@ public static class OperationsCommercialReviewEndpoints
         {
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null || !OperationsCaseAccess.CanLinkQuote(http.User)) return Results.Forbid();
-            if (input.RateId == Guid.Empty) return Results.BadRequest();
+            var previousIdtra = input.ExpectedPreviousIdtra?.Trim();
+            if (input.RateId == Guid.Empty || (previousIdtra is not null &&
+                (!input.ForAcceptance || previousIdtra.Length is < 1 or > 100 || previousIdtra.Contains(',') || previousIdtra.Contains(';'))))
+                return Results.BadRequest(new { code = "QUOTE_IDTRA_REPLACEMENT_INVALID" });
             await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
             // The accepted-event consumer takes this same option lock before choosing an IDTRA.
             var optionKey = "accepted-quote-option:" + input.RateId.ToString("N");
@@ -83,14 +86,24 @@ public static class OperationsCommercialReviewEndpoints
                 return Results.Ok(new { status = "ACCEPTED", duplicate = true });
             if (operation.SourceQuoteId.HasValue)
                 return Results.Conflict(new { code = "IDTRA_ALREADY_LINKED" });
-            var pending = await db.CaseQuoteLinks.SingleOrDefaultAsync(x => x.CaseId == caseId && x.Status == "PENDING_LINK", ct);
+            var pending = await db.CaseQuoteLinks.SingleOrDefaultAsync(x => x.CaseId == caseId && (x.Status == "PENDING_LINK" || x.Status == "PENDING_REPLACEMENT"), ct);
             if (pending is not null)
                 return pending.QuoteOptionId == input.RateId
                     ? Results.Ok(new { requestId = pending.Id, status = pending.Status, duplicate = true })
                     : Results.Conflict(new { code = "QUOTE_LINK_IN_PROGRESS" });
             if (operation.Version != input.ExpectedVersion)
                 return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" });
-            if (await db.CaseQuoteLinks.AnyAsync(x => x.CaseId != caseId && x.QuoteOptionId == input.RateId && x.Status == "PENDING_LINK", ct))
+            var otherPending = await db.CaseQuoteLinks.AsNoTracking()
+                .Where(x => x.CaseId != caseId && x.QuoteOptionId == input.RateId &&
+                    (x.Status == "PENDING_LINK" || x.Status == "PENDING_REPLACEMENT"))
+                .Select(x => new { x.Status, x.Case.Idtra, x.Case.CompanyId, x.Case.AccountId })
+                .Take(2).ToArrayAsync(ct);
+            // Keep the old reservation until Pricing confirms the compare-and-set.
+            // A rejected replacement must not silently release the previous IDTRA.
+            if (otherPending.Length > 0 && (previousIdtra is null || otherPending.Length != 1 ||
+                otherPending[0].Status != "PENDING_LINK" ||
+                otherPending[0].CompanyId != operation.CompanyId || otherPending[0].AccountId != operation.AccountId ||
+                !string.Equals(otherPending[0].Idtra, previousIdtra, StringComparison.OrdinalIgnoreCase)))
                 return Results.Conflict(new { code = "QUOTE_LINK_IN_PROGRESS" });
             // An already linked option must be reused, not assigned another case through acceptance.
             if (input.ForAcceptance && await db.Cases.AsNoTracking().AnyAsync(x => x.SourceQuoteOptionId == input.RateId &&
@@ -102,16 +115,16 @@ public static class OperationsCommercialReviewEndpoints
             var link = new OperationsCaseQuoteLink
             {
                 CaseId = caseId, QuoteId = input.RateId, QuoteOptionId = input.RateId,
-                IsPrimary = false, Status = "PENDING_LINK", LinkedBy = actor.Value
+                IsPrimary = false, Status = previousIdtra is null ? "PENDING_LINK" : "PENDING_REPLACEMENT", LinkedBy = actor.Value
             };
             db.CaseQuoteLinks.Add(link);
             operation.Version++;
             operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
             OperationsAuditWriter.Case(db, caseId, null, actor.Value, "operations.quote-link.requested", null,
-                new { requestId = link.Id, input.RateId, operation.Idtra });
+                new { requestId = link.Id, input.RateId, operation.Idtra, expectedPreviousIdtra = previousIdtra });
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.quote-link.requested.v1",
                 JsonSerializer.Serialize(new { requestId = link.Id, caseId, operation.AccountId, operation.CompanyId,
-                    rateId = input.RateId, requestedBy = actor.Value, operation.Idtra, operation.ModalityCode, existingIdtras = siblings })));
+                    rateId = input.RateId, requestedBy = actor.Value, operation.Idtra, operation.ModalityCode, existingIdtras = siblings, expectedPreviousIdtra = previousIdtra })));
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
                 JsonSerializer.Serialize(new { caseId, version = operation.Version })));
             try { await db.SaveChangesAsync(ct); }
