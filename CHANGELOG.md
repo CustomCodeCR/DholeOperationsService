@@ -1,7 +1,19 @@
+## [1.14.5] - 2026-12-17
+
+- Prefer dedicated acceptance projection credential while retaining bounded pending recovery, quarantine and live binding reconciliation.
+- Candidate only: fresh CI, authenticated staging and production recovery evidence pending.
+
+## [1.14.4] - 2026-12-17
+
+- Add private credential-scoped authoritative binding resolution and bounded transactional outbox replay, preserving operational IDs.
+- Reconciled with the existing 7.12.3 CRM/Pricing Inbox release in both target branches; fresh CI and real staging evidence pending. Do not merge or deploy.
+
 ## [1.14.3] - 2026-12-17
 
-- Use the dedicated CRM acceptance credential, reclaim abandoned Redis entries with a cursor and preserve safe structured failure diagnostics.
-- Candidate only: CI, authenticated staging, production recovery evidence and coordinated promotion pending.
+- Restore missing documentary stages in authorized historical recovery without changing primary workflow; expose documentary dashboard projection and read-only reconciliation scan.
+- Classify CRM failures, back off pending messages, quarantine before ACK, provide controlled replay, add opt-in historical unassigned land origin recovery and Redis integration gate.
+- Resolve missing accepted land route countries by exact active Config catalog IDs; preserve existing country values and test metadata and role verification.
+- Incomplete candidate only; no merge, staging or production validation yet.
 
 ## [1.14.2] - 2026-12-17
 

@@ -178,6 +178,7 @@ app.MapOperationsCaseWorkspaceEndpoints();
 app.MapOperationsApertureCompletenessEndpoints();
 app.MapOperationsManualOpeningDraftEndpoints();
 app.MapOperationsCommercialReviewEndpoints();
+app.MapOperationsDynamicsBindingEndpoints();
 app.MapOperationsPreparationEndpoints();
 app.MapOperationsCollaborationEndpoints();
 app.MapOperationsCustomerNotificationEndpoints();

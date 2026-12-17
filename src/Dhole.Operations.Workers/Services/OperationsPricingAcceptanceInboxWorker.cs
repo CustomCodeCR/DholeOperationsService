@@ -37,9 +37,12 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
         var group = config["Redis:PricingAcceptance:ConsumerGroup"] ??
             "dhole-operations-pricing-acceptance";
         var consumer = config["Redis:PricingAcceptance:ConsumerName"] ??
-            Environment.MachineName;
-        RedisValue recoveryCursor = "0-0";
+            "operations-pricing-acceptance";
         var dbRedis = redis.GetDatabase();
+        RedisKey retryKey = stream + ":" + group + ":retry";
+        RedisKey quarantine = stream + ":" + group + ":quarantine";
+        RedisValue pendingCursor = "0-0";
+        RedisValue claimCursor = "0-0";
 
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -55,15 +58,21 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
 
                 // Existing pending events AND new events are read on every cycle,
                 // so one malformed older payload cannot block newer work.
-                // Scan the entire pending list, including messages owned by a previous worker.
-                // Idle delay prevents a permanently failing entry from starving succeeding entries.
-                var claimed = await dbRedis.StreamAutoClaimAsync(stream, group, consumer, 60000,
-                    recoveryCursor, count:20);
-                recoveryCursor = claimed.NextStartId;
+                var pending = await dbRedis.StreamReadGroupAsync(
+                    stream, group, consumer, pendingCursor, count:20);
+                pendingCursor = pending.Length == 0 ? "0-0" : pending[^1].Id;
+                // Recover abandoned consumer entries as well as this consumer's own PEL.
+                var claimed = await dbRedis.StreamAutoClaimAsync(stream, group, consumer,
+                    600_000, claimCursor, count: 20);
+                claimCursor = claimed.NextStartId;
                 var fresh = await dbRedis.StreamReadGroupAsync(
                     stream, group, consumer, ">", count:20);
-                foreach (var entry in claimed.ClaimedEntries.Concat(fresh).DistinctBy(x => x.Id))
+                foreach (var entry in pending.Concat(fresh).Concat(claimed.ClaimedEntries).DistinctBy(x => x.Id))
                 {
+                    var retryField = entry.Id.ToString();
+                    var next = await dbRedis.HashGetAsync(retryKey, retryField + ":next");
+                    if (long.TryParse(next.ToString(), out var nextAttempt) &&
+                        nextAttempt > DateTimeOffset.UtcNow.ToUnixTimeSeconds()) continue;
                     var type = Field(entry, "message_type");
                     if (string.IsNullOrWhiteSpace(type)) type = Field(entry, "type");
                     if (type is not (EventName or "pricing.quote.linked.v1" or "pricing.quote-link.rejected.v1" or "pricing.quote-link.reserved.v1" or "pricing.quote-link.unlinked.v1"))
@@ -77,8 +86,8 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
                         logger.LogError(
                             "Unexpected source for Pricing acceptance at {RedisEntry}",
                             entry.Id);
-                        // Do not acknowledge a forged or malformed commercial
-                        // acceptance. Verified Pricing must re-publish it.
+                        await QuarantineAsync(dbRedis, stream, group, quarantine, retryKey, entry,
+                            "INVALID_SOURCE", 0);
                         continue;
                     }
                     var eventIdText = Field(entry, "header:event_id");
@@ -91,8 +100,8 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
                     {
                         logger.LogError("Pricing stream acceptance lacks a durable event ID at {RedisEntry}",
                             entry.Id);
-                        // Retain pending for a repaired producer; never create
-                        // an operation with a newly fabricated random event ID.
+                        await QuarantineAsync(dbRedis, stream, group, quarantine, retryKey, entry,
+                            "INVALID_EVENT_ID", 0);
                         continue;
                     }
                     var payload = Field(entry, "payload_json");
@@ -103,6 +112,7 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
                         else if (type is "pricing.quote-link.reserved.v1" or "pricing.quote-link.unlinked.v1") await ConsumeReservationAsync(eventId, payload, stoppingToken, type == "pricing.quote-link.unlinked.v1");
                         else await ConsumeAcceptanceAsync(eventId, payload, stoppingToken);
                         await dbRedis.StreamAcknowledgeAsync(stream, group, entry.Id);
+                        await dbRedis.HashDeleteAsync(retryKey, [retryField + ":attempt", retryField + ":next"]);
                     }
                     catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
                     {
@@ -110,9 +120,29 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
                     }
                     catch (Exception error)
                     {
-                        logger.LogError(error,
-                            "Accepted Pricing event {EventId} at Redis entry {EntryId} not committed. Pending Redis message retained",
-                            eventId, entry.Id);
+                        var reason = error switch
+                        {
+                            CrmAcceptanceException crm => crm.Reason,
+                            JsonException => "INVALID_PAYLOAD",
+                            _ => "PROCESSING_FAILURE"
+                        };
+                        var permanent = error is JsonException ||
+                            error is CrmAcceptanceException { Permanent: true };
+                        var attempts = await dbRedis.HashIncrementAsync(retryKey, retryField + ":attempt");
+                        if (permanent || attempts >= 8)
+                        {
+                            await QuarantineAsync(dbRedis, stream, group, quarantine, retryKey, entry, reason, attempts);
+                            logger.LogWarning("Pricing event {EventId} quarantined: {Reason}, attempt {Attempt}",
+                                eventId, reason, attempts);
+                        }
+                        else
+                        {
+                            var delay = Math.Min(900, 15 * (1 << (int)Math.Clamp(attempts - 1, 0, 6)));
+                            await dbRedis.HashSetAsync(retryKey, retryField + ":next",
+                                DateTimeOffset.UtcNow.AddSeconds(delay).ToUnixTimeSeconds());
+                            logger.LogError(error, "Pricing event {EventId} retained: {Reason}, attempt {Attempt}, backoff {Delay}s",
+                                eventId, reason, attempts, delay);
+                        }
                     }
                 }
             }
@@ -126,6 +156,35 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
             }
             await Task.Delay(TimeSpan.FromSeconds(5), stoppingToken);
         }
+    }
+
+    private sealed class CrmAcceptanceException(string reason, bool permanent) : Exception(reason)
+    {
+        public string Reason { get; } = reason;
+        public bool Permanent { get; } = permanent;
+    }
+
+    // Redis persists the original ordered field pairs before acknowledging the PEL.
+    // Both writes occur in the same script; missing/trimmed entries fail closed.
+    // Quarantine is a separate, untrimmed stream, not part of the normal consumer loop.
+    private static async Task QuarantineAsync(IDatabase db, RedisKey stream, RedisValue group,
+        RedisKey quarantine, RedisKey retryKey, StreamEntry entry, string reason, long attempts)
+    {
+        const string script = """
+            local pending = redis.call('XPENDING', KEYS[1], ARGV[1], ARGV[2], ARGV[2], 1)
+            if #pending == 0 then return 0 end
+            local source = redis.call('XRANGE', KEYS[1], ARGV[2], ARGV[2], 'COUNT', 1)
+            if #source ~= 1 then return redis.error_reply('Source entry missing; acknowledgement refused') end
+            redis.call('XADD', KEYS[2], '*',
+                'source_stream', KEYS[1], 'source_group', ARGV[1], 'source_id', ARGV[2],
+                'reason', ARGV[3], 'attempts', ARGV[4],
+                'original_fields_json', cjson.encode(source[1][2]))
+            redis.call('XACK', KEYS[1], ARGV[1], ARGV[2])
+            redis.call('HDEL', KEYS[3], ARGV[2] .. ':attempt', ARGV[2] .. ':next')
+            return 1
+            """;
+        await db.ScriptEvaluateAsync(script, [stream, quarantine, retryKey],
+            [group, entry.Id, reason, attempts]);
     }
 
     private static string Field(StreamEntry entry, string key) =>
@@ -162,6 +221,14 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
             throw new InvalidOperationException(
                 "Definitive quote acceptance is missing client identity, option, actor or revision.");
 
+        using var scope = scopes.CreateScope();
+        var operations = scope.ServiceProvider.GetRequiredService<OperationsDbContext>();
+        // A committed receipt is authoritative on Redis redelivery, even when CRM
+        // is temporarily unavailable or the account has since changed.
+        if (await operations.InboxMessages.AsNoTracking().AnyAsync(x =>
+            x.ConsumerService == "operations-pricing-quote" && x.EventId == eventId &&
+            x.Status == InboxMessageStatus.Processed, ct)) return;
+
         // Prefer the immutable CRM account GUID from Pricing. For historical
         // name-only quotes, ask CRM for a unique exact active account instead
         // of fabricating IDs or silently dropping the accepted quote.
@@ -172,8 +239,6 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
             throw new InvalidOperationException("CRM account identity mismatch.");
         accountId = account.AccountId;
 
-        using var scope = scopes.CreateScope();
-        var operations = scope.ServiceProvider.GetRequiredService<OperationsDbContext>();
         var knownCompanies = await operations.Teams.AsNoTracking()
             .Select(t => t.CompanyId)
             .Union(operations.Cases.AsNoTracking().Select(c => c.CompanyId))
@@ -286,6 +351,8 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
     {
         var baseAddress = config["Crm:OperationsAcceptance:BaseAddress"];
         var serviceKey = config["Crm:OperationsAcceptance:ProjectionKey"];
+        if (string.IsNullOrWhiteSpace(serviceKey))
+            serviceKey = config["Crm:OperationsAcceptance:InternalServiceKey"];
         if (!Uri.TryCreate(baseAddress, UriKind.Absolute, out var baseUri) ||
             baseUri.Scheme is not ("http" or "https") ||
             !string.IsNullOrWhiteSpace(baseUri.UserInfo) ||
@@ -303,22 +370,30 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
         request.Headers.TryAddWithoutValidation("X-Dhole-Accepted-By", acceptedBy.ToString("D"));
         using var response = await clients.CreateClient("crm-pricing-acceptance")
             .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+        if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+            throw new CrmAcceptanceException("CRM_AUTHORIZATION_" + (int)response.StatusCode, true);
+        if (response.StatusCode == HttpStatusCode.NotFound)
+            throw new CrmAcceptanceException("CRM_ACCOUNT_NOT_FOUND", true);
         if (response.StatusCode == HttpStatusCode.Conflict)
         {
-            // Log only known business conflict codes, never CRM response bodies or credentials.
-            string code = "CRM_ACCOUNT_CONFLICT";
+            var reason = "CRM_IDENTITY_CONFLICT";
             try
             {
-                using var problem = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
-                var reported = ReadString(problem.RootElement, "code");
-                if (reported is "CRM_EXECUTIVE_UNASSIGNED" or "CRM_EXECUTIVE_INACTIVE" or "CRM_ACCOUNT_NAME_AMBIGUOUS")
-                    code = reported;
+                using var error = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
+                if (error.RootElement.ValueKind == JsonValueKind.Object)
+                {
+                    var code = ReadString(error.RootElement, "code");
+                    if (code is "CRM_ACCOUNT_NAME_AMBIGUOUS" or "CRM_EXECUTIVE_UNASSIGNED" or "CRM_EXECUTIVE_INACTIVE")
+                        reason = code;
+                }
             }
             catch (JsonException) { }
-            throw new InvalidOperationException($"CRM acceptance conflict: {code} (HTTP 409).");
+            throw new CrmAcceptanceException(reason, true);
         }
         if (!response.IsSuccessStatusCode)
-            throw new InvalidOperationException($"CRM acceptance projection rejected (HTTP {(int)response.StatusCode}).");
+            throw new CrmAcceptanceException("CRM_HTTP_" + (int)response.StatusCode,
+                (int)response.StatusCode is >= 400 and < 500 &&
+                response.StatusCode is not (HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests));
 
         var account = await response.Content.ReadFromJsonAsync<CrmAcceptedAccount>(
             cancellationToken: ct);

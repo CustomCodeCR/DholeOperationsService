@@ -13,6 +13,7 @@ services:
       Grpc__Clients__Config__Address: ${CONFIG_GRPC_URL:-http://config-api:8081}
       Crm__ApiBaseUrl: ${CRM_HTTP_URL:-http://crm-api:8080}
       Pricing__ApiBaseUrl: ${PRICING_HTTP_URL:-http://pricing-api:8080}
+      PricingDynamicsBinding__InternalServiceKey: ${DHOLE_PRICING_OPERATIONS_BINDING_KEY:-}
       OperationsItinerary__Enabled: ${OPERATIONS_ITINERARY_ENABLED:-false}
       OperationsWorkflow2027__Enabled: ${OPERATIONS_WORKFLOW_2027_ENABLED:-false}
       OperationsDocuments__Enabled: ${OPERATIONS_DOCUMENTS_ENABLED:-false}
@@ -42,6 +43,7 @@ services:
       # Dedicated Pricing -> Operations Inbox contract; API-only Crm__ApiBaseUrl
       # does not configure the background worker's internal CRM HTTP client.
       Crm__OperationsAcceptance__BaseAddress: ${CRM_HTTP_URL:-http://crm-api:8080}
+      Crm__OperationsAcceptance__InternalServiceKey: ${INTERNAL_SERVICE_KEY}
       Crm__OperationsAcceptance__ProjectionKey: ${OPERATIONS_CRM_ACCEPTANCE_KEY:-}
       Auth__OperationsPool__BaseAddress: ${AUTH_HTTP_URL:-http://auth-api:8080}
       Auth__OperationsPool__InternalServiceKey: ${INTERNAL_SERVICE_KEY}
@@ -50,6 +52,8 @@ services:
       # Panama handoff recovery requires both workflow and itinerary flags.
       OperationsItinerary__Enabled: ${OPERATIONS_ITINERARY_ENABLED:-false}
       OperationsWorkflow2027__Enabled: ${OPERATIONS_WORKFLOW_2027_ENABLED:-false}
+      OperationsHistoricalRecovery__Apply: ${OPERATIONS_HISTORICAL_RECOVERY_APPLY:-false}
+      OperationsHistoricalRecovery__ActorUserId: ${OPERATIONS_HISTORICAL_RECOVERY_ACTOR_USER_ID:-}
     networks: [dhole-runtime]
 networks:
   dhole-runtime:
