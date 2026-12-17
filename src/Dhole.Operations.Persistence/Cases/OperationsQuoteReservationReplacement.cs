@@ -38,4 +38,47 @@ public static class OperationsQuoteReservationReplacement
         db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
             JsonSerializer.Serialize(new { caseId = target.Id, version = target.Version })));
     }
+
+    // The caller holds the quote-option lock. Preserve old snapshots and cost rows;
+    // only close the relationship and clear the current source pointers.
+    public static async Task ConfirmOperationalAsync(OperationsDbContext db, OperationsCaseQuoteLink change, bool unlink, CancellationToken ct)
+    {
+        var expected = unlink ? "PENDING_OPERATIONAL_UNLINK" : "PENDING_OPERATIONAL";
+        if (change.Status != expected) return;
+        var target = await db.Cases.SingleAsync(c => c.Id == change.CaseId, ct);
+        var previous = await db.Cases.Where(c => c.CompanyId == target.CompanyId &&
+            (c.SourceQuoteOptionId == change.QuoteOptionId || db.CaseQuoteLinks.Any(l => l.CaseId == c.Id &&
+                l.QuoteOptionId == change.QuoteOptionId && l.Status == "PENDING_LINK"))).ToArrayAsync(ct);
+        if (previous.Length > 1 || previous.Any(c => c.AccountId != target.AccountId || c.ModalityCode != target.ModalityCode) ||
+            (unlink && (previous.Length != 1 || previous[0].Id != target.Id)))
+            throw new InvalidOperationException("Operational quote relationship changed during confirmation.");
+        foreach (var prior in previous)
+        {
+            var wasAccepted = prior.SourceQuoteOptionId == change.QuoteOptionId;
+            var status = unlink ? (wasAccepted ? "UNLINKED_OPERATIONAL" : "UNLINKED_RESERVATION") :
+                (wasAccepted ? "REPLACED_OPERATIONAL" : "REPLACED");
+            var priorLinks = await db.CaseQuoteLinks.Where(l => l.CaseId == prior.Id &&
+                l.QuoteOptionId == change.QuoteOptionId && l.Id != change.Id &&
+                (l.Status == "ACCEPTED" || l.Status == "LINKED" || l.Status == "PENDING_LINK")).ToArrayAsync(ct);
+            foreach (var link in priorLinks) { link.Status = status; link.IsPrimary = false; }
+            if (wasAccepted)
+            {
+                prior.SourceQuoteId = null;
+                prior.SourceQuoteOptionId = null;
+            }
+            prior.Version++;
+            prior.UpdatedAtUtc = DateTimeOffset.UtcNow;
+            OperationsAuditWriter.Case(db, prior.Id, null, change.LinkedBy, "operations.quote-link.operational-released", null,
+                new { requestId = change.Id, change.QuoteOptionId, prior.Idtra, status });
+            db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
+                JsonSerializer.Serialize(new { caseId = prior.Id, version = prior.Version })));
+        }
+        change.Status = unlink ? "UNLINK_CONFIRMED" : "PENDING_LINK";
+        target.Version++;
+        target.UpdatedAtUtc = DateTimeOffset.UtcNow;
+        OperationsAuditWriter.Case(db, target.Id, null, change.LinkedBy, "operations.quote-link.operational-confirmed", null,
+            new { requestId = change.Id, change.QuoteOptionId, target.Idtra, unlink });
+        db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
+            JsonSerializer.Serialize(new { caseId = target.Id, version = target.Version })));
+    }
 }

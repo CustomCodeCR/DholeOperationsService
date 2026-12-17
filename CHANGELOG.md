@@ -1,3 +1,8 @@
+## [1.13.3] - 2026-12-17
+
+- Normalize IDTRA lookup and archive replaced/unlinked relationships with transactional outbox/inbox; retain case data and prior commercial snapshots.
+- Candidate: .NET build, CI, authenticated staging and production pending.
+
 ## [1.13.2] - 2026-12-17
 
 - Transversal documentary ACL, scoped workspace and checklist; audit-based regional Origin pool recovery and route coverage.

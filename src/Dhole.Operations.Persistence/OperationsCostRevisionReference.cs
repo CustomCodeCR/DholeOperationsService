@@ -54,7 +54,7 @@ public static class OperationsCostRevisionReference
     public static async Task<OperationsAcceptedQuoteSnapshot?> LoadAsync(OperationsDbContext db, Guid caseId,
         CancellationToken ct, int? revision = null)
     {
-        var accepted = await db.AcceptedQuoteSnapshots.AsNoTracking().SingleOrDefaultAsync(x => x.CaseId == caseId, ct);
+        var accepted = await db.AcceptedQuoteSnapshots.AsNoTracking().SingleOrDefaultAsync(x => x.CaseId == caseId && x.Case.SourceQuoteId == x.QuoteId && x.Case.SourceQuoteOptionId == x.AcceptedOptionId, ct);
         if (accepted is null || revision == accepted.CommercialRevision) return accepted;
         var query = db.QuoteDiscrepancyReviews.AsNoTracking().Where(x => x.CaseId == caseId &&
             x.QuoteId == accepted.QuoteId && x.AcceptedOptionId == accepted.AcceptedOptionId &&

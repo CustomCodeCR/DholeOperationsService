@@ -25,7 +25,7 @@ public static class OperationsCommercialReviewEndpoints
 
     public sealed record QuoteProposalItem(Guid CatalogServiceId, Guid IdempotencyKey);
 
-    public sealed record LinkQuoteRequest(Guid RateId, long ExpectedVersion, bool ForAcceptance = false, string? ExpectedPreviousIdtra = null);
+    public sealed record LinkQuoteRequest(Guid RateId, long ExpectedVersion, bool ForAcceptance = false, string? ExpectedPreviousIdtra = null, bool OperationalChange = false, Guid? ExpectedPreviousCaseId = null, bool Unlink = false);
 
     public sealed record RequestDiscrepancyReview(long ExpectedVersion, string Fingerprint, string? Comment, Guid? ReviewId = null, bool CostOnly = false, Guid? ExpectedRateId = null, long? LegacyRecoveryPricingVersion = null);
 
@@ -35,7 +35,7 @@ public static class OperationsCommercialReviewEndpoints
         var api = app.MapGroup("/api/operations").RequireAuthorization();
 
         // Minimal tenant-scoped candidate projection, without exposing the Operations dashboard.
-        api.MapGet("/pricing/idtra-candidates", async (Guid accountId, string modality, string? q,
+        api.MapGet("/pricing/idtra-candidates", async (Guid accountId, string modality, string? q, Guid? rateId, bool? currentOnly,
             HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
         {
             if (!OperationsCaseAccess.IsPricingActor(http.User) ||
@@ -47,13 +47,31 @@ public static class OperationsCommercialReviewEndpoints
             if (company is null) return Results.Forbid();
             var mode = modality.Trim().ToUpperInvariant();
             var candidates = db.Cases.AsNoTracking().Where(c => c.CompanyId == company.Value &&
-                c.AccountId == accountId && c.ModalityCode.ToUpper() == mode &&
-                c.ApertureType == "MANUAL" && c.Status != "CANCELLED" && c.Status != "COMPLETED" &&
-                !c.SourceQuoteId.HasValue && !db.CaseQuoteLinks.Any(l => l.CaseId == c.Id && (l.Status == "PENDING_LINK" || l.Status == "PENDING_REPLACEMENT")));
+                c.AccountId == accountId && c.ModalityCode.ToUpper() == mode);
+            if (currentOnly == true)
+            {
+                if (!rateId.HasValue || rateId == Guid.Empty) return Results.BadRequest();
+                candidates = candidates.Where(c => c.SourceQuoteOptionId == rateId ||
+                    db.CaseQuoteLinks.Any(l => l.CaseId == c.Id && l.QuoteOptionId == rateId && l.Status == "PENDING_LINK"));
+            }
+            else
+                candidates = candidates.Where(c =>
+                    (rateId.HasValue && (c.SourceQuoteOptionId == rateId || db.CaseQuoteLinks.Any(l =>
+                         l.CaseId == c.Id && l.QuoteOptionId == rateId && l.Status == "PENDING_LINK"))) ||
+                    (!c.SourceQuoteId.HasValue && c.Status != "CANCELLED" && c.Status != "COMPLETED" &&
+                     (c.ApertureType == "MANUAL" || rateId.HasValue) &&
+                     !db.CaseQuoteLinks.Any(l => l.CaseId == c.Id &&
+                         (l.Status == "PENDING_LINK" || l.Status == "PENDING_REPLACEMENT" || l.Status == "PENDING_OPERATIONAL" || l.Status == "PENDING_OPERATIONAL_UNLINK")) &&
+                     !db.AcceptedQuoteSnapshots.Any(x => x.CaseId == c.Id && x.AcceptedOptionId != rateId)));
             if (!string.IsNullOrWhiteSpace(q))
             {
-                var pattern = Dhole.Operations.Persistence.Cases.OperationsGcfReadQuery.Pattern(q.Trim());
-                candidates = candidates.Where(c => EF.Functions.ILike(c.Idtra, pattern, @"\"));
+                if (Dhole.Operations.Persistence.Cases.OperationsCaseStore.TryPricingIdtraSearchNumber(q, out var sequenceNumber))
+                    candidates = candidates.Where(c => c.SequenceNumber == sequenceNumber);
+                else
+                {
+                    var pattern = Dhole.Operations.Persistence.Cases.OperationsGcfReadQuery.Pattern(q.Trim());
+                    candidates = candidates.Where(c => EF.Functions.ILike(c.Idtra, pattern, @"\"));
+                }
             }
             return Results.Ok(await candidates.OrderByDescending(c => c.SequenceNumber).Take(50)
                 .Select(c => new { c.Id, c.Idtra, c.ModalityCode, c.Version }).ToArrayAsync(ct));
@@ -80,13 +98,63 @@ public static class OperationsCommercialReviewEndpoints
             if (operation is null) return Results.NotFound();
             var company = await access.ResolveCompanyIdAsync(http.User, ct);
             if (company is null || operation.CompanyId != company.Value) return Results.Forbid();
+            if (input.OperationalChange)
+            {
+                if (input.Unlink && !OperationsCaseAccess.HasScope(http.User, "operations.quo.unlink") ||
+                    !input.Unlink && input.ExpectedPreviousCaseId.HasValue && !OperationsCaseAccess.HasScope(http.User, "operations.quo.replace"))
+                    return Results.Forbid();
+                // The same option lock serializes acceptance, reservation, rebind and unlink.
+                var active = await db.Cases.AsNoTracking().Where(c => c.CompanyId == operation.CompanyId &&
+                    (c.SourceQuoteOptionId == input.RateId || db.CaseQuoteLinks.Any(l => l.CaseId == c.Id &&
+                        l.QuoteOptionId == input.RateId && l.Status == "PENDING_LINK")))
+                    .Take(2).ToArrayAsync(ct);
+                if (active.Length > 1 || active.SingleOrDefault()?.Id != input.ExpectedPreviousCaseId)
+                    return Results.Conflict(new { code = "QUOTE_IDTRA_REPLACEMENT_CONFLICT" });
+                if (active.Any(c => c.AccountId != operation.AccountId || c.ModalityCode != operation.ModalityCode))
+                    return Results.Conflict(new { code = "QUOTE_IDTRA_REPLACEMENT_CONFLICT" });
+                if (input.Unlink ? input.ExpectedPreviousCaseId != caseId : operation.SourceQuoteId.HasValue && operation.SourceQuoteOptionId != input.RateId)
+                    return Results.Conflict(new { code = "IDTRA_ALREADY_LINKED" });
+                var outstanding = await db.CaseQuoteLinks.AsNoTracking()
+                    .Where(l => (l.CaseId == caseId || l.QuoteOptionId == input.RateId) &&
+                         (l.Status == "PENDING_REPLACEMENT" || l.Status == "PENDING_OPERATIONAL" || l.Status == "PENDING_OPERATIONAL_UNLINK" ||
+                         (l.Status == "PENDING_LINK" && l.QuoteOptionId != input.RateId)))
+                    .FirstOrDefaultAsync(ct);
+                if (outstanding is not null)
+                    return Results.Conflict(new { code = "QUOTE_LINK_IN_PROGRESS" });
+                if (!input.Unlink && active.SingleOrDefault()?.Id == caseId)
+                    return Results.Ok(new { status = "ACCEPTED", duplicate = true });
+                if (!input.Unlink && (operation.Status is "CANCELLED" or "COMPLETED" ||
+                    await db.AcceptedQuoteSnapshots.AnyAsync(x => x.CaseId == caseId && x.AcceptedOptionId != input.RateId, ct)))
+                    return Results.Conflict(new { code = "IDTRA_NOT_AVAILABLE" });
+                if (operation.Version != input.ExpectedVersion)
+                    return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" });
+                var change = new OperationsCaseQuoteLink {
+                    CaseId = caseId, QuoteId = input.RateId, QuoteOptionId = input.RateId, LinkedBy = actor.Value,
+                    IsPrimary = false, Status = input.Unlink ? "PENDING_OPERATIONAL_UNLINK" : "PENDING_OPERATIONAL"
+                };
+                db.CaseQuoteLinks.Add(change);
+                operation.Version++;
+                operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
+                OperationsAuditWriter.Case(db, caseId, null, actor.Value, "operations.quote-link.operational-requested", null,
+                    new { requestId = change.Id, input.RateId, input.ExpectedPreviousCaseId, input.Unlink });
+                db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.quote-link.requested.v1",
+                    JsonSerializer.Serialize(new { requestId = change.Id, caseId, operation.AccountId, operation.CompanyId,
+                        rateId = input.RateId, requestedBy = actor.Value, operation.Idtra, operation.ModalityCode, existingIdtras = Array.Empty<string>(),
+                        operationalChange = true, expectedPreviousCaseId = input.ExpectedPreviousCaseId, unlink = input.Unlink })));
+                db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
+                    JsonSerializer.Serialize(new { caseId, version = operation.Version })));
+                await db.SaveChangesAsync(ct);
+                await tx.CommitAsync(ct);
+                return Results.Accepted($"/api/operations/cases/{caseId}/workspace", new { requestId = change.Id, status = change.Status, duplicate = false });
+            }
+            if (input.Unlink) return Results.BadRequest();
             if (operation.ApertureType != "MANUAL" || operation.Status is "CANCELLED" or "COMPLETED")
                 return Results.Conflict(new { code = "MANUAL_ACTIVE_IDTRA_REQUIRED" });
             if (operation.SourceQuoteOptionId == input.RateId)
                 return Results.Ok(new { status = "ACCEPTED", duplicate = true });
             if (operation.SourceQuoteId.HasValue)
                 return Results.Conflict(new { code = "IDTRA_ALREADY_LINKED" });
-            var pending = await db.CaseQuoteLinks.SingleOrDefaultAsync(x => x.CaseId == caseId && (x.Status == "PENDING_LINK" || x.Status == "PENDING_REPLACEMENT"), ct);
+            var pending = await db.CaseQuoteLinks.SingleOrDefaultAsync(x => x.CaseId == caseId && (x.Status == "PENDING_LINK" || x.Status == "PENDING_REPLACEMENT" || x.Status == "PENDING_OPERATIONAL" || x.Status == "PENDING_OPERATIONAL_UNLINK"), ct);
             if (pending is not null)
                 return pending.QuoteOptionId == input.RateId
                     ? Results.Ok(new { requestId = pending.Id, status = pending.Status, duplicate = true })
@@ -95,7 +163,7 @@ public static class OperationsCommercialReviewEndpoints
                 return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" });
             var otherPending = await db.CaseQuoteLinks.AsNoTracking()
                 .Where(x => x.CaseId != caseId && x.QuoteOptionId == input.RateId &&
-                    (x.Status == "PENDING_LINK" || x.Status == "PENDING_REPLACEMENT"))
+                    (x.Status == "PENDING_LINK" || x.Status == "PENDING_REPLACEMENT" || x.Status == "PENDING_OPERATIONAL" || x.Status == "PENDING_OPERATIONAL_UNLINK"))
                 .Select(x => new { x.Status, x.Case.Idtra, x.Case.CompanyId, x.Case.AccountId })
                 .Take(2).ToArrayAsync(ct);
             // Keep the old reservation until Pricing confirms the compare-and-set.
