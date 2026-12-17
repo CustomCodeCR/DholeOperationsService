@@ -1,3 +1,7 @@
+## [1.14.2] - 2026-12-17
+
+- Candidate (incomplete): transversal dashboard predicate, documentary stage and checklist at opening, protected document ownership, team-filter parity and verified Central American Origin coverage. Intermediate CR workflow and staging acceptance pending.
+
 ## [1.14.1] - 2026-12-17
 
 - Add targeted historical binding replay with dry-run default and no new Dynamics enqueue.

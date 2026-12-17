@@ -90,6 +90,10 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             };
             operation.Stages.Add(initialStage);
         }
+        var documentationStage = new OperationsCaseStage { CaseId = operation.Id, DepartmentCode = "DOCUMENTACION", Status = "PENDING" };
+        operation.Stages.Add(documentationStage);
+        OperationsAuditWriter.Case(db, operation.Id, documentationStage.Id, input.ActorUserId,
+            "operations.workflow.stage.queued", null, new { documentationStage.DepartmentCode, documentationStage.Status });
         db.Cases.Add(operation);
         using (var opening = JsonDocument.Parse(operation.OpeningDataJson))
         {
@@ -140,6 +144,8 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                 operation.CompanyId, version = operation.Version
             });
         }
+        await db.SaveChangesAsync(ct);
+        await OperationsChecklistSynchronizer.ReconcileAsync(db, operation.Id, ct);
         await db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
         return new CaseCreatedResult(operation.Id, idtra, operation.Status, initialStage.Id);
@@ -449,8 +455,16 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                     original is not null && recoveredOpening is not null &&
                     StringProperty(originalPayload.RootElement, "historicalIdtra") == "" &&
                     ArrayProperty(originalPayload.RootElement, "historicalIdtras").Length == 0 &&
+                    // Creating untouched documentary rules at opening is not actual operational work.
+                    // Any documentary activity, assignment or document still blocks historical rekey.
                     !await db.CaseStages.AnyAsync(x => x.CaseId == candidate.Id &&
-                        (x.DepartmentCode != "APERTURAS" || x.CompletedAtUtc != null), ct) &&
+                        (x.CompletedAtUtc != null || (x.DepartmentCode != "APERTURAS" &&
+                         (x.DepartmentCode != "DOCUMENTACION" || x.Status != "PENDING" ||
+                          x.StartedAtUtc != null || x.TeamId != null ||
+                          db.StageAssignments.Any(a => a.CaseStageId == x.Id) ||
+                          db.CaseTasks.Any(t => t.CaseStageId == x.Id &&
+                            (t.CreatedBy != Guid.Empty || t.Version != 1 || t.Status != "PENDING" ||
+                             t.CompletedAtUtc != null || t.AssignedUserId != null))))), ct) &&
                     !await db.Documents.AnyAsync(x => x.CaseId == candidate.Id, ct) &&
                     !await db.RoadDocumentDrafts.AnyAsync(x => x.CaseId == candidate.Id, ct) &&
                     !await db.HouseBillDrafts.AnyAsync(x => x.CaseId == candidate.Id, ct) &&
@@ -623,6 +637,10 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             Status = "PENDING"
         };
         operation.Stages.Add(stage);
+        var documentationStage = new OperationsCaseStage { CaseId = operation.Id, DepartmentCode = "DOCUMENTACION", Status = "PENDING" };
+        operation.Stages.Add(documentationStage);
+        OperationsAuditWriter.Case(db, operation.Id, documentationStage.Id, input.ActorUserId,
+            "operations.workflow.stage.queued", null, new { documentationStage.DepartmentCode, documentationStage.Status });
         db.Cases.Add(operation);
         db.AcceptedQuoteSnapshots.Add(new OperationsAcceptedQuoteSnapshot {
             CaseId = operation.Id, EventId = input.SourceEventId,
@@ -706,6 +724,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         });
 
         await db.SaveChangesAsync(ct);
+        await OperationsChecklistSynchronizer.ReconcileAsync(db, operation.Id, ct);
         await OperationsQuoteBindingSnapshot.EnqueueAsync(db, input.AcceptedOptionId, input.CompanyId,
                 input.AccountId, input.ActorUserId, Math.Max(1, explicitIds.Count), !processed, ct);
             await db.SaveChangesAsync(ct);
@@ -902,10 +921,10 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         var transitHandoff = transfer is not null || automaticFclTransit is not null;
         if (transitHandoff && (stage.Status != "PENDING" || operation.Status != "ACTIVE"))
             return null;
-        if (isOrigin && operation.ApertureType == "AUTOMATIC" && (origin == null || destination == null))
+        if (isOrigin && (origin == null || destination == null))
         {
             var snapshotJson = await db.AcceptedQuoteSnapshots.AsNoTracking()
-                .Where(x => x.CaseId == operation.Id).Select(x => x.SnapshotJson).SingleOrDefaultAsync(ct);
+                .Where(x => x.CaseId == operation.Id).OrderByDescending(x => x.CommercialRevision).Select(x => x.SnapshotJson).FirstOrDefaultAsync(ct);
             if (!string.IsNullOrWhiteSpace(snapshotJson))
             {
                 using var snapshot = JsonDocument.Parse(snapshotJson);
@@ -923,12 +942,12 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             var data = opening.RootElement;
             manualRouting = data.TryGetProperty("openingValidationVersion", out var revision) &&
                 revision.ValueKind == JsonValueKind.Number && revision.TryGetInt32(out var version) && version >= 6;
-            if (manualRouting)
+            if (manualRouting || terrestrialOrigin)
             {
                 origin = OperationsOriginRouting.Country(origin, StringProperty(data, "pol"));
                 var lastStop = StringProperty(data, "pod");
                 destination = OperationsOriginRouting.Country(destination,
-                    string.IsNullOrWhiteSpace(lastStop) ? StringProperty(data, "poe") : lastStop);
+                    string.IsNullOrWhiteSpace(lastStop) && !terrestrialOrigin ? StringProperty(data, "poe") : lastStop);
                 expectedTeamName = OperationsOriginRouting.ManualTeamName(OperationsOriginRouting.RoutingModality(operation.ModalityCode, StringProperty(data, "shipmentType")), origin,
                     destination, StringProperty(data, "operationDirection"));
             }
@@ -954,7 +973,12 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             expectedTeamName = OperationsTransportOwnership.ResponsibleOriginTeam(operation);
         }
         var regionalExport = isOrigin && OperationsOriginRouting.IsCostaRicaRegionalRoadExport(operation.ModalityCode, origin, destination);
-        if (regionalExport) { manualRouting = true; expectedTeamName = OperationsOriginRouting.CentralAmericaTeam; }
+        var centralAmericanRoad = isOrigin && OperationsOriginRouting.IsCentralAmericanRoad(operation.ModalityCode, origin, destination);
+        if (centralAmericanRoad)
+        {
+            manualRouting = true;
+            expectedTeamName = OperationsOriginRouting.TeamName2027(operation.ModalityCode, origin, destination);
+        }
         if (input.RepairRegionalOrigin && !regionalExport) return null;
         if (isOrigin)
         {
@@ -1027,7 +1051,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             // Explicit, active route-specific rules are the only fallback for land
             // when the standard coverage team is undefined or not configured.
             // Never guess coverage or use a generic maritime/unrelated pool.
-            if (terrestrialOrigin && pools.Count == 0 && origin != null && destination != null)
+            if (terrestrialOrigin && !centralAmericanRoad && pools.Count == 0 && origin != null && destination != null)
             {
                 var explicitLandRules = rules.Where(r => r.ModalityCode == operation.ModalityCode &&
                     r.OriginCountryCode == origin && r.DestinationCountryCode == destination).ToArray();
@@ -1046,7 +1070,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         {
             // Exact route coverage is configured by stable TeamId. Legacy labels are
             // only used during catalog/bootstrap when no matching rule exists.
-            var coverage = rules.Where(r => r.ModalityCode == operation.ModalityCode && r.OriginCountryCode == origin && r.DestinationCountryCode == destination).ToArray();
+            var coverage = rules.Where(r => r.ModalityCode == operation.ModalityCode && r.OriginCountryCode == origin && r.DestinationCountryCode == destination && r.Team.Name == expectedTeamName).ToArray();
             if (coverage.Length > 0)
             {
                 var priority = coverage.Max(r => r.Priority);

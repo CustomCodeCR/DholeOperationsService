@@ -282,7 +282,7 @@ public static class OperationsEndpoints
         // Server-side filtering is required: a page-local search hides authorized
         // IDTRAs on later pages and makes dashboard counters disagree with Trámites.
         api.MapGet("/cases", async (
-            int? page, int? pageSize, string? q, string? status, string? apertureType, Guid? accountId, bool? unassigned,
+            int? page, int? pageSize, string? q, string? status, string? apertureType, Guid? accountId, bool? unassigned, Guid? teamId,
             HttpContext http, OperationsCaseAccess access,
             OperationsDbContext db, OperationsAssignedUserLabels labels, CancellationToken ct) =>
         {
@@ -298,7 +298,7 @@ public static class OperationsEndpoints
 
             var size = Math.Clamp(pageSize ?? 25, 1, 100);
             var currentPage = Math.Max(1, page ?? 1);
-            var query = access.FilterVisibleCases(db.Cases.AsNoTracking(), http.User, company, includeDocumentation: true);
+            var query = access.FilterVisibleCases(db.Cases.AsNoTracking(), http.User, company, teamId, includeDocumentation: true);
             if (!string.IsNullOrWhiteSpace(q))
             {
                 var pattern = Dhole.Operations.Persistence.Cases.OperationsGcfReadQuery.Pattern(q.Trim());
@@ -327,7 +327,7 @@ public static class OperationsEndpoints
             // openings are not missing single-operator assignments.
             if (unassigned == true)
                 query = query.Where(c => (c.Status == "ACTIVE" || c.Status == "OPEN" || c.Status == "APERTURA_VALIDADA") &&
-                    c.Stages.Any(s => s.DepartmentCode != "APERTURAS" &&
+                    c.Stages.Any(s => s.DepartmentCode != "APERTURAS" && s.DepartmentCode != "DOCUMENTACION" &&
                         (s.Status == "PENDING" || s.Status == "READY" || s.Status == "IN_PROGRESS") &&
                         !db.StageAssignments.Any(a => a.CaseStageId == s.Id && a.ReleasedAtUtc == null)));
             var total = await query.CountAsync(ct);
@@ -351,7 +351,7 @@ public static class OperationsEndpoints
                     c.Status, c.Priority, c.CreatedAtUtc, c.UpdatedAtUtc,
                     UnassignedDepartments = c.Stages.Where(s =>
                         (c.Status == "ACTIVE" || c.Status == "OPEN" || c.Status == "APERTURA_VALIDADA") &&
-                        s.DepartmentCode != "APERTURAS" &&
+                        s.DepartmentCode != "APERTURAS" && s.DepartmentCode != "DOCUMENTACION" &&
                         (s.Status == "PENDING" || s.Status == "READY" || s.Status == "IN_PROGRESS") &&
                         !db.StageAssignments.Any(a => a.CaseStageId == s.Id && a.ReleasedAtUtc == null))
                         .Select(s => s.DepartmentCode).ToArray(),
