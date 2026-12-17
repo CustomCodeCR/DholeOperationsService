@@ -1,3 +1,7 @@
+## [1.12.1] - 2026-12-16
+
+- Prevent acceptance reservation from adding a second IDTRA to the same already linked quote option.
+
 ## [1.12.0] - 2026-12-16
 
 - Serialize existing-IDTRA reservation with acceptance on the QUO option key and reuse a matching pending manual case even if acceptance arrives first. Add PostgreSQL regression coverage for unchanged sequence. CI pending.
