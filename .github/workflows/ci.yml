@@ -13,6 +13,15 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     services:
+      redis:
+        image: redis:7
+        ports:
+          - 56379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
       postgres:
         image: postgres:16
         env:
@@ -38,6 +47,10 @@ jobs:
         run: python3 scripts/verify_deploy_policy.py
       - name: Verify safe Operations database bootstrap
         run: python3 -m unittest discover -s tests -p 'test_database_bootstrap.py'
+      - name: Verify pricing acceptance quarantine and replay
+        env:
+          DHOLE_TEST_REDIS_PORT: '56379'
+        run: python3 -m unittest discover -s tests -p 'test_pricing_acceptance_quarantine.py'
       - name: Restore
         run: dotnet restore DholeOperationsService.slnx --configfile NuGet.Config
       - name: Build

@@ -1,3 +1,8 @@
+## [1.14.3] - 2026-12-17
+
+- Classify CRM failures, back off pending messages, quarantine before ACK, provide controlled replay, add opt-in historical unassigned land origin recovery and Redis integration gate.
+- Incomplete candidate only; no merge, staging or production validation yet.
+
 ## [1.14.2] - 2026-12-17
 
 - Candidate (incomplete): transversal dashboard predicate, documentary stage and checklist at opening, protected document ownership, team-filter parity and verified Central American Origin coverage. Intermediate CR workflow and staging acceptance pending.

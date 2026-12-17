@@ -50,6 +50,7 @@ services:
       # Panama handoff recovery requires both workflow and itinerary flags.
       OperationsItinerary__Enabled: ${OPERATIONS_ITINERARY_ENABLED:-false}
       OperationsWorkflow2027__Enabled: ${OPERATIONS_WORKFLOW_2027_ENABLED:-false}
+      OperationsHistoricalRecovery__Apply: ${OPERATIONS_HISTORICAL_RECOVERY_APPLY:-false}
     networks: [dhole-runtime]
 networks:
   dhole-runtime:

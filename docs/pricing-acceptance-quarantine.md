@@ -1,0 +1,9 @@
+# Pricing acceptance recovery — candidate 7.12.3 (not validated)
+
+- Verify Redis persistence (AOF), disk health and backup before deploying the new consumer; this candidate expects standalone Redis (the existing deployment). Do not trim the quarantine or retry keys. Restrict access to the same trusted internal services and operators as the source stream; quarantine includes commercial data.
+- Default stream: dhole.pricing.events. Group: dhole-operations-pricing-acceptance. Dead-letter suffix: :<group>:quarantine. Retry suffix: :<group>:retry. Inspect XPENDING and quarantine counts before and after. No XDEL or manual XACK.
+- 401/403: fix service reader identity/scope; 404/409: correct authoritative CRM account/executive or ambiguous legacy name; 408/429/5xx and other unclassified processing errors back off for up to eight attempts. Invalid source or ID must be republished by verified Pricing, not replayed.
+- Set OperationsIntegration__ReaderUserId to the dedicated active Auth reader, granting only crm.operations.acceptance.read (or existing read-all if already approved). Do not grant read-all to accepting users.
+- After remediation, use scripts/replay_pricing_acceptance_quarantine.lua in dry-run mode for a selected quarantine ID, then apply only with explicit approval. Preserve the original event ID and verify DB Inbox receipt, QUO binding and single IDTRA. Never replay untrusted source or invented IDs.
+- Historical unassigned land origin preview is default; OperationsHistoricalRecovery:Apply is opt-in. Existing automatic workflows remain unchanged. Verify actual route via the authoritative catalog before applying recovery; no city-name guessing.
+- Required before merge: Redis restart/ack durability and concurrent replay tests, CRM/auth authorization tests, mixed valid/invalid/old PEL tests, compilation, verified route and actual staging recovery. No production deployment authorized.
