@@ -25,7 +25,7 @@ public static class OperationsCommercialReviewEndpoints
 
     public sealed record QuoteProposalItem(Guid CatalogServiceId, Guid IdempotencyKey);
 
-    public sealed record LinkQuoteRequest(Guid RateId, long ExpectedVersion);
+    public sealed record LinkQuoteRequest(Guid RateId, long ExpectedVersion, bool ForAcceptance = false);
 
     public sealed record RequestDiscrepancyReview(long ExpectedVersion, string Fingerprint, string? Comment, Guid? ReviewId = null, bool CostOnly = false, Guid? ExpectedRateId = null, long? LegacyRecoveryPricingVersion = null);
 
@@ -92,6 +92,10 @@ public static class OperationsCommercialReviewEndpoints
                 return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" });
             if (await db.CaseQuoteLinks.AnyAsync(x => x.CaseId != caseId && x.QuoteOptionId == input.RateId && x.Status == "PENDING_LINK", ct))
                 return Results.Conflict(new { code = "QUOTE_LINK_IN_PROGRESS" });
+            // An already linked option must be reused, not assigned another case through acceptance.
+            if (input.ForAcceptance && await db.Cases.AsNoTracking().AnyAsync(x => x.SourceQuoteOptionId == input.RateId &&
+                x.Id != caseId && x.CompanyId == operation.CompanyId, ct))
+                return Results.Conflict(new { code = "QUOTE_ALREADY_LINKED" });
             var siblings = await db.Cases.AsNoTracking().Where(x => x.SourceQuoteOptionId == input.RateId &&
                 x.CompanyId == operation.CompanyId && x.AccountId == operation.AccountId)
                 .Select(x => x.Idtra).Distinct().Take(30).ToArrayAsync(ct);
