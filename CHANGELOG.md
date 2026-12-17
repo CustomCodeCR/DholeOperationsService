@@ -1,3 +1,8 @@
+## [1.13.0] - 2026-12-17
+
+- Persist customer status and immutable audit revisions; extend existing manual checklist commands, stage gate and collaboration outbox events with assignee, due date and blocking flag.
+- Candidate; compilation, CI and staging validation pending.
+
 ## [1.12.1] - 2026-12-16
 
 - Prevent acceptance reservation from adding a second IDTRA to the same already linked quote option.

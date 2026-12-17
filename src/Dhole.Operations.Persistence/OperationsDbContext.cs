@@ -147,6 +147,8 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
             e.ToTable("operations_cases", t => t.HasCheckConstraint("ck_operations_case_points", "complexity_points > 0 AND priority BETWEEN 1 AND 5"));
             e.HasKey(x => x.Id);
             e.Property(x => x.Idtra).HasMaxLength(32).IsRequired();
+            e.Property(x => x.CustomerStatusNotes).HasColumnName("customer_status_notes").HasColumnType("text").IsRequired();
+            e.Property(x => x.CustomerStatusVersion).HasColumnName("customer_status_version");
             e.Property(x => x.OpeningDataJson).HasColumnName("opening_data_json").HasColumnType("jsonb").IsRequired();
             e.Property(x => x.SeriesCode).HasMaxLength(5).IsRequired();
             e.Property(x => x.ModalityCode).HasMaxLength(30).IsRequired();
