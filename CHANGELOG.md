@@ -1,3 +1,10 @@
+## [1.14.3] - 2026-12-17
+
+- Restore missing documentary stages in authorized historical recovery without changing primary workflow; expose documentary dashboard projection and read-only reconciliation scan.
+- Classify CRM failures, back off pending messages, quarantine before ACK, provide controlled replay, add opt-in historical unassigned land origin recovery and Redis integration gate.
+- Resolve missing accepted land route countries by exact active Config catalog IDs; preserve existing country values and test metadata and role verification.
+- Incomplete candidate only; no merge, staging or production validation yet.
+
 ## [1.14.2] - 2026-12-17
 
 - Candidate (incomplete): transversal dashboard predicate, documentary stage and checklist at opening, protected document ownership, team-filter parity and verified Central American Origin coverage. Intermediate CR workflow and staging acceptance pending.

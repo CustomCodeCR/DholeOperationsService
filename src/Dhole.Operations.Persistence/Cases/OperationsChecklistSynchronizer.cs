@@ -11,7 +11,7 @@ public static class OperationsChecklistSynchronizer
 {
     /// <summary>Call in a transaction. Audit actor and timestamp are authoritative.
     /// The same case lock is used by manual checklist commands.</summary>
-    public static async Task ReconcileAsync(OperationsDbContext db, Guid caseId, CancellationToken ct)
+    public static async Task ReconcileAsync(OperationsDbContext db, Guid caseId, CancellationToken ct, bool documentationOnly = false)
     {
         var key = "operations-collaboration:" + caseId.ToString("N");
         await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0));",ct);
@@ -33,7 +33,7 @@ public static class OperationsChecklistSynchronizer
         var changed = false;
         // Bind pending team-owned work only to an actual, unambiguous stage for that owner.
         // Reassignment must not transfer ownership to the new team.
-        foreach (var task in tasks.Where(t => t.OwnerTeamId.HasValue && t.Status is "PENDING" or "IN_PROGRESS"))
+        foreach (var task in tasks.Where(t => !documentationOnly && t.OwnerTeamId.HasValue && t.Status is ("PENDING" or "IN_PROGRESS")))
         {
             var matching = stages.Where(s => s.TeamId == task.OwnerTeamId && s.Status != "COMPLETED").ToArray();
             if (matching.Any(s => s.Id == task.CaseStageId)) continue;
@@ -49,7 +49,7 @@ public static class OperationsChecklistSynchronizer
         var teamNames = await db.Teams.AsNoTracking().Where(t => t.CompanyId == operation.CompanyId).ToDictionaryAsync(t => t.Id, t => t.Name, ct);
         var documents = await db.Documents.AsNoTracking().Where(d => d.Status != "REMOVED" && d.CaseId == caseId &&
             d.AccessClass == OperationsDocumentPolicy.Operational).ToArrayAsync(ct);
-        foreach (var stage in stages)
+        foreach (var stage in stages.Where(s => !documentationOnly || s.DepartmentCode == "DOCUMENTACION"))
         {
             var rules = OperationsChecklistPolicy.Rules(stage.DepartmentCode,operation.ModalityCode,operation.DestinationCountryCode,operation.OpeningDataJson,serviceRows,operation.OriginCountryCode,itineraryTransports, stage.TeamId is Guid owner && teamNames.TryGetValue(owner, out var teamName) ? teamName : null);
             var destinationChecks=OperationsDestinationCommonPolicy.StageChecks(operation,stage,itinerary,serviceEntities,allStages,documents,tasks,DateTimeOffset.UtcNow);

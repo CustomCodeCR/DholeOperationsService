@@ -67,6 +67,36 @@ public sealed class OperationsOriginAssignmentWorker(
                     }
                 }
 
+                // Historical recovery is explicitly opt-in; audit candidates in preview
+                // without changing closed cases, manual ownership or waiting stages.
+                var incompleteLandOrigin = await db.CaseStages.AsNoTracking()
+                    .Where(stage => stage.DepartmentCode == "COORDINACION_ORIGEN" &&
+                        (stage.Status == "PENDING" || stage.Status == "READY" || stage.Status == "IN_PROGRESS") &&
+                        (stage.Case.Status == "ACTIVE" || stage.Case.Status == "OPEN" || stage.Case.Status == "APERTURA_VALIDADA") &&
+                        (stage.Case.ModalityCode == "FTL" || stage.Case.ModalityCode == "LTL") &&
+                        stage.TeamId == null &&
+                        !db.StageAssignments.Any(a => a.CaseStageId == stage.Id && a.ReleasedAtUtc == null) &&
+                        (stage.Case.Stages.Any(a => a.DepartmentCode == "APERTURAS" && a.Status == "COMPLETED") ||
+                         stage.Case.ApertureType == "MANUAL" && !stage.Case.Stages.Any(a => a.DepartmentCode == "APERTURAS")))
+                    .Select(stage => new { stage.CaseId, StageId = stage.Id, stage.Case.CreatedBy }).ToArrayAsync(stoppingToken);
+                if (configuration.GetValue<bool>("OperationsHistoricalRecovery:Apply"))
+                {
+                    foreach (var item in incompleteLandOrigin)
+                    {
+                        if (item.CreatedBy == Guid.Empty) continue;
+                        try
+                        {
+                            using var repairScope = scopeFactory.CreateScope();
+                            await repairScope.ServiceProvider.GetRequiredService<AssignStageHandler>().HandleAsync(
+                                new AssignStageCommand(item.CaseId, item.StageId, item.CreatedBy), stoppingToken);
+                        }
+                        catch (Exception error) when (error is not OperationCanceledException)
+                        { logger.LogWarning(error, "Historical Origin recovery failed for {CaseId}", item.CaseId); }
+                    }
+                }
+                else if (incompleteLandOrigin.Length > 0)
+                    logger.LogDebug("Historical Origin recovery dry-run: {Count} unassigned land stages", incompleteLandOrigin.Length);
+
                 // Reconcile existing CR export Origin assignments without touching manually
                 // pinned ownership or releasing an operator before the replacement is eligible.
                 var regionalExports = await db.CaseStages.AsNoTracking()
