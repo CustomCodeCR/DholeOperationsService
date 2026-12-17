@@ -2,6 +2,12 @@
 
 - Derive the existing detail updatedAtUtc from persisted case and related audit clocks, without changing case versions, inventing historical dates or mutating data on read.
 - Candidate only; CI, authenticated staging and promotion pending.
+- Reconciled with current 7.12.5 develop and master trees; earlier hotfixes preserved.
+
+## [1.14.5] - 2026-12-17
+
+- Prefer dedicated acceptance projection credential while retaining bounded pending recovery, quarantine and live binding reconciliation.
+- Candidate only: fresh CI, authenticated staging and production recovery evidence pending.
 
 ## [1.14.4] - 2026-12-17
 
