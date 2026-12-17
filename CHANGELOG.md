@@ -1,3 +1,8 @@
+## [1.14.1] - 2026-12-17
+
+- Add targeted historical binding replay with dry-run default and no new Dynamics enqueue.
+- Candidate only: CI, real payload, authenticated staging, reconciliation and production authorization pending.
+
 ## [1.14.0] - 2026-12-17
 
 - Enable assigned operators to create internal notes, remove the collaboration note length cap and retain team-owned history across stages; preserve legacy Origin and attachment ACLs.
