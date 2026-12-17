@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "1.14.0",
-  "ecosystemVersion": "7.12.0",
-  "releaseId": "DH-20261217-OPERATIONS-INTERNAL-LOG-7120",
+  "version": "1.14.1",
+  "ecosystemVersion": "7.12.1",
+  "releaseId": "DH-20261217-DYNAMICS-IDTRA-AUTHORITY-7121",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261217-OPERATIONS-INTERNAL-LOG-7120"
+  "businessReleaseId": "DH-20261217-DYNAMICS-IDTRA-AUTHORITY-7121"
 }

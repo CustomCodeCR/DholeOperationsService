@@ -9,7 +9,7 @@ namespace Dhole.Operations.Persistence.Cases;
 public static class OperationsQuoteBindingSnapshot
 {
     public static async Task EnqueueAsync(OperationsDbContext db, Guid rateId, Guid companyId,
-        Guid accountId, Guid actorId, int expectedCount, bool allowAutoEnqueue, CancellationToken ct)
+        Guid accountId, Guid actorId, int expectedCount, bool allowAutoEnqueue, CancellationToken ct, string? correlationOverride = null)
     {
         var pending = await db.CaseQuoteLinks.AsNoTracking().AnyAsync(l =>
             l.QuoteOptionId == rateId && l.Case.CompanyId == companyId &&
@@ -28,6 +28,6 @@ public static class OperationsQuoteBindingSnapshot
         db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.quote-binding.confirmed.v1",
             JsonSerializer.Serialize(new { rateId, companyId, accountId, actorId, version,
                 complete, allowAutoEnqueue = allowAutoEnqueue && complete, links }),
-            "operations-quote-binding:" + rateId.ToString("D")));
+            correlationOverride ?? "operations-quote-binding:" + rateId.ToString("D")));
     }
 }
