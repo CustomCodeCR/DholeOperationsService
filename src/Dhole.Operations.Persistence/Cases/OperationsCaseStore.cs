@@ -269,6 +269,9 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         {
             if (!processed) { AddPricingInboxReceipt(input.SourceEventId, "pricing.quote.accepted.v1"); await db.SaveChangesAsync(ct); }
             var current = await db.Cases.AsNoTracking().FirstOrDefaultAsync(c => c.SourceQuoteOptionId == input.AcceptedOptionId, ct);
+            await OperationsQuoteBindingSnapshot.EnqueueAsync(db, input.AcceptedOptionId, input.CompanyId,
+                input.AccountId, input.ActorUserId, Math.Max(1, explicitIds.Count), !processed, ct);
+            await db.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
             return new AcceptedQuoteCaseCreatedResult(current?.Id ?? Guid.Empty, current?.Idtra ?? "", true);
         }
@@ -356,13 +359,19 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                 throw new InvalidOperationException("Manual quote link does not match its reserved case.");
             if (processed)
             {
-                await transaction.CommitAsync(ct);
+                await OperationsQuoteBindingSnapshot.EnqueueAsync(db, input.AcceptedOptionId, input.CompanyId,
+                input.AccountId, input.ActorUserId, Math.Max(1, explicitIds.Count), !processed, ct);
+            await db.SaveChangesAsync(ct);
+            await transaction.CommitAsync(ct);
                 return new AcceptedQuoteCaseCreatedResult(target.Id, target.Idtra, true);
             }
             if (pending.Status == "ACCEPTED" && target.SourceQuoteId == input.QuoteId && target.SourceQuoteOptionId == input.AcceptedOptionId)
             {
                 if (!processed) { AddPricingInboxReceipt(input.SourceEventId, explicitManualEvent ? "pricing.quote.linked.v1" : "pricing.quote.accepted.v1"); await db.SaveChangesAsync(ct); }
-                await transaction.CommitAsync(ct);
+                await OperationsQuoteBindingSnapshot.EnqueueAsync(db, input.AcceptedOptionId, input.CompanyId,
+                input.AccountId, input.ActorUserId, Math.Max(1, explicitIds.Count), !processed, ct);
+            await db.SaveChangesAsync(ct);
+            await transaction.CommitAsync(ct);
                 return new AcceptedQuoteCaseCreatedResult(target.Id, target.Idtra, true);
             }
             if (processed || pending.Status is not ("PENDING_LINK" or "PENDING_REPLACEMENT" or "PENDING_OPERATIONAL") || target.SourceQuoteId.HasValue || target.Status is "CANCELLED" or "COMPLETED")
@@ -402,6 +411,9 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                 new { requestId, input.QuoteId, input.AcceptedOptionId, input.CommercialRevision, target.Idtra,
                     sharedQuote = multi, costsPendingReconciliation = rejectedCosts.Length });
             Enqueue("operations.case.updated.v1", new { caseId = target.Id, version = target.Version, quoteId = input.QuoteId });
+            await db.SaveChangesAsync(ct);
+            await OperationsQuoteBindingSnapshot.EnqueueAsync(db, input.AcceptedOptionId, input.CompanyId,
+                input.AccountId, input.ActorUserId, Math.Max(1, explicitIds.Count), !processed, ct);
             await db.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
             return new AcceptedQuoteCaseCreatedResult(target.Id, target.Idtra, true);
@@ -468,7 +480,10 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                     await db.SaveChangesAsync(ct);
                     // Recover only the explicitly authorized invalid tail, if it is still free.
                     await RecoverReconciledIdtraTailLockedAsync(db, 13073, "IDTRA999.12950", "QUO-00000-000722", ct);
-                    await transaction.CommitAsync(ct);
+                    await OperationsQuoteBindingSnapshot.EnqueueAsync(db, input.AcceptedOptionId, input.CompanyId,
+                input.AccountId, input.ActorUserId, Math.Max(1, explicitIds.Count), !processed, ct);
+            await db.SaveChangesAsync(ct);
+            await transaction.CommitAsync(ct);
                     return new AcceptedQuoteCaseCreatedResult(candidate.Id, candidate.Idtra, true);
                 }
             }
@@ -493,6 +508,9 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                 }
             }
             if (!processed) AddPricingInboxReceipt(input.SourceEventId);
+            await db.SaveChangesAsync(ct);
+            await OperationsQuoteBindingSnapshot.EnqueueAsync(db, input.AcceptedOptionId, input.CompanyId,
+                input.AccountId, input.ActorUserId, Math.Max(1, explicitIds.Count), !processed, ct);
             await db.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
             return new AcceptedQuoteCaseCreatedResult(previous.Id, previous.Idtra, true);
@@ -688,7 +706,10 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         });
 
         await db.SaveChangesAsync(ct);
-        await transaction.CommitAsync(ct);
+        await OperationsQuoteBindingSnapshot.EnqueueAsync(db, input.AcceptedOptionId, input.CompanyId,
+                input.AccountId, input.ActorUserId, Math.Max(1, explicitIds.Count), !processed, ct);
+            await db.SaveChangesAsync(ct);
+            await transaction.CommitAsync(ct);
         return new AcceptedQuoteCaseCreatedResult(operation.Id, operation.Idtra, false);
     }
 

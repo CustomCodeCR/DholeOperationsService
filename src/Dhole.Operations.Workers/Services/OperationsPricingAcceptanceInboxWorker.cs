@@ -270,6 +270,10 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
         db.InboxMessages.Add(receipt);
         db.Entry(receipt).Property("PayloadJson").CurrentValue = "{}";
         await db.SaveChangesAsync(ct);
+        var target = await db.Cases.AsNoTracking().SingleAsync(c => c.Id == caseId, ct);
+        await OperationsQuoteBindingSnapshot.EnqueueAsync(db, rateId, target.CompanyId,
+            target.AccountId, link.LinkedBy, 1, false, ct);
+        await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
     }
 
