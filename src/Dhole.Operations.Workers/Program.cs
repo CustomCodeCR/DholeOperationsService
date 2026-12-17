@@ -22,6 +22,7 @@ builder.Services.AddHostedService<OperationsAutomaticAperturePoolWorker>();
 builder.Services.AddHostedService<OperationsOriginAssignmentWorker>();
 builder.Services.AddHostedService<OperationsArrivalNoticeWorker>();
 builder.Services.AddHostedService<OperationsPricingAcceptanceInboxWorker>();
+builder.Services.AddHostedService<OperationsHistoricalQuoteBindingWorker>();
 builder.Services.AddHostedService<OperationsConsolidationScheduleWorker>();
 builder.Services.AddHostedService<OperationsPricingReviewResolutionInboxWorker>();
 Dhole.WorkerHealth.WorkerReadiness.Install(builder.Services, "operations-workers");

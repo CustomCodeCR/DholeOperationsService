@@ -62,7 +62,7 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
                 {
                     var type = Field(entry, "message_type");
                     if (string.IsNullOrWhiteSpace(type)) type = Field(entry, "type");
-                    if (type is not (EventName or "pricing.quote.linked.v1" or "pricing.quote-link.rejected.v1" or "pricing.quote-link.reserved.v1"))
+                    if (type is not (EventName or "pricing.quote.linked.v1" or "pricing.quote-link.rejected.v1" or "pricing.quote-link.reserved.v1" or "pricing.quote-link.unlinked.v1"))
                     {
                         await dbRedis.StreamAcknowledgeAsync(stream, group, entry.Id);
                         continue;
@@ -96,7 +96,7 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
                     try
                     {
                         if (type == "pricing.quote-link.rejected.v1") await ConsumeRejectionAsync(eventId, payload, stoppingToken);
-                        else if (type == "pricing.quote-link.reserved.v1") await ConsumeReservationAsync(eventId, payload, stoppingToken);
+                        else if (type is "pricing.quote-link.reserved.v1" or "pricing.quote-link.unlinked.v1") await ConsumeReservationAsync(eventId, payload, stoppingToken, type == "pricing.quote-link.unlinked.v1");
                         else await ConsumeAcceptanceAsync(eventId, payload, stoppingToken);
                         await dbRedis.StreamAcknowledgeAsync(stream, group, entry.Id);
                     }
@@ -221,7 +221,7 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
         if (await db.InboxMessages.AnyAsync(x => x.ConsumerService == "operations-pricing-quote" && x.EventId == eventId, ct))
         { await tx.CommitAsync(ct); return; }
         var link = await db.CaseQuoteLinks.SingleAsync(x => x.Id == requestId && x.CaseId == caseId && x.QuoteOptionId == rateId, ct);
-        if (link.Status is "PENDING_LINK" or "PENDING_REPLACEMENT")
+        if (link.Status is "PENDING_LINK" or "PENDING_REPLACEMENT" or "PENDING_OPERATIONAL" or "PENDING_OPERATIONAL_UNLINK")
         {
             var operation = await db.Cases.SingleAsync(x => x.Id == caseId, ct);
             link.Status = "LINK_REJECTED";
@@ -242,7 +242,7 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
         await tx.CommitAsync(ct);
     }
 
-    private async Task ConsumeReservationAsync(Guid eventId, string payload, CancellationToken ct)
+    private async Task ConsumeReservationAsync(Guid eventId, string payload, CancellationToken ct, bool unlink = false)
     {
         using var document = JsonDocument.Parse(payload);
         var root = document.RootElement;
@@ -259,13 +259,20 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
         var link = await db.CaseQuoteLinks.SingleAsync(x => x.Id == requestId && x.CaseId == caseId && x.QuoteOptionId == rateId, ct);
         if (link.Status == "PENDING_REPLACEMENT")
             await OperationsQuoteReservationReplacement.ConfirmAsync(db, link, ct);
+        if (link.Status is "PENDING_OPERATIONAL" or "PENDING_OPERATIONAL_UNLINK")
+            await OperationsQuoteReservationReplacement.ConfirmOperationalAsync(db, link, unlink, ct);
+        var eventName = unlink ? "pricing.quote-link.unlinked.v1" : "pricing.quote-link.reserved.v1";
         var receipt = new InboxMessage {
-            EventId = eventId, EventType = "pricing.quote-link.reserved.v1", EventName = "pricing.quote-link.reserved.v1",
+            EventId = eventId, EventType = eventName, EventName = eventName,
             ConsumerService = "operations-pricing-quote", SourceService = "DholePricingService", Status = InboxMessageStatus.Processed,
             CreatedAtUtc = DateTime.UtcNow, ProcessedAtUtc = DateTime.UtcNow
         };
         db.InboxMessages.Add(receipt);
         db.Entry(receipt).Property("PayloadJson").CurrentValue = "{}";
+        await db.SaveChangesAsync(ct);
+        var target = await db.Cases.AsNoTracking().SingleAsync(c => c.Id == caseId, ct);
+        await OperationsQuoteBindingSnapshot.EnqueueAsync(db, rateId, target.CompanyId,
+            target.AccountId, link.LinkedBy, 1, false, ct);
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
     }

@@ -27,4 +27,15 @@ public sealed class PricingQuoteLinkAuthorizationTests
     [TestMethod]
     public void SuperAdminRemainsAuthorized() =>
         Assert.IsTrue(OperationsCaseAccess.CanLinkQuote(User("SuperAdmin")));
+
+    [TestMethod]
+    [DataRow("IDTRA13078", 13078L)]
+    [DataRow("IDTRA999.13078", 13078L)]
+    [DataRow("13078", 13078L)]
+    [DataRow(" idtra999.13060 ", 13060L)]
+    public void PricingSearchNormalizesExactSequence(string query, long expected)
+    {
+        Assert.IsTrue(Dhole.Operations.Persistence.Cases.OperationsCaseStore.TryPricingIdtraSearchNumber(query, out var number));
+        Assert.AreEqual(expected, number);
+    }
 }

@@ -317,7 +317,7 @@ public static class OperationsCaseWorkspaceEndpoints
                 .OrderByDescending(x => x.CommercialRevision)
                 .Select(x => new { x.SnapshotJson, x.RecoveredDocumentStorageIds }).FirstOrDefaultAsync(ct);
             var snapshotJson = acceptedSnapshot?.SnapshotJson;
-            var commercialData = OperationsCommercialSnapshotReader.Summary(snapshotJson);
+            var commercialData = OperationsCommercialSnapshotReader.Summary(await db.Cases.AnyAsync(c => c.Id == id && c.SourceQuoteId.HasValue, ct) ? snapshotJson : null);
             var quoteDocumentStorageIds = OperationsQuoteDocumentReferences.Read(snapshotJson)
                 .Concat(acceptedSnapshot?.RecoveredDocumentStorageIds ?? []).Distinct().ToArray();
             var people = await labels.ReadAsync(validators.Select(v => v.UserId)

@@ -1,3 +1,13 @@
+## [1.13.4] - 2026-12-17
+
+- Draft: add opt-in confirmed-only QUO–IDTRA discovery to the existing scoped Pricing candidate route, excluding pending/replaced links and blocking in-flight changes; preserve multiple confirmed cases.
+- Incomplete: wire the confirmation contract into Pricing and Dynamics; do not integrate or deploy.
+
+## [1.13.3] - 2026-12-17
+
+- Normalize IDTRA lookup and archive replaced/unlinked relationships with transactional outbox/inbox; retain case data and prior commercial snapshots.
+- Candidate: .NET build, CI, authenticated staging and production pending.
+
 ## [1.13.2] - 2026-12-17
 
 - Transversal documentary ACL, scoped workspace and checklist; audit-based regional Origin pool recovery and route coverage.
