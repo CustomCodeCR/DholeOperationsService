@@ -280,6 +280,8 @@ public sealed class OperationsStageAccessPostgresTests
         var access = new OperationsCaseAccess(db);
         var user = User(actor, company, "operations.case.read operations.document.manage");
         Assert.IsTrue(await access.CanReadDocumentAsync(operation.Id,user,CancellationToken.None));
+        Assert.AreEqual(1, await access.FilterVisibleCases(db.Cases.Where(c => c.Id == operation.Id), user, company, team.Id, includeDocumentation: true).CountAsync());
+        Assert.AreEqual(1, await access.FilterVisibleCases(db.Cases.Where(c => c.Id == operation.Id), user, company, includeDocumentation: true).CountAsync());
         Assert.IsTrue(await access.CanWorkDocumentationAsync(operation.Id,user,CancellationToken.None));
         Assert.IsFalse(await access.CanReadAsync(operation.Id,user,CancellationToken.None));
         Assert.IsFalse(await access.CanEditAssignedStageAsync(origin.Id,user,CancellationToken.None));

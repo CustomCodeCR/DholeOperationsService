@@ -72,7 +72,12 @@ public sealed class OperationsFirstTablesTests
         Assert.AreEqual(providerId, cost.SupplierId);
         Assert.AreEqual(1123.4523m, cost.CostAmount);
         Assert.AreEqual(1, await verify.CaseMilestones.CountAsync(x => x.CaseId == created.Id));
-        Assert.AreEqual(1, await verify.CaseTasks.CountAsync(x => x.CaseId == created.Id));
+        Assert.AreEqual(1, await verify.CaseTasks.CountAsync(x => x.CaseId == created.Id && x.CreatedBy == actor));
+        var documentary = await verify.CaseStages.SingleAsync(x => x.CaseId == created.Id && x.DepartmentCode == "DOCUMENTACION");
+        Assert.AreEqual("PENDING", documentary.Status);
+        Assert.IsTrue(await verify.CaseTasks.AnyAsync(x => x.CaseStageId == documentary.Id && x.RuleCode != null && x.Status == "PENDING"));
+        Assert.AreEqual(await verify.CaseTasks.CountAsync(x => x.CaseStageId == documentary.Id),
+            await verify.CaseTasks.Where(x => x.CaseStageId == documentary.Id).Select(x => x.RuleCode).Distinct().CountAsync());
         Assert.AreEqual(1, await verify.CaseNotes.CountAsync(x => x.CaseId == created.Id));
         Assert.AreEqual(1, await verify.CaseAuditEntries.CountAsync(x => x.EventId == eventId));
 

@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "1.14.1",
-  "ecosystemVersion": "7.12.1",
-  "releaseId": "DH-20261217-DYNAMICS-IDTRA-AUTHORITY-7121",
-  "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261217-DYNAMICS-IDTRA-AUTHORITY-7121"
+  "version": "1.14.2",
+  "ecosystemVersion": "7.12.2",
+  "releaseId": "DH-20261217-OPERATIONS-DOCUMENTATION-LAND-HOTFIX-7122",
+  "releaseStatus": "draft-incomplete-not-for-integration",
+  "businessReleaseId": "DH-20261217-OPERATIONS-DOCUMENTATION-LAND-HOTFIX-7122"
 }

@@ -188,6 +188,7 @@ public static class OperationsCollaborationEndpoints
                 var state = stages.Length > 0 && stages.All(s => s.Status == "SKIPPED") ? "NOT_APPLICABLE"
                     : !openCase || (stages.Length > 0 && liveStages.Length == 0) ? "HISTORICAL"
                     : stages.Length == 0 ? "PLANNED"
+                    : department == "DOCUMENTACION" && liveStages.Any(s => adminDocumentStages.Contains(s.Id)) ? "REGISTERED_STAGE"
                     : !liveStages.Any(s => s.TeamId.HasValue) ? "WAITING_ASSIGNMENT"
                     : !liveStages.Any(s => followStages.Contains(s.Id)) ? "REFERENCE_ONLY"
                     : "REGISTERED_STAGE";

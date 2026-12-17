@@ -75,6 +75,11 @@ public static class OperationsOriginRouting
     private static readonly HashSet<string> RegionalInternationalCountries = new(StringComparer.Ordinal)
         { "GT", "SV", "HN", "NI", "CO", "CW" };
 
+    public static bool IsCentralAmericanRoad(string modality, string? origin, string? destination)
+        => RoutingModality(modality) is ("FTL" or "LTL") &&
+            Country(origin, null) is string from && Country(destination, null) is string to &&
+            from != to && CentralAmerica.Contains(from) && CentralAmerica.Contains(to);
+
     public static bool IsCostaRicaRegionalRoadExport(string modality, string? origin, string? destination)
     {
         var mode = RoutingModality(modality);
@@ -93,8 +98,8 @@ public static class OperationsOriginRouting
         if (origin is null || destination is null ||
             mode is not ("FCL" or "LCL" or "AIR" or "FTL" or "LTL")) return null;
         var land = mode is "FTL" or "LTL";
-        if (IsCostaRicaRegionalRoadExport(mode, origin, destination)) return CentralAmericaTeam;
-        if (land && origin != "US" && origin != "MX" && destination == "PA" && CentralAmerica.Contains(origin)) return PanamaOriginTeam;
+        if (IsCentralAmericanRoad(mode, origin, destination))
+            return origin == "PA" ? PanamaOriginTeam : CentralAmericaTeam;
         if (origin == "US") return !land || destination == "US" ? UnitedStatesTeam : null;
         if (origin == "PA") return PanamaOriginTeam;
         if (origin == "CR")

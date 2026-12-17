@@ -87,7 +87,7 @@ public static class OperationsCaseWorkspaceEndpoints
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null) return Results.Forbid();
             if (!await access.CanReadAsync(id, http.User, ct))
-                return Results.Ok(new { caseId = id, tabs = new[] { new { code = "DOCUMENTACION", accessLevel = "READ_ONLY" } } });
+                return Results.Ok(new { caseId = id, tabs = new[] { new { code = "DOCUMENTACION", accessLevel = await access.CanWorkDocumentationAsync(id, http.User, ct) ? "EDITABLE" : "READ_ONLY" } } });
             var operation = await db.Cases.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct);
             if (operation is null) return Results.NotFound();
             var directNonMaritime = OperationsTransportOwnership.Transport(operation) is ("ROAD" or "AIR") &&
@@ -124,7 +124,7 @@ public static class OperationsCaseWorkspaceEndpoints
                         level = "EDITABLE";
                 }
                 if (code == "DOCUMENTACION")
-                    level = "READ_ONLY";
+                    level = await access.CanWorkDocumentationAsync(id, http.User, ct) ? "EDITABLE" : "READ_ONLY";
                 if (code == "TRANSITO" && directNonMaritime)
                 {
                     // The section is independent; its authority is the existing Origin assignment.
@@ -156,7 +156,7 @@ public static class OperationsCaseWorkspaceEndpoints
             if (actor is null) return Results.Forbid();
 
             if (!await access.CanReadAsync(id, http.User, ct))
-                return Results.Ok(new { caseId = id, contractVersion = 2, tabs = new[] { new { code = "DOCUMENTACION", accessLevel = "READ_ONLY" } }, destinationStages = Array.Empty<object>(), transitOwnerDepartment = "TRANSITO" });
+                return Results.Ok(new { caseId = id, contractVersion = 2, tabs = new[] { new { code = "DOCUMENTACION", accessLevel = await access.CanWorkDocumentationAsync(id, http.User, ct) ? "EDITABLE" : "READ_ONLY" } }, destinationStages = Array.Empty<object>(), transitOwnerDepartment = "TRANSITO" });
             var admin = OperationsCaseAccess.IsSystemAdministrator(http.User);
             var company = admin ? null : await access.ResolveCompanyIdAsync(http.User, ct);
             var cases = db.Cases.AsNoTracking().Where(c => c.Id == id);
@@ -252,7 +252,7 @@ public static class OperationsCaseWorkspaceEndpoints
             {
                 new { code = "RESUMEN", accessLevel = canEditSummary ? "EDITABLE" : "READ_ONLY" },
                 new { code = "QUO", accessLevel = "LOCKED" },
-                new { code = "DOCUMENTACION", accessLevel = "READ_ONLY" },
+                new { code = "DOCUMENTACION", accessLevel = await access.CanWorkDocumentationAsync(id, http.User, ct) ? "EDITABLE" : "READ_ONLY" },
                 new { code = "COORDINACION_ORIGEN", accessLevel = DepartmentNavigationLevel(admin, originRead, originEdit) },
                 new { code = "TRANSITO", accessLevel = DepartmentNavigationLevel(admin, transitRead, transitEdit) },
                 new { code = "DESTINO", accessLevel = DepartmentNavigationLevel(admin, destinationStages.Count > 0, false) }
@@ -317,7 +317,7 @@ public static class OperationsCaseWorkspaceEndpoints
                 .OrderByDescending(x => x.CommercialRevision)
                 .Select(x => new { x.SnapshotJson, x.RecoveredDocumentStorageIds }).FirstOrDefaultAsync(ct);
             var snapshotJson = acceptedSnapshot?.SnapshotJson;
-            var commercialData = OperationsCommercialSnapshotReader.Summary(await db.Cases.AnyAsync(c => c.Id == id && c.SourceQuoteId.HasValue, ct) ? snapshotJson : null);
+            var commercialData = documentOnly ? null : OperationsCommercialSnapshotReader.Summary(await db.Cases.AnyAsync(c => c.Id == id && c.SourceQuoteId.HasValue, ct) ? snapshotJson : null);
             var quoteDocumentStorageIds = OperationsQuoteDocumentReferences.Read(snapshotJson)
                 .Concat(acceptedSnapshot?.RecoveredDocumentStorageIds ?? []).Distinct().ToArray();
             var people = await labels.ReadAsync(validators.Select(v => v.UserId)

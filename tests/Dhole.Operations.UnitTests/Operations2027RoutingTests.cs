@@ -33,13 +33,13 @@ public sealed class Operations2027RoutingTests
     [TestMethod]
     public void RegionalRoadCoverageIsBidirectional(string mode)
     {
-        foreach (var country in new[] { "GT", "SV", "HN", "NI" })
+        foreach (var country in new[] { "GT", "SV", "HN", "NI", "BZ" })
         {
             Assert.AreEqual(OperationsOriginRouting.CentralAmericaTeam, OperationsOriginRouting.TeamName2027(mode, country, "CR"));
             Assert.AreEqual(OperationsOriginRouting.CentralAmericaTeam, OperationsOriginRouting.TeamName2027(mode, "CR", country));
             Assert.AreEqual(OperationsOriginRouting.CentralAmericaTeam, OperationsOriginRouting.ManualTeamName(mode, country, "CR", "IMPORT"));
             Assert.AreEqual(OperationsOriginRouting.CentralAmericaTeam, OperationsOriginRouting.ManualTeamName(mode, "CR", country, "EXPORT"));
-            Assert.AreEqual(OperationsOriginRouting.PanamaOriginTeam, OperationsOriginRouting.TeamName2027(mode, country, "PA"));
+            Assert.AreEqual(OperationsOriginRouting.CentralAmericaTeam, OperationsOriginRouting.TeamName2027(mode, country, "PA"));
             Assert.AreEqual(OperationsOriginRouting.PanamaOriginTeam, OperationsOriginRouting.TeamName2027(mode, "PA", country));
         }
         Assert.AreEqual(OperationsOriginRouting.CentralAmericaTeam, OperationsOriginRouting.TeamName2027(mode, "CR", "PA"));
@@ -66,6 +66,24 @@ public sealed class Operations2027RoutingTests
         Assert.IsTrue(OperationsOriginRouting.CanRouteToTeam("COORDINACION_ORIGEN", OperationsOriginRouting.CentralAmericaTeam, Guid.NewGuid(), null));
         Assert.IsTrue(OperationsOriginRouting.CanRouteToTeam("COORDINACION_ORIGEN", OperationsOriginRouting.FclTeam, Guid.NewGuid(), null));
         Assert.IsTrue(OperationsOriginRouting.CanRouteToTeam("COORDINACION_ORIGEN", OperationsOriginRouting.LclAirTeam, Guid.NewGuid(), null));
+    }
+
+    [DataRow("FTL")]
+    [DataRow("LTL")]
+    [TestMethod]
+    public void EveryInternationalCentralAmericanOriginUsesMandatoryPool(string mode)
+    {
+        string[] countries = ["CR", "PA", "GT", "HN", "NI", "SV", "BZ"];
+        foreach (var from in countries)
+            foreach (var to in countries.Where(to => to != from))
+            {
+                Assert.IsTrue(OperationsOriginRouting.IsCentralAmericanRoad(mode, from, to), $"{mode} {from} -> {to}");
+                Assert.AreEqual(from == "PA" ? OperationsOriginRouting.PanamaOriginTeam : OperationsOriginRouting.CentralAmericaTeam,
+                    OperationsOriginRouting.TeamName2027(mode, from, to), $"{mode} {from} -> {to}");
+            }
+        Assert.IsFalse(OperationsOriginRouting.IsCentralAmericanRoad(mode, "CR", "CR"));
+        Assert.IsFalse(OperationsOriginRouting.IsCentralAmericanRoad(mode, "CR", null));
+        Assert.IsFalse(OperationsOriginRouting.IsCentralAmericanRoad(mode, "MX", "CR"));
     }
 
     [TestMethod]
