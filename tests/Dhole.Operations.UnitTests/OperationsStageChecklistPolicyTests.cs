@@ -27,6 +27,9 @@ public sealed class OperationsStageChecklistPolicyTests
     {
         var task = new OperationsCaseTask();
         Assert.HasCount(1, OperationsStageChecklistPolicy.Pending([], [task]));
+        task.IsBlocking = false;
+        Assert.IsEmpty(OperationsStageChecklistPolicy.Pending([], [task]));
+        task.IsBlocking = true;
         task.Status = "SKIPPED";
         Assert.IsEmpty(OperationsStageChecklistPolicy.Pending([], [task]));
         Assert.IsFalse(OperationsStageChecklistPolicy.IsActive("WAITING_ARRIVAL"));
