@@ -32,7 +32,9 @@ public sealed class OperationsOriginAssignmentWorker(
                     .Where(stage => stage.DepartmentCode == "COORDINACION_ORIGEN"
                         && stage.Status == "PENDING"
                         && (stage.Case.Status == "APERTURA_VALIDADA" ||
-                            (stage.Case.ApertureType == "MANUAL" && stage.Case.Status == "OPEN")))
+                            (stage.Case.ApertureType == "MANUAL" && stage.Case.Status == "OPEN") ||
+                            (stage.Case.Status == "ACTIVE" && stage.Case.Stages.Any(s => s.DepartmentCode == "APERTURAS" && s.Status == "COMPLETED") &&
+                             !db.StageAssignments.Any(a => a.CaseStageId == stage.Id && a.ReleasedAtUtc == null))))
                     .OrderBy(stage => stage.StartedAtUtc)
                     .ThenBy(stage => stage.Id)
                     .Select(stage => new { stage.Id, stage.CaseId, stage.Case.ApertureType, stage.Case.CreatedBy })

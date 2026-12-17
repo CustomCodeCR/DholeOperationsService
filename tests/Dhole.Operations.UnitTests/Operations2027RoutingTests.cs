@@ -15,7 +15,7 @@ public sealed class Operations2027RoutingTests
     [DataRow("LTL", "MX", "CR", OperationsOriginRouting.LclAirTeam)]
     [DataRow("FCL", "CR", "US", OperationsOriginRouting.CostaRicaOriginTeam)]
     [DataRow("FTL", "CR", "GT", OperationsOriginRouting.CentralAmericaTeam)]
-    [DataRow("FTL", "CR", "PA", OperationsOriginRouting.PanamaOriginTeam)]
+    [DataRow("FTL", "CR", "PA", OperationsOriginRouting.CentralAmericaTeam)]
     [DataRow("LCL", "PA", "CR", OperationsOriginRouting.PanamaOriginTeam)]
     [DataRow("AIR", "CO", "CR", OperationsOriginRouting.CentralAmericaTeam)]
     [DataRow("FCL", "CW", "CR", OperationsOriginRouting.CentralAmericaTeam)]
@@ -46,6 +46,25 @@ public sealed class Operations2027RoutingTests
             OperationsOriginRouting.TeamName2027(mode, "MX", "CR"));
         Assert.AreEqual(OperationsOriginRouting.UnitedStatesTeam, OperationsOriginRouting.TeamName2027(mode, "US", "US"));
         Assert.IsNull(OperationsOriginRouting.TeamName2027(mode, "DE", "CR"));
+    }
+
+    [DataRow("FTL")]
+    [DataRow("LTL")]
+    [TestMethod]
+    public void CostaRicaExportsUseRegionalOriginWithoutChangingReverseRoutes(string mode)
+    {
+        foreach (var destination in new[] { "BZ", "GT", "SV", "HN", "NI", "PA" })
+        {
+            Assert.IsTrue(OperationsOriginRouting.IsCostaRicaRegionalRoadExport(mode, "CR", destination));
+            Assert.AreEqual(OperationsOriginRouting.CentralAmericaTeam, OperationsOriginRouting.TeamName2027(mode, "CR", destination));
+            Assert.AreEqual(OperationsOriginRouting.CentralAmericaTeam, OperationsOriginRouting.ManualTeamName(mode, "CR", destination, "EXPORT"));
+            Assert.IsFalse(OperationsOriginRouting.IsCostaRicaRegionalRoadExport(mode, destination, "CR"));
+        }
+        Assert.AreEqual(OperationsOriginRouting.PanamaOriginTeam, OperationsOriginRouting.TeamName2027(mode, "PA", "CR"));
+        Assert.IsFalse(OperationsOriginRouting.IsCostaRicaRegionalRoadExport(mode, "CR", "CR"));
+        Assert.IsFalse(OperationsOriginRouting.IsCostaRicaRegionalRoadExport(mode, "CR", "US"));
+        Assert.IsFalse(OperationsOriginRouting.IsCostaRicaRegionalRoadExport(mode, "CR", null));
+        Assert.IsFalse(OperationsOriginRouting.IsCostaRicaRegionalRoadExport("FCL", "CR", "GT"));
     }
 
     [TestMethod]

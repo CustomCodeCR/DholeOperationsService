@@ -901,6 +901,13 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             manualRouting = true;
             expectedTeamName = OperationsTransportOwnership.ResponsibleOriginTeam(operation);
         }
+        // Apply the confirmed regional export coverage even to historical openings.
+        // An existing manual/team assignment remains protected by the checks above and below.
+        if (isOrigin && OperationsOriginRouting.IsCostaRicaRegionalRoadExport(operation.ModalityCode, origin, destination))
+        {
+            manualRouting = true;
+            expectedTeamName = OperationsOriginRouting.CentralAmericaTeam;
+        }
         if (isOrigin)
         {
             operation.OriginCountryCode = origin;
