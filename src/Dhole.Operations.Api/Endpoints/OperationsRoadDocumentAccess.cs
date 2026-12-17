@@ -23,7 +23,10 @@ public static class OperationsRoadDocumentAccess
         // Every authorized active owner can prepare documents, independently of
         // whether the Documentation workflow has started or completed.
         if (await access.CanWorkDocumentationAsync(caseId, user, ct))
-            return stages.FirstOrDefault(s => s.DepartmentCode == "DOCUMENTACION" && s.Status is not ("COMPLETED" or "CANCELLED" or "SKIPPED"));
+        {
+            var documentary = stages.FirstOrDefault(s => s.DepartmentCode == "DOCUMENTACION" && s.Status is not ("COMPLETED" or "CANCELLED" or "SKIPPED"));
+            if (documentary is not null) return documentary;
+        }
         foreach (var stage in stages.OrderBy(s => s.DepartmentCode == "DOCUMENTACION" ? 0 : s.DepartmentCode == "COORDINACION_ORIGEN" ? 1 : 2).ThenBy(s => s.Id))
             if (OperationsDocumentPolicy.CanRegister(caseId, stage.CaseId, stage.DepartmentCode, stage.Status, operation.Status, "LOADING_ORDER") &&
                 await access.CanEditAssignedStageAsync(stage.Id, user, ct))

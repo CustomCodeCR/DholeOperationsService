@@ -75,7 +75,8 @@ public sealed class OperationsOriginAssignmentWorker(
                         (stage.Case.Status == "ACTIVE" || stage.Case.Status == "OPEN" || stage.Case.Status == "APERTURA_VALIDADA") &&
                         (stage.Case.ModalityCode == "FTL" || stage.Case.ModalityCode == "LTL") &&
                         stage.Case.OriginCountryCode == "CR" && stage.Case.DestinationCountryCode != null &&
-                        stage.Case.DestinationCountryCode != "CR" && stage.Case.Stages.Any(a => a.DepartmentCode == "APERTURAS" && a.Status == "COMPLETED"))
+                        stage.Case.DestinationCountryCode != "CR" && (stage.Case.Stages.Any(a => a.DepartmentCode == "APERTURAS" && a.Status == "COMPLETED") ||
+                        (stage.Case.ApertureType == "MANUAL" && !stage.Case.Stages.Any(a => a.DepartmentCode == "APERTURAS"))))
                     .Select(stage => new { stage.Id, stage.CaseId, stage.Case.CreatedBy, stage.Case.ModalityCode, stage.Case.OriginCountryCode, stage.Case.DestinationCountryCode }).ToArrayAsync(stoppingToken);
                 foreach (var stage in regionalExports.Where(stage => OperationsOriginRouting.IsCostaRicaRegionalRoadExport(stage.ModalityCode, stage.OriginCountryCode, stage.DestinationCountryCode)))
                 {

@@ -1019,8 +1019,21 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         {
             // Only an assignment created by the pool may be repaired automatically.
             // Preserve an explicit/manual team assignment without this proof.
-            if (!await db.CaseAuditEntries.AnyAsync(a => a.CaseStageId == stage.Id &&
-                (a.ActionCode == "operations.stage.assigned" || a.ActionCode == "operations.origin.team.assigned"), ct))
+            var receipt = await db.CaseAuditEntries.AsNoTracking()
+                .Where(a => a.CaseStageId == stage.Id &&
+                    (a.ActionCode == "operations.stage.assigned" || a.ActionCode == "operations.origin.team.assigned"))
+                .OrderByDescending(a => a.OccurredAtUtc).ThenByDescending(a => a.Id).FirstOrDefaultAsync(ct);
+            if (receipt?.AfterJson is null) return null;
+            using var proof = JsonDocument.Parse(receipt.AfterJson);
+            var payload = proof.RootElement;
+            if (!Guid.TryParse(StringProperty(payload, "TeamId"), out var receiptTeam) &&
+                !Guid.TryParse(StringProperty(payload, "teamId"), out receiptTeam)) return null;
+            if (receiptTeam != stage.TeamId) return null;
+            if (activeAssignment is not null &&
+                (receipt.ActionCode != "operations.stage.assigned" ||
+                 receipt.OccurredAtUtc < activeAssignment.AssignedAtUtc ||
+                 !Guid.TryParse(StringProperty(payload, "UserId"), out var receiptUser) ||
+                 receiptUser != activeAssignment.UserId || activeAssignment.TeamId != receiptTeam))
                 return null;
         }
         if (activeAssignment is not null && !repairing) return null;
