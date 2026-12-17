@@ -1,3 +1,9 @@
+## [1.13.2] - 2026-12-17
+
+- Resolve exact Pricing IDTRA searches by sequence number across canonical, historical and bare numeric formats; retain current authorization, compatibility and availability filters.
+- Add regression cases for 13060 and 13078 and invalid identifiers.
+- Draft only: accepted-QUO rebind, unlink, history separation and coordinated release are not implemented by this patch. Do not merge or deploy independently.
+
 ## [1.13.1] - 2026-12-17
 
 - Reserve a replacement separately while retaining the previous reservation; release the old pending link only after authenticated Pricing confirmation. Preserve existing cases, sequence and accepted commercial snapshots.

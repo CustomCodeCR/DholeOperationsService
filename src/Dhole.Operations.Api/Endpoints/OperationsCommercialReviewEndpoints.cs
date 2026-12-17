@@ -52,8 +52,13 @@ public static class OperationsCommercialReviewEndpoints
                 !c.SourceQuoteId.HasValue && !db.CaseQuoteLinks.Any(l => l.CaseId == c.Id && (l.Status == "PENDING_LINK" || l.Status == "PENDING_REPLACEMENT")));
             if (!string.IsNullOrWhiteSpace(q))
             {
-                var pattern = Dhole.Operations.Persistence.Cases.OperationsGcfReadQuery.Pattern(q.Trim());
-                candidates = candidates.Where(c => EF.Functions.ILike(c.Idtra, pattern, @"\"));
+                if (Dhole.Operations.Persistence.Cases.OperationsCaseStore.TryPricingIdtraSearchNumber(q, out var sequenceNumber))
+                    candidates = candidates.Where(c => c.SequenceNumber == sequenceNumber);
+                else
+                {
+                    var pattern = Dhole.Operations.Persistence.Cases.OperationsGcfReadQuery.Pattern(q.Trim());
+                    candidates = candidates.Where(c => EF.Functions.ILike(c.Idtra, pattern, @"\"));
+                }
             }
             return Results.Ok(await candidates.OrderByDescending(c => c.SequenceNumber).Take(50)
                 .Select(c => new { c.Id, c.Idtra, c.ModalityCode, c.Version }).ToArrayAsync(ct));

@@ -1330,6 +1330,17 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             && number > 0 && number <= MaximumIdtra;
     }
 
+    // Search accepts the three user-facing representations of the same sequence.
+    // Historical event validation remains strict: never change its parser contract.
+    public static bool TryPricingIdtraSearchNumber(string value, out long number)
+    {
+        var normalized = value.Trim().ToUpperInvariant();
+        if (normalized.Length <= 12 && normalized.Length > 0 &&
+            normalized.All(char.IsAsciiDigit))
+            return long.TryParse(normalized, out number) && number > 0 && number <= MaximumIdtra;
+        return TryHistoricalNumber(normalized, out number);
+    }
+
     private static Task LockSequenceAsync(OperationsDbContext db, CancellationToken ct) =>
         db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(hashtextextended('operations-idtra-global', 0));", ct);
 
