@@ -54,7 +54,7 @@ public static class OperationsTeamCatalogEndpoints
             "operations.internal-note.create", "operations.document.manage", "operations.realtime.read",
             .. (teamName == OperationsOriginRouting.CentralAmericaTeam ? new[] { "operations.central-america.manage", "operations.land.manage" } :
                 teamName is "Origen · Transporte terrestre" or OperationsOriginRouting.FtlTeam or OperationsOriginRouting.LtlTeam or OperationsOriginRouting.FclTeam or OperationsOriginRouting.LclAirTeam ? new[] { "operations.land.manage" } : Array.Empty<string>())],
-        "DOCUMENTACION" => ["operations.case.read", "operations.document.manage", "operations.realtime.read"],
+        "DOCUMENTACION" => ["operations.case.read", "operations.document.manage", "operations.document.upload", "operations.document.validate", "operations.realtime.read"],
         "TRANSITO" => ["operations.case.read", "operations.transit.manage", "operations.transit.read", "operations.transit.update", "operations.realtime.read"],
         "PANAMA" => ["operations.case.read", "operations.panama.manage", "operations.destination.read", "operations.destination.update", "operations.destination.pa", "operations.realtime.read"],
         "COSTA_RICA" => ["operations.case.read", "operations.costa-rica.manage", "operations.destination.read", "operations.destination.update", "operations.destination.cr", "operations.realtime.read"],

@@ -39,7 +39,7 @@ public sealed class OperationsPermissionMatrixTests
         CollectionAssert.Contains(OperationsTeamCatalogEndpoints.OperatorScopes("COSTA_RICA"), "operations.costa-rica.manage");
         CollectionAssert.Contains(OperationsTeamCatalogEndpoints.OperatorScopes("COORDINACION_ORIGEN", OperationsOriginRouting.CentralAmericaTeam), "operations.central-america.manage");
         CollectionAssert.Contains(OperationsTeamCatalogEndpoints.OperatorScopes("COORDINACION_ORIGEN", OperationsOriginRouting.FtlTeam), "operations.land.manage");
-        CollectionAssert.AreEquivalent(new[] { "operations.case.read", "operations.document.manage", "operations.realtime.read" },
+        CollectionAssert.AreEquivalent(new[] { "operations.case.read", "operations.document.manage", "operations.document.upload", "operations.document.validate", "operations.realtime.read" },
             OperationsTeamCatalogEndpoints.OperatorScopes("DOCUMENTACION"));
         CollectionAssert.AreEquivalent(new[] { "operations.case.read", "operations.cost.read", "operations.finance.manage", "operations.realtime.read" },
             OperationsTeamCatalogEndpoints.OperatorScopes("FINANZAS"));

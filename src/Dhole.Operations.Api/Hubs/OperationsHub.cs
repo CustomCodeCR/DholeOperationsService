@@ -30,7 +30,7 @@ public sealed class OperationsHub(OperationsCaseAccess access, OperationsRealtim
     [Authorize(Policy = "OperationsRealtimeRead")]
     public async Task JoinCase(Guid caseId)
     {
-        if (!await access.CanReadAsync(caseId, Context.User!, Context.ConnectionAborted))
+        if (!await access.CanReadDocumentAsync(caseId, Context.User!, Context.ConnectionAborted))
             throw new HubException("Not authorized for this operations case.");
         if (Context.ConnectionAborted.IsCancellationRequested ||
             !subscriptions.TryJoin(Context.ConnectionId, caseId, Context.User!))

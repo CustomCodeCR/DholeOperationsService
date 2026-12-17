@@ -67,6 +67,29 @@ public sealed class OperationsOriginAssignmentWorker(
                     }
                 }
 
+                // Reconcile existing CR export Origin assignments without touching manually
+                // pinned ownership or releasing an operator before the replacement is eligible.
+                var regionalExports = await db.CaseStages.AsNoTracking()
+                    .Where(stage => stage.DepartmentCode == "COORDINACION_ORIGEN" &&
+                        (stage.Status == "PENDING" || stage.Status == "READY" || stage.Status == "IN_PROGRESS") &&
+                        (stage.Case.Status == "ACTIVE" || stage.Case.Status == "OPEN" || stage.Case.Status == "APERTURA_VALIDADA") &&
+                        (stage.Case.ModalityCode == "FTL" || stage.Case.ModalityCode == "LTL") &&
+                        stage.Case.OriginCountryCode == "CR" && stage.Case.DestinationCountryCode != null &&
+                        stage.Case.DestinationCountryCode != "CR" && (stage.Case.Stages.Any(a => a.DepartmentCode == "APERTURAS" && a.Status == "COMPLETED") ||
+                        (stage.Case.ApertureType == "MANUAL" && !stage.Case.Stages.Any(a => a.DepartmentCode == "APERTURAS"))))
+                    .Select(stage => new { stage.Id, stage.CaseId, stage.Case.CreatedBy, stage.Case.ModalityCode, stage.Case.OriginCountryCode, stage.Case.DestinationCountryCode }).ToArrayAsync(stoppingToken);
+                foreach (var stage in regionalExports.Where(stage => OperationsOriginRouting.IsCostaRicaRegionalRoadExport(stage.ModalityCode, stage.OriginCountryCode, stage.DestinationCountryCode)))
+                {
+                    try
+                    {
+                        using var repairScope = scopeFactory.CreateScope();
+                        await repairScope.ServiceProvider.GetRequiredService<AssignStageHandler>().HandleAsync(
+                            new AssignStageCommand(stage.CaseId, stage.Id, stage.CreatedBy, RepairRegionalOrigin: true), stoppingToken);
+                    }
+                    catch (Exception error) when (error is not OperationCanceledException)
+                    { logger.LogWarning(error, "Unable to repair Regional Origin pool for {CaseId}", stage.CaseId); }
+                }
+
                 // Repair historical confirmed departures before processing the Transit pool.
                 // A short, targeted retry uses the same collaboration lock and persisted facts
                 // as the API; the broad checklist backfill is not on the critical path.
