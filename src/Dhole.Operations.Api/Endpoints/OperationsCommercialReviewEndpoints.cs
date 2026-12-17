@@ -34,20 +34,49 @@ public static class OperationsCommercialReviewEndpoints
     {
         var api = app.MapGroup("/api/operations").RequireAuthorization();
 
+        // Minimal tenant-scoped candidate projection, without exposing the Operations dashboard.
+        api.MapGet("/pricing/idtra-candidates", async (Guid accountId, string modality, string? q,
+            HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
+        {
+            if (!OperationsCaseAccess.IsPricingActor(http.User) ||
+                !OperationsCaseAccess.HasScope(http.User, "pricing.idtra.search") ||
+                OperationsCaseAccess.UserId(http.User) is null) return Results.Forbid();
+            if (accountId == Guid.Empty || string.IsNullOrWhiteSpace(modality) || modality.Length > 30 || q is { Length: > 120 })
+                return Results.BadRequest();
+            var company = await access.ResolveCompanyIdAsync(http.User, ct);
+            if (company is null) return Results.Forbid();
+            var mode = modality.Trim().ToUpperInvariant();
+            var candidates = db.Cases.AsNoTracking().Where(c => c.CompanyId == company.Value &&
+                c.AccountId == accountId && c.ModalityCode.ToUpper() == mode &&
+                c.ApertureType == "MANUAL" && c.Status != "CANCELLED" && c.Status != "COMPLETED" &&
+                !c.SourceQuoteId.HasValue && !db.CaseQuoteLinks.Any(l => l.CaseId == c.Id && l.Status == "PENDING_LINK"));
+            if (!string.IsNullOrWhiteSpace(q))
+            {
+                var pattern = Dhole.Operations.Persistence.Cases.OperationsGcfReadQuery.Pattern(q.Trim());
+                candidates = candidates.Where(c => EF.Functions.ILike(c.Idtra, pattern, @"\"));
+            }
+            return Results.Ok(await candidates.OrderByDescending(c => c.SequenceNumber).Take(50)
+                .Select(c => new { c.Id, c.Idtra, c.ModalityCode, c.Version }).ToArrayAsync(ct));
+        });
+
         // The same command is used by both modules; no client-side dual write.
         api.MapPost("/cases/{caseId:guid}/quote-links", async (
             Guid caseId, LinkQuoteRequest input, HttpContext http, OperationsCaseAccess access,
             OperationsDbContext db, CancellationToken ct) =>
         {
             var actor = OperationsCaseAccess.UserId(http.User);
-            if (actor is null || !OperationsCaseAccess.HasScope(http.User, "operations.pricing.quote.link") ||
-                !await access.CanReadAsync(caseId, http.User, ct)) return Results.Forbid();
+            if (actor is null || !OperationsCaseAccess.CanLinkQuote(http.User)) return Results.Forbid();
             if (input.RateId == Guid.Empty) return Results.BadRequest();
             await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+            // The accepted-event consumer takes this same option lock before choosing an IDTRA.
+            var optionKey = "accepted-quote-option:" + input.RateId.ToString("N");
+            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({optionKey}, 0));", ct);
             var key = "operations-quote-link:" + caseId.ToString("N");
             await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0));", ct);
             var operation = await db.Cases.SingleOrDefaultAsync(x => x.Id == caseId, ct);
             if (operation is null) return Results.NotFound();
+            var company = await access.ResolveCompanyIdAsync(http.User, ct);
+            if (company is null || operation.CompanyId != company.Value) return Results.Forbid();
             if (operation.ApertureType != "MANUAL" || operation.Status is "CANCELLED" or "COMPLETED")
                 return Results.Conflict(new { code = "MANUAL_ACTIVE_IDTRA_REQUIRED" });
             if (operation.SourceQuoteOptionId == input.RateId)
@@ -61,6 +90,8 @@ public static class OperationsCommercialReviewEndpoints
                     : Results.Conflict(new { code = "QUOTE_LINK_IN_PROGRESS" });
             if (operation.Version != input.ExpectedVersion)
                 return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" });
+            if (await db.CaseQuoteLinks.AnyAsync(x => x.CaseId != caseId && x.QuoteOptionId == input.RateId && x.Status == "PENDING_LINK", ct))
+                return Results.Conflict(new { code = "QUOTE_LINK_IN_PROGRESS" });
             var siblings = await db.Cases.AsNoTracking().Where(x => x.SourceQuoteOptionId == input.RateId &&
                 x.CompanyId == operation.CompanyId && x.AccountId == operation.AccountId)
                 .Select(x => x.Idtra).Distinct().Take(30).ToArrayAsync(ct);
