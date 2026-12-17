@@ -1,3 +1,8 @@
+## [1.14.3] - 2026-12-17
+
+- Add private credential-scoped authoritative binding resolution and bounded transactional outbox replay, preserving operational IDs.
+- Draft only: compile, authenticated staging, real Dynamics payload, 37 job audit and production authorization pending. Do not merge or deploy.
+
 ## [1.14.2] - 2026-12-17
 
 - Candidate (incomplete): transversal dashboard predicate, documentary stage and checklist at opening, protected document ownership, team-filter parity and verified Central American Origin coverage. Intermediate CR workflow and staging acceptance pending.
