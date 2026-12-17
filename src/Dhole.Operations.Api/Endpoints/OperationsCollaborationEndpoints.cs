@@ -64,6 +64,8 @@ public static class OperationsCollaborationEndpoints
         if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.collaboration.edit-customer-status") || !await Writable(db,id,ct)) return false;
         var teams = await Permissions(id,http,access,db,ct);
         if (OperationsCaseAccess.IsSystemAdministrator(http.User)) return await access.CanReadAsync(id,http.User,ct);
+        var actor = OperationsCaseAccess.UserId(http.User);
+        if (actor.HasValue && await db.Cases.AnyAsync(c=>c.Id == id && db.TeamMembers.Any(m=>m.UserId == actor.Value && m.Team.IsActive && m.Team.CompanyId == c.CompanyId && (m.RoleCode == OperationsTeamResponsibility.OperationsHead || m.RoleCode == OperationsTeamResponsibility.LogisticsManager)),ct) && await access.CanReadAsync(id,http.User,ct)) return true;
         var stages = await db.CaseStages.AsNoTracking().Where(s => s.CaseId == id && s.TeamId.HasValue).ToArrayAsync(ct);
         foreach (var stage in stages.Where(s=>OperationsStageChecklistPolicy.IsActive(s.Status)))
             if (teams.Any(t => t.Id == stage.TeamId && t.CanManage) || await access.CanEditAssignedStageAsync(stage.Id,http.User,ct)) return true;
@@ -341,7 +343,7 @@ public static class OperationsCollaborationEndpoints
                 old.CreatedBy == actor && old.Title == input.Title.Trim() && old.Details == input.Details?.Trim() && old.AutomaticTrigger == input.AutomaticTrigger ? Results.Ok(new { old.Id }) : Results.Conflict();
             Guid? stage = input.StageId ?? (team.StageIds.Length == 1 ? team.StageIds[0] : (Guid?)null);
             var task = new OperationsCaseTask { Id = input.RequestId, CaseId = id, CaseStageId = stage,
-                OwnerTeamId = !manual && input.TeamId.HasValue ? team.Id : null, AssignedUserId = input.AssignedUserId, DueAtUtc = input.DueAtUtc, IsBlocking = input.IsBlocking ?? true, Title = input.Title.Trim(), Details = input.Details?.Trim(), AutomaticTrigger = input.AutomaticTrigger, CreatedBy = actor.Value };
+                OwnerTeamId = !manual && input.TeamId.HasValue ? team.Id : null, AssignedUserId = manual ? input.AssignedUserId : null, DueAtUtc = manual ? input.DueAtUtc : null, IsBlocking = input.IsBlocking ?? true, Title = input.Title.Trim(), Details = input.Details?.Trim(), AutomaticTrigger = input.AutomaticTrigger, CreatedBy = actor.Value };
             db.CaseTasks.Add(task); OperationsAuditWriter.Case(db,id,stage,actor.Value,"operations.checklist.created",null,new { task.Id, task.OwnerTeamId, task.Title, task.Details, task.AssignedUserId, task.DueAtUtc, task.IsBlocking }); Changed(db,id);
             await db.SaveChangesAsync(ct); await tx.CommitAsync(ct); return Results.Ok(new { task.Id });
         });
@@ -384,6 +386,7 @@ public static class OperationsCollaborationEndpoints
             if (!team.CanManage && (stage is null || !await access.CanEditAssignedStageAsync(stage.Value,http.User,ct))) return Results.Forbid();
             if (task.Version != expectedVersion || task.Status != "PENDING") return Results.Conflict();
             if (task.RuleCode != null) return Results.Conflict(new { code = "OPERATIONS_REQUIRED_CHECKLIST_TASK" });
+            if (task.AssignedUserId.HasValue && (stage is null || !await db.CaseStages.AnyAsync(s=>s.Id == stage.Value && s.CaseId == id && s.TeamId == team.Id && (s.Status == "READY" || s.Status == "IN_PROGRESS" || s.Status == "PENDING_VALIDATION" || s.Status == "CHANGES_REQUIRED"),ct))) return Results.Conflict(new { code = "OPERATIONS_CHECKLIST_STAGE_NOT_ACTIVE" });
             task.Status = "CANCELLED"; task.UpdatedAtUtc = DateTimeOffset.UtcNow; task.Version++;
             OperationsAuditWriter.Case(db,id,stage,actor.Value,"operations.checklist.cancelled",null,new { task.Id,task.Version }); Changed(db,id);
             await db.SaveChangesAsync(ct); await tx.CommitAsync(ct); return Results.Ok(new { task.Version });
