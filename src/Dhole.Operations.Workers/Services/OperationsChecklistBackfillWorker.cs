@@ -1,3 +1,8 @@
+using System.Text.Json;
+using Dhole.Operations.Application.Cases;
+using Dhole.Operations.Domain.Models;
+using Dhole.Operations.Persistence.Audit;
+using Dhole.Operations.Persistence.Messaging;
 using Dhole.Operations.Persistence;
 using Dhole.Operations.Persistence.Cases;
 using Microsoft.EntityFrameworkCore;
@@ -11,6 +16,7 @@ public sealed class OperationsChecklistBackfillWorker(IServiceScopeFactory scope
     {
         while (!ct.IsCancellationRequested)
         {
+            await RecoverDocumentaryStagesAsync(ct);
             if (configuration.GetValue<bool>("OperationsChecklist:Enabled"))
             {
                 try
@@ -38,5 +44,65 @@ public sealed class OperationsChecklistBackfillWorker(IServiceScopeFactory scope
             }
             await Task.Delay(TimeSpan.FromMinutes(5),ct);
         }
+    }
+    private async Task RecoverDocumentaryStagesAsync(CancellationToken ct)
+    {
+        try
+        {
+            using var scope = scopes.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<OperationsDbContext>();
+            var candidates = await db.Cases.AsNoTracking()
+                .Where(c => c.Status != "COMPLETED" && c.Status != "CANCELLED" && c.Status != "CLOSED" &&
+                    !c.Stages.Any(s => s.DepartmentCode == "DOCUMENTACION"))
+                .Select(c => c.Id).ToArrayAsync(ct);
+            if (candidates.Length == 0) return;
+            if (!configuration.GetValue<bool>("OperationsHistoricalRecovery:Apply"))
+            {
+                logger.LogDebug("Documentary recovery dry-run: {Count} cases without persisted stage", candidates.Length);
+                return;
+            }
+            if (!Guid.TryParse(configuration["OperationsHistoricalRecovery:ActorUserId"], out var actor) ||
+                actor == Guid.Empty ||
+                await scope.ServiceProvider.GetRequiredService<IOperationsAssignmentEligibility>().GetRecipientAsync(actor, ct) is null)
+            {
+                logger.LogWarning("Documentary recovery requires a verified active audit actor; no changes made");
+                return;
+            }
+
+            foreach (var caseId in candidates)
+            {
+                try
+                {
+                    using var itemScope = scopes.CreateScope();
+                    var item = itemScope.ServiceProvider.GetRequiredService<OperationsDbContext>();
+                    await using var tx = await item.Database.BeginTransactionAsync(ct);
+                    var key = "operations-collaboration:" + caseId.ToString("N");
+                    await item.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0));", ct);
+                    var operation = await item.Cases.SingleOrDefaultAsync(c => c.Id == caseId &&
+                        c.Status != "COMPLETED" && c.Status != "CANCELLED" && c.Status != "CLOSED", ct);
+                    if (operation is null || await item.CaseStages.AnyAsync(s =>
+                        s.CaseId == caseId && s.DepartmentCode == "DOCUMENTACION", ct)) continue;
+                    // Restore only missing parallel documentary ownership. Existing
+                    // stages (including manually assigned ones) and primary status are untouched.
+                    var stage = new OperationsCaseStage { CaseId = caseId, DepartmentCode = "DOCUMENTACION", Status = "PENDING" };
+                    item.CaseStages.Add(stage);
+                    operation.Version++;
+                    operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
+                    OperationsAuditWriter.Case(item, caseId, stage.Id, actor, "operations.workflow.stage.queued",
+                        null, new { stage.DepartmentCode, stage.Status, source = "historical-documentary-recovery" });
+                    item.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
+                        JsonSerializer.Serialize(new { caseId, stageId = stage.Id, version = operation.Version })));
+                    await item.SaveChangesAsync(ct);
+                    await OperationsChecklistSynchronizer.ReconcileAsync(item, caseId, ct, documentationOnly: true);
+                    await item.SaveChangesAsync(ct);
+                    await tx.CommitAsync(ct);
+                    logger.LogInformation("Recovered missing documentary stage for case {CaseId}", caseId);
+                }
+                catch (Exception error) when (error is not OperationCanceledException)
+                { logger.LogWarning(error, "Documentary recovery failed for case {CaseId}", caseId); }
+            }
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        { logger.LogWarning(error, "Documentary recovery scan failed"); }
     }
 }
