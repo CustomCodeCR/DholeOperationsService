@@ -1,6 +1,7 @@
 ## [1.14.3] - 2026-12-17
 
 - Classify CRM failures, back off pending messages, quarantine before ACK, provide controlled replay, add opt-in historical unassigned land origin recovery and Redis integration gate.
+- Resolve missing accepted land route countries by exact active Config catalog IDs; preserve existing country values and test metadata and role verification.
 - Incomplete candidate only; no merge, staging or production validation yet.
 
 ## [1.14.2] - 2026-12-17

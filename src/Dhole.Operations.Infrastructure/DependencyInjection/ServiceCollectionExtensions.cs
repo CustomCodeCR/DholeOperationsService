@@ -17,6 +17,8 @@ public static class ServiceCollectionExtensions
             options.ConnectRetry = 3;
             return ConnectionMultiplexer.Connect(options);
         });
+        services.AddSingleton<Dhole.Operations.Application.Cases.IOperationsRouteCountryResolver,
+            Dhole.Operations.Infrastructure.OperationsRouteCountryResolver>();
         return services;
     }
 }

@@ -12,7 +12,8 @@ using Npgsql;
 namespace Dhole.Operations.Persistence.Cases;
 
 /// <summary>Transactional Operations writes. External CRM/Pricing/Storage identifiers are references only.</summary>
-public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssignmentEligibility? eligibility = null) : IOperationsCaseStore
+public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssignmentEligibility? eligibility = null,
+    IOperationsRouteCountryResolver? routeCountries = null) : IOperationsCaseStore
 {
     private async Task<bool> RecoverHistoricalQuoteDocumentsAsync(OperationsCase target,
         CreateAcceptedQuoteCaseCommand input, CancellationToken ct)
@@ -541,6 +542,10 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         }
         else next = await NextSequenceAsync("00000", ct);
         var route = ObjectProperty(accepted, "route");
+        var originCountry = OperationsOriginRouting.Country(StringProperty(route, "originCountryCode"), StringProperty(route, "polName"));
+        var destinationCountry = OperationsOriginRouting.Country(StringProperty(route, "destinationCountryCode"), StringProperty(route, "podName"));
+        if (input.ModalityCode.Trim().ToUpperInvariant() is ("FTL" or "LTL"))
+            (originCountry, destinationCountry) = await ResolveAcceptedRoadCountriesAsync(route, originCountry, destinationCountry, ct);
         var cargo = ObjectProperty(accepted, "cargo");
         var providers = ObjectProperty(accepted, "providers");
         var description = CargoDescription(cargo);
@@ -626,8 +631,8 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             AccountId = input.AccountId, ExecutiveUserId = input.ExecutiveUserId,
             SourceQuoteId = input.QuoteId, SourceQuoteOptionId = input.AcceptedOptionId,
             ApertureType = "AUTOMATIC", ModalityCode = input.ModalityCode.Trim().ToUpperInvariant(),
-            OriginCountryCode = OperationsOriginRouting.Country(StringProperty(route, "originCountryCode"), StringProperty(route, "polName")),
-            DestinationCountryCode = OperationsOriginRouting.Country(StringProperty(route, "destinationCountryCode"), StringProperty(route, "podName")),
+            OriginCountryCode = originCountry,
+            DestinationCountryCode = destinationCountry,
             Status = "PENDING_VALIDATION", Priority = 3, ComplexityPoints = 1m,
             OpeningDataJson = JsonSerializer.Serialize(opening),
             CreatedBy = input.ActorUserId
@@ -883,6 +888,28 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         return "";
     }
 
+    // Only resolve missing countries from exact accepted snapshot catalog IDs.
+    // Never rewrite an already persisted country or treat a city label as evidence.
+    private async Task<(string? Origin, string? Destination)> ResolveAcceptedRoadCountriesAsync(
+        JsonElement route, string? origin, string? destination, CancellationToken ct)
+    {
+        if (routeCountries is null) return (origin, destination);
+        if (origin is null)
+            origin = await routeCountries.ResolveAsync(GuidProperty(route, "polId"), "pol", ct);
+        if (destination is null)
+        {
+            var podId = GuidProperty(route, "podId");
+            if (podId != Guid.Empty)
+                destination = await routeCountries.ResolveAsync(podId, "pod", ct);
+            // Direct land quotes can omit an optional POD. The explicitly persisted
+            // POE is then the final route location, never a fallback for a present POD.
+            else if (string.IsNullOrWhiteSpace(StringProperty(route, "podName")) &&
+                     string.IsNullOrWhiteSpace(StringProperty(route, "podCode")))
+                destination = await routeCountries.ResolveAsync(GuidProperty(route, "poeId"), "poe", ct);
+        }
+        return (origin, destination);
+    }
+
     public async Task<StageAssignedResult?> AssignStageAsync(AssignStageCommand input, CancellationToken ct)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
@@ -931,6 +958,8 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                 var route = ObjectProperty(snapshot.RootElement, "route");
                 origin ??= OperationsOriginRouting.Country(StringProperty(route, "originCountryCode"), StringProperty(route, "polName"));
                 destination ??= OperationsOriginRouting.Country(StringProperty(route, "destinationCountryCode"), StringProperty(route, "podName"));
+                if (operation.ModalityCode is ("FTL" or "LTL"))
+                    (origin, destination) = await ResolveAcceptedRoadCountriesAsync(route, origin, destination, ct);
             }
         }
         var terrestrialOrigin = isOrigin && operation.ModalityCode is ("FTL" or "LTL");
