@@ -1,3 +1,8 @@
+## [1.14.4] - 2026-12-17
+
+- Add private credential-scoped authoritative binding resolution and bounded transactional outbox replay, preserving operational IDs.
+- Reconciled with the existing 7.12.3 CRM/Pricing Inbox release in both target branches; fresh CI and real staging evidence pending. Do not merge or deploy.
+
 ## [1.14.3] - 2026-12-17
 
 - Restore missing documentary stages in authorized historical recovery without changing primary workflow; expose documentary dashboard projection and read-only reconciliation scan.
