@@ -1,3 +1,8 @@
+## [1.14.5] - 2026-12-17
+
+- Prefer dedicated acceptance projection credential while retaining bounded pending recovery, quarantine and live binding reconciliation.
+- Candidate only: fresh CI, authenticated staging and production recovery evidence pending.
+
 ## [1.14.4] - 2026-12-17
 
 - Add private credential-scoped authoritative binding resolution and bounded transactional outbox replay, preserving operational IDs.

@@ -350,7 +350,9 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
         Guid accountId, string clientName, Guid acceptedBy, CancellationToken ct)
     {
         var baseAddress = config["Crm:OperationsAcceptance:BaseAddress"];
-        var serviceKey = config["Crm:OperationsAcceptance:InternalServiceKey"];
+        var serviceKey = config["Crm:OperationsAcceptance:ProjectionKey"];
+        if (string.IsNullOrWhiteSpace(serviceKey))
+            serviceKey = config["Crm:OperationsAcceptance:InternalServiceKey"];
         if (!Uri.TryCreate(baseAddress, UriKind.Absolute, out var baseUri) ||
             baseUri.Scheme is not ("http" or "https") ||
             !string.IsNullOrWhiteSpace(baseUri.UserInfo) ||
