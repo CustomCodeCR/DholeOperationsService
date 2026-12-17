@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "1.14.3",
-  "ecosystemVersion": "7.12.3",
-  "releaseId": "DH-20261217-CRM-PRICING-INBOX-RECOVERY-7123",
+  "version": "1.14.4",
+  "ecosystemVersion": "7.12.4",
+  "releaseId": "DH-20261217-DYNAMICS-LIVE-OPERATIONS-BINDING-7124",
   "releaseStatus": "draft-incomplete-not-for-integration",
-  "businessReleaseId": "DH-20261217-CRM-PRICING-INBOX-RECOVERY-7123"
+  "businessReleaseId": "DH-20261217-DYNAMICS-LIVE-OPERATIONS-BINDING-7124"
 }
