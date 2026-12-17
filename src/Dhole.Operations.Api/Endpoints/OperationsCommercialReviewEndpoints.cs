@@ -68,6 +68,9 @@ public static class OperationsCommercialReviewEndpoints
             if (actor is null || !OperationsCaseAccess.CanLinkQuote(http.User)) return Results.Forbid();
             if (input.RateId == Guid.Empty) return Results.BadRequest();
             await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+            // The accepted-event consumer takes this same option lock before choosing an IDTRA.
+            var optionKey = "accepted-quote-option:" + input.RateId.ToString("N");
+            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({optionKey}, 0));", ct);
             var key = "operations-quote-link:" + caseId.ToString("N");
             await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0));", ct);
             var operation = await db.Cases.SingleOrDefaultAsync(x => x.Id == caseId, ct);
@@ -87,6 +90,8 @@ public static class OperationsCommercialReviewEndpoints
                     : Results.Conflict(new { code = "QUOTE_LINK_IN_PROGRESS" });
             if (operation.Version != input.ExpectedVersion)
                 return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" });
+            if (await db.CaseQuoteLinks.AnyAsync(x => x.CaseId != caseId && x.QuoteOptionId == input.RateId && x.Status == "PENDING_LINK", ct))
+                return Results.Conflict(new { code = "QUOTE_LINK_IN_PROGRESS" });
             var siblings = await db.Cases.AsNoTracking().Where(x => x.SourceQuoteOptionId == input.RateId &&
                 x.CompanyId == operation.CompanyId && x.AccountId == operation.AccountId)
                 .Select(x => x.Idtra).Distinct().Take(30).ToArrayAsync(ct);

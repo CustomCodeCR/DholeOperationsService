@@ -248,11 +248,49 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         await db.Database.ExecuteSqlInterpolatedAsync(
             $"SELECT pg_advisory_xact_lock(hashtextextended({lockKey}, 0));", ct);
 
+        var optionLock = "accepted-quote-option:" + input.AcceptedOptionId.ToString("N");
+        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({optionLock}, 0));", ct);
         var processed = await db.InboxMessages.AsNoTracking().AnyAsync(x =>
             x.ConsumerService == "operations-pricing-quote" &&
             x.EventId == input.SourceEventId, ct);
         var manualCaseId = GuidProperty(accepted, "manualCaseId");
         var requestId = GuidProperty(accepted, "quoteLinkRequestId");
+        var explicitManualEvent = manualCaseId != Guid.Empty || requestId != Guid.Empty;
+        // An acceptance can arrive before Pricing has processed a previously
+        // committed link request. The verified acceptance and reservation must
+        // agree on the customer, company, option and modality before reuse.
+        if (!processed && !explicitManualEvent &&
+            !await db.Cases.AsNoTracking().AnyAsync(c => c.SourceQuoteId == input.QuoteId, ct))
+        {
+            var pendingReservations = await db.CaseQuoteLinks.AsNoTracking()
+                .Where(l => l.QuoteOptionId == input.AcceptedOptionId && l.Status == "PENDING_LINK")
+                .Select(l => new { l.Id, l.CaseId, l.Case.Idtra, l.Case.SequenceNumber,
+                    l.Case.CompanyId, l.Case.AccountId, l.Case.ModalityCode, l.Case.ApertureType })
+                .Where(l => !historicalNumber.HasValue || l.Idtra == historicalIdtra)
+                .Take(2).ToArrayAsync(ct);
+            if (pendingReservations.Length > 1)
+                throw new InvalidOperationException("Ambiguous QUO reservation; no IDTRA allocated.");
+            if (pendingReservations.Length == 1)
+            {
+                var reserved = pendingReservations[0];
+                if (reserved.CompanyId != input.CompanyId || reserved.AccountId != input.AccountId ||
+                    reserved.ApertureType != "MANUAL" ||
+                    !string.Equals(reserved.ModalityCode, input.ModalityCode, StringComparison.OrdinalIgnoreCase) ||
+                    !TryHistoricalNumber(reserved.Idtra, out var reservedNumber) || reserved.SequenceNumber != reservedNumber)
+                    throw new InvalidOperationException("Reserved IDTRA does not match accepted QUO.");
+                manualCaseId = reserved.CaseId;
+                requestId = reserved.Id;
+                if (!historicalNumber.HasValue)
+                {
+                    historicalNumber = reservedNumber;
+                    historicalIdtra = reserved.Idtra;
+                    var enriched = System.Text.Json.Nodes.JsonNode.Parse(input.CommercialSnapshotJson)!.AsObject();
+                    enriched["historicalIdtra"] = historicalIdtra;
+                    enriched["historicalIdtras"] = System.Text.Json.JsonSerializer.SerializeToNode(new[] { historicalIdtra });
+                    input = input with { CommercialSnapshotJson = enriched.ToJsonString() };
+                }
+            }
+        }
         // An explicit historical IDTRA may already exist as a manual opening.
         // Reuse only the exact, compatible case; never re-key or merge conflicting cases.
         if (!processed && manualCaseId == Guid.Empty && requestId == Guid.Empty && historicalNumber.HasValue &&
@@ -294,15 +332,15 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             if (target is null || pending is null || target.AccountId != input.AccountId ||
                 target.CompanyId != input.CompanyId || target.Idtra != historicalIdtra ||
                 !string.Equals(target.ModalityCode, input.ModalityCode, StringComparison.OrdinalIgnoreCase) ||
-                pending.LinkedBy != input.ActorUserId || pending.QuoteOptionId != input.AcceptedOptionId)
+                (explicitManualEvent && pending.LinkedBy != input.ActorUserId) || pending.QuoteOptionId != input.AcceptedOptionId)
                 throw new InvalidOperationException("Manual quote link does not match its reserved case.");
             if (pending.Status == "ACCEPTED" && target.SourceQuoteId == input.QuoteId && target.SourceQuoteOptionId == input.AcceptedOptionId)
             {
-                if (!processed) { AddPricingInboxReceipt(input.SourceEventId, "pricing.quote.linked.v1"); await db.SaveChangesAsync(ct); }
+                if (!processed) { AddPricingInboxReceipt(input.SourceEventId, explicitManualEvent ? "pricing.quote.linked.v1" : "pricing.quote.accepted.v1"); await db.SaveChangesAsync(ct); }
                 await transaction.CommitAsync(ct);
                 return new AcceptedQuoteCaseCreatedResult(target.Id, target.Idtra, true);
             }
-            if (processed || pending.Status != "PENDING_LINK" || target.SourceQuoteId.HasValue)
+            if (processed || pending.Status != "PENDING_LINK" || target.SourceQuoteId.HasValue || target.Status is "CANCELLED" or "COMPLETED")
                 throw new InvalidOperationException("Manual quote link is no longer reserved.");
             target.SourceQuoteId = input.QuoteId;
             target.SourceQuoteOptionId = input.AcceptedOptionId;
@@ -329,7 +367,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                     SupplierName = string.IsNullOrWhiteSpace(item.SupplierName) || item.SupplierName.Length > 200 ? null : item.SupplierName,
                     CostAmount = item.UnitCost * item.Quantity, SaleAmount = item.UnitSale * item.Quantity
                 });
-            AddPricingInboxReceipt(input.SourceEventId, "pricing.quote.linked.v1");
+            AddPricingInboxReceipt(input.SourceEventId, explicitManualEvent ? "pricing.quote.linked.v1" : "pricing.quote.accepted.v1");
             OperationsAuditWriter.Case(db, target.Id, null, input.ActorUserId, "operations.quote-link.confirmed", null,
                 new { requestId, input.QuoteId, input.AcceptedOptionId, input.CommercialRevision, target.Idtra,
                     sharedQuote = multi, costsPendingReconciliation = rejectedCosts.Length });

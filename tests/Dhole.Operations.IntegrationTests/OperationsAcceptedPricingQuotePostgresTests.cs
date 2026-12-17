@@ -491,6 +491,33 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
     }
 
     [TestMethod]
+    public async Task AcceptanceBeforePricingReservationAcknowledgementReusesReservedCase()
+    {
+        await using var db = Db();
+        await db.Database.MigrateAsync();
+        var ct = CancellationToken.None;
+        var input = Quote(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+            Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), []);
+        var store = new OperationsCaseStore(db);
+        var created = await store.CreateManualAsync(new CreateManualCaseCommand(input.CompanyId,
+            input.AccountId, input.ExecutiveUserId, "FCL", 1, 1m, input.ActorUserId, "CN", "CR",
+            "{\"cargoDescription\":\"Reserved\"}", SendDirectlyToOrigin: true), ct);
+        var reservation = new Dhole.Operations.Domain.Models.OperationsCaseQuoteLink {
+            CaseId = created.Id, QuoteId = input.AcceptedOptionId, QuoteOptionId = input.AcceptedOptionId,
+            Status = "PENDING_LINK", LinkedBy = Guid.NewGuid()
+        };
+        db.CaseQuoteLinks.Add(reservation);
+        await db.SaveChangesAsync(ct);
+        var next = await OperationsCaseStore.ReadNextIdtraAsync(db, ct);
+        var result = await store.CreateAcceptedQuoteAsync(input, ct);
+        var retry = await store.CreateAcceptedQuoteAsync(input with { SourceEventId = Guid.NewGuid() }, ct);
+        Assert.AreEqual(created.Id, result.Id);
+        Assert.AreEqual(created.Id, retry.Id);
+        Assert.AreEqual(next, await OperationsCaseStore.ReadNextIdtraAsync(db, ct));
+        Assert.AreEqual("ACCEPTED", (await db.CaseQuoteLinks.SingleAsync(x => x.Id == reservation.Id, ct)).Status);
+    }
+
+    [TestMethod]
     public async Task QuoteServiceProposalPersistsOnMigratedPostgresAndRejectsDuplicateRetry()
     {
         await using var db = Db();
