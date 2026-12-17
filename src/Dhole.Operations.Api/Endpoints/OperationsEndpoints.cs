@@ -276,7 +276,8 @@ public static class OperationsEndpoints
                     if (shared.TryGetPropertyValue(field, out var value)) permitted[field] = value?.DeepClone();
                 opening = permitted.ToJsonString();
             }
-            return Results.Ok(result with { OpeningDataJson = opening });
+            var updatedAtUtc = await OperationsCaseLastUpdate.ReadAsync(db, id, result.UpdatedAtUtc, ct);
+            return Results.Ok(result with { OpeningDataJson = opening, UpdatedAtUtc = updatedAtUtc });
         });
 
         // Server-side filtering is required: a page-local search hides authorized

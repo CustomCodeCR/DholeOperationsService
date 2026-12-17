@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "1.14.5",
-  "ecosystemVersion": "7.12.5",
-  "releaseId": "DH-20261217-SELLER-ACCEPTANCE-RECONCILIATION-7125",
+  "version": "1.15.0",
+  "ecosystemVersion": "7.13.0",
+  "releaseId": "DH-20261217-IDTRA-LAST-UPDATE-7130",
   "releaseStatus": "draft-incomplete-not-for-integration",
-  "businessReleaseId": "DH-20261217-SELLER-ACCEPTANCE-RECONCILIATION-7125"
+  "businessReleaseId": "DH-20261217-IDTRA-LAST-UPDATE-7130"
 }
