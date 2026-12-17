@@ -29,13 +29,26 @@ public static class OperationsCommercialReviewEndpoints
 
     public sealed record RequestDiscrepancyReview(long ExpectedVersion, string Fingerprint, string? Comment, Guid? ReviewId = null, bool CostOnly = false, Guid? ExpectedRateId = null, long? LegacyRecoveryPricingVersion = null);
 
+    // A reservation is not authority to publish a Dynamics quote. Only an
+    // accepted primary link corroborated by the case's source option qualifies.
+    // While a replacement/unlink is in-flight, refuse the old and new targets.
+    public static IQueryable<OperationsCase> ConfirmedQuoteIdtraCandidates(
+        OperationsDbContext db, IQueryable<OperationsCase> candidates, Guid rateId, Guid companyId)
+        => candidates.Where(c => c.CompanyId == companyId &&
+            c.SourceQuoteOptionId == rateId &&
+            db.CaseQuoteLinks.Any(l => l.CaseId == c.Id && l.QuoteOptionId == rateId &&
+                l.QuoteId == c.SourceQuoteId && l.IsPrimary && l.Status == "ACCEPTED") &&
+            !db.CaseQuoteLinks.Any(l => l.Case.CompanyId == companyId && l.QuoteOptionId == rateId &&
+                (l.Status == "PENDING_LINK" || l.Status == "PENDING_REPLACEMENT" ||
+                 l.Status == "PENDING_OPERATIONAL" || l.Status == "PENDING_OPERATIONAL_UNLINK")));
+
     public static IEndpointRouteBuilder MapOperationsCommercialReviewEndpoints(
         this IEndpointRouteBuilder app)
     {
         var api = app.MapGroup("/api/operations").RequireAuthorization();
 
         // Minimal tenant-scoped candidate projection, without exposing the Operations dashboard.
-        api.MapGet("/pricing/idtra-candidates", async (Guid accountId, string modality, string? q, Guid? rateId, bool? currentOnly,
+        api.MapGet("/pricing/idtra-candidates", async (Guid accountId, string modality, string? q, Guid? rateId, bool? currentOnly, bool? confirmedOnly,
             HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
         {
             if (!OperationsCaseAccess.IsPricingActor(http.User) ||
@@ -48,7 +61,12 @@ public static class OperationsCommercialReviewEndpoints
             var mode = modality.Trim().ToUpperInvariant();
             var candidates = db.Cases.AsNoTracking().Where(c => c.CompanyId == company.Value &&
                 c.AccountId == accountId && c.ModalityCode.ToUpper() == mode);
-            if (currentOnly == true)
+            if (confirmedOnly == true)
+            {
+                if (!rateId.HasValue || rateId == Guid.Empty) return Results.BadRequest();
+                candidates = ConfirmedQuoteIdtraCandidates(db, candidates, rateId.Value, company.Value);
+            }
+            else if (currentOnly == true)
             {
                 if (!rateId.HasValue || rateId == Guid.Empty) return Results.BadRequest();
                 candidates = candidates.Where(c => c.SourceQuoteOptionId == rateId ||

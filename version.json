@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "1.13.3",
-  "ecosystemVersion": "7.11.5",
-  "releaseId": "DH-20261217-QUO-IDTRA-OPERATIONAL-BINDING-7115",
-  "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261217-QUO-IDTRA-OPERATIONAL-BINDING-7115"
+  "version": "1.13.4",
+  "ecosystemVersion": "7.11.6",
+  "releaseId": "DH-20261217-DYNAMICS-QUO-IDTRA-SYNC-7116",
+  "releaseStatus": "draft-incomplete-not-for-integration",
+  "businessReleaseId": "DH-20261217-DYNAMICS-QUO-IDTRA-SYNC-7116"
 }
