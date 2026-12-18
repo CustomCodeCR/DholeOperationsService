@@ -29,7 +29,7 @@ public static class OperationsDashboardEndpoints
 
             var activeMemberships = db.TeamMembers.AsNoTracking().Where(m => m.UserId == actor.Value &&
                 m.Team.IsActive && m.Team.CompanyId == company);
-            var readAll = isAdmin || (OperationsCaseAccess.HasScope(http.User, "operations.case.read-all") &&
+            var readAll = isAdmin || OperationsCaseAccess.HasGlobalCaseAccess(http.User) || (OperationsCaseAccess.HasScope(http.User, "operations.case.read-all") &&
                 await activeMemberships.AnyAsync(m => m.RoleCode == "LOGISTICS_MANAGER" || m.RoleCode == "OPERATIONS_HEAD", ct));
             var readOrigin = OperationsCaseAccess.HasScope(http.User, "operations.origin.read-all") &&
                 await activeMemberships.AnyAsync(m => m.RoleCode == "ORIGIN_SUPERVISOR" && m.Team.DepartmentCode == "COORDINACION_ORIGEN", ct);
