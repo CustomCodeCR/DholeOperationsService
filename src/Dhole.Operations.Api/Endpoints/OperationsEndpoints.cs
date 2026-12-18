@@ -74,6 +74,7 @@ public static class OperationsEndpoints
             catch (ArgumentException) { return Results.BadRequest(new { code = "IDTRA_SEQUENCE_INVALID" }); }
         });
 
+        OperationsCancellationEndpoints.Map(api);
         OperationsGcfHistoryEndpoints.Map(api);
         OperationsRoadDocumentDraftEndpoints.Map(api);
         OperationsRoadOcrEndpoints.Map(api);
@@ -262,6 +263,7 @@ public static class OperationsEndpoints
                     x.ApertureType, x.SourceQuoteId, x.SourceQuoteOptionId,
                     x.Status, x.Priority, x.ComplexityPoints, x.CreatedBy, x.CreatedAtUtc,
                     x.UpdatedAtUtc, x.Version, x.OpeningDataJson,
+                    x.CancellationReason, x.CancelledBy, x.CancelledByName, x.CancelledAtUtc,
                     Stages = x.Stages.Where(s => !documentOnly || s.DepartmentCode == "DOCUMENTACION").Select(s => new { s.Id, s.DepartmentCode, s.Status, s.TeamId, s.Version })
                 }).SingleAsync(ct);
             var opening = OperationsOriginDetails.ReadForClient(result.OpeningDataJson);

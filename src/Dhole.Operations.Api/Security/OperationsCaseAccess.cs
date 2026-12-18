@@ -47,6 +47,12 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
             .SelectMany(c => c.Value.Split([',', ';'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
             .Any(role => role is "Jefe Operaciones" or "Jefe de Operaciones" or "Supervisor Operaciones" or "Supervisor Operativo");
 
+    public static bool CanCancelCase(ClaimsPrincipal user) =>
+        UserId(user).HasValue && HasScope(user, "operations.cases.cancel") &&
+        (IsSystemAdministrator(user) || user.Claims.Where(c => c.Type is ClaimTypes.Role or "role" or "roles")
+            .SelectMany(c => c.Value.Split([',', ';'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+            .Any(role => role is "Jefe Operaciones" or "Jefe de Operaciones" or "Supervisor Operaciones" or "Supervisor Operativo"));
+
     public static bool IsPricingActor(ClaimsPrincipal user) =>
         user.Identity?.IsAuthenticated == true &&
         (IsSystemAdministrator(user) || user.IsInRole("Pricing") ||
@@ -111,6 +117,12 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
         var documentScope = includeDocumentation && HasScope(user, "operations.document.manage") &&
             (department == null || department == "DOCUMENTACION");
         return query.Where(c =>
+            (c.Status == "CANCELLED" && c.Stages.Any(s =>
+                (!teamId.HasValue || s.TeamId == teamId) && (department == null || s.DepartmentCode == department) &&
+                s.TeamId.HasValue && db.TeamMembers.Any(m => m.UserId == actor.Value && m.TeamId == s.TeamId &&
+                    m.Team.IsActive && m.Team.CompanyId == c.CompanyId &&
+                    (m.IsSupervisor || db.StageAssignments.Any(a => a.CaseStageId == s.Id && a.UserId == actor.Value && a.TeamId == m.TeamId) ||
+                     db.ApertureValidations.Any(v => v.CaseStageId == s.Id && v.UserId == actor.Value && v.TeamId == m.TeamId))))) ||
             (department == null && c.Status != "CANCELLED" && c.Status != "COMPLETED" &&
                 db.CaseTeamAssociations.Any(a => a.CaseId == c.Id && a.ReleasedAtUtc == null &&
                     a.Team.IsActive && a.Team.CompanyId == c.CompanyId && (!teamId.HasValue || a.TeamId == teamId) &&

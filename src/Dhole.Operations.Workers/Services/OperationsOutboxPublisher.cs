@@ -66,6 +66,22 @@ public sealed class OperationsOutboxPublisher(
                             var notificationJson = entry.PayloadJson;
                             var payload = JsonNode.Parse(notificationJson)?.AsObject()
                                 ?? throw new InvalidOperationException("Notification payload is invalid.");
+                            if (Guid.TryParse(payload["payload"]?["caseId"]?.ToString() ??
+                                (payload["entityType"]?.ToString() == "OperationsCase" ? payload["entityId"]?.ToString() : null), out var notificationCaseId))
+                            {
+                                var owner = (await entryDb.Cases.FromSqlInterpolated(
+                                    $"SELECT * FROM operations.operations_cases WHERE id = {notificationCaseId} FOR UPDATE")
+                                    .AsNoTracking().ToListAsync(stoppingToken)).SingleOrDefault();
+                                if (owner?.Status == "CANCELLED")
+                                {
+                                    entry.Status = OutboxMessageStatus.Processed;
+                                    entry.ProcessedAtUtc = DateTime.UtcNow;
+                                    entry.ErrorMessage = "OPERATIONS_CASE_CANCELLED";
+                                    await entryDb.SaveChangesAsync(stoppingToken);
+                                    await tx.CommitAsync(stoppingToken);
+                                    continue;
+                                }
+                            }
                             if (OperationsOutboxFactory.IsPrealertEmail(payload))
                             {
                                 var userText = payload["recipients"]?[0]?["userId"]?.ToString();
