@@ -1,3 +1,8 @@
+## [1.15.7] - 2026-12-18
+
+- Filter authorized cases by inclusive Costa Rican creation dates before paging, add stable server-side creation sorting and an additive date index.
+- Candidate: CI and staging pending; production not authorized.
+
 ## [1.15.6] - 2026-12-18
 
 - Verify the persisted Status Cliente audit clock and transactional collaboration invalidation; retain the existing versioned PUT and permissions.
