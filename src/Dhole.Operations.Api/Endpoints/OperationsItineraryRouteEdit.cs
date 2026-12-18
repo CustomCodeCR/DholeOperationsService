@@ -85,7 +85,7 @@ internal static class OperationsItineraryRouteEdit
         var locations = await catalog.ResolveAsync(locationIds, authorization, ct, anchors.ToArray());
         if (locations is null) return "OPERATIONS_LOCATION_UNVERIFIED";
         Guid Canonical(Guid id) => locations[id].CanonicalId ?? id;
-        var newFinal = OperationsWorkflow2027Policy.SupportedDestination(operation.DestinationCountryCode)
+        var newFinal = OperationsWorkflow2027Policy.SupportedDestination(operation.DestinationCountryCode, operation)
             ? OperationsItineraryPolicy.DestinationDepartment(operation.DestinationCountryCode!) : null;
         var finalStage = newFinal is null ? null :
             db.CaseStages.Local.FirstOrDefault(s => s.CaseId == operation.Id && s.DepartmentCode == newFinal) ??

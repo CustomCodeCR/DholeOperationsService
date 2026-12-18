@@ -1,5 +1,10 @@
 ## [1.18.0] - 2026-12-18
 
+## [1.18.1] - 2026-12-18
+
+- Correct international Central American FTL/LTL regional operational ownership; preserve Panama and other routes.
+
+
 - Cancelación terminal de expedientes IDTRA, release coordinado 7.17.0.
 
 ## [1.17.0] - 2026-12-18

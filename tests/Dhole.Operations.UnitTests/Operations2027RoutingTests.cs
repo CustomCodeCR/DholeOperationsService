@@ -87,6 +87,24 @@ public sealed class Operations2027RoutingTests
     }
 
     [TestMethod]
+    public void RegionalRoadOwnsAllOperationalStagesAndExcludesPanamaAndNationalRoutes()
+    {
+        string[] region = ["BZ", "GT", "SV", "HN", "NI", "CR"];
+        foreach (var mode in new[] { "FTL", "LTL" })
+            foreach (var from in region)
+                foreach (var to in region.Append("PA"))
+                    Assert.AreEqual(from != to && to != "PA", OperationsOriginRouting.IsRegionalRoad(mode, from, to));
+        Assert.IsFalse(OperationsOriginRouting.IsRegionalRoad("FTL", "PA", "CR"));
+        Assert.IsFalse(OperationsOriginRouting.IsRegionalRoad("FCL", "GT", "CR"));
+        Assert.IsFalse(OperationsOriginRouting.IsRegionalRoad("AIR", "GT", "CR"));
+        Assert.IsFalse(OperationsOriginRouting.IsRegionalRoad("FTL", "MX", "CR"));
+        foreach (var department in new[] { "COORDINACION_ORIGEN", "TRANSITO", "COSTA_RICA", "DESTINO_GT", "DESTINO_HN", "DESTINO_NI", "DESTINO_SV", "DESTINO_BZ" })
+            Assert.IsTrue(OperationsOriginRouting.IsRegionalRoadStage(department));
+        foreach (var department in new[] { "PANAMA", "DOCUMENTACION", "FINANZAS", "APERTURAS", "DESTINO_CO" })
+            Assert.IsFalse(OperationsOriginRouting.IsRegionalRoadStage(department));
+    }
+
+    [TestMethod]
     public void CatalogContainsLocalOriginAndIndependentConfigurationQueues()
     {
         var teams = OperationsTeamCatalogEndpoints.StandardTeams;
