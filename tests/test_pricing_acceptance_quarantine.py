@@ -123,6 +123,21 @@ class PricingAcceptanceQuarantineTest(unittest.TestCase):
         self.assertEqual(rows[0][1], rows[-1][1])
         self.assertEqual(2, self.r("XLEN", self.dlq))
 
+    def test_inactive_executive_replay_is_once_per_event_even_after_requarantine(self):
+        event = str(uuid.uuid4())
+        original = self.add(event)
+        self.r("XREADGROUP", "GROUP", self.group, "worker", "STREAMS", self.stream, ">")
+        self.assertEqual(1, self.quarantine(original, "CRM_EXECUTIVE_INACTIVE"))
+        keys = (self.stream, self.dlq, self.marker, self.cursor)
+        self.assertEqual(1, self.r("EVAL", AUTO_REPLAY, 4, *keys, self.group))
+        replayed = self.r("XRANGE", self.stream, "-", "+")[-1][0]
+        self.r("XREADGROUP", "GROUP", self.group, "worker", "STREAMS", self.stream, ">")
+        self.assertEqual(1, self.quarantine(replayed, "CRM_EXECUTIVE_INACTIVE"))
+        self.assertEqual(0, self.r("EVAL", AUTO_REPLAY, 4, *keys, self.group))
+        self.r("DEL", self.cursor)
+        self.assertEqual(0, self.r("EVAL", AUTO_REPLAY, 4, *keys, self.group))
+        self.assertEqual(2, self.r("XLEN", self.stream))
+
     def test_no_ack_when_original_was_trimmed(self):
         entry = self.add(str(uuid.uuid4()))
         self.r("XREADGROUP", "GROUP", self.group, "worker", "STREAMS", self.stream, ">")

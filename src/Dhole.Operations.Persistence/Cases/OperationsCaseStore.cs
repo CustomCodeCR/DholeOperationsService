@@ -161,9 +161,11 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
     public async Task<AcceptedQuoteCaseCreatedResult> CreateAcceptedQuoteAsync(
         CreateAcceptedQuoteCaseCommand input, CancellationToken ct)
     {
-        if (new[] { input.CompanyId, input.AccountId, input.ExecutiveUserId,
+        if (new[] { input.CompanyId, input.AccountId,
                 input.ActorUserId, input.QuoteId, input.AcceptedOptionId, input.SourceEventId }
                 .Any(x => x == Guid.Empty) ||
+            (!input.InstitutionalExecutive && input.ExecutiveUserId == Guid.Empty) ||
+            (input.InstitutionalExecutive && string.IsNullOrWhiteSpace(input.ExecutiveName)) ||
             string.IsNullOrWhiteSpace(input.QuoteNumber) ||
             input.QuoteNumber.Length > 60 ||
             input.CommercialRevision <= 0 ||
@@ -591,7 +593,8 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             carrierRoute = StringProperty(accepted, "carrierRoute"),
             transitTime = StringProperty(accepted, "transitTime"),
             quoteReferences = StringProperty(accepted, "otherReferences"),
-            executiveName = StringProperty(accepted, "commercialExecutiveName"),
+            institutionalExecutive = input.InstitutionalExecutive,
+            executiveName = input.InstitutionalExecutive ? input.ExecutiveName : StringProperty(accepted, "commercialExecutiveName"),
             polCatalogId = StringProperty(route, "polId"),
             poeCatalogId = StringProperty(route, "poeId"),
             podCatalogId = StringProperty(route, "podId"),
