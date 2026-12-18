@@ -121,6 +121,29 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
     }
 
     [TestMethod]
+    public async Task InstitutionalExecutiveWithoutAuthUserCreatesOneIdtraAndKeepsCommercialIdentity()
+    {
+        await using var db = Db();
+        await db.Database.MigrateAsync();
+        var ct = CancellationToken.None;
+        var input = Quote(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+            Guid.NewGuid(), Guid.NewGuid(), Guid.Empty, []) with
+            { InstitutionalExecutive = true, ExecutiveName = "Castro Fallas" };
+        var store = new OperationsCaseStore(db);
+        var created = await store.CreateAcceptedQuoteAsync(input, ct);
+        var retry = await store.CreateAcceptedQuoteAsync(input, ct);
+        Assert.AreEqual(created.Id, retry.Id);
+        Assert.IsTrue(retry.Existing);
+        var operation = await db.Cases.SingleAsync(x => x.Id == created.Id, ct);
+        Assert.AreEqual(Guid.Empty, operation.ExecutiveUserId);
+        Assert.AreEqual(input.ActorUserId, operation.CreatedBy);
+        using var opening = JsonDocument.Parse(operation.OpeningDataJson);
+        Assert.IsTrue(opening.RootElement.GetProperty("institutionalExecutive").GetBoolean());
+        Assert.AreEqual("Castro Fallas", opening.RootElement.GetProperty("executiveName").GetString());
+        Assert.AreEqual(1, await db.Cases.CountAsync(x => x.SourceQuoteId == input.QuoteId, ct));
+    }
+
+    [TestMethod]
     public async Task ExplicitMultipleIdtrasShareOneQuoteWithoutDuplicatingOnRetries()
     {
         await using var db = Db();

@@ -42,7 +42,7 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
         RedisKey retryKey = stream + ":" + group + ":retry";
         RedisKey quarantine = stream + ":" + group + ":quarantine";
         RedisKey replayMarkers = stream + ":" + group + ":quarantine:replay";
-        RedisKey replayCursor = stream + ":" + group + ":quarantine:auto-cursor";
+        RedisKey replayCursor = stream + ":" + group + ":quarantine:auto-cursor:v7138";
         var nextRecoveryAt = DateTimeOffset.MinValue;
         RedisValue pendingCursor = "0-0";
         RedisValue claimCursor = "0-0";
@@ -221,6 +221,7 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
                     or data.reason == 'CRM_AUTH_READER_UNAVAILABLE' or data.reason == 'CRM_AUTH_EXECUTIVE_UNAVAILABLE'
                     or data.reason == 'CRM_ACCEPTANCE_READER_NOT_PROVISIONED'
                     or data.reason == 'CRM_ACCEPTANCE_CREDENTIAL_NOT_DISTINCT'
+                    or data.reason == 'CRM_EXECUTIVE_INACTIVE'
                 if transient and data.source_stream == KEYS[1] and data.source_group == ARGV[1]
                     and not redis.call('HGET', KEYS[3], row[1]) and data.original_fields_json then
                     local ok, original = pcall(cjson.decode, data.original_fields_json)
@@ -233,9 +234,14 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
                             string.match(eventId, '^%x%x%x%x%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%x%x%x%x%x%x%x%x$')
                             and (eventType == 'pricing.quote.accepted.v1' or eventType == 'pricing.quote.linked.v1'
                             or eventType == 'pricing.quote-link.rejected.v1' or eventType == 'pricing.quote-link.reserved.v1'
-                            or eventType == 'pricing.quote-link.unlinked.v1') then
+                            or eventType == 'pricing.quote-link.unlinked.v1')
+                            and (data.reason ~= 'CRM_EXECUTIVE_INACTIVE' or
+                                not redis.call('HGET', KEYS[3], 'executive-recovery:' .. string.lower(eventId))) then
                             local newId = redis.call('XADD', KEYS[1], '*', unpack(original))
                             redis.call('HSET', KEYS[3], row[1], newId)
+                            if data.reason == 'CRM_EXECUTIVE_INACTIVE' then
+                                redis.call('HSET', KEYS[3], 'executive-recovery:' .. string.lower(eventId), newId)
+                            end
                             count = count + 1
                         end
                     end
@@ -298,7 +304,8 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
         catch (TaskCanceledException) when (!ct.IsCancellationRequested) { throw new CrmAcceptanceException("CRM_TIMEOUT", false); }
         if (account.AccountId == Guid.Empty ||
             (accountId != Guid.Empty && account.AccountId != accountId) ||
-            account.ExecutiveUserId == Guid.Empty)
+            (!account.InstitutionalExecutive && account.ExecutiveUserId == Guid.Empty) ||
+            (account.InstitutionalExecutive && string.IsNullOrWhiteSpace(account.ExecutiveName)))
             throw new InvalidOperationException("CRM account identity mismatch.");
         accountId = account.AccountId;
 
@@ -330,7 +337,7 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
         var result = await store.CreateAcceptedQuoteAsync(new CreateAcceptedQuoteCaseCommand(
             companyId, accountId, account.ExecutiveUserId, actorId,
             quoteId, optionId, quoteNumber, version, acceptedAtUtc,
-            eventId, payload, mode), ct);
+            eventId, payload, mode, account.InstitutionalExecutive, account.ExecutiveName), ct);
         logger.LogInformation("Accepted quotation {QuoteId} linked to {Idtra}, duplicate={Duplicate}",
             quoteId, result.Idtra, result.Existing);
     }
