@@ -12,6 +12,9 @@ public sealed class OperationsSpecialInstruction
     public string Status { get; set; } = "PENDING";
     public Guid CreatedBy { get; set; }
     public DateTimeOffset CreatedAtUtc { get; set; } = DateTimeOffset.UtcNow;
+    public Guid? UpdatedBy { get; set; }
+    public DateTimeOffset? UpdatedAtUtc { get; set; }
+    public DateTimeOffset? DeletedAtUtc { get; set; }
     public long Version { get; set; } = 1;
     public List<OperationsInstructionFollowup> Followups { get; set; } = [];
 }

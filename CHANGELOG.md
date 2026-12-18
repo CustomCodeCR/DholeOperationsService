@@ -1,3 +1,8 @@
+## [1.16.0] - 2026-12-18
+
+- Add versioned instruction editing and audited soft deletion, case-wide operational visibility, permission checks and existing collaboration Outbox events.
+- Candidate: mandatory CI and staging validation pending.
+
 ## [1.15.9] - 2026-12-18
 
 - Decouple global case read/edit authorization from membership and assignment; preserve tenant, action, workflow and audit rules.
