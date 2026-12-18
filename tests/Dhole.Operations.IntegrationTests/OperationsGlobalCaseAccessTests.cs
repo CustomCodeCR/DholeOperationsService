@@ -1,5 +1,7 @@
 using System.Security.Claims;
 using Dhole.Operations.Api.Security;
+using Dhole.Operations.Api.Endpoints;
+using Microsoft.AspNetCore.Http;
 using Dhole.Operations.Domain.Models;
 using Dhole.Operations.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -62,12 +64,15 @@ public sealed class OperationsGlobalCaseAccessTests
                 Assert.IsTrue(await access.CanManageCaseTeamsAsync(operation.Id, principal, ct));
                 Assert.IsTrue(await access.CanEditAssignedStageAsync(stage.Id, principal, ct));
                 Assert.IsTrue(await access.CanWorkDocumentationAsync(operation.Id, principal, ct));
+                var permissions = await OperationsCollaborationEndpoints.Permissions(operation.Id,new DefaultHttpContext { User = principal },access,db,ct);
+                Assert.IsTrue(permissions.Any(t => t.Id == stage.TeamId && t.CanManage));
                 Assert.IsTrue(await access.FilterVisibleCases(db.Cases.Where(c => c.Id == operation.Id),
                     principal, company, department: stage.DepartmentCode).AnyAsync(ct));
             }
             Assert.IsTrue(await access.CanReadAsync(closed.Id, principal, ct));
             Assert.IsFalse(await access.CanEditGeneralCaseAsync(closed.Id, principal, ct));
             Assert.IsFalse(await access.CanReadAsync(foreign.Id, principal, ct));
+            Assert.IsEmpty(await OperationsCollaborationEndpoints.Permissions(foreign.Id,new DefaultHttpContext { User = principal },access,db,ct));
             Assert.IsFalse(await access.CanWorkDocumentationAsync(foreign.Id, principal, ct));
             Assert.IsFalse(await access.CanReadAsync(records[0].Case.Id, User(role, company, false), ct));
         }
