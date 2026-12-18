@@ -16,6 +16,7 @@ public static class OperationsCollaborationEndpoints
     public sealed record NoteInput(Guid RequestId, Guid TeamId, string Body);
     public sealed record NoteAttachmentInput(Guid StorageFileId);
     public sealed record InstructionInput(Guid RequestId, Guid[] TeamIds, string Body);
+    public sealed record InstructionEdit(long ExpectedVersion, string Body);
     public sealed record FollowupInput(Guid RequestId, long ExpectedVersion, string Body, string Status);
     public sealed record TaskInput(Guid RequestId, Guid? StageId, string Title, string? Details, string? AutomaticTrigger = null, Guid? TeamId = null, Guid? AssignedUserId = null, DateTimeOffset? DueAtUtc = null, bool? IsBlocking = null);
     public sealed record TaskEdit(long ExpectedVersion, string Title, string? Details, string? AutomaticTrigger = null, Guid? AssignedUserId = null, DateTimeOffset? DueAtUtc = null, bool? IsBlocking = null);
@@ -24,6 +25,11 @@ public static class OperationsCollaborationEndpoints
     public sealed record TeamAccess(Guid Id, string Name, string DepartmentCode, bool CanNote, bool CanManage, bool CanFollow, Guid[] StageIds, bool CanCreateNote = false);
     public sealed record ChecklistPlan(string DepartmentCode, string State, OperationsChecklistPolicy.Rule[] Rules);
 
+    private static bool CanManageInstructions(HttpContext http) =>
+        OperationsCaseAccess.HasScope(http.User, "dhole.operations.collaboration.create-instruction") ||
+        OperationsCaseAccess.HasGlobalCaseAccess(http.User);
+    private static bool HasGlobalInstructionManagement(HttpContext http) =>
+        OperationsCaseAccess.IsSystemAdministrator(http.User) || OperationsCaseAccess.HasGlobalCaseAccess(http.User);
     private static bool Valid(string? value, int max) => !string.IsNullOrWhiteSpace(value) && value.Trim().Length <= max;
     private static void Changed(OperationsDbContext db, Guid caseId) =>
         db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.collaboration.changed.v1", JsonSerializer.Serialize(new { caseId })));
@@ -152,8 +158,12 @@ public static class OperationsCollaborationEndpoints
                     OwnerTeamName = db.Teams.Where(t => t.Id == n.OwnerTeamId).Select(t => t.Name).FirstOrDefault(),
                     CanAccessAttachments = n.OwnerTeamId.HasValue && noteTeams.Contains(n.OwnerTeamId.Value),
                     Attachments = n.Attachments.Where(a => n.OwnerTeamId.HasValue && noteTeams.Contains(n.OwnerTeamId.Value)).OrderBy(a => a.UploadedAtUtc).Select(a => new { a.Id,a.StorageFileId,a.FileName,a.UploadedBy,a.UploadedAtUtc }).ToArray() }).ToArrayAsync(ct);
-            var instructions = await db.SpecialInstructions.AsNoTracking().Where(n => n.CaseId == id && followTeams.Contains(n.TeamId))
-                .OrderByDescending(n => n.CreatedAtUtc).Select(n => new { n.Id, n.GroupId, n.TeamId, n.Body, n.Status, n.CreatedBy, n.CreatedAtUtc, n.Version,
+            var instructionManagers = permissions.Where(t => t.CanManage).Select(t => t.Id).ToArray();
+            var canManageInstructions = CanManageInstructions(http);
+            var globalInstructionManager = !documentOnly && HasGlobalInstructionManagement(http);
+            var instructions = await db.SpecialInstructions.AsNoTracking().Where(n => n.CaseId == id && n.DeletedAtUtc == null && (!documentOnly || followTeams.Contains(n.TeamId)))
+                .OrderByDescending(n => n.CreatedAtUtc).Select(n => new { n.Id, n.GroupId, n.TeamId, n.Body, n.Status, n.CreatedBy, n.CreatedAtUtc, n.Version, n.UpdatedBy, n.UpdatedAtUtc,
+                    TeamName = n.Team.Name, CanManage = canManageInstructions && (globalInstructionManager || instructionManagers.Contains(n.TeamId)),
                     Followups = n.Followups.OrderBy(f => f.CreatedAtUtc).Select(f => new { f.Id, f.Body, f.Status, f.CreatedBy, f.CreatedAtUtc }).ToArray() }).ToArrayAsync(ct);
             var tasks = await db.CaseTasks.AsNoTracking().Where(t => t.CaseId == id &&
                     (t.CaseStageId.HasValue && adminDocumentStages.Contains(t.CaseStageId.Value) || (t.OwnerTeamId.HasValue ? followTeams.Contains(t.OwnerTeamId.Value) :
@@ -269,8 +279,8 @@ public static class OperationsCollaborationEndpoints
             var taskMembers = await db.TeamMembers.AsNoTracking().Where(m => followTeams.Contains(m.TeamId) && m.Team.IsActive && m.IsAvailable).Select(m => new { m.TeamId, m.UserId }).Distinct().ToArrayAsync(ct);
             var customerStatusCanEdit = await CanEditCustomerStatus(id,http,access,db,ct);
             var people = await labels.ReadAsync(notes.Select(n => n.CreatedBy).Concat(notes.SelectMany(n => n.Attachments.Select(a => a.UploadedBy))).Concat(instructions.Select(n => n.CreatedBy))
-                .Concat(instructions.SelectMany(n => n.Followups.Select(f => f.CreatedBy))).Concat(tasks.Where(t => t.CompletedBy.HasValue).Select(t => t.CompletedBy!.Value)).Concat(tasks.Where(t=>t.AssignedUserId.HasValue).Select(t=>t.AssignedUserId!.Value)).Concat(taskMembers.Select(m=>m.UserId)).Concat(customerStatusHistory.Where(a=>a.ActorUserId.HasValue).Select(a=>a.ActorUserId!.Value)), ct);
-            return Results.Ok(new { caseId = id, canReadInternalLog, customerStatus = new { body = documentOnly ? "" : operation.CustomerStatusNotes, version = documentOnly ? 0 : operation.CustomerStatusVersion, canEdit = customerStatusCanEdit, history = customerStatusHistory }, taskMembers, teams = permissions, editableStages, notes, instructions, tasks, checklistPlans = plans, checklistSummary, checklistTaskDepartments, teamChecklistPlans, stageChecklistGates, people, attachmentsEnabled = bool.TryParse(config["OperationsDocuments:Enabled"],out var enabled) && enabled, writable = await Writable(db,id,ct) });
+                .Concat(instructions.Where(n => n.UpdatedBy.HasValue).Select(n => n.UpdatedBy!.Value)).Concat(instructions.SelectMany(n => n.Followups.Select(f => f.CreatedBy))).Concat(tasks.Where(t => t.CompletedBy.HasValue).Select(t => t.CompletedBy!.Value)).Concat(tasks.Where(t=>t.AssignedUserId.HasValue).Select(t=>t.AssignedUserId!.Value)).Concat(taskMembers.Select(m=>m.UserId)).Concat(customerStatusHistory.Where(a=>a.ActorUserId.HasValue).Select(a=>a.ActorUserId!.Value)), ct);
+            return Results.Ok(new { caseId = id, canManageInstructions, canReadInternalLog, customerStatus = new { body = documentOnly ? "" : operation.CustomerStatusNotes, version = documentOnly ? 0 : operation.CustomerStatusVersion, canEdit = customerStatusCanEdit, history = customerStatusHistory }, taskMembers, teams = permissions, editableStages, notes, instructions, tasks, checklistPlans = plans, checklistSummary, checklistTaskDepartments, teamChecklistPlans, stageChecklistGates, people, attachmentsEnabled = bool.TryParse(config["OperationsDocuments:Enabled"],out var enabled) && enabled, writable = await Writable(db,id,ct) });
         });
         api.MapPut("/customer-status", async (Guid id, CustomerStatusInput input, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
         {
@@ -331,7 +341,7 @@ public static class OperationsCollaborationEndpoints
         });
         api.MapPost("/instructions", async (Guid id, InstructionInput input, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
         {
-            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.collaboration.create-instruction")) return Results.Forbid();
+            if (!CanManageInstructions(http)) return Results.Forbid();
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null || input.RequestId == Guid.Empty || !Valid(input.Body,10000) || input.TeamIds is null || input.TeamIds.Length is < 1 or > 30) return Results.BadRequest();
             await using var tx = await db.Database.BeginTransactionAsync(ct); await Lock(db,id,ct);
@@ -339,10 +349,40 @@ public static class OperationsCollaborationEndpoints
             var ids = input.TeamIds.Distinct().ToArray();
             if (!teams.Any(t => t.CanManage) || ids.Any(team => !teams.Any(t => t.Id == team && t.CanManage)) || !await Writable(db,id,ct)) return Results.Forbid();
             var old = await db.SpecialInstructions.AsNoTracking().Where(n => n.GroupId == input.RequestId).ToArrayAsync(ct);
-            if (old.Length > 0) return old.All(n => n.CaseId == id && n.CreatedBy == actor && n.Body == input.Body.Trim()) && old.Select(n => n.TeamId).ToHashSet().SetEquals(ids) ? Results.Ok(new { groupId = input.RequestId }) : Results.Conflict();
+            if (old.Length > 0) return old.All(n => n.CaseId == id && n.CreatedBy == actor && n.Body == input.Body.Trim() && n.DeletedAtUtc == null) && old.Select(n => n.TeamId).ToHashSet().SetEquals(ids) ? Results.Ok(new { groupId = input.RequestId }) : Results.Conflict();
             foreach (var team in ids) db.SpecialInstructions.Add(new OperationsSpecialInstruction { GroupId = input.RequestId, CaseId = id, TeamId = team, Body = input.Body.Trim(), CreatedBy = actor.Value });
             Changed(db,id); await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
             return Results.Ok(new { groupId = input.RequestId });
+        });
+        api.MapPut("/instructions/{instructionId:guid}", async (Guid id, Guid instructionId, InstructionEdit input, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
+        {
+            if (!CanManageInstructions(http)) return Results.Forbid();
+            var actor = OperationsCaseAccess.UserId(http.User);
+            if (actor is null || !Valid(input.Body,10000)) return Results.BadRequest();
+            await using var tx = await db.Database.BeginTransactionAsync(ct); await Lock(db,id,ct);
+            var teams = await Permissions(id,http,access,db,ct);
+            var instruction = await db.SpecialInstructions.SingleOrDefaultAsync(n => n.Id == instructionId && n.CaseId == id && n.DeletedAtUtc == null,ct);
+            if (instruction is null || (!teams.Any(t => t.Id == instruction.TeamId && t.CanManage) && !(HasGlobalInstructionManagement(http) && await access.CanReadAsync(id,http.User,ct))) || !await Writable(db,id,ct)) return Results.Forbid();
+            if (instruction.Version != input.ExpectedVersion) return Results.Conflict();
+            var before = new { instruction.Id, instruction.Body, instruction.Version };
+            instruction.Body = input.Body.Trim(); instruction.UpdatedBy = actor.Value; instruction.UpdatedAtUtc = DateTimeOffset.UtcNow; instruction.Version++;
+            OperationsAuditWriter.Case(db,id,null,actor.Value,"operations.instruction.updated",before,new { instruction.Id,instruction.Body,instruction.Version });
+            Changed(db,id); await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
+            return Results.Ok(new { instruction.Version });
+        });
+        api.MapDelete("/instructions/{instructionId:guid}/{expectedVersion:long}", async (Guid id, Guid instructionId, long expectedVersion, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
+        {
+            if (!CanManageInstructions(http)) return Results.Forbid();
+            var actor = OperationsCaseAccess.UserId(http.User);
+            await using var tx = await db.Database.BeginTransactionAsync(ct); await Lock(db,id,ct);
+            var teams = await Permissions(id,http,access,db,ct);
+            var instruction = await db.SpecialInstructions.SingleOrDefaultAsync(n => n.Id == instructionId && n.CaseId == id && n.DeletedAtUtc == null,ct);
+            if (actor is null || instruction is null || (!teams.Any(t => t.Id == instruction.TeamId && t.CanManage) && !(HasGlobalInstructionManagement(http) && await access.CanReadAsync(id,http.User,ct))) || !await Writable(db,id,ct)) return Results.Forbid();
+            if (instruction.Version != expectedVersion) return Results.Conflict();
+            instruction.DeletedAtUtc = DateTimeOffset.UtcNow; instruction.UpdatedAtUtc = instruction.DeletedAtUtc; instruction.UpdatedBy = actor.Value; instruction.Version++;
+            OperationsAuditWriter.Case(db,id,null,actor.Value,"operations.instruction.deleted",null,new { instruction.Id,instruction.Version });
+            Changed(db,id); await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
+            return Results.Ok(new { instruction.Version });
         });
         api.MapPost("/instructions/{instructionId:guid}/followups", async (Guid id, Guid instructionId, FollowupInput input, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
         {
@@ -352,11 +392,11 @@ public static class OperationsCollaborationEndpoints
             await using var tx = await db.Database.BeginTransactionAsync(ct); await Lock(db,id,ct);
             var teams = await Permissions(id,http,access,db,ct);
             var instruction = await db.SpecialInstructions.SingleOrDefaultAsync(n => n.Id == instructionId && n.CaseId == id,ct);
-            if (instruction is null || !teams.Any(t => t.Id == instruction.TeamId && t.CanFollow) || !await Writable(db,id,ct)) return Results.Forbid();
+            if (instruction is null || instruction.DeletedAtUtc != null || !teams.Any(t => t.Id == instruction.TeamId && t.CanFollow) || !await Writable(db,id,ct)) return Results.Forbid();
             var old = await db.InstructionFollowups.AsNoTracking().SingleOrDefaultAsync(f => f.Id == input.RequestId,ct);
             if (old is not null) return old.InstructionId == instructionId && old.CreatedBy == actor && old.Body == input.Body.Trim() && old.Status == input.Status ? Results.Ok(new { instruction.Version }) : Results.Conflict();
             if (instruction.Version != input.ExpectedVersion) return Results.Conflict();
-            instruction.Status = input.Status; instruction.Version++;
+            instruction.Status = input.Status; instruction.UpdatedBy = actor.Value; instruction.UpdatedAtUtc = DateTimeOffset.UtcNow; instruction.Version++;
             db.InstructionFollowups.Add(new OperationsInstructionFollowup { Id = input.RequestId, InstructionId = instructionId, Body = input.Body.Trim(), Status = input.Status, CreatedBy = actor.Value });
             Changed(db,id); await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
             return Results.Ok(new { instruction.Version });
