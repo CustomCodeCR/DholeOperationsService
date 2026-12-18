@@ -25,7 +25,7 @@ internal static class OperationsRouteEditCoordinator
         if (explicitAssignment)
         {
             if (!mayAssign) return "FORBIDDEN";
-            if (teamId is null || userId is null || teamId == Guid.Empty || userId == Guid.Empty)
+            if (teamId is null || teamId == Guid.Empty || userId == Guid.Empty)
                 return "OPERATIONS_ORIGIN_ASSIGNMENT_INVALID";
         }
 
@@ -38,7 +38,8 @@ internal static class OperationsRouteEditCoordinator
             var error = await AssignExplicitAsync(db, operation, origin, actor, teamId, userId, mayAssign, eligibility, ct);
             if (error is not null) return error;
         }
-        else if (coverageChanged && OperationsRouteEditPolicy.CanReassignOriginStage(origin))
+        else if (coverageChanged && OperationsRouteEditPolicy.CanReassignOriginStage(origin) &&
+            !await HasManualTeamAsync(db, origin.Id, ct))
         {
             var targetTeams = expectedName is null ? Array.Empty<Guid>() :
                 await db.Teams.AsNoTracking().Where(t => t.CompanyId == operation.CompanyId &&
@@ -119,13 +120,47 @@ internal static class OperationsRouteEditCoordinator
         return null;
     }
 
+    // Same capacity-weighted ordering and eligibility checks used by the existing stage pool.
+    internal static async Task<Guid?> SelectTeamOperatorAsync(OperationsDbContext db, OperationsCase operation,
+        Guid teamId, IOperationsAssignmentEligibility eligibility, CancellationToken ct)
+    {
+        var members = await db.TeamMembers.AsNoTracking().Where(m => m.TeamId == teamId &&
+            m.Team.IsActive && m.Team.CompanyId == operation.CompanyId && m.IsAvailable && m.CapacityPoints > 0)
+            .ToListAsync(ct);
+        var load = await db.StageAssignments.AsNoTracking()
+            .Where(a => a.ReleasedAtUtc == null && a.CaseStage.Case.CompanyId == operation.CompanyId &&
+                a.CaseStage.Status != "COMPLETED" && a.CaseStage.Status != "SKIPPED")
+            .GroupBy(a => a.UserId).Select(g => new { UserId = g.Key, Points = g.Sum(a => a.AssignedPoints) })
+            .ToDictionaryAsync(a => a.UserId, a => a.Points, ct);
+        foreach (var member in members.Where(m => !OperationsTeamResponsibility.IsLeadership(m.RoleCode))
+            .OrderBy(m => (load.GetValueOrDefault(m.UserId) + operation.ComplexityPoints) / m.CapacityPoints)
+            .ThenBy(m => m.UserId))
+            if (await eligibility.GetRecipientAsync(member.UserId, ct) is not null) return member.UserId;
+        return null;
+    }
+
+    private static async Task<bool> HasManualTeamAsync(OperationsDbContext db, Guid stageId, CancellationToken ct)
+        => await db.CaseAuditEntries.AsNoTracking().Where(a => a.CaseStageId == stageId &&
+            (a.ActionCode == ManuallyAssigned || a.ActionCode == Rerouted))
+            .OrderByDescending(a => a.OccurredAtUtc).Select(a => a.ActionCode).FirstOrDefaultAsync(ct) == ManuallyAssigned;
+
     internal static async Task<string?> AssignExplicitAsync(OperationsDbContext db, OperationsCase operation,
         OperationsCaseStage stage, Guid actor, Guid? teamId, Guid? userId, bool mayAssign,
         IOperationsAssignmentEligibility eligibility, CancellationToken ct)
     {
         if (!mayAssign || stage.CaseId != operation.Id || stage.DepartmentCode == "APERTURAS" ||
             stage.Status is not ("READY" or "IN_PROGRESS")) return "FORBIDDEN";
-        if (teamId is null || userId is null || teamId == Guid.Empty || userId == Guid.Empty ||
+        if (teamId is null || teamId == Guid.Empty || userId == Guid.Empty)
+            return "OPERATIONS_ORIGIN_ASSIGNMENT_INVALID";
+        // The team editor supplies only a team; leave an existing assignment intact, otherwise
+        // resolve the responsible operator using the pool instead of asking the user.
+        if (userId is null)
+        {
+            userId = await db.StageAssignments.AsNoTracking().Where(a => a.CaseStageId == stage.Id &&
+                a.TeamId == teamId && a.ReleasedAtUtc == null).Select(a => (Guid?)a.UserId).FirstOrDefaultAsync(ct)
+                ?? await SelectTeamOperatorAsync(db, operation, teamId.Value, eligibility, ct);
+        }
+        if (userId is null ||
             !await db.TeamMembers.AsNoTracking().AnyAsync(m => m.TeamId == teamId.Value && m.UserId == userId.Value &&
                 m.IsAvailable && m.CapacityPoints > 0 && m.RoleCode != "LOGISTICS_MANAGER" && m.RoleCode != "OPERATIONS_HEAD" && m.RoleCode != "ORIGIN_SUPERVISOR" && m.RoleCode != "FINANCE_HEAD" && m.Team.IsActive && m.Team.CompanyId == operation.CompanyId &&
                 m.Team.DepartmentCode == stage.DepartmentCode, ct)) return "OPERATIONS_ORIGIN_ASSIGNMENT_INVALID";
