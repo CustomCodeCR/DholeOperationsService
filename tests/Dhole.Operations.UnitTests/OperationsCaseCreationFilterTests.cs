@@ -27,4 +27,28 @@ public sealed class OperationsCaseCreationFilterTests
         Assert.AreEqual(last.Id, filtered.OrderByCreation(true).First().Id);
         Assert.AreEqual(first.Id, filtered.OrderByCreation(true).Skip(1).First().Id);
     }
+    [TestMethod]
+    public void MultipleAccountsAndIndependentRangesRespectVisibilityAndPagination()
+    {
+        var a = Guid.NewGuid();
+        var b = Guid.NewGuid();
+        var c = Guid.NewGuid();
+        var day = new DateOnly(2026, 12, 18);
+        var start = new DateTimeOffset(2026, 12, 18, 6, 0, 0, TimeSpan.Zero);
+        OperationsCase New(Guid account, DateTimeOffset created, DateTimeOffset updated) => new()
+        { Id = Guid.NewGuid(), AccountId = account, CreatedAtUtc = created, UpdatedAtUtc = updated };
+        var first = New(a, start.AddDays(-1), start);
+        var last = New(b, start, start.AddDays(1).AddTicks(-1));
+        var hidden = New(a, start, start);
+        var all = new[] { first, last, hidden, New(c, start, start), New(a, start, start.AddDays(1)),
+            New(b, start.AddDays(1), start) };
+        var authorized = all.AsQueryable().Where(x => x.Id != hidden.Id);
+        var query = authorized.FilterAccounts(new[] { a, b })
+            .FilterCreatedDates(null, day).FilterUpdatedDates(day, day);
+        Assert.AreEqual(2, query.Count());
+        Assert.AreEqual(first.Id, query.OrderByUpdate(false).First().Id);
+        Assert.AreEqual(last.Id, query.OrderByUpdate(true).First().Id);
+        Assert.AreEqual(first.Id, query.OrderByUpdate(true).Skip(1).Take(1).Single().Id);
+        Assert.AreEqual(authorized.Count(), authorized.FilterAccounts(Array.Empty<Guid>()).Count());
+    }
 }
