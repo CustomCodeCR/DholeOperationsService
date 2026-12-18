@@ -155,7 +155,7 @@ internal static class OperationsTransitTrackingEndpoints
                     return Results.BadRequest(new { code = "OPERATIONS_TRANSIT_TRACKING_INVALID" });
                 var hasLegs = await db.ItineraryLegs.AnyAsync(x => x.CaseId == id && x.Status != "CANCELLED", ct);
                 if (input.LegacyEta.HasValue && hasLegs) return Conflict("OPERATIONS_TRANSIT_USE_LEG_ESTIMATES");
-                var route = OperationsPanamaHandoffPolicy.Route(await db.ItineraryLegs.AsNoTracking().Where(l => l.CaseId == id).ToArrayAsync(ct));
+                var route = OperationsPanamaHandoffPolicy.Route(await db.ItineraryLegs.AsNoTracking().Where(l => l.CaseId == id && l.Status != "CANCELLED").ToArrayAsync(ct));
                 if (!panama && stage.DepartmentCode == "TRANSITO" && route != null && OperationsPanamaHandoffPolicy.Arrived(route.Entry, now))
                     return Conflict("OPERATIONS_TRANSIT_TRANSFERRED_TO_PANAMA");
                 if (panama && (route is null || input.OccurredAt < route.Entry.ActualArrivalAtUtc!.Value || OperationsPanamaHandoffPolicy.Arrived(route.Road, now)))

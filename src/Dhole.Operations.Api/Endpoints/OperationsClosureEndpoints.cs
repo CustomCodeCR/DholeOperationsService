@@ -151,7 +151,7 @@ public static class OperationsClosureEndpoints
         var id = operation.Id;
         var fullStages=await db.CaseStages.AsNoTracking().Where(x=>x.CaseId==id).OrderBy(x=>x.Id).ToArrayAsync(ct);
         var stages=fullStages.Select(x=>new {x.Id,x.DepartmentCode,x.Status,x.Version}).ToArray();
-        var legs = await db.ItineraryLegs.AsNoTracking().Where(x => x.CaseId == id).OrderBy(x => x.Id)
+        var legs = await db.ItineraryLegs.AsNoTracking().Where(x => x.CaseId == id && x.Status != "CANCELLED").OrderBy(x => x.Id)
             .Select(x => new { x.Id, x.Status, x.Version, x.DestinationKind, x.ToCountryCode, x.DestinationStageId, x.ActualDepartureAtUtc, x.ActualArrivalAtUtc, x.DestinationExecutionJson }).ToArrayAsync(ct);
         var docs = await db.Documents.AsNoTracking().Where(x => x.Status != "REMOVED" && x.CaseId == id).OrderBy(x => x.Id)
             .Select(x => new { x.Id, x.Status, x.Version, x.OwnerStageId }).ToArrayAsync(ct);

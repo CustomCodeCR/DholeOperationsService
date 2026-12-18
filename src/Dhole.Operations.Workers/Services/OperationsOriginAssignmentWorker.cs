@@ -196,7 +196,8 @@ public sealed class OperationsOriginAssignmentWorker(
                 }
                 var recovered = await (from audit in db.CaseAuditEntries.AsNoTracking()
                     join stage in db.CaseStages.AsNoTracking() on audit.CaseStageId equals (Guid?)stage.Id
-                    where audit.ActionCode == OperationsTransportOwnership.Reassigned && audit.ActorUserId != null &&
+                    where (audit.ActionCode == OperationsTransportOwnership.Reassigned ||
+                        audit.ActionCode == "operations.origin.route.reassignment.queued") && audit.ActorUserId != null &&
                         stage.DepartmentCode == "COORDINACION_ORIGEN" && stage.Status == "PENDING" &&
                         stage.Case.Status != "CANCELLED" && stage.Case.Status != "COMPLETED"
                     orderby audit.OccurredAtUtc descending

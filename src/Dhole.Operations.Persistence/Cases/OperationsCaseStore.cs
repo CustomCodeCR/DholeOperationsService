@@ -998,6 +998,15 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                 expectedTeamName = OperationsOriginRouting.TeamName2027(OperationsOriginRouting.RoutingModality(operation.ModalityCode, StringProperty(data, "shipmentType")), origin, destination);
             }
         }
+        var editedOrigin = isOrigin && await db.CaseAuditEntries.AnyAsync(a => a.CaseStageId == stage.Id &&
+            a.ActionCode == "operations.origin.route.reassignment.queued", ct);
+        if (editedOrigin)
+        {
+            using var opening = JsonDocument.Parse(operation.OpeningDataJson);
+            manualRouting = true;
+            expectedTeamName = OperationsOriginRouting.TeamName2027(OperationsOriginRouting.RoutingModality(operation.ModalityCode,
+                StringProperty(opening.RootElement, "shipmentType")), origin, destination);
+        }
         if (recoveredOrigin)
         {
             manualRouting = true;
@@ -1011,6 +1020,13 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             expectedTeamName = OperationsOriginRouting.TeamName2027(operation.ModalityCode, origin, destination);
         }
         if (input.RepairRegionalOrigin && !regionalExport) return null;
+        if (input.RepairRegionalOrigin && activeAssignment is not null)
+        {
+            var lastEdit = await db.CaseAuditEntries.AsNoTracking().Where(x => x.CaseStageId == stage.Id &&
+                (x.ActionCode == "operations.origin.route.manually-assigned" || x.ActionCode == "operations.origin.route.reassignment.queued"))
+                .OrderByDescending(x => x.OccurredAtUtc).Select(x => x.ActionCode).FirstOrDefaultAsync(ct);
+            if (lastEdit == "operations.origin.route.manually-assigned") return null;
+        }
         if (isOrigin)
         {
             operation.OriginCountryCode = origin;

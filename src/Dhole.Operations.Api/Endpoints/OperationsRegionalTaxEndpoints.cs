@@ -27,7 +27,7 @@ public static class OperationsRegionalTaxEndpoints
     }
     private static async Task<Policy.Scope[]> Scopes(OperationsDbContext db,OperationsCase operation,OperationsCaseStage stage,CancellationToken ct) =>
         Policy.Scopes(operation,stage,
-            await db.ItineraryLegs.AsNoTracking().Where(x=>x.CaseId==operation.Id).ToArrayAsync(ct),
+            await db.ItineraryLegs.AsNoTracking().Where(x=>x.CaseId==operation.Id && x.Status != "CANCELLED").ToArrayAsync(ct),
             await db.CaseServiceLines.AsNoTracking().Where(x=>x.CaseId==operation.Id).ToArrayAsync(ct),
             await db.CaseStages.AsNoTracking().Where(x=>x.CaseId==operation.Id).ToArrayAsync(ct)).Where(x=>x.RegionalTax).ToArray();
     internal static async Task<bool> CanReadReceipt(Guid stageId,Guid fileId,HttpContext http,OperationsCaseAccess access,OperationsDbContext db,CancellationToken ct)

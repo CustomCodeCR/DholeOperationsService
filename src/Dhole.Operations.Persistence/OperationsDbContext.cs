@@ -25,6 +25,7 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
     public DbSet<OperationsCaseSequence> CaseSequences => Set<OperationsCaseSequence>();
     public DbSet<OperationsCaseStage> CaseStages => Set<OperationsCaseStage>();
     public DbSet<OperationsTeam> Teams => Set<OperationsTeam>();
+    public DbSet<OperationsCaseTeamAssociation> CaseTeamAssociations => Set<OperationsCaseTeamAssociation>();
     public DbSet<OperationsTeamMember> TeamMembers => Set<OperationsTeamMember>();
     public DbSet<OperationsAssignmentRule> AssignmentRules => Set<OperationsAssignmentRule>();
     public DbSet<OperationsStageAssignment> StageAssignments => Set<OperationsStageAssignment>();
@@ -186,7 +187,8 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
         {
             e.ToTable("operations_itinerary_legs");
             e.HasKey(x => x.Id);
-            e.HasIndex(x => new { x.CaseId, x.Sequence }).IsUnique();
+            e.HasIndex(x => new { x.CaseId, x.Sequence }).IsUnique().HasFilter("status <> 'CANCELLED'")
+                .HasDatabaseName("ux_operations_active_itinerary_sequence");
             e.HasIndex(x => x.PlanRequestId);
             e.Property(x => x.TransportCode).HasMaxLength(20).IsRequired();
             e.Property(x => x.FromLabel).HasMaxLength(250).IsRequired();
@@ -243,6 +245,17 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
             e.Property(x => x.DepartmentCode).HasMaxLength(30);
             e.Property(x => x.Name).HasMaxLength(150);
             e.HasIndex(x => new { x.CompanyId, x.DepartmentCode, x.Name }).IsUnique();
+        });
+        m.Entity<OperationsCaseTeamAssociation>(e =>
+        {
+            e.ToTable("operations_case_team_associations");
+            e.HasKey(x => x.Id);
+            e.HasOne(x => x.Case).WithMany().HasForeignKey(x => x.CaseId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne(x => x.Team).WithMany().HasForeignKey(x => x.TeamId).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x => new { x.CaseId, x.TeamId }).IsUnique().HasFilter("released_at_utc IS NULL")
+                .HasDatabaseName("ux_operations_case_team_active");
+            e.HasIndex(x => new { x.TeamId, x.UserId, x.ReleasedAtUtc })
+                .HasDatabaseName("ix_operations_case_team_visibility");
         });
         m.Entity<OperationsTeamMember>(e =>
         {

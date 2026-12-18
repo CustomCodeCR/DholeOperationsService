@@ -60,6 +60,39 @@ public static class OperationsQuoteComparison
         };
     }
 
+    // A structural edit must introduce a confirmed commercial discrepancy, not
+    // merely re-submit an unrelated historical difference or a catalog label rename.
+    private static bool IsRouteEditField(string field) => field is "shipmentType" or "transportType" or
+        "incoterm" or "pol" or "poe" or "pod" or "equipment" or "carrierReference" or "agentReference" or "airline";
+
+    public static OperationsQuoteDiscrepancyReview? CreateRouteEditReview(OperationsCase operation,
+        OperationsAcceptedQuoteSnapshot snapshot, Result previous, Result current, Guid actor, int costThreshold)
+    {
+        if (actor == Guid.Empty || !previous.HasSnapshot || !current.HasSnapshot ||
+            snapshot.CaseId != operation.Id || snapshot.QuoteId != operation.SourceQuoteId ||
+            snapshot.AcceptedOptionId != operation.SourceQuoteOptionId || snapshot.CommercialRevision < 1 ||
+            current.Fingerprint.Length != 64) return null;
+        var changes = current.Differences.ToArray();
+        if (!changes.Any(row => IsRouteEditField(row.Field) && !previous.Differences.Any(old =>
+            old.Field == row.Field && (row.ReferenceFingerprint is not null
+                ? old.ReferenceFingerprint == row.ReferenceFingerprint
+                : old.ReferenceFingerprint is null && string.Equals(old.Current, row.Current, StringComparison.OrdinalIgnoreCase))))) return null;
+        var full = RequiresFullRequotation(current, costThreshold);
+        var reason = (full ? "Recotización integral requerida: " : "Diferencias entre QUO aceptada y trámite: ") +
+            string.Join("; ", changes.Select(x => x.Label + ": " + x.Quoted + " → " + x.Current));
+        // Preserve all evidence separately; long operational descriptions must
+        // not block a valid edit or truncate the immutable evidence rows.
+        if (reason.Length > 2000)
+            reason = (full ? "Recotización integral requerida: " : "Diferencias entre QUO aceptada y trámite: ") +
+                changes.Length + " diferencias verificadas. Consulte el detalle completo de la solicitud.";
+        return new OperationsQuoteDiscrepancyReview
+        {
+            CaseId = operation.Id, QuoteId = snapshot.QuoteId, AcceptedOptionId = snapshot.AcceptedOptionId,
+            CommercialRevision = snapshot.CommercialRevision, Fingerprint = current.Fingerprint,
+            DifferencesJson = JsonSerializer.Serialize(changes), Reason = reason, RequestedBy = actor
+        };
+    }
+
     // A historical replay is safe only with the exact accepted snapshot and
     // nonempty, persisted change rows. Unknown evidence stays unconfirmed.
     public static bool CanReplayHistoricalEvidence(OperationsCase operation,
@@ -223,10 +256,13 @@ public static class OperationsQuoteComparison
             rows.Add(new(key, label, quoted, actual, status));
         }
         void AddCatalog(string key, string label, JsonElement quotedData, JsonElement actualData,
-            string idKey, string? quotedName, string? actualName)
+            string idKey, string? quotedName, string? actualName, string? currentIdKey = null)
         {
             var quotedId = CatalogId(quotedData, idKey);
-            var actualId = CatalogId(actualData, idKey);
+            // Operations stores verified route edits under the CatalogId key; old
+            // polId/poeId/podId may still reflect the accepted quote.
+            var actualId = currentIdKey is null ? CatalogId(actualData, idKey)
+                : CatalogId(actualData, currentIdKey) ?? CatalogId(actualData, idKey);
             if (!quotedId.HasValue || !actualId.HasValue)
             {
                 Add(key, label, quotedName, actualName);
@@ -256,12 +292,12 @@ public static class OperationsQuoteComparison
         Add("incoterm", "Incoterm", quotedTerm, operationalTerm,
             quotedTerm is null && operationalTerm is null && !string.IsNullOrWhiteSpace(quoteIncoterm) &&
             string.Equals(quoteIncoterm, actualIncoterm, StringComparison.OrdinalIgnoreCase));
-        AddCatalog("pol", "POL · Origen", route, current, "polId", Text(route, "polName"), Text(current, "pol"));
-        AddCatalog("poe", "POE · Entrada", route, current, "poeId", Text(route, "poeName"), Text(current, "poe"));
+        AddCatalog("pol", "POL · Origen", route, current, "polId", Text(route, "polName"), Text(current, "pol"), "polCatalogId");
+        AddCatalog("poe", "POE · Entrada", route, current, "poeId", Text(route, "poeName"), Text(current, "poe"), "poeCatalogId");
         var currentShipment = Text(current, "shipmentType")?.ToUpperInvariant() ?? operation.ModalityCode.ToUpperInvariant();
         var currentTransport = OperationsOriginTransport.Normalize(Text(current, "transportType"), currentShipment);
         if (OperationsOriginTransport.UsesPod(currentTransport))
-            AddCatalog("pod", "POD · Destino", route, current, "podId", Text(route, "podName"), Text(current, "pod"));
+            AddCatalog("pod", "POD · Destino", route, current, "podId", Text(route, "podName"), Text(current, "pod"), "podCatalogId");
         Add("cargoDescription", "Descripción de mercancía", CargoDescription(cargo), Text(current, "cargoDescription"));
         Add("packageCount", "Bultos", Quantity(Number(cargo, "packages"), "bultos"),
             Quantity(Get(current, "packageCount").ValueKind != JsonValueKind.Undefined ? Number(current, "packageCount") : Number(current, "packages"), "bultos"));
