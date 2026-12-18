@@ -1195,7 +1195,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         if (automaticFclTransit is not null && stage.TeamId.HasValue)
             pools = pools.Where(pool => pool.Team.Id == stage.TeamId.Value).ToList();
         var candidates = pools.SelectMany(pool => pool.Team.Members
-                .Where(member => member.IsAvailable && member.CapacityPoints > 0)
+                .Where(member => member.IsAvailable && member.CapacityPoints > 0 && !OperationsTeamResponsibility.IsLeadership(member.RoleCode))
                 .Select(member => new
                 {
                     TeamId = pool.Team.Id, member.UserId, pool.Priority,
@@ -1219,7 +1219,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         }
         if (selected is null)
         {
-            if ((terrestrialOrigin || recoveredOrigin || workflowStage) && stage.TeamId == null)
+            if ((isOrigin || workflowStage) && stage.TeamId == null)
             {
                 var teamIds = pools.Select(p => p.Team.Id).Distinct().ToArray();
                 if (teamIds.Length == 1)

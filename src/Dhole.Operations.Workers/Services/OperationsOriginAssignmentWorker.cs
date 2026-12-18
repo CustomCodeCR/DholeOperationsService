@@ -28,6 +28,30 @@ public sealed class OperationsOriginAssignmentWorker(
             {
                 using var scope = scopeFactory.CreateScope();
                 var db = scope.ServiceProvider.GetRequiredService<OperationsDbContext>();
+                // Retired Origin/Transit coverage is never a valid operational responsibility.
+                var obsoleteTeams = (await db.Teams.AsNoTracking().Where(t => t.DepartmentCode == "COORDINACION_ORIGEN")
+                    .Select(t => new { t.Id, t.DepartmentCode, t.Name }).ToArrayAsync(stoppingToken))
+                    .Where(t => OperationsOriginRouting.IsLegacyTransitTeam(t.DepartmentCode, t.Name)).Select(t => t.Id).ToArray();
+                if (obsoleteTeams.Length > 0)
+                {
+                    var obsoleteStages = await db.CaseStages.AsNoTracking().Where(s =>
+                        s.DepartmentCode == "COORDINACION_ORIGEN" && (s.Status == "PENDING" || s.Status == "READY" || s.Status == "IN_PROGRESS") &&
+                        s.Case.Status != "COMPLETED" && s.Case.Status != "CANCELLED" &&
+                        ((s.TeamId.HasValue && obsoleteTeams.Contains(s.TeamId.Value)) ||
+                         db.StageAssignments.Any(a => a.CaseStageId == s.Id && a.ReleasedAtUtc == null && obsoleteTeams.Contains(a.TeamId))))
+                        .Select(s => s.Id).ToArrayAsync(stoppingToken);
+                    foreach (var stageId in obsoleteStages)
+                    {
+                        try
+                        {
+                            using var repairScope = scopeFactory.CreateScope();
+                            await OperationsLegacyTransitOriginRepair.RepairAsync(
+                                repairScope.ServiceProvider.GetRequiredService<OperationsDbContext>(), stageId, stoppingToken);
+                        }
+                        catch (Exception error) when (error is not OperationCanceledException)
+                        { logger.LogWarning(error, "Unable to repair obsolete Origin coverage for stage {StageId}", stageId); }
+                    }
+                }
                 var candidates = await db.CaseStages.AsNoTracking()
                     .Where(stage => stage.DepartmentCode == "COORDINACION_ORIGEN"
                         && stage.Status == "PENDING"
