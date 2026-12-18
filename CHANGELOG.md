@@ -1,3 +1,9 @@
+## [1.17.0] - 2026-12-18
+
+- Selección automática del responsable al editar equipos, usando capacidad y elegibilidad; conservar asignaciones vigentes y la decisión manual de equipo frente a reconciliación de ruta.
+- Preservar historial, auditoría, transacción y Outbox.
+- Candidato: CI y staging pendientes.
+
 ## [1.16.0] - 2026-12-18
 
 - Add versioned instruction editing and audited soft deletion, case-wide operational visibility, permission checks and existing collaboration Outbox events.

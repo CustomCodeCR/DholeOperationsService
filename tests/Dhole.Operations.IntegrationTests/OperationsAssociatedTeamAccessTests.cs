@@ -1,5 +1,7 @@
 using System.Security.Claims;
 using Dhole.Operations.Api.Security;
+using Dhole.Operations.Api.Endpoints;
+using Dhole.Operations.Application.Cases;
 using Dhole.Operations.Domain.Models;
 using Dhole.Operations.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -12,6 +14,41 @@ public sealed class OperationsAssociatedTeamAccessTests
     private static ClaimsPrincipal User(Guid id, Guid company, string scopes = "operations.case.read operations.case.edit-general operations.assignment.manage") =>
         new(new ClaimsIdentity(new[] { new Claim(ClaimTypes.NameIdentifier, id.ToString()),
             new Claim("company_id", company.ToString()), new Claim("scope", scopes) }, "test"));
+
+    private sealed class Eligible(params Guid[] users) : IOperationsAssignmentEligibility
+    {
+        public Task<bool> IsEligibleAsync(Guid userId, CancellationToken ct) => Task.FromResult(users.Contains(userId));
+    }
+
+    [TestMethod]
+    public async Task TeamPoolSelectsEligibleAvailableOperatorAndRetainsManualTeamOnRouteChange()
+    {
+        var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
+        if (string.IsNullOrWhiteSpace(connection)) Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
+        await using var db = new OperationsDbContext(new DbContextOptionsBuilder<OperationsDbContext>().UseNpgsql(connection!).Options);
+        await db.Database.MigrateAsync();
+        await using var tx = await db.Database.BeginTransactionAsync();
+        var company = Guid.NewGuid(); var actor = Guid.NewGuid(); var available = Guid.NewGuid(); var unavailable = Guid.NewGuid();
+        var team = new OperationsTeam { CompanyId = company, DepartmentCode = "COORDINACION_ORIGEN", Name = "Manual-" + Guid.NewGuid(), IsActive = true };
+        var operation = new OperationsCase { CompanyId = company, AccountId = Guid.NewGuid(), ExecutiveUserId = actor,
+            Idtra = "IDTRA" + Guid.NewGuid().ToString("N")[..24], SeriesCode = "IDTRA", ModalityCode = "FCL",
+            OriginCountryCode = "CN", DestinationCountryCode = "CR", Status = "ACTIVE", CreatedBy = actor };
+        var stage = new OperationsCaseStage { Case = operation, CaseId = operation.Id, DepartmentCode = "COORDINACION_ORIGEN", Status = "IN_PROGRESS" };
+        db.AddRange(team, operation, stage,
+            new OperationsTeamMember { Team = team, TeamId = team.Id, UserId = available, IsAvailable = true, CapacityPoints = 10 },
+            new OperationsTeamMember { Team = team, TeamId = team.Id, UserId = unavailable, IsAvailable = false, CapacityPoints = 100 });
+        await db.SaveChangesAsync();
+        var eligibility = new Eligible(available, unavailable);
+        Assert.AreEqual(available, await OperationsRouteEditCoordinator.SelectTeamOperatorAsync(db, operation, team.Id, eligibility, default));
+        Assert.IsNull(await OperationsRouteEditCoordinator.AssignExplicitAsync(db, operation, stage, actor, team.Id, null, true, eligibility, default));
+        await db.SaveChangesAsync();
+        Assert.AreEqual(team.Id, stage.TeamId);
+        Assert.IsNull(await OperationsRouteEditCoordinator.ReconcileAsync(db, operation, stage, actor, "CR", true, null, null, true, eligibility, default));
+        await db.SaveChangesAsync();
+        Assert.AreEqual(team.Id, stage.TeamId);
+        Assert.AreEqual(available, await db.StageAssignments.Where(x => x.CaseStageId == stage.Id && x.ReleasedAtUtc == null).Select(x => x.UserId).SingleAsync());
+        await tx.RollbackAsync();
+    }
 
     [TestMethod]
     public async Task SupportingTeamVisibilityRequiresCurrentCompanyMembershipAndCannotEditPrimaryStage()

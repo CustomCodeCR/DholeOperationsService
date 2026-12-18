@@ -12,7 +12,7 @@ namespace Dhole.Operations.Api.Endpoints;
 
 internal static class OperationsCaseTeamAssociationEndpoints
 {
-    public sealed record TeamSelection(Guid TeamId, Guid UserId);
+    public sealed record TeamSelection(Guid TeamId, Guid? UserId = null);
     public sealed record ReplaceRequest(long ExpectedVersion, TeamSelection[] Teams);
 
     internal static void Map(RouteGroupBuilder api)
@@ -33,6 +33,18 @@ internal static class OperationsCaseTeamAssociationEndpoints
                 input.Teams.Select(x => x.TeamId).Distinct().Count() != input.Teams.Length)
                 return Results.BadRequest(new { code = "OPERATIONS_ASSOCIATED_TEAM_INVALID" });
             await using var tx = await db.Database.BeginTransactionAsync(ct);
+            // Preserve the pool-before-case lock order used by stage assignment workers.
+            var company = await db.Cases.AsNoTracking().Where(c => c.Id == id)
+                .Select(c => (Guid?)c.CompanyId).SingleOrDefaultAsync(ct);
+            if (!company.HasValue) return Results.NotFound();
+            var teamIds = input.Teams.Select(x => x.TeamId).ToArray();
+            var departments = await db.Teams.AsNoTracking().Where(t => teamIds.Contains(t.Id) && t.CompanyId == company.Value)
+                .Select(t => t.DepartmentCode).Distinct().ToArrayAsync(ct);
+            foreach (var department in departments.OrderBy(x => x, StringComparer.Ordinal))
+            {
+                var assignmentLock = company.Value.ToString("N") + ":" + department;
+                await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({assignmentLock}, 0));", ct);
+            }
             await OperationsStageChecklistGate.LockAsync(db, id, ct);
             if (!await access.CanManageCaseTeamsAsync(id, http.User, ct)) return Results.Forbid();
             var operation = await db.Cases.SingleOrDefaultAsync(c => c.Id == id, ct);
@@ -43,21 +55,26 @@ internal static class OperationsCaseTeamAssociationEndpoints
             var active = await db.CaseTeamAssociations.Where(a => a.CaseId == id && a.ReleasedAtUtc == null).ToListAsync(ct);
             var primaryTeams = await db.CaseStages.AsNoTracking().Where(s => s.CaseId == id && s.Status != "SKIPPED" &&
                 s.Status != "COMPLETED" && s.TeamId.HasValue).Select(s => s.TeamId!.Value).ToArrayAsync(ct);
+            var resolved = new List<(Guid TeamId, Guid UserId)>();
             foreach (var item in input.Teams)
             {
-                if (primaryTeams.Contains(item.TeamId) || !await db.TeamMembers.AsNoTracking().AnyAsync(m =>
-                    m.TeamId == item.TeamId && m.UserId == item.UserId && m.Team.IsActive &&
-                    m.Team.CompanyId == operation.CompanyId && m.IsAvailable && m.CapacityPoints > 0, ct) ||
-                    await eligibility.GetRecipientAsync(item.UserId, ct) is null)
+                var existing = active.SingleOrDefault(a => a.TeamId == item.TeamId);
+                if (existing is null && (primaryTeams.Contains(item.TeamId) || !await db.Teams.AsNoTracking().AnyAsync(t =>
+                    t.Id == item.TeamId && t.CompanyId == operation.CompanyId && t.IsActive, ct)))
                     return Results.BadRequest(new { code = "OPERATIONS_ASSOCIATED_TEAM_INVALID", teamId = item.TeamId });
+                var user = existing?.UserId ?? await OperationsRouteEditCoordinator.SelectTeamOperatorAsync(
+                    db, operation, item.TeamId, eligibility, ct);
+                if (user is null)
+                    return Results.BadRequest(new { code = "OPERATIONS_ASSOCIATED_TEAM_NO_AVAILABLE_OPERATOR", teamId = item.TeamId });
+                resolved.Add((item.TeamId, user.Value));
             }
 
-            var unchanged = active.Count == input.Teams.Length &&
-                active.All(a => input.Teams.Any(x => x.TeamId == a.TeamId && x.UserId == a.UserId));
+            var unchanged = active.Count == resolved.Count &&
+                active.All(a => resolved.Any(x => x.TeamId == a.TeamId && x.UserId == a.UserId));
             if (unchanged) return Results.Ok(await ProjectAsync(id, db, access, http, ct));
             var now = DateTimeOffset.UtcNow;
             var before = active.Select(a => new { a.TeamId, a.UserId }).ToArray();
-            foreach (var row in active.Where(a => !input.Teams.Any(x => x.TeamId == a.TeamId && x.UserId == a.UserId)))
+            foreach (var row in active.Where(a => !resolved.Any(x => x.TeamId == a.TeamId && x.UserId == a.UserId)))
             {
                 row.ReleasedAtUtc = now; row.ReleasedBy = actor.Value;
             }
@@ -65,7 +82,7 @@ internal static class OperationsCaseTeamAssociationEndpoints
             {
                 // Release the unique active team rows first; the transaction preserves old assignments.
                 await db.SaveChangesAsync(ct);
-                foreach (var item in input.Teams.Where(x => !active.Any(a => a.ReleasedAtUtc == null &&
+                foreach (var item in resolved.Where(x => !active.Any(a => a.ReleasedAtUtc == null &&
                     a.TeamId == x.TeamId && a.UserId == x.UserId)))
                 {
                     var row = new OperationsCaseTeamAssociation { CaseId = id, TeamId = item.TeamId,
@@ -76,7 +93,7 @@ internal static class OperationsCaseTeamAssociationEndpoints
                 }
                 operation.Version++; operation.UpdatedAtUtc = now;
                 OperationsAuditWriter.Case(db, id, null, actor.Value, "operations.case.associated-teams.updated",
-                    before, input.Teams);
+                    before, resolved.Select(x => new { x.TeamId, x.UserId }));
                 db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
                     JsonSerializer.Serialize(new { caseId = id, version = operation.Version })));
                 db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.collaboration.changed.v1",

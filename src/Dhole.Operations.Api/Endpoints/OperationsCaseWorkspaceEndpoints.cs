@@ -1158,7 +1158,7 @@ public static class OperationsCaseWorkspaceEndpoints
                 !JsonNode.DeepEquals(previousData["entryCountryCode"], data["entryCountryCode"]);
             if ((input.AssignmentStageId.HasValue || input.AssignmentTeamId.HasValue || input.AssignmentUserId.HasValue) &&
                 (!input.GeneralEdit || !input.AssignmentStageId.HasValue || !input.AssignmentTeamId.HasValue ||
-                !input.AssignmentUserId.HasValue || input.OriginTeamId.HasValue || input.OriginUserId.HasValue))
+                input.OriginTeamId.HasValue || input.OriginUserId.HasValue))
                 return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_ASSIGNMENT_INVALID" });
             var explicitStage = input.AssignmentStageId.HasValue
                 ? await db.CaseStages.SingleOrDefaultAsync(s => s.CaseId == id && s.Id == input.AssignmentStageId.Value, ct) : null;
@@ -1172,14 +1172,14 @@ public static class OperationsCaseWorkspaceEndpoints
                 try
                 {
                     result = await OperationsRouteEditCoordinator.AssignExplicitAsync(db, operation, explicitStage, actor.Value,
-                        input.AssignmentTeamId, input.AssignmentUserId, OperationsCaseAccess.HasScope(http.User, "operations.assignment.manage"),
+                        input.AssignmentTeamId, null, OperationsCaseAccess.HasScope(http.User, "operations.assignment.manage"),
                         eligibility, ct);
                 }
                 catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" }); }
                 if (result is not null) return result == "FORBIDDEN" ? Results.Forbid() : Results.BadRequest(new { code = result });
             }
             var selectedOrigin = explicitStage?.Id == stage.Id ? input.AssignmentTeamId : input.OriginTeamId;
-            var selectedOwner = explicitStage?.Id == stage.Id ? input.AssignmentUserId : input.OriginUserId;
+            var selectedOwner = explicitStage?.Id == stage.Id ? null : input.OriginUserId;
             string? teamResult;
             try
             {
