@@ -20,7 +20,7 @@ public static class OperationsArrivalNoticeReminder
         var stage = await db.CaseStages.SingleOrDefaultAsync(s => s.CaseId == id && s.DepartmentCode == "TRANSITO" &&
             (s.Status == "READY" || s.Status == "IN_PROGRESS"), ct);
         if (operation is null || stage is null) return;
-        var legs = await db.ItineraryLegs.AsNoTracking().Where(l => l.CaseId == id).ToArrayAsync(ct);
+        var legs = await db.ItineraryLegs.AsNoTracking().Where(l => l.CaseId == id && l.Status != "CANCELLED").ToArrayAsync(ct);
         var targets = OperationsArrivalNoticePolicy.Targets(operation, TransitTracking.Read(stage.TransitTrackingJson), legs)
             .Where(t => OperationsArrivalNoticePolicy.IsDue(t, OperationsArrivalNoticePolicy.Today(now))).ToArray();
         if (targets.Length == 0) return;
