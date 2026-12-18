@@ -418,6 +418,8 @@ public static class OperationsTeamValidationEndpoints
             if (team is null) return Results.NotFound();
             if (!OperationsCaseAccess.IsSystemAdministrator(http.User) &&
                 await access.ResolveCompanyIdAsync(http.User, ct) != team.CompanyId) return Results.Forbid();
+            if (input.IsActive && OperationsOriginRouting.IsLegacyTransitTeam(team.DepartmentCode, team.Name))
+                return Results.Conflict(new { code = "OPERATIONS_TEAM_RETIRED" });
             if (team.IsActive == input.IsActive) return Results.Ok(new { team.Id, team.IsActive, duplicate = true });
             OperationsAuditWriter.Team(db, teamId, actor.Value, "operations.team.active.changed",
                 new { team.IsActive }, new { input.IsActive });

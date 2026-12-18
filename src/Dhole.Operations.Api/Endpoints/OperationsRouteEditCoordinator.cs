@@ -127,8 +127,11 @@ internal static class OperationsRouteEditCoordinator
             stage.Status is not ("READY" or "IN_PROGRESS")) return "FORBIDDEN";
         if (teamId is null || userId is null || teamId == Guid.Empty || userId == Guid.Empty ||
             !await db.TeamMembers.AsNoTracking().AnyAsync(m => m.TeamId == teamId.Value && m.UserId == userId.Value &&
-                m.IsAvailable && m.CapacityPoints > 0 && m.Team.IsActive && m.Team.CompanyId == operation.CompanyId &&
+                m.IsAvailable && m.CapacityPoints > 0 && m.RoleCode != "LOGISTICS_MANAGER" && m.RoleCode != "OPERATIONS_HEAD" && m.RoleCode != "ORIGIN_SUPERVISOR" && m.RoleCode != "FINANCE_HEAD" && m.Team.IsActive && m.Team.CompanyId == operation.CompanyId &&
                 m.Team.DepartmentCode == stage.DepartmentCode, ct)) return "OPERATIONS_ORIGIN_ASSIGNMENT_INVALID";
+        var selectedTeam = await db.Teams.AsNoTracking().SingleAsync(t => t.Id == teamId.Value, ct);
+        if (OperationsOriginRouting.IsLegacyTransitTeam(selectedTeam.DepartmentCode, selectedTeam.Name))
+            return "OPERATIONS_ORIGIN_ASSIGNMENT_INVALID";
         var recipient = await eligibility.GetRecipientAsync(userId.Value, ct);
         if (recipient is null) return "OPERATIONS_ORIGIN_ASSIGNMENT_INVALID";
         var active = await db.StageAssignments.Where(x => x.CaseStageId == stage.Id && x.ReleasedAtUtc == null).ToListAsync(ct);

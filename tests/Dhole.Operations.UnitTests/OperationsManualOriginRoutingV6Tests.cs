@@ -9,16 +9,25 @@ public sealed class OperationsManualOriginRoutingV6Tests
     [DataRow("LCL", "CN", "CR", "IMPORT", OperationsOriginRouting.LclAirTeam)]
     [DataRow("AIR", "DE", "CR", "IMPORT", OperationsOriginRouting.LclAirTeam)]
     [DataRow("AIR", "US", "CR", "IMPORT", OperationsOriginRouting.UnitedStatesTeam)]
-    [DataRow("FCL", "CR", "US", "EXPORT", OperationsOriginRouting.UnitedStatesTeam)]
+    [DataRow("FCL", "CR", "US", "EXPORT", OperationsOriginRouting.CostaRicaOriginTeam)]
     [DataRow("FTL", "PA", "CR", "IMPORT", OperationsOriginRouting.PanamaOriginTeam)]
     [DataRow("LTL", "GT", "CR", "IMPORT", OperationsOriginRouting.CentralAmericaTeam)]
-    [DataRow("FCL", "CN", "PA", "OTHER", OperationsOriginRouting.TransitTeam)]
-    [DataRow("LCL", "US", "PA", "OTHER", OperationsOriginRouting.TransitTeam)]
+    [DataRow("FCL", "CN", "PA", "OTHER", OperationsOriginRouting.FclTeam)]
+    [DataRow("LCL", "US", "PA", "OTHER", OperationsOriginRouting.UnitedStatesTeam)]
     [DataRow("FTL", "MX", "CR", "IMPORT", OperationsOriginRouting.FclTeam)]
     [DataRow("LTL", "MX", "CR", "IMPORT", OperationsOriginRouting.LclAirTeam)]
     [TestMethod]
     public void RouteSelectsExpectedPool(string modality, string origin, string destination, string direction, string team)
         => Assert.AreEqual(team, OperationsOriginRouting.ManualTeamName(modality, origin, destination, direction));
+
+    [TestMethod]
+    public void TransitCannotBeAnOriginPool()
+    {
+        var id = Guid.NewGuid();
+        Assert.IsFalse(OperationsOriginRouting.CanRouteToTeam("COORDINACION_ORIGEN", OperationsOriginRouting.TransitTeam, id, id));
+        Assert.IsNull(OperationsTeamMemberBatchPolicy.OrganizationKey("COORDINACION_ORIGEN", OperationsOriginRouting.TransitTeam));
+        Assert.IsFalse(Dhole.Operations.Api.Endpoints.OperationsTeamCatalogEndpoints.StandardTeams.Contains(("COORDINACION_ORIGEN", OperationsOriginRouting.TransitTeam)));
+    }
 
     [TestMethod]
     public void UnknownRouteDoesNotFallBack()

@@ -446,7 +446,7 @@ public static class OperationsEndpoints
             if (input.CompanyId == Guid.Empty || string.IsNullOrWhiteSpace(input.Name) ||
                 input.Name.Length > 150 || string.IsNullOrWhiteSpace(input.DepartmentCode) ||
                 input.DepartmentCode.Length > 30) return Results.BadRequest();
-            if (OperationsOriginRouting.IsRetiredLandTeam(input.DepartmentCode.Trim().ToUpperInvariant(), input.Name.Trim()))
+            if (OperationsOriginRouting.IsRetiredTeam(input.DepartmentCode.Trim().ToUpperInvariant(), input.Name.Trim()))
                 return Results.Conflict(new { code = "OPERATIONS_TEAM_RETIRED" });
             var team = new OperationsTeam
             {
@@ -473,7 +473,7 @@ public static class OperationsEndpoints
                 .Select(x => new { x.Id, x.CompanyId, x.DepartmentCode, x.Name, x.IsActive,
                     Members = x.Members.Select(m => new { m.UserId, m.CapacityPoints, m.IsAvailable, m.IsSupervisor, m.RoleCode }) })
                 .ToArrayAsync(ct);
-            return Results.Ok(teams.Where(t => t.IsActive || !OperationsOriginRouting.IsRetiredLandTeam(t.DepartmentCode, t.Name))
+            return Results.Ok(teams.Where(t => !OperationsOriginRouting.IsLegacyTransitTeam(t.DepartmentCode, t.Name) && (t.IsActive || !OperationsOriginRouting.IsRetiredLandTeam(t.DepartmentCode, t.Name)))
                 .Select(t => new { t.Id, t.CompanyId, t.DepartmentCode, t.Name, t.IsActive,
                 t.Members, OrganizationKey = OperationsTeamMemberBatchPolicy.OrganizationKey(t.DepartmentCode, t.Name),
                 OperatorScopes = OperationsTeamCatalogEndpoints.OperatorScopes(t.DepartmentCode, t.Name),
@@ -488,6 +488,7 @@ public static class OperationsEndpoints
             if (!OperationsCaseAccess.HasTeamPermission(http.User, "operations.team.member.assign")) return Results.Forbid();
             var team = await db.Teams.FindAsync([teamId], ct);
             if (team is null) return Results.NotFound();
+            if (OperationsOriginRouting.IsLegacyTransitTeam(team.DepartmentCode, team.Name)) return Results.Conflict(new { code = "OPERATIONS_TEAM_RETIRED" });
             if (!OperationsCaseAccess.IsSystemAdministrator(http.User) && team.CompanyId != await access.ResolveCompanyIdAsync(http.User, ct))
                 return Results.Forbid();
             if (input.UserId == Guid.Empty || input.CapacityPoints <= 0 || input.CapacityPoints > 10000)
@@ -542,6 +543,7 @@ public static class OperationsEndpoints
                 return Results.Forbid();
             var team = await db.Teams.SingleOrDefaultAsync(t => t.Id == teamId, ct);
             if (team is null) return Results.NotFound();
+            if (OperationsOriginRouting.IsLegacyTransitTeam(team.DepartmentCode, team.Name)) return Results.Conflict(new { code = "OPERATIONS_TEAM_RETIRED" });
             if (!OperationsCaseAccess.IsSystemAdministrator(http.User) &&
                 team.CompanyId != await access.ResolveCompanyIdAsync(http.User, ct))
                 return Results.Forbid();
@@ -665,9 +667,10 @@ public static class OperationsEndpoints
             if (!OperationsCaseAccess.HasScope(http.User, "operations.team.manage")) return Results.Forbid();
             var team = await db.Teams.FindAsync([input.TeamId], ct);
             if (team is null) return Results.NotFound();
+            if (OperationsOriginRouting.IsLegacyTransitTeam(team.DepartmentCode, team.Name)) return Results.Conflict(new { code = "OPERATIONS_TEAM_RETIRED" });
             if (!OperationsCaseAccess.IsSystemAdministrator(http.User) && team.CompanyId != await access.ResolveCompanyIdAsync(http.User, ct))
                 return Results.Forbid();
-            if (OperationsOriginRouting.IsRetiredLandTeam(team.DepartmentCode, team.Name))
+            if (OperationsOriginRouting.IsRetiredTeam(team.DepartmentCode, team.Name))
                 return Results.Conflict(new { code = "OPERATIONS_TEAM_RETIRED" });
             if (!string.Equals(team.DepartmentCode, input.DepartmentCode, StringComparison.OrdinalIgnoreCase) ||
                 input.ModalityCode?.Length > 30 || input.OriginCountryCode?.Length > 2 ||

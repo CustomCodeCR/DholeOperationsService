@@ -25,7 +25,6 @@ public static class OperationsTeamCatalogEndpoints
         ("COORDINACION_ORIGEN", OperationsOriginRouting.CentralAmericaTeam),
         ("COORDINACION_ORIGEN", OperationsOriginRouting.CostaRicaOriginTeam),
         ("COORDINACION_ORIGEN", OperationsOriginRouting.PanamaOriginTeam),
-        ("COORDINACION_ORIGEN", OperationsOriginRouting.TransitTeam),
         ("DOCUMENTACION", "Documentación"),
         ("TRANSITO", "Tránsito"),
         ("PANAMA", "Operaciones Panamá"),
@@ -222,7 +221,7 @@ public static class OperationsTeamCatalogEndpoints
                 await db.SaveChangesAsync(ct);
             }
             await tx.CommitAsync(ct);
-            return Results.Ok(new { created, retired, retained, total = existing.Count(t => !OperationsOriginRouting.IsRetiredLandTeam(t.DepartmentCode, t.Name) || t.IsActive) });
+            return Results.Ok(new { created, retired, retained, total = existing.Count(t => !OperationsOriginRouting.IsRetiredTeam(t.DepartmentCode, t.Name) || t.IsActive) });
         }).RequireAuthorization();
         return app;
     }

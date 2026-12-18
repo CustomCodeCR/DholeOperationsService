@@ -17,7 +17,6 @@ public static class OperationsTeamMemberBatchPolicy
             OperationsOriginRouting.CentralAmericaTeam => "regional",
             OperationsOriginRouting.CostaRicaOriginTeam => "costaRica",
             OperationsOriginRouting.PanamaOriginTeam => "panama",
-            OperationsOriginRouting.TransitTeam => "transit",
             _ => null
         },
         "APERTURAS" or "DOCUMENTACION" => "documentation",
