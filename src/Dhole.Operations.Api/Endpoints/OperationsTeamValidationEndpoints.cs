@@ -42,7 +42,7 @@ public static class OperationsTeamValidationEndpoints
             if (!OperationsCaseAccess.IsSystemAdministrator(http.User) && company is null) return Results.Forbid();
             var query = access.FilterVisibleCases(db.Cases.AsNoTracking(), http.User, company,
                     department: "APERTURAS")
-                .Where(c => c.ApertureType == "AUTOMATIC" && c.Stages.Any(s =>
+                .Where(c => c.Status != "CANCELLED" && c.ApertureType == "AUTOMATIC" && c.Stages.Any(s =>
                     s.DepartmentCode == "APERTURAS" && s.Status != "COMPLETED" && s.Status != "SKIPPED"));
             if (q is { Length: > 120 } || status is { Length: > 40 } ||
                 (apertureType is not null && apertureType is not ("" or "MANUAL" or "AUTOMATIC")))

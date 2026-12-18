@@ -92,6 +92,7 @@ public static class OperationsAutomaticAperturePool
             .ToDictionaryAsync(x => x.UserId, x => x.Points, ct);
         var stageWorkloads = await db.StageAssignments.AsNoTracking()
             .Where(v => v.ReleasedAtUtc == null && v.CaseStage.Case.CompanyId == operation.CompanyId &&
+                v.CaseStage.Case.Status != "CANCELLED" &&
                 v.CaseStage.Status != "COMPLETED" && v.CaseStage.Status != "SKIPPED")
             .GroupBy(v => v.UserId).Select(gr => new { UserId = gr.Key, Points = gr.Sum(v => v.AssignedPoints) })
             .ToDictionaryAsync(x => x.UserId, x => x.Points, ct);

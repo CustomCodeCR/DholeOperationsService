@@ -20,6 +20,10 @@ public sealed class OperationsCase
     public string? OriginCountryCode { get; set; }
     public string? DestinationCountryCode { get; set; }
     public string Status { get; set; } = "PENDING_VALIDATION";
+    public string? CancellationReason { get; set; }
+    public Guid? CancelledBy { get; set; }
+    public string? CancelledByName { get; set; }
+    public DateTimeOffset? CancelledAtUtc { get; set; }
     public short Priority { get; set; } = 1;
     public decimal ComplexityPoints { get; set; } = 1m;
     public Guid CreatedBy { get; set; }

@@ -112,6 +112,44 @@ var app = builder.Build();
 app.UseCors("DholeWebCors");
 app.UseAuthentication();
 app.UseAuthorization();
+app.Use(async (http, next) =>
+{
+    try
+    {
+        var path = http.Request.Path.Value ?? "";
+        if (http.User.Identity?.IsAuthenticated == true &&
+            !HttpMethods.IsGet(http.Request.Method) && !HttpMethods.IsHead(http.Request.Method) &&
+            !HttpMethods.IsOptions(http.Request.Method) && !path.EndsWith("/cancel", StringComparison.OrdinalIgnoreCase))
+        {
+            var segments = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            if (segments.Length >= 4 && segments[0] == "api" && segments[1] == "operations" &&
+                segments[2] == "cases" && Guid.TryParse(segments[3], out var caseId))
+            {
+                var db = http.RequestServices.GetRequiredService<OperationsDbContext>();
+                if (await db.Cases.AsNoTracking().AnyAsync(c => c.Id == caseId && c.Status == "CANCELLED", http.RequestAborted))
+                {
+                    var access = http.RequestServices.GetRequiredService<OperationsCaseAccess>();
+                    if (!await access.CanReadDocumentAsync(caseId, http.User, http.RequestAborted))
+                    {
+                        http.Response.StatusCode = 403;
+                        return;
+                    }
+                    http.Response.StatusCode = 409;
+                    await http.Response.WriteAsJsonAsync(new { code = "OPERATIONS_CASE_CANCELLED" });
+                    return;
+                }
+            }
+        }
+        await next(http);
+    }
+    catch (Exception ex) when (!http.Response.HasStarted &&
+        (ex is Npgsql.PostgresException { MessageText: "OPERATIONS_CASE_CANCELLED" } ||
+         ex.InnerException is Npgsql.PostgresException { MessageText: "OPERATIONS_CASE_CANCELLED" }))
+    {
+        http.Response.StatusCode = 409;
+        await http.Response.WriteAsJsonAsync(new { code = "OPERATIONS_CASE_CANCELLED" });
+    }
+});
 app.MapGet("/health", () => Results.Ok(new { service = "DholeOperationsService", status = "Healthy", version = typeof(Program).Assembly.GetName().Version?.ToString(3), timeUtc = DateTimeOffset.UtcNow }))
    .AllowAnonymous();
 app.MapGet("/ready", async (OperationsDbContext db, IConnectionMultiplexer redis, CancellationToken ct) =>
