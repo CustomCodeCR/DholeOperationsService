@@ -1,3 +1,8 @@
+## [1.15.8] - 2026-12-18
+
+- Multiple customer selection and independent creation/update date ranges, server-side filtering and stable sorting.
+- Candidate: mandatory CI and staging pending; production not authorized.
+
 ## [1.15.7] - 2026-12-18
 
 - Filter authorized cases by inclusive Costa Rican creation dates before paging, add stable server-side creation sorting and an additive date index.
