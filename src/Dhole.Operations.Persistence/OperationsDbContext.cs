@@ -162,6 +162,7 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
             e.HasIndex(x => x.Idtra).IsUnique();
             e.HasIndex(x => new { x.CompanyId, x.Status, x.UpdatedAtUtc });
             e.HasIndex(x => x.AccountId);
+            e.HasIndex(x => new { x.CreatedAtUtc, x.Id }).HasDatabaseName("ix_operations_cases_created_at_utc_id");
             e.HasIndex(x => x.SourceQuoteId);
             e.HasIndex(x => x.ExecutiveUserId);
         });
