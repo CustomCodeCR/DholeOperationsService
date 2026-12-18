@@ -1,3 +1,9 @@
+## [1.15.2] - 2026-12-17
+
+- Verify operational route countries against selected catalog records, recalculate Origin ownership and pending destination stages, preserve historical assignments, support validated equipment plans and explicit authorized Origin responsibility overrides.
+- Preserve physical and itinerary integrity constraints; route updates and reassignment remain auditable and realtime through existing transactional Outbox.
+- Candidate only: CI and staging verification pending.
+
 ## [1.15.1] - 2026-12-17
 
 - Preserve committed IDTRA and monotonic allocation; recover missing links from matching immutable acceptance evidence and never rekey on replay.
