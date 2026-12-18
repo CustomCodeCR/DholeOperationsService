@@ -1,3 +1,8 @@
+## [1.15.5] - 2026-12-18
+
+- Recover inactive-executive quarantine entries once per event and preserve institutional commercial identity separately from acceptance actor.
+- Candidate 7.13.8: CI and staging pending.
+
 ## [1.15.4] - 2026-12-18
 
 - Retire invalid Origin/Transit coverage, repair active legacy Origin assignments through the durable pool, and preserve historical assignment records. Guard leadership from automatic assignments.

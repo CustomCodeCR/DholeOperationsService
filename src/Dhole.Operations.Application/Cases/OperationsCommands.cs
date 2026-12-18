@@ -13,7 +13,7 @@ public sealed record CreateAcceptedQuoteCaseCommand(
     Guid CompanyId, Guid AccountId, Guid ExecutiveUserId, Guid ActorUserId,
     Guid QuoteId, Guid AcceptedOptionId, string QuoteNumber, int CommercialRevision,
     DateTimeOffset AcceptedAtUtc, Guid SourceEventId, string CommercialSnapshotJson,
-    string ModalityCode);
+    string ModalityCode, bool InstitutionalExecutive = false, string? ExecutiveName = null);
 
 public sealed record AcceptedQuoteCaseCreatedResult(Guid Id, string Idtra, bool Existing);
 
