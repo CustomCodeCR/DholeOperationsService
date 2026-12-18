@@ -1,3 +1,4 @@
+using Dhole.Operations.Domain.Models;
 using System.Globalization;
 
 namespace Dhole.Operations.Domain.Services;
@@ -6,6 +7,10 @@ public static class OperationsWorkflow2027Policy
 {
     public static bool SupportedDestination(string? country) =>
         country is "CR" or "PA" or "GT" or "SV" or "HN" or "NI" or "CO" or "CW";
+
+    public static bool SupportedDestination(string? country, OperationsCase operation) =>
+        SupportedDestination(country) || country == "BZ" &&
+        OperationsOriginRouting.IsRegionalRoad(operation.ModalityCode, operation.OriginCountryCode, operation.DestinationCountryCode);
 
     public static bool CanDepart(string status, DateTimeOffset? existingDeparture,
         DateTimeOffset? previousArrival, bool first, bool previousDestinationComplete, DateTimeOffset actual, DateTimeOffset now) =>

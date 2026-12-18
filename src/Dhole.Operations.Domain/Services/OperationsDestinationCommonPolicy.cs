@@ -23,7 +23,7 @@ public static class OperationsDestinationCommonPolicy
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     // Regional execution is scoped to the six fully covered countries.
     // CR partial services and PA inventory require independent service authorization.
-    public static bool RegionalCountry(string? country) => country is "GT" or "SV" or "HN" or "NI" or "CO" or "CW";
+    public static bool RegionalCountry(string? country) => country is "GT" or "SV" or "HN" or "NI" or "CO" or "CW" or "BZ";
     public const string RegionalCrDepartment = "DESTINO_CR";
     public const string RegionalCrScope = "operations.destination.regional-cr";
     public static bool RegionalCrRoute(OperationsCase operation) =>
@@ -92,7 +92,7 @@ public static class OperationsDestinationCommonPolicy
     }
     public static bool LocalExport(OperationsCase operation,string country) =>
         country == "CR" ? CostaRicaExport(operation) : country == "PA" ? PanamaExport(operation) :
-            RegionalCountry(country) && operation.OriginCountryCode==country && !string.IsNullOrWhiteSpace(operation.DestinationCountryCode) &&
+            RegionalCountry(country) && (country != "BZ" || OperationsOriginRouting.IsRegionalRoad(operation.ModalityCode, operation.OriginCountryCode, operation.DestinationCountryCode)) && operation.OriginCountryCode==country && !string.IsNullOrWhiteSpace(operation.DestinationCountryCode) &&
             operation.DestinationCountryCode!=country && OperationsTransportOwnership.Transport(operation) is ("MARITIME" or "ROAD" or "AIR");
 
     private static readonly string[] PanamaKinds = ["ZLC","TI","DMC","TRANSFER"];
@@ -114,7 +114,7 @@ public static class OperationsDestinationCommonPolicy
     public static Scope[] Scopes(OperationsCase operation, OperationsCaseStage stage, IReadOnlyCollection<OperationsItineraryLeg> legs,
         IReadOnlyCollection<OperationsCaseServiceLine> services, IReadOnlyCollection<OperationsCaseStage> stages)
     {
-        if (OperationsItineraryPolicy.DestinationCountry(stage.DepartmentCode) is not { } country || !OperationsWorkflow2027Policy.SupportedDestination(country) || stage.Status == "SKIPPED") return [];
+        if (OperationsItineraryPolicy.DestinationCountry(stage.DepartmentCode) is not { } country || !OperationsWorkflow2027Policy.SupportedDestination(country, operation) || stage.Status == "SKIPPED") return [];
         var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
         if(stage.DepartmentCode==RegionalCrDepartment)
         {

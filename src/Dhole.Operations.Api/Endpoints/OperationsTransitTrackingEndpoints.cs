@@ -116,12 +116,12 @@ internal static class OperationsTransitTrackingEndpoints
             h.Response.Headers.CacheControl = "private, no-store";
             return Results.Ok(new { caseId = id, caseVersion = c.Version, stageId = stage.Id, ownerDepartment = stage.DepartmentCode, transport = panama ? "ROAD" : Mode(c), canEdit = editable,
                 hasLegs = legs.Length > 0, departureAt = departure, arrivalAt = arrived, legacyEta = data.LegacyEta,
-                stageStatus = stage.Status, handoffTarget = panamaEntryArrived ? "PANAMA" : stage.DepartmentCode == "TRANSITO" && OperationsWorkflow2027Policy.SupportedDestination(c.DestinationCountryCode) ? OperationsItineraryPolicy.DestinationDepartment(c.DestinationCountryCode!) : null,
+                stageStatus = stage.Status, handoffTarget = panamaEntryArrived ? "PANAMA" : stage.DepartmentCode == "TRANSITO" && OperationsWorkflow2027Policy.SupportedDestination(c.DestinationCountryCode, c) ? OperationsItineraryPolicy.DestinationDepartment(c.DestinationCountryCode!) : null,
                 handoffCompleted = panamaEntryArrived ? transferred : stage.DepartmentCode == "TRANSITO" && stage.Status == "COMPLETED" && arrived.HasValue,
                 receiverStatus,
                 canConfirmArrival = editable && OperationsCaseAccess.HasScope(h.User, "dhole.operations.transit.confirm-arrival") && Direct(c) && legs.Length == 0 && departure.HasValue && arrived is null,
                 panamaHandoffPending,
-                canHandoff = stage.DepartmentCode == "TRANSITO" && canWrite && OperationsCaseAccess.HasScope(h.User, "dhole.operations.transit.handoff") && arrived.HasValue && OperationsWorkflow2027Policy.SupportedDestination(c.DestinationCountryCode) &&
+                canHandoff = stage.DepartmentCode == "TRANSITO" && canWrite && OperationsCaseAccess.HasScope(h.User, "dhole.operations.transit.handoff") && arrived.HasValue && OperationsWorkflow2027Policy.SupportedDestination(c.DestinationCountryCode, c) &&
                     (panamaHandoffPending || (editable && (legs.Length == 0 ? Direct(c) : finalReady))),
                 canReviewOrigin = !panama && editable && (Mode(c) == "MARITIME" || legs.Any(x => x.TransportCode == "MARITIME")),
                 originReview = new { isCurrent = OperationsTransitTrackingPolicy.ReviewIsCurrent(data.OriginReview, OperationsCargoMeasurements.Parse(c.OpeningDataJson)),
@@ -267,7 +267,7 @@ internal static class OperationsTransitTrackingEndpoints
                 if (stage is null || c is null || !await CanWrite(access, h, stage, ct)) return Results.Forbid();
                 if (stage.DepartmentCode != "TRANSITO") return Results.Forbid();
                 if (c.Version != input.ExpectedCaseVersion) return Conflict();
-                if (!OperationsWorkflow2027Policy.SupportedDestination(c.DestinationCountryCode))
+                if (!OperationsWorkflow2027Policy.SupportedDestination(c.DestinationCountryCode, c))
                     return Conflict("OPERATIONS_DESTINATION_UNVERIFIED");
                 var legs = await db.ItineraryLegs.AsNoTracking().Where(x => x.CaseId == id && x.Status != "CANCELLED").OrderBy(x => x.Sequence).ToArrayAsync(ct);
                 // Recover an already confirmed Panama arrival without waiting for the final road leg.
