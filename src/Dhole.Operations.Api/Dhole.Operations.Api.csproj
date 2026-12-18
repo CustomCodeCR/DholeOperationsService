@@ -22,5 +22,6 @@
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Dhole.Operations.UnitTests" />
+    <InternalsVisibleTo Include="Dhole.Operations.IntegrationTests" />
   </ItemGroup>
 </Project>
