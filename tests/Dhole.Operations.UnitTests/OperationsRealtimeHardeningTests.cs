@@ -53,6 +53,35 @@ public sealed class OperationsRealtimeHardeningTests
     }
 
     [TestMethod]
+    public void FrameworkAndLegacyWireEnvelopesShareIdentityAndRejectConflicts()
+    {
+        var id = Guid.NewGuid();
+        var payload = JsonSerializer.Serialize(new { caseId = Guid.NewGuid(), Version = 4 });
+        var fields = new Dictionary<string, string> {
+            ["message_type"] = "operations.case.updated.v1", ["payload_json"] = payload,
+            ["header:source_service"] = "DholeOperationsService", ["header:event_id"] = id.ToString("D"),
+            ["header:message_id"] = id.ToString("D")
+        };
+        string Read(string name) => fields.GetValueOrDefault(name, "");
+        var wire = OperationsRealtimeEnvelope.ParseWire(Read);
+        Assert.IsNotNull(wire);
+        Assert.AreEqual(id, wire.Id);
+        Assert.AreEqual(4L, OperationsRealtimeEnvelope.Parse(wire.Type, wire.Payload)!.Version);
+        fields["id"] = Guid.NewGuid().ToString();
+        Assert.IsNull(OperationsRealtimeEnvelope.ParseWire(Read));
+        fields["id"] = id.ToString();
+        fields["type"] = "operations.case.updated.v1";
+        fields["data"] = payload;
+        Assert.AreEqual(wire, OperationsRealtimeEnvelope.ParseWire(Read));
+        fields["sourceService"] = "DholePricingService";
+        Assert.IsNull(OperationsRealtimeEnvelope.ParseWire(Read));
+        Assert.IsTrue(OperationsRealtimeEnvelope.IsSeparateBusinessEvent("pricing.operations-review.resolved.v1"));
+        Assert.IsTrue(OperationsRealtimeEnvelope.IsSeparateBusinessEvent("pricing.operations-review.revision-saved.v1"));
+        Assert.IsTrue(OperationsRealtimeEnvelope.IsSeparateBusinessEvent("pricing.operations-review.recovery-requested.v1"));
+        Assert.IsFalse(OperationsRealtimeEnvelope.IsSeparateBusinessEvent("pricing.fake.v1"));
+    }
+
+    [TestMethod]
     public void RegistryNeverRemovesReplacementSubscriptionUsingOldSnapshot()
     {
         var registry = new OperationsRealtimeSubscriptions();

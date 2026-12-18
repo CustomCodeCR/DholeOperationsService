@@ -1,3 +1,10 @@
+## [1.15.1] - 2026-12-17
+
+- Preserve committed IDTRA and monotonic allocation; recover missing links from matching immutable acceptance evidence and never rekey on replay.
+- Recover trusted quarantine events for transient CRM failures atomically, retain retry backoff and surface sanitized CRM failure codes.
+- Recognize framework and legacy realtime envelopes and route Pricing review events to their dedicated group.
+- Provision dedicated CRM acceptance credentials under the deployment lease; candidate CI and staging pending.
+
 ## [1.15.0] - 2026-12-17
 
 - Derive the existing detail updatedAtUtc from persisted case and related audit clocks, without changing case versions, inventing historical dates or mutating data on read.

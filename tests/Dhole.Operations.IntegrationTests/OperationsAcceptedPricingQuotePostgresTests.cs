@@ -181,7 +181,7 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
     }
 
     [TestMethod]
-    public async Task HistoricalReplayRekeysOnlyTheUnstartedAutomaticCaseWithoutConsumingSequence()
+    public async Task HistoricalReplayNeverRenumbersExistingAutomaticCase()
     {
         await using var db = Db();
         await db.Database.MigrateAsync();
@@ -196,14 +196,10 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         payload["historicalIdtra"] = historical;
         payload["historicalIdtras"] = JsonSerializer.SerializeToNode(new[] { historical });
         var replay = input with { SourceEventId = Guid.NewGuid(), CommercialSnapshotJson = payload.ToJsonString() };
-        var result = await store.CreateAcceptedQuoteAsync(replay, ct);
-        Assert.AreEqual(created.Id, result.Id);
-        Assert.AreEqual(historical, result.Idtra);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => store.CreateAcceptedQuoteAsync(replay, ct));
+        Assert.AreEqual(created.Idtra, await db.Cases.Where(x => x.Id == created.Id).Select(x => x.Idtra).SingleAsync(ct));
         Assert.AreEqual(1, await db.Cases.CountAsync(x => x.SourceQuoteId == input.QuoteId, ct));
-        Assert.AreEqual(number + 2, await OperationsCaseStore.ReadNextIdtraAsync(db, ct));
-        var retry = await store.CreateAcceptedQuoteAsync(replay, ct);
-        Assert.AreEqual(result.Id, retry.Id);
-        Assert.AreEqual(historical, retry.Idtra);
+        Assert.AreEqual(number + 1, await OperationsCaseStore.ReadNextIdtraAsync(db, ct));
     }
 
     [TestMethod]
@@ -243,53 +239,35 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         var unrelated = Guid.NewGuid();
         payload["crmAccountId"] = JsonSerializer.SerializeToNode(unrelated);
         payload["documentStorageIds"] = JsonSerializer.SerializeToNode(new[] { Guid.NewGuid() });
-        await store.CreateAcceptedQuoteAsync(replay with { AccountId = unrelated, SourceEventId = Guid.NewGuid(),
-            CommercialSnapshotJson = payload.ToJsonString() }, ct);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => store.CreateAcceptedQuoteAsync(
+            replay with { AccountId = unrelated, SourceEventId = Guid.NewGuid(), CommercialSnapshotJson = payload.ToJsonString() }, ct));
         CollectionAssert.AreEqual(new[] { recoveredFile }, (await db.AcceptedQuoteSnapshots.AsNoTracking()
             .SingleAsync(x => x.CaseId == created.Id, ct)).RecoveredDocumentStorageIds);
         Assert.AreEqual(number + 1, await OperationsCaseStore.ReadNextIdtraAsync(db, ct));
     }
 
     [TestMethod]
-    public async Task ReconciledInvalidTailRecoveryRequiresMatchingAuditAndDoesNotReissueAnOccupiedIdtra()
+    public async Task LostPrimaryLinkIsRepairedWithoutChangingExistingIdtra()
     {
         await using var db = Db();
         await db.Database.MigrateAsync();
         var ct = CancellationToken.None;
-        var actor = Guid.NewGuid();
         var store = new OperationsCaseStore(db);
-        var originalNext = await OperationsCaseStore.ReadNextIdtraAsync(db, ct);
-        var previousNumber = originalNext + 2;
-        Assert.AreEqual((long?)previousNumber, await OperationsCaseStore.ConfigureNextIdtraAsync(
-            db, previousNumber, originalNext, actor, "Reserve fixture historical gap", ct));
-
-        var previous = Quote(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
-            actor, Guid.NewGuid(), Guid.NewGuid(), []);
-        await store.CreateAcceptedQuoteAsync(previous, ct);
         var input = Quote(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
-            actor, Guid.NewGuid(), Guid.NewGuid(), []);
+            Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), []);
         var created = await store.CreateAcceptedQuoteAsync(input, ct);
-        var incorrect = previousNumber + 1;
-        var historical = $"IDTRA999.{originalNext}";
-        Assert.AreEqual($"IDTRA{incorrect}", created.Idtra);
-        Assert.IsFalse(await OperationsCaseStore.RecoverReconciledIdtraTailAsync(db, incorrect, historical, input.QuoteNumber, ct));
-
-        var payload = System.Text.Json.Nodes.JsonNode.Parse(input.CommercialSnapshotJson)!.AsObject();
-        payload["historicalIdtra"] = historical;
-        payload["historicalIdtras"] = JsonSerializer.SerializeToNode(new[] { historical });
-        var replay = input with { SourceEventId = Guid.NewGuid(), CommercialSnapshotJson = payload.ToJsonString() };
-        var corrected = await store.CreateAcceptedQuoteAsync(replay, ct);
-        Assert.AreEqual(created.Id, corrected.Id);
-        Assert.AreEqual(historical, corrected.Idtra);
-        Assert.IsFalse(await OperationsCaseStore.RecoverReconciledIdtraTailAsync(db, incorrect, historical, "WRONG-QUO", ct));
-        Assert.IsTrue(await OperationsCaseStore.RecoverReconciledIdtraTailAsync(db, incorrect, historical, input.QuoteNumber, ct));
-        Assert.AreEqual(incorrect, await OperationsCaseStore.ReadNextIdtraAsync(db, ct));
-        Assert.IsFalse(await OperationsCaseStore.RecoverReconciledIdtraTailAsync(db, incorrect, historical, input.QuoteNumber, ct));
-        var next = await store.CreateAcceptedQuoteAsync(Quote(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
-            Guid.NewGuid(), actor, Guid.NewGuid(), Guid.NewGuid(), []), ct);
-        Assert.AreEqual($"IDTRA{incorrect}", next.Idtra);
-        Assert.IsFalse(await OperationsCaseStore.RecoverReconciledIdtraTailAsync(db, incorrect, historical, input.QuoteNumber, ct));
-        Assert.AreEqual(incorrect + 1, await OperationsCaseStore.ReadNextIdtraAsync(db, ct));
+        var sequence = await OperationsCaseStore.ReadNextIdtraAsync(db, ct);
+        var original = await db.AcceptedQuoteSnapshots.AsNoTracking().SingleAsync(x => x.CaseId == created.Id, ct);
+        await db.CaseQuoteLinks.Where(x => x.CaseId == created.Id).ExecuteDeleteAsync(ct);
+        db.ChangeTracker.Clear();
+        var retry = input with { SourceEventId = Guid.NewGuid() };
+        var repaired = await store.CreateAcceptedQuoteAsync(retry, ct);
+        Assert.AreEqual(created.Id, repaired.Id);
+        Assert.AreEqual(created.Idtra, repaired.Idtra);
+        Assert.AreEqual(created.Id, (await store.CreateAcceptedQuoteAsync(retry, ct)).Id);
+        Assert.AreEqual(sequence, await OperationsCaseStore.ReadNextIdtraAsync(db, ct));
+        Assert.AreEqual(1, await db.CaseQuoteLinks.CountAsync(x => x.CaseId == created.Id && x.IsPrimary && x.Status == "ACCEPTED", ct));
+        Assert.AreEqual(original.SnapshotJson, (await db.AcceptedQuoteSnapshots.AsNoTracking().SingleAsync(x => x.CaseId == created.Id, ct)).SnapshotJson);
     }
 
     [TestMethod]
