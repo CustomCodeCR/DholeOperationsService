@@ -64,8 +64,16 @@ public static class OperationsOriginRouting
     public static bool IsRetiredLandTeam(string department, string name) =>
         department == "COORDINACION_ORIGEN" && RetiredLandTeamNames.Contains(name, StringComparer.OrdinalIgnoreCase);
 
+    public static bool IsLegacyTransitTeam(string department, string name) =>
+        department == "COORDINACION_ORIGEN" &&
+        (string.Equals(name, TransitTeam, StringComparison.OrdinalIgnoreCase) ||
+         string.Equals(name, "Tránsito · Origen", StringComparison.OrdinalIgnoreCase));
+
+    public static bool IsRetiredTeam(string department, string name) =>
+        IsRetiredLandTeam(department, name) || IsLegacyTransitTeam(department, name);
+
     public static bool CanRouteToTeam(string department, string name, Guid teamId, Guid? currentTeamId) =>
-        !IsRetiredLandTeam(department, name) || currentTeamId == teamId;
+        !IsLegacyTransitTeam(department, name) && (!IsRetiredLandTeam(department, name) || currentTeamId == teamId);
 
     private static readonly HashSet<string> CentralAmerica = new(StringComparer.Ordinal)
         { "BZ", "GT", "SV", "HN", "NI", "CR", "PA" };
@@ -127,22 +135,6 @@ public static class OperationsOriginRouting
         direction = direction?.Trim().ToUpperInvariant();
         if (origin is null || destination is null || direction is not ("IMPORT" or "EXPORT" or "OTHER") ||
             mode is not ("FCL" or "LCL" or "AIR" or "FTL" or "LTL")) return null;
-        if (mode is "FTL" or "LTL") return TeamName2027(mode, origin, destination);
-        if (mode == "AIR" && direction == "OTHER" && origin != destination) return TeamName2027(mode, origin, destination);
-        if (direction == "OTHER" && origin != destination) return TransitTeam;
-        if (origin == "US" || destination == "US") return UnitedStatesTeam;
-        if (CentralAmerica.Contains(origin) && CentralAmerica.Contains(destination)) return CentralAmericaTeam;
-        // The approved Mexico land coverage is part of the existing international pools.
-        // Preserve the prior routing for other routes pending the complete stage-aware policy.
-        if (origin == "MX" && mode == "FTL") return FclTeam;
-        if (origin == "MX" && mode == "LTL") return LclAirTeam;
-        return mode switch
-        {
-            "FCL" => FclTeam,
-            "LCL" or "AIR" => LclAirTeam,
-            "FTL" => FtlTeam,
-            "LTL" => LtlTeam,
-            _ => null
-        };
+        return TeamName2027(mode, origin, destination);
     }
 }

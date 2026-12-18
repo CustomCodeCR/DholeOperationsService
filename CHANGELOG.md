@@ -1,3 +1,8 @@
+## [1.15.4] - 2026-12-18
+
+- Retire invalid Origin/Transit coverage, repair active legacy Origin assignments through the durable pool, and preserve historical assignment records. Guard leadership from automatic assignments.
+- Candidate only: CI and staging verification pending.
+
 ## [1.15.3] - 2026-12-17
 
 - Extend confirmed route edits to authorized current-stage users and leadership without mutating closed Origin work. Add audited supporting team assignments, explicit active-stage responsible replacement, and read-only edit context.
