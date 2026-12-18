@@ -35,6 +35,10 @@ public sealed class OperationsConfigSchemaMigrationTests
             var receivedId = Guid.NewGuid();
             var teamId = Guid.NewGuid();
             var originTeamId = Guid.NewGuid();
+            var obsoleteTransitId = Guid.NewGuid();
+            var legacyOperator = Guid.NewGuid();
+            var legacySupervisor = Guid.NewGuid();
+            var companyId = Guid.NewGuid();
 
             await using (var legacy = new OperationsDbContext(options))
             {
@@ -103,7 +107,9 @@ public sealed class OperationsConfigSchemaMigrationTests
                     await using var createTable = new NpgsqlCommand(
                         name == "operations_case_tasks"
                             ? "CREATE TABLE public.operations_case_tasks (id uuid PRIMARY KEY, case_id uuid NULL REFERENCES public.operations_cases(id), case_stage_id uuid NULL REFERENCES public.operations_case_stages(id))"
-                            : $"CREATE TABLE public.{name} (id uuid PRIMARY KEY)", connection);
+                            : name == "operations_team_members"
+                                ? "CREATE TABLE public.operations_team_members (id uuid PRIMARY KEY, team_id uuid NOT NULL, user_id uuid NOT NULL, is_supervisor boolean NOT NULL, is_available boolean NOT NULL, capacity_points numeric NOT NULL, role_code varchar(30))"
+                                : $"CREATE TABLE public.{name} (id uuid PRIMARY KEY)", connection);
                     await createTable.ExecuteNonQueryAsync();
                 }
                 await using (var cmd = new NpgsqlCommand("""
@@ -116,7 +122,12 @@ public sealed class OperationsConfigSchemaMigrationTests
                     VALUES ('operations-realtime',@received,'operations.changed','{"caseId":"received"}',now());
                     INSERT INTO public.operations_teams(id,company_id,department_code,name,is_active)
                     VALUES (@team,@company,'APERTURAS','Legacy Pool',true),
-                           (@originTeam,@company,'COORDINACION_ORIGEN','Origen · FCL internacional',true);
+                           (@originTeam,@company,'COORDINACION_ORIGEN','Origen · FCL internacional',true),
+                           (@obsoleteTransit,@company,'COORDINACION_ORIGEN','Origen · Tránsito',true);
+                    INSERT INTO public.operations_team_members
+                        (id,team_id,user_id,is_supervisor,is_available,capacity_points,role_code)
+                    VALUES (gen_random_uuid(),@obsoleteTransit,@legacyOperator,false,true,10,'OPERATOR'),
+                           (gen_random_uuid(),@obsoleteTransit,@legacySupervisor,true,true,10,'ORIGIN_SUPERVISOR');
                     """, connection))
                 {
                     cmd.Parameters.AddWithValue("pending", pendingId);
@@ -124,7 +135,10 @@ public sealed class OperationsConfigSchemaMigrationTests
                     cmd.Parameters.AddWithValue("received", receivedId);
                     cmd.Parameters.AddWithValue("team", teamId);
                     cmd.Parameters.AddWithValue("originTeam", originTeamId);
-                    cmd.Parameters.AddWithValue("company", Guid.NewGuid());
+                    cmd.Parameters.AddWithValue("company", companyId);
+                    cmd.Parameters.AddWithValue("obsoleteTransit", obsoleteTransitId);
+                    cmd.Parameters.AddWithValue("legacyOperator", legacyOperator);
+                    cmd.Parameters.AddWithValue("legacySupervisor", legacySupervisor);
                     await cmd.ExecuteNonQueryAsync();
                 }
                 await legacy.Database.MigrateAsync();
@@ -140,6 +154,14 @@ public sealed class OperationsConfigSchemaMigrationTests
                 Assert.AreEqual(OutboxMessageStatus.Processed, published.Status);
                 Assert.AreEqual(1, published.RetryCount);
                 Assert.AreEqual(teamId, (await verified.Teams.SingleAsync(x => x.Id == teamId)).Id);
+                Assert.IsFalse((await verified.Teams.SingleAsync(x => x.Id == obsoleteTransitId)).IsActive);
+                var transit = await verified.Teams.SingleAsync(x => x.CompanyId == companyId && x.DepartmentCode == "TRANSITO");
+                Assert.AreEqual("Tránsito", transit.Name);
+                Assert.AreEqual(1, await verified.TeamMembers.CountAsync(x => x.TeamId == transit.Id && x.UserId == legacyOperator));
+                Assert.AreEqual(2, await verified.TeamMembers.CountAsync(x => x.TeamId == obsoleteTransitId));
+                var migratedSupervisor = await verified.TeamMembers.SingleAsync(x => x.TeamId == originTeamId && x.UserId == legacySupervisor);
+                Assert.IsFalse(migratedSupervisor.IsAvailable);
+                Assert.AreEqual("ORIGIN_SUPERVISOR", migratedSupervisor.RoleCode);
                 var routing = await verified.AssignmentRules.SingleAsync(x => x.TeamId == originTeamId);
                 Assert.AreEqual("FCL", routing.ModalityCode);
                 Assert.IsNull(routing.OriginCountryCode);

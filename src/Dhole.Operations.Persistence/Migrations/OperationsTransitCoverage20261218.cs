@@ -17,7 +17,9 @@ public sealed class OperationsTransitCoverage20261218 : Migration
             FROM (SELECT DISTINCT company_id FROM operations.operations_teams
                   WHERE department_code = 'COORDINACION_ORIGEN'
                     AND lower(name) IN ('origen · tránsito', 'tránsito · origen') AND is_active) l
-            ON CONFLICT (company_id, department_code, name) DO NOTHING;
+            WHERE NOT EXISTS (SELECT 1 FROM operations.operations_teams t
+                WHERE t.company_id = l.company_id AND t.department_code = 'TRANSITO' AND t.name = 'Tránsito')
+            ON CONFLICT DO NOTHING;
 
             INSERT INTO operations.operations_team_members
                 (id, team_id, user_id, is_supervisor, is_available, capacity_points, role_code)
@@ -30,8 +32,10 @@ public sealed class OperationsTransitCoverage20261218 : Migration
             WHERE l.department_code = 'COORDINACION_ORIGEN' AND l.is_active
                 AND lower(l.name) IN ('origen · tránsito', 'tránsito · origen')
                 AND (m.role_code IS NULL OR m.role_code IN ('OPERATOR','TEAM_SUPERVISOR','LOGISTICS_MANAGER','OPERATIONS_HEAD'))
+                AND NOT EXISTS (SELECT 1 FROM operations.operations_team_members x
+                    WHERE x.team_id = t.id AND x.user_id = m.user_id)
             ORDER BY t.id, m.user_id, l.id
-            ON CONFLICT (team_id, user_id) DO NOTHING;
+            ON CONFLICT DO NOTHING;
 
             -- Preserve cross-Origin supervision on a valid Origin pool, never as an available operator.
             INSERT INTO operations.operations_team_members
@@ -52,7 +56,7 @@ public sealed class OperationsTransitCoverage20261218 : Migration
                 WHERE t.company_id = l.company_id AND t.department_code = 'COORDINACION_ORIGEN' AND t.is_active
                 AND lower(t.name) NOT IN ('origen · tránsito', 'tránsito · origen') AND x.user_id = m.user_id AND x.role_code = 'ORIGIN_SUPERVISOR')
             ORDER BY target.id, m.user_id, l.id
-            ON CONFLICT (team_id, user_id) DO NOTHING;
+            ON CONFLICT DO NOTHING;
 
             INSERT INTO operations.operations_assignment_rules
                 (id, team_id, department_code, priority, is_active)
