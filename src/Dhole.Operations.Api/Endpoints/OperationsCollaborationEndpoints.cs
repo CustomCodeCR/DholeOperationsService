@@ -281,6 +281,8 @@ public static class OperationsCollaborationEndpoints
             var operation = await db.Cases.SingleAsync(c=>c.Id == id,ct);
             if (operation.CustomerStatusNotes == input.Body) return Results.Ok(new { version = operation.CustomerStatusVersion });
             if (operation.CustomerStatusVersion != input.ExpectedVersion) return Results.Conflict(new { code = "OPERATIONS_CUSTOMER_STATUS_CONFLICT" });
+            // The versioned PUT is the only status write. The audit entry supplies the
+            // aggregate last-update clock; both audit and realtime invalidation commit together.
             var before = new { body = operation.CustomerStatusNotes, version = operation.CustomerStatusVersion };
             operation.CustomerStatusNotes = input.Body; operation.CustomerStatusVersion++;
             OperationsAuditWriter.Case(db,id,null,actor.Value,"operations.customer-status.updated",before,new { body = operation.CustomerStatusNotes, version = operation.CustomerStatusVersion });

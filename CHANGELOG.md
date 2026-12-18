@@ -1,3 +1,8 @@
+## [1.15.6] - 2026-12-18
+
+- Verify the persisted Status Cliente audit clock and transactional collaboration invalidation; retain the existing versioned PUT and permissions.
+- Candidate: CI, staging and production authorization pending.
+
 ## [1.15.5] - 2026-12-18
 
 - Recover inactive-executive quarantine entries once per event and preserve institutional commercial identity separately from acceptance actor.
