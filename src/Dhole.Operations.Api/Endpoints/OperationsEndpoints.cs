@@ -412,6 +412,10 @@ public static class OperationsEndpoints
                 .Select(g => new { g.OwnerKey, g.Code, g.RetiredAtUtc }).ToArrayAsync(ct);
             var legacyRows = await db.Cases.AsNoTracking().Where(c => caseIds.Contains(c.Id))
                 .Select(c => new { c.Id, c.OpeningDataJson }).ToArrayAsync(ct);
+            // Manual openings may carry the confirmed account display name without a QUO snapshot.
+            foreach (var c in legacyRows)
+                if (!clientNames.TryGetValue(c.Id, out var saved) || string.IsNullOrWhiteSpace(saved))
+                    clientNames[c.Id] = OperationsCommercialSnapshotReader.ClientName(c.OpeningDataJson);
             var gcfByCase = legacyRows.ToDictionary(c => c.Id, c =>
             {
                 var refs = gcfRows.Where(g => g.OwnerKey == "case:" + c.Id.ToString()).ToArray();
