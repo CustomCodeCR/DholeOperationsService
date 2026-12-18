@@ -352,6 +352,34 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
     }
 
     [TestMethod]
+    public async Task CaseCreationFilterTranslatesAndPaginatesInPostgres()
+    {
+        await using var db = Db();
+        await db.Database.MigrateAsync();
+        var account = Guid.NewGuid();
+        var secondAccount = Guid.NewGuid();
+        var start = new DateTimeOffset(2026, 12, 18, 6, 0, 0, TimeSpan.Zero);
+        var prefix = Guid.NewGuid().ToString("N")[..20];
+        var cases = new[] { start.AddSeconds(-1), start, start.AddDays(1).AddSeconds(-1), start.AddDays(1) }
+            .Select((date, i) => new Dhole.Operations.Domain.Models.OperationsCase
+            {
+                Idtra = prefix + i, AccountId = i == 2 ? secondAccount : account, CompanyId = Guid.NewGuid(),
+                ExecutiveUserId = Guid.NewGuid(), CreatedBy = Guid.NewGuid(),
+                CreatedAtUtc = date, UpdatedAtUtc = date.AddDays(10), ModalityCode = "FCL"
+            }).ToArray();
+        db.Cases.AddRange(cases);
+        await db.SaveChangesAsync();
+        var day = new DateOnly(2026, 12, 18);
+        var query = db.Cases.AsNoTracking().FilterAccounts(new[] { account, secondAccount }).FilterCreatedDates(day, day)
+            .FilterUpdatedDates(day.AddDays(10), day.AddDays(10));
+        Assert.AreEqual(2, await query.CountAsync());
+        Assert.AreEqual(cases[2].Id, await query.OrderByCreation(true).Select(c => c.Id).FirstAsync());
+        Assert.AreEqual(cases[1].Id, await query.OrderByCreation(true).Skip(1).Select(c => c.Id).FirstAsync());
+        Assert.AreEqual(cases[1].Id, await query.OrderByUpdate(false).Select(c => c.Id).FirstAsync());
+        Assert.AreEqual(cases[2].Id, await query.OrderByUpdate(false).Skip(1).Select(c => c.Id).FirstAsync());
+    }
+
+    [TestMethod]
     public async Task CaseListOrdersNumericIdtraAcrossPagesAndFilters()
     {
         await using var db = Db();

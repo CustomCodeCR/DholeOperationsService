@@ -284,6 +284,8 @@ public static class OperationsEndpoints
         // IDTRAs on later pages and makes dashboard counters disagree with Trámites.
         api.MapGet("/cases", async (
             int? page, int? pageSize, string? q, string? status, string? apertureType, Guid? accountId, bool? unassigned, Guid? teamId,
+            DateOnly? createdFrom, DateOnly? createdTo, string? createdSort,
+            string? accountIds, DateOnly? updatedFrom, DateOnly? updatedTo, string? updatedSort,
             HttpContext http, OperationsCaseAccess access,
             OperationsDbContext db, OperationsAssignedUserLabels labels, CancellationToken ct) =>
         {
@@ -293,10 +295,27 @@ public static class OperationsEndpoints
             var isAdmin = OperationsCaseAccess.IsSystemAdministrator(http.User);
             var company = await access.ResolveCompanyIdAsync(http.User, ct);
             if (!isAdmin && company is null) return Results.Forbid();
-            if (q is { Length: > 120 } || status is { Length: > 40 } ||
+            if (createdFrom > createdTo || createdFrom == DateOnly.MaxValue || createdTo == DateOnly.MaxValue ||
+                updatedFrom > updatedTo || updatedFrom == DateOnly.MaxValue || updatedTo == DateOnly.MaxValue ||
+                (updatedSort is not null && updatedSort is not ("asc" or "desc")) ||
+                (createdSort is not null && updatedSort is not null) ||
+                (createdSort is not null && createdSort is not ("asc" or "desc")) ||
+                q is { Length: > 120 } || status is { Length: > 40 } ||
                 (apertureType is not null && apertureType is not ("" or "MANUAL" or "AUTOMATIC")))
                 return Results.BadRequest(new { code = "OPERATIONS_CASE_FILTER_INVALID" });
 
+            var selectedAccounts = new HashSet<Guid>();
+            if (accountId is { } legacyAccount && legacyAccount != Guid.Empty)
+                selectedAccounts.Add(legacyAccount);
+            if (!string.IsNullOrWhiteSpace(accountIds))
+            {
+                foreach (var token in accountIds.Split(',', StringSplitOptions.TrimEntries))
+                {
+                    if (!Guid.TryParse(token, out var selectedAccount) || selectedAccount == Guid.Empty)
+                        return Results.BadRequest(new { code = "OPERATIONS_CASE_FILTER_INVALID" });
+                    selectedAccounts.Add(selectedAccount);
+                }
+            }
             var size = Math.Clamp(pageSize ?? 25, 1, 100);
             var currentPage = Math.Max(1, page ?? 1);
             var query = access.FilterVisibleCases(db.Cases.AsNoTracking(), http.User, company, teamId, includeDocumentation: true);
@@ -322,8 +341,7 @@ public static class OperationsEndpoints
             }
             if (!string.IsNullOrWhiteSpace(apertureType))
                 query = query.Where(c => c.ApertureType == apertureType);
-            if (accountId.HasValue && accountId.Value != Guid.Empty)
-                query = query.Where(c => c.AccountId == accountId.Value);
+            query = query.FilterAccounts(selectedAccounts.ToArray());
             // Filter the authorized case query before pagination. Waiting-arrival and dual-review
             // openings are not missing single-operator assignments.
             if (unassigned == true)
@@ -331,6 +349,7 @@ public static class OperationsEndpoints
                     c.Stages.Any(s => s.DepartmentCode != "APERTURAS" && s.DepartmentCode != "DOCUMENTACION" &&
                         (s.Status == "PENDING" || s.Status == "READY" || s.Status == "IN_PROGRESS") &&
                         !db.StageAssignments.Any(a => a.CaseStageId == s.Id && a.ReleasedAtUtc == null)));
+            query = query.FilterCreatedDates(createdFrom, createdTo).FilterUpdatedDates(updatedFrom, updatedTo);
             var total = await query.CountAsync(ct);
             var ordered = query.OrderByIdtraDescending();
             if (!string.IsNullOrWhiteSpace(q))
@@ -341,6 +360,12 @@ public static class OperationsEndpoints
                 ordered = query.OrderByDescending(c => exactGcf.Contains(c.Id))
                     .ThenByDescending(c => c.SequenceNumber).ThenByDescending(c => c.CreatedAtUtc).ThenBy(c => c.Id);
             }
+            if (createdSort == "asc")
+                ordered = query.OrderByCreation(descending: false);
+            else if (createdSort == "desc")
+                ordered = query.OrderByCreation(descending: true);
+            else if (updatedSort is not null)
+                ordered = query.OrderByUpdate(descending: updatedSort == "desc");
             var rawItems = await ordered
                 .Skip((currentPage - 1) * size).Take(size).Select(c => new
                 {
@@ -404,6 +429,10 @@ public static class OperationsEndpoints
                 .Select(g => new { g.OwnerKey, g.Code, g.RetiredAtUtc }).ToArrayAsync(ct);
             var legacyRows = await db.Cases.AsNoTracking().Where(c => caseIds.Contains(c.Id))
                 .Select(c => new { c.Id, c.OpeningDataJson }).ToArrayAsync(ct);
+            // Manual openings may carry the confirmed account display name without a QUO snapshot.
+            foreach (var c in legacyRows)
+                if (!clientNames.TryGetValue(c.Id, out var saved) || string.IsNullOrWhiteSpace(saved))
+                    clientNames[c.Id] = OperationsCommercialSnapshotReader.ClientName(c.OpeningDataJson);
             var gcfByCase = legacyRows.ToDictionary(c => c.Id, c =>
             {
                 var refs = gcfRows.Where(g => g.OwnerKey == "case:" + c.Id.ToString()).ToArray();
