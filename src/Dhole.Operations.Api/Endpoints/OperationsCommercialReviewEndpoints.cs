@@ -828,7 +828,7 @@ public static class OperationsCommercialReviewEndpoints
             incoterms = await http.RequestServices.GetRequiredService<Dhole.Operations.Infrastructure.OperationsIncotermCatalog>()
                 .ResolveAsync(ct, previousOpeningJson, operation.OpeningDataJson, snapshot.SnapshotJson);
         }
-        catch (Grpc.Core.RpcException ex) when (!ct.IsCancellationRequested)
+        catch (global::Grpc.Core.RpcException ex) when (!ct.IsCancellationRequested)
         {
             // Route identities and literal terms are still verifiable. A Config
             // outage must not block saving the case or manufacture an Incoterm.
