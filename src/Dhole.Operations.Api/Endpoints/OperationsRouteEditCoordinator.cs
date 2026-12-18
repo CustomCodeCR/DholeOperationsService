@@ -129,6 +129,7 @@ internal static class OperationsRouteEditCoordinator
             .ToListAsync(ct);
         var load = await db.StageAssignments.AsNoTracking()
             .Where(a => a.ReleasedAtUtc == null && a.CaseStage.Case.CompanyId == operation.CompanyId &&
+                a.CaseStage.Case.Status != "CANCELLED" &&
                 a.CaseStage.Status != "COMPLETED" && a.CaseStage.Status != "SKIPPED")
             .GroupBy(a => a.UserId).Select(g => new { UserId = g.Key, Points = g.Sum(a => a.AssignedPoints) })
             .ToDictionaryAsync(a => a.UserId, a => a.Points, ct);

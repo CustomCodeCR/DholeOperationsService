@@ -258,8 +258,8 @@ public static class OperationsCaseWorkspaceEndpoints
                 new { code = "RESUMEN", accessLevel = canEditSummary ? "EDITABLE" : "READ_ONLY" },
                 new { code = "QUO", accessLevel = "LOCKED" },
                 new { code = "DOCUMENTACION", accessLevel = await access.CanWorkDocumentationAsync(id, http.User, ct) ? "EDITABLE" : "READ_ONLY" },
-                new { code = "COORDINACION_ORIGEN", accessLevel = DepartmentNavigationLevel(admin, originRead, originEdit) },
-                new { code = "TRANSITO", accessLevel = DepartmentNavigationLevel(admin, transitRead, transitEdit) },
+                new { code = "COORDINACION_ORIGEN", accessLevel = DepartmentNavigationLevel(admin, originRead, operation.Status != "CANCELLED" && originEdit) },
+                new { code = "TRANSITO", accessLevel = DepartmentNavigationLevel(admin, transitRead, operation.Status != "CANCELLED" && transitEdit) },
                 new { code = "DESTINO", accessLevel = DepartmentNavigationLevel(admin, destinationStages.Count > 0, false) }
             };
             return Results.Ok(new { caseId = id, contractVersion = 2, tabs, destinationStages,
