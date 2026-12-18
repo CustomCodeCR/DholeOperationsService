@@ -41,6 +41,9 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
         var dbRedis = redis.GetDatabase();
         RedisKey retryKey = stream + ":" + group + ":retry";
         RedisKey quarantine = stream + ":" + group + ":quarantine";
+        RedisKey replayMarkers = stream + ":" + group + ":quarantine:replay";
+        RedisKey replayCursor = stream + ":" + group + ":quarantine:auto-cursor";
+        var nextRecoveryAt = DateTimeOffset.MinValue;
         RedisValue pendingCursor = "0-0";
         RedisValue claimCursor = "0-0";
 
@@ -56,6 +59,14 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
                 catch (RedisServerException exception) when (
                     exception.Message.Contains("BUSYGROUP", StringComparison.OrdinalIgnoreCase)) { }
 
+                // Bounded automatic recovery of already quarantined transient CRM failures.
+                // The Lua marker + publication are atomic and original evidence is retained.
+                if (DateTimeOffset.UtcNow >= nextRecoveryAt)
+                {
+                    nextRecoveryAt = DateTimeOffset.UtcNow.AddMinutes(1);
+                    var replayed = await ReplayTransientQuarantineAsync(dbRedis, stream, quarantine, replayMarkers, replayCursor, group);
+                    if (replayed > 0) logger.LogInformation("Requeued {Count} transient Pricing acceptance quarantine entries", replayed);
+                }
                 // Existing pending events AND new events are read on every cycle,
                 // so one malformed older payload cannot block newer work.
                 var pending = await dbRedis.StreamReadGroupAsync(
@@ -124,15 +135,22 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
                         {
                             CrmAcceptanceException crm => crm.Reason,
                             JsonException => "INVALID_PAYLOAD",
+                            HttpRequestException => "DEPENDENCY_TRANSPORT_UNAVAILABLE",
+                            System.Data.Common.DbException { IsTransient: true } => "DATABASE_TRANSIENT",
+                            DbUpdateException { InnerException: System.Data.Common.DbException { IsTransient: true } } => "DATABASE_TRANSIENT",
                             _ => "PROCESSING_FAILURE"
                         };
                         var permanent = error is JsonException ||
                             error is CrmAcceptanceException { Permanent: true };
                         var attempts = await dbRedis.HashIncrementAsync(retryKey, retryField + ":attempt");
-                        if (permanent || attempts >= 8)
+                        // Known temporary CRM failures stay pending with capped backoff;
+                        // never strand them merely because an outage lasted eight attempts.
+                        var transientDependency = error is CrmAcceptanceException { Permanent: false } ||
+                            reason is "DEPENDENCY_TRANSPORT_UNAVAILABLE" or "DATABASE_TRANSIENT";
+                        if (permanent || (attempts >= 8 && !transientDependency))
                         {
                             await QuarantineAsync(dbRedis, stream, group, quarantine, retryKey, entry, reason, attempts);
-                            logger.LogWarning("Pricing event {EventId} quarantined: {Reason}, attempt {Attempt}",
+                            logger.LogWarning(error, "Pricing event {EventId} quarantined: {Reason}, attempt {Attempt}",
                                 eventId, reason, attempts);
                         }
                         else
@@ -187,6 +205,48 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
             [group, entry.Id, reason, attempts]);
     }
 
+    private static async Task<long> ReplayTransientQuarantineAsync(IDatabase db, RedisKey stream,
+        RedisKey quarantine, RedisKey markers, RedisKey cursor, RedisValue group)
+    {
+        const string replayScript = """
+            local last = redis.call('GET', KEYS[4])
+            local rows = redis.call('XRANGE', KEYS[2], last and '(' .. last or '-', '+', 'COUNT', 25)
+            local count = 0
+            for _, row in ipairs(rows) do
+                local data = {}
+                for i=1,#row[2],2 do data[row[2][i]] = row[2][i+1] end
+                local transient = data.reason == 'CRM_HTTP_503' or data.reason == 'CRM_HTTP_502'
+                    or data.reason == 'CRM_HTTP_504' or data.reason == 'CRM_HTTP_500'
+                    or data.reason == 'CRM_HTTP_408' or data.reason == 'CRM_HTTP_429'
+                    or data.reason == 'CRM_AUTH_READER_UNAVAILABLE' or data.reason == 'CRM_AUTH_EXECUTIVE_UNAVAILABLE'
+                    or data.reason == 'CRM_ACCEPTANCE_READER_NOT_PROVISIONED'
+                    or data.reason == 'CRM_ACCEPTANCE_CREDENTIAL_NOT_DISTINCT'
+                if transient and data.source_stream == KEYS[1] and data.source_group == ARGV[1]
+                    and not redis.call('HGET', KEYS[3], row[1]) and data.original_fields_json then
+                    local ok, original = pcall(cjson.decode, data.original_fields_json)
+                    if ok and type(original) == 'table' and #original > 0 and #original % 2 == 0 then
+                        local source = {}
+                        for i=1,#original,2 do source[original[i]] = original[i+1] end
+                        local eventId = source['header:event_id'] or source['header:message_id'] or source.id
+                        local eventType = source.message_type or source.type
+                        if source['header:source_service'] == 'DholePricingService' and eventId and
+                            string.match(eventId, '^%x%x%x%x%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%x%x%x%x%x%x%x%x$')
+                            and (eventType == 'pricing.quote.accepted.v1' or eventType == 'pricing.quote.linked.v1'
+                            or eventType == 'pricing.quote-link.rejected.v1' or eventType == 'pricing.quote-link.reserved.v1'
+                            or eventType == 'pricing.quote-link.unlinked.v1') then
+                            local newId = redis.call('XADD', KEYS[1], '*', unpack(original))
+                            redis.call('HSET', KEYS[3], row[1], newId)
+                            count = count + 1
+                        end
+                    end
+                end
+            end
+            if #rows > 0 then redis.call('SET', KEYS[4], rows[#rows][1]) end
+            return count
+            """;
+        return (long)await db.ScriptEvaluateAsync(replayScript, [stream, quarantine, markers, cursor], [group]);
+    }
+
     private static string Field(StreamEntry entry, string key) =>
         entry.Values.FirstOrDefault(x => x.Name == key).Value.ToString() ?? "";
 
@@ -232,7 +292,10 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
         // Prefer the immutable CRM account GUID from Pricing. For historical
         // name-only quotes, ask CRM for a unique exact active account instead
         // of fabricating IDs or silently dropping the accepted quote.
-        var account = await ResolveCrmAccountAsync(accountId, clientName, actorId, ct);
+        CrmAcceptedAccount account;
+        try { account = await ResolveCrmAccountAsync(accountId, clientName, actorId, ct); }
+        catch (HttpRequestException) { throw new CrmAcceptanceException("CRM_TRANSPORT_UNAVAILABLE", false); }
+        catch (TaskCanceledException) when (!ct.IsCancellationRequested) { throw new CrmAcceptanceException("CRM_TIMEOUT", false); }
         if (account.AccountId == Guid.Empty ||
             (accountId != Guid.Empty && account.AccountId != accountId) ||
             account.ExecutiveUserId == Guid.Empty)
@@ -391,9 +454,26 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
             throw new CrmAcceptanceException(reason, true);
         }
         if (!response.IsSuccessStatusCode)
-            throw new CrmAcceptanceException("CRM_HTTP_" + (int)response.StatusCode,
-                (int)response.StatusCode is >= 400 and < 500 &&
+        {
+            var reason = "CRM_HTTP_" + (int)response.StatusCode;
+            if (response.StatusCode == HttpStatusCode.ServiceUnavailable)
+            {
+                try
+                {
+                    using var error = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
+                    if (error.RootElement.ValueKind == JsonValueKind.Object)
+                    {
+                        var code = ReadString(error.RootElement, "code");
+                        if (code is "CRM_ACCEPTANCE_CREDENTIAL_NOT_DISTINCT" or "CRM_ACCEPTANCE_READER_NOT_PROVISIONED" or
+                            "CRM_AUTH_READER_UNAVAILABLE" or "CRM_AUTH_EXECUTIVE_UNAVAILABLE")
+                            reason = code;
+                    }
+                }
+                catch (JsonException) { }
+            }
+            throw new CrmAcceptanceException(reason, (int)response.StatusCode is >= 400 and < 500 &&
                 response.StatusCode is not (HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests));
+        }
 
         var account = await response.Content.ReadFromJsonAsync<CrmAcceptedAccount>(
             cancellationToken: ct);
