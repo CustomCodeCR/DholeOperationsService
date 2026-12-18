@@ -52,7 +52,7 @@ public static class OperationsDocumentEndpoints
     private static async Task<string[]> CaseDocumentDepartments(OperationsDbContext db, Guid id, CancellationToken ct)
     {
         var pod = await db.Cases.AsNoTracking().Where(c => c.Id == id).Select(c => c.DestinationCountryCode).SingleAsync(ct);
-        var countries = await db.ItineraryLegs.AsNoTracking().Where(l => l.CaseId == id &&
+        var countries = await db.ItineraryLegs.AsNoTracking().Where(l => l.CaseId == id && l.Status != "CANCELLED" &&
             l.DestinationKind == "ENTRY_TRANSFER" && l.DestinationStageId != null)
             .Select(l => l.ToCountryCode).ToListAsync(ct);
         if (pod is not null) countries.Add(pod);

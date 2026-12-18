@@ -100,7 +100,7 @@ public static class OperationsPanamaHandoff
         await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0));", ct);
         var operation = await db.Cases.SingleOrDefaultAsync(c => c.Id == caseId, ct);
         if (operation is null || operation.Status is not ("ACTIVE" or "OPEN" or "APERTURA_VALIDADA")) return false;
-        var legs = await db.ItineraryLegs.Where(l => l.CaseId == caseId).ToArrayAsync(ct);
+        var legs = await db.ItineraryLegs.Where(l => l.CaseId == caseId && l.Status != "CANCELLED").ToArrayAsync(ct);
         var route = OperationsPanamaHandoffPolicy.Route(legs);
         var now = DateTimeOffset.UtcNow;
         if (route is null || !OperationsPanamaHandoffPolicy.Arrived(route.Entry, now)) return false;
