@@ -1,5 +1,6 @@
 using Dhole.Operations.Domain.Models;
 using Dhole.Operations.Persistence;
+using Dhole.Operations.Persistence.Audit;
 using Microsoft.EntityFrameworkCore;
 
 namespace Dhole.Operations.IntegrationTests;
@@ -59,7 +60,18 @@ public sealed class OperationsCaseLastUpdateTests
         await db.SaveChangesAsync();
         Assert.AreEqual(baseline.AddDays(3), await OperationsCaseLastUpdate.ReadAsync(db, operation.Id, baseline, ct));
         Assert.AreEqual(baseline.AddDays(3), await OperationsCaseLastUpdate.ReadAsync(db, operation.Id, baseline, ct));
+        operation.CustomerStatusNotes = "Carga confirmada";
+        operation.CustomerStatusVersion++;
+        OperationsAuditWriter.Case(db, operation.Id, null, operation.CreatedBy, "operations.customer-status.updated",
+            new { body = "", version = 0 }, new { body = operation.CustomerStatusNotes, version = operation.CustomerStatusVersion });
+        await db.SaveChangesAsync();
+        var statusAudit = await db.CaseAuditEntries.AsNoTracking().SingleAsync(a =>
+            a.CaseId == operation.Id && a.ActionCode == "operations.customer-status.updated");
+        Assert.AreEqual(operation.CreatedBy, statusAudit.ActorUserId);
+        Assert.AreEqual(statusAudit.OccurredAtUtc, await OperationsCaseLastUpdate.ReadAsync(db, operation.Id, baseline, ct));
         var persisted = await db.Cases.AsNoTracking().SingleAsync(c => c.Id == operation.Id);
+        Assert.AreEqual("Carga confirmada", persisted.CustomerStatusNotes);
+        Assert.AreEqual(1L, persisted.CustomerStatusVersion);
         Assert.AreEqual(baseline, persisted.UpdatedAtUtc);
         Assert.AreEqual(1L, persisted.Version);
         await tx.RollbackAsync();
