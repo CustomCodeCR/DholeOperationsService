@@ -284,20 +284,28 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         }
         if (!processed && !explicitManualEvent && await db.CaseQuoteLinks.AsNoTracking().AnyAsync(l =>
             l.QuoteOptionId == input.AcceptedOptionId && (l.Status == "PENDING_OPERATIONAL_UNLINK" ||
-                (l.Status == "PENDING_OPERATIONAL" && l.Case.Idtra != historicalIdtra)), ct))
+                (l.Status == "PENDING_OPERATIONAL" && historicalNumber.HasValue && !multi && l.Case.SequenceNumber != historicalNumber)), ct))
             throw new InvalidOperationException("Operational IDTRA change pending; retry acceptance after reconciliation.");
+        if (!explicitManualEvent && historicalNumber.HasValue && !multi &&
+            await db.Cases.AsNoTracking().AnyAsync(c => c.SourceQuoteId == input.QuoteId && c.SequenceNumber != historicalNumber.Value, ct))
+            throw new InvalidOperationException("Existing QUO IDTRA conflicts with supplied reservation.");
         // An acceptance can arrive before Pricing has processed a previously
         // committed link request. The verified acceptance and reservation must
         // agree on the customer, company, option and modality before reuse.
         if (!processed && !explicitManualEvent &&
-            !await db.Cases.AsNoTracking().AnyAsync(c => c.SourceQuoteId == input.QuoteId, ct))
+            !await db.Cases.AsNoTracking().AnyAsync(c => c.SourceQuoteId == input.QuoteId &&
+                (!historicalNumber.HasValue || c.SequenceNumber == historicalNumber), ct))
         {
             var pendingReservations = await db.CaseQuoteLinks.AsNoTracking()
                 .Where(l => l.QuoteOptionId == input.AcceptedOptionId && (l.Status == "PENDING_LINK" || l.Status == "PENDING_REPLACEMENT" || l.Status == "PENDING_OPERATIONAL"))
                 .Select(l => new { l.Id, l.CaseId, l.Case.Idtra, l.Case.SequenceNumber,
                     l.Case.CompanyId, l.Case.AccountId, l.Case.ModalityCode, l.Case.ApertureType })
-                .Where(l => !historicalNumber.HasValue || l.Idtra == historicalIdtra)
+                .Where(l => !historicalNumber.HasValue || l.SequenceNumber == historicalNumber)
                 .Take(2).ToArrayAsync(ct);
+            if (pendingReservations.Length == 0 && !multi && await db.CaseQuoteLinks.AsNoTracking().AnyAsync(l =>
+                l.QuoteOptionId == input.AcceptedOptionId &&
+                (l.Status == "PENDING_LINK" || l.Status == "PENDING_REPLACEMENT" || l.Status == "PENDING_OPERATIONAL"), ct))
+                throw new InvalidOperationException("Reserved IDTRA differs from accepted QUO; reconciliation required.");
             if (pendingReservations.Length > 1)
                 throw new InvalidOperationException("Ambiguous QUO reservation; no IDTRA allocated.");
             if (pendingReservations.Length == 1)
@@ -307,6 +315,8 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                     !string.Equals(reserved.ModalityCode, input.ModalityCode, StringComparison.OrdinalIgnoreCase) ||
                     !TryHistoricalNumber(reserved.Idtra, out var reservedNumber) || reserved.SequenceNumber != reservedNumber)
                     throw new InvalidOperationException("Reserved IDTRA does not match accepted QUO.");
+                // A Dynamics spelling of the same number is not a new IDTRA.
+                historicalIdtra = reserved.Idtra;
                 manualCaseId = reserved.CaseId;
                 requestId = reserved.Id;
                 if (!historicalNumber.HasValue)
@@ -323,10 +333,11 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         // An explicit historical IDTRA may already exist as a manual opening.
         // Reuse only the exact, compatible case; never re-key or merge conflicting cases.
         if (!processed && manualCaseId == Guid.Empty && requestId == Guid.Empty && historicalNumber.HasValue &&
-            !await db.Cases.AsNoTracking().AnyAsync(c => c.SourceQuoteId == input.QuoteId, ct))
+            !await db.Cases.AsNoTracking().AnyAsync(c => c.SourceQuoteId == input.QuoteId &&
+                (!historicalNumber.HasValue || c.SequenceNumber == historicalNumber), ct))
         {
             var existing = await db.Cases.AsNoTracking().SingleOrDefaultAsync(c =>
-                c.Idtra == historicalIdtra && c.SequenceNumber == historicalNumber.Value &&
+                c.SequenceNumber == historicalNumber.Value &&
                 c.ApertureType == "MANUAL" && !c.SourceQuoteId.HasValue &&
                 c.AccountId == input.AccountId && c.CompanyId == input.CompanyId, ct);
             if (existing is not null)
@@ -340,6 +351,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                 var reservation = await db.CaseQuoteLinks.SingleOrDefaultAsync(l => l.CaseId == current.Id && (l.Status == "PENDING_LINK" || l.Status == "PENDING_REPLACEMENT" || l.Status == "PENDING_OPERATIONAL"), ct);
                 if (reservation is not null)
                     throw new InvalidOperationException("Historical IDTRA already has a pending quote link.");
+                historicalIdtra = current.Idtra;
                 manualCaseId = current.Id;
                 var historicalLink = new OperationsCaseQuoteLink {
                     CaseId = current.Id, QuoteId = input.QuoteId, QuoteOptionId = input.AcceptedOptionId,
@@ -360,9 +372,10 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             var pending = await db.CaseQuoteLinks.SingleOrDefaultAsync(x => x.Id == requestId && x.CaseId == manualCaseId, ct);
             if (target is null || pending is null ||
                 target.AccountId != input.AccountId ||
-                target.CompanyId != input.CompanyId || target.Idtra != historicalIdtra ||
+                target.CompanyId != input.CompanyId || target.SequenceNumber != historicalNumber.Value ||
                 !string.Equals(target.ModalityCode, input.ModalityCode, StringComparison.OrdinalIgnoreCase) ||
-                (explicitManualEvent && pending.LinkedBy != input.ActorUserId) || pending.QuoteOptionId != input.AcceptedOptionId)
+                (explicitManualEvent && pending.LinkedBy != input.ActorUserId) || pending.QuoteOptionId != input.AcceptedOptionId ||
+                (pending.QuoteId != Guid.Empty && pending.QuoteId != input.AcceptedOptionId && pending.QuoteId != input.QuoteId))
                 throw new InvalidOperationException("Manual quote link does not match its reserved case.");
             if (processed)
             {
@@ -429,90 +442,79 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         var siblings = await db.Cases.AsNoTracking()
             .Where(x => x.SourceQuoteId == input.QuoteId)
             .OrderBy(x => x.SequenceNumber)
-            .Select(x => new { x.Id, x.Idtra, x.SequenceNumber, x.CompanyId, x.SourceQuoteOptionId })
+            .Select(x => new { x.Id, x.Idtra, x.SequenceNumber, x.CompanyId, x.AccountId, x.SourceQuoteOptionId })
             .ToArrayAsync(ct);
-        if (siblings.Any(x => x.SourceQuoteOptionId != input.AcceptedOptionId || x.CompanyId != input.CompanyId))
+        if (siblings.Any(x => x.SourceQuoteOptionId != input.AcceptedOptionId || x.CompanyId != input.CompanyId || x.AccountId != input.AccountId))
             throw new InvalidOperationException("A different commercial option or company already owns this parent QUO.");
         var previous = historicalNumber.HasValue
             ? siblings.FirstOrDefault(x => x.SequenceNumber == historicalNumber.Value)
             : siblings.FirstOrDefault();
+        // Once committed, an operational IDTRA is immutable. A conflicting historical
+        // identifier needs explicit reconciliation, not renumbering or sequence reuse.
         if (historicalNumber.HasValue && previous is null && siblings.Length > 0 &&
             (!multi || siblings.Any(x => !explicitIds.ContainsKey(x.SequenceNumber))))
-        {
-            // A legacy single-ID acceptance omitted its historical identifier.
-            // Re-key the untouched automatic opening, not its immutable UUID or relations.
-            // Never merge or delete a case that already has another authoritative IDTRA.
-            if (!processed && !multi && siblings.Length == 1 && explicitIds.Count == 1)
-            {
-                await LockSequenceAsync(db, ct);
-                var candidate = await db.Cases.SingleAsync(x => x.Id == siblings[0].Id, ct);
-                var original = await db.AcceptedQuoteSnapshots.AsNoTracking()
-                    .SingleOrDefaultAsync(x => x.CaseId == candidate.Id, ct);
-                using var originalPayload = JsonDocument.Parse(original?.SnapshotJson ?? "{}");
-                var recoveredOpening = System.Text.Json.Nodes.JsonNode.Parse(candidate.OpeningDataJson)
-                    as System.Text.Json.Nodes.JsonObject;
-                if (candidate.AccountId == input.AccountId &&
-                    candidate.ApertureType == "AUTOMATIC" && candidate.Status == "PENDING_VALIDATION" &&
-                    original is not null && recoveredOpening is not null &&
-                    StringProperty(originalPayload.RootElement, "historicalIdtra") == "" &&
-                    ArrayProperty(originalPayload.RootElement, "historicalIdtras").Length == 0 &&
-                    // Creating untouched documentary rules at opening is not actual operational work.
-                    // Any documentary activity, assignment or document still blocks historical rekey.
-                    !await db.CaseStages.AnyAsync(x => x.CaseId == candidate.Id &&
-                        (x.CompletedAtUtc != null || (x.DepartmentCode != "APERTURAS" &&
-                         (x.DepartmentCode != "DOCUMENTACION" || x.Status != "PENDING" ||
-                          x.StartedAtUtc != null || x.TeamId != null ||
-                          db.StageAssignments.Any(a => a.CaseStageId == x.Id) ||
-                          db.CaseTasks.Any(t => t.CaseStageId == x.Id &&
-                            (t.CreatedBy != Guid.Empty || t.Version != 1 || t.Status != "PENDING" ||
-                             t.CompletedAtUtc != null || t.AssignedUserId != null))))), ct) &&
-                    !await db.Documents.AnyAsync(x => x.CaseId == candidate.Id, ct) &&
-                    !await db.RoadDocumentDrafts.AnyAsync(x => x.CaseId == candidate.Id, ct) &&
-                    !await db.HouseBillDrafts.AnyAsync(x => x.CaseId == candidate.Id, ct) &&
-                    !await db.Cases.AnyAsync(x => x.Id != candidate.Id &&
-                        (x.Idtra == historicalIdtra || x.SequenceNumber == historicalNumber.Value), ct))
-                {
-                    var oldIdtra = candidate.Idtra;
-                    var oldSequence = candidate.SequenceNumber;
-                    candidate.Idtra = historicalIdtra;
-                    candidate.SequenceNumber = historicalNumber.Value;
-                    recoveredOpening["source"] = "PRICING_HISTORICAL";
-                    recoveredOpening["historicalIdtra"] = historicalIdtra;
-                    recoveredOpening["sharedQuoteIdtras"] = System.Text.Json.JsonSerializer.SerializeToNode(explicitIds.Values.ToArray());
-                    candidate.OpeningDataJson = recoveredOpening.ToJsonString();
-                    candidate.UpdatedAtUtc = DateTimeOffset.UtcNow;
-                    candidate.Version++;
-                    await RecoverHistoricalQuoteDocumentsAsync(candidate, input, ct);
-                    await RaiseSequenceFloorAsync(db, historicalNumber.Value, ct);
-                    AddPricingInboxReceipt(input.SourceEventId);
-                    OperationsAuditWriter.Case(db, candidate.Id, null, input.ActorUserId,
-                        "operations.case.historical-idtra.reconciled",
-                        new { idtra = oldIdtra, sequenceNumber = oldSequence },
-                        new { candidate.Idtra, candidate.SequenceNumber, input.QuoteId, input.SourceEventId });
-                    Enqueue("operations.case.updated.v1", new {
-                        caseId = candidate.Id, candidate.Idtra, previousIdtra = oldIdtra,
-                        candidate.Version, quoteId = input.QuoteId });
-                    await db.SaveChangesAsync(ct);
-                    // Recover only the explicitly authorized invalid tail, if it is still free.
-                    await RecoverReconciledIdtraTailLockedAsync(db, 13073, "IDTRA999.12950", "QUO-00000-000722", ct);
-                    await OperationsQuoteBindingSnapshot.EnqueueAsync(db, input.AcceptedOptionId, input.CompanyId,
-                input.AccountId, input.ActorUserId, Math.Max(1, explicitIds.Count), !processed, ct);
-            await db.SaveChangesAsync(ct);
-            await transaction.CommitAsync(ct);
-                    return new AcceptedQuoteCaseCreatedResult(candidate.Id, candidate.Idtra, true);
-                }
-            }
             throw new InvalidOperationException("Existing QUO IDTRA does not match the verified explicit list; reconciliation required.");
-        }
 
         if (processed || previous is not null)
         {
             if (previous is null)
                 throw new InvalidOperationException(
                     "Inbox event exists without an accepted quote Operations case.");
+            // Repair a lost primary link only from the original immutable acceptance.
+            // The quote lock and case lock serialize this with manual link changes.
+            var existingCaseLock = "operations-quote-link:" + previous.Id.ToString("N");
+            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({existingCaseLock}, 0));", ct);
+            var existingCase = await db.Cases.SingleAsync(x => x.Id == previous.Id, ct);
+            if (existingCase.SourceQuoteId != input.QuoteId || existingCase.SourceQuoteOptionId != input.AcceptedOptionId ||
+                existingCase.CompanyId != input.CompanyId || existingCase.AccountId != input.AccountId)
+                throw new InvalidOperationException("Existing QUO binding changed concurrently.");
+            var primary = await db.CaseQuoteLinks.SingleOrDefaultAsync(x => x.CaseId == previous.Id && x.IsPrimary, ct);
+            if (primary is null)
+            {
+                var evidence = await db.AcceptedQuoteSnapshots.AsNoTracking().SingleOrDefaultAsync(x => x.CaseId == previous.Id, ct);
+                if (evidence is null || evidence.QuoteId != input.QuoteId || evidence.AcceptedOptionId != input.AcceptedOptionId ||
+                    evidence.CommercialRevision != input.CommercialRevision ||
+                    await db.CaseQuoteLinks.AnyAsync(x => x.CaseId == previous.Id && x.QuoteOptionId == input.AcceptedOptionId, ct))
+                    throw new InvalidOperationException("Missing primary QUO link requires matching immutable acceptance evidence.");
+                using var evidencePayload = JsonDocument.Parse(evidence.SnapshotJson);
+                if (StringProperty(evidencePayload.RootElement, "quoteNumber") != input.QuoteNumber)
+                    throw new InvalidOperationException("Existing acceptance quote number mismatch.");
+                // Project costs from existing verified evidence only; a later event must not
+                // overwrite original commercial values.
+                var oldCosts = ArrayProperty(evidencePayload.RootElement, "costLines");
+                var incomingCosts = ArrayProperty(accepted, "costLines");
+                if (oldCosts.Length != incomingCosts.Length || oldCosts.Zip(incomingCosts).Any(pair =>
+                    !System.Text.Json.Nodes.JsonNode.DeepEquals(System.Text.Json.Nodes.JsonNode.Parse(pair.First.GetRawText()),
+                        System.Text.Json.Nodes.JsonNode.Parse(pair.Second.GetRawText()))))
+                    throw new InvalidOperationException("Existing acceptance cost evidence mismatch.");
+                primary = new OperationsCaseQuoteLink {
+                    CaseId = previous.Id, QuoteId = input.QuoteId, QuoteOptionId = input.AcceptedOptionId,
+                    QuoteNumber = input.QuoteNumber, IsPrimary = true, Status = "ACCEPTED",
+                    SnapshotVersion = evidence.CommercialRevision, LinkedBy = input.ActorUserId,
+                    LinkedAtUtc = evidence.AcceptedAtUtc
+                };
+                var repairedCosts = new HashSet<Guid>();
+                foreach (var item in projectableCosts)
+                    primary.Costs.Add(new OperationsCaseQuoteCost {
+                        QuoteLinkId = primary.Id,
+                        SourceCostId = item.SourceCostId != Guid.Empty && repairedCosts.Add(item.SourceCostId) ? item.SourceCostId : null,
+                        Description = item.Description, CostCode = item.CostCode, CurrencyCode = item.CurrencyCode,
+                        SupplierName = string.IsNullOrWhiteSpace(item.SupplierName) || item.SupplierName.Length > 200 ? null : item.SupplierName,
+                        CostAmount = item.UnitCost * item.Quantity, SaleAmount = item.UnitSale * item.Quantity
+                    });
+                db.CaseQuoteLinks.Add(primary);
+                existingCase.Version++;
+                existingCase.UpdatedAtUtc = DateTimeOffset.UtcNow;
+                OperationsAuditWriter.Case(db, existingCase.Id, null, input.ActorUserId, "operations.quote-link.recovered", null,
+                    new { input.QuoteId, input.AcceptedOptionId, existingCase.Idtra, input.SourceEventId });
+                Enqueue("operations.case.updated.v1", new { caseId = existingCase.Id, version = existingCase.Version, quoteId = input.QuoteId });
+                await db.SaveChangesAsync(ct);
+            }
+            else if (primary.QuoteId != input.QuoteId || primary.QuoteOptionId != input.AcceptedOptionId || primary.Status != "ACCEPTED" || primary.QuoteNumber != input.QuoteNumber)
+                throw new InvalidOperationException("Existing primary QUO link conflicts with accepted quotation.");
             // A verified historical replay can supply missing references even after the
             // IDTRA reconciliation. Do not replace the commercial snapshot or create a case.
-            if (!processed && historicalNumber.HasValue && !multi && explicitIds.Count == 1 && previous.Idtra == historicalIdtra)
+            if (!processed && historicalNumber.HasValue && !multi && explicitIds.Count == 1 && previous.SequenceNumber == historicalNumber.Value)
             {
                 var target = await db.Cases.SingleAsync(x => x.Id == previous.Id, ct);
                 if (await RecoverHistoricalQuoteDocumentsAsync(target, input, ct))
@@ -1488,78 +1490,6 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             ON CONFLICT (series_code) DO UPDATE SET
               last_number = GREATEST(operations_case_sequences.last_number, EXCLUDED.last_number), updated_at_utc = now();
             """, ct);
-
-    // Maintenance-only recovery of a proven erroneous tail allocation. The ordinary
-    // configuration endpoint remains monotonic. The immutable case audit is the proof
-    // and the durable once-only marker; the same allocation lock serializes reuse.
-    public static async Task<bool> RecoverReconciledIdtraTailAsync(OperationsDbContext db,
-        long invalidNumber, string historicalIdtra, string quoteNumber, CancellationToken ct)
-    {
-        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
-        await LockSequenceAsync(db, ct);
-        var recovered = await RecoverReconciledIdtraTailLockedAsync(db, invalidNumber, historicalIdtra, quoteNumber, ct);
-        await transaction.CommitAsync(ct);
-        return recovered;
-    }
-
-    private static async Task<bool> RecoverReconciledIdtraTailLockedAsync(OperationsDbContext db,
-        long invalidNumber, string historicalIdtra, string quoteNumber, CancellationToken ct)
-    {
-        const string recoveredAction = "operations.idtra.sequence.recovered-invalid-tail";
-        if (invalidNumber <= 1 || invalidNumber >= MaximumIdtra ||
-            !TryHistoricalNumber(historicalIdtra, out var historicalNumber) ||
-            historicalNumber >= invalidNumber ||
-            await ReadNextIdtraAsync(db, ct) != invalidNumber + 1)
-            return false;
-
-        var incorrectIdtra = $"IDTRA{invalidNumber}";
-        // Require the immediate predecessor to be an actual case, and reject
-        // any active occupation by number or visible identifier.
-        if (!await db.Cases.AsNoTracking().AnyAsync(x => x.SequenceNumber == invalidNumber - 1, ct) ||
-            await db.Cases.AsNoTracking().AnyAsync(x => x.SequenceNumber >= invalidNumber || x.Idtra == incorrectIdtra, ct))
-            return false;
-
-        var candidate = await db.Cases.AsNoTracking().SingleOrDefaultAsync(x =>
-            x.Idtra == historicalIdtra && x.SequenceNumber == historicalNumber &&
-            x.ApertureType == "AUTOMATIC" && x.SourceQuoteId != null, ct);
-        if (candidate is null || !await db.CaseQuoteLinks.AsNoTracking().AnyAsync(x =>
-            x.CaseId == candidate.Id && x.QuoteId == candidate.SourceQuoteId && x.IsPrimary &&
-            x.QuoteNumber == quoteNumber, ct))
-            return false;
-
-        if (await db.CaseAuditEntries.AsNoTracking().AnyAsync(x => x.CaseId == candidate.Id &&
-            x.ActionCode == recoveredAction, ct))
-            return false;
-
-        var prior = await db.CaseAuditEntries.AsNoTracking().Where(x => x.CaseId == candidate.Id &&
-            x.ActionCode == "operations.case.historical-idtra.reconciled").ToArrayAsync(ct);
-        if (prior.Length != 1 || prior[0].BeforeJson is null || prior[0].AfterJson is null)
-            return false;
-
-        using var before = JsonDocument.Parse(prior[0].BeforeJson!);
-        using var after = JsonDocument.Parse(prior[0].AfterJson!);
-        if (StringProperty(before.RootElement, "idtra") != incorrectIdtra ||
-            OptionalDecimalProperty(before.RootElement, "sequenceNumber") != invalidNumber ||
-            StringProperty(after.RootElement, "Idtra") != historicalIdtra ||
-            OptionalDecimalProperty(after.RootElement, "SequenceNumber") != historicalNumber ||
-            !Guid.TryParse(StringProperty(after.RootElement, "QuoteId"), out var auditedQuoteId) ||
-            auditedQuoteId != candidate.SourceQuoteId)
-            return false;
-
-        var changed = await db.Database.ExecuteSqlInterpolatedAsync($"""
-            UPDATE operations.operations_case_sequences
-            SET last_number = {invalidNumber - 1}, updated_at_utc = now()
-            WHERE series_code = '00000' AND last_number = {invalidNumber};
-            """, ct);
-        if (changed != 1) return false;
-
-        OperationsAuditWriter.Case(db, candidate.Id, null, Guid.Empty, recoveredAction,
-            new { nextNumber = invalidNumber + 1, invalidIdtra = incorrectIdtra },
-            new { nextNumber = invalidNumber, historicalIdtra, quoteNumber,
-                reason = "Verified invalid tail allocation; authorized one-time recovery", reconciliationEventId = prior[0].EventId });
-        await db.SaveChangesAsync(ct);
-        return true;
-    }
 
     public static async Task<long> ReadNextIdtraAsync(OperationsDbContext db, CancellationToken ct)
     {

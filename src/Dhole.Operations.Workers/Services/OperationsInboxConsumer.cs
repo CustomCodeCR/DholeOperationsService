@@ -97,11 +97,12 @@ public sealed class OperationsInboxConsumer(
     private async Task ProcessAsync(string stream, StreamEntry entry, CancellationToken ct)
     {
         // Pricing results are handled by their own durable group.
-        if (Field(entry, "message_type") == "pricing.operations-review.resolved.v1") return;
-        var type = Field(entry, "type");
-        var payload = Field(entry, "data");
-        var projection = OperationsRealtimeEnvelope.Parse(type, payload);
-        var validId = Guid.TryParse(Field(entry, "id"), out var eventId) && eventId != Guid.Empty;
+        if (OperationsRealtimeEnvelope.IsSeparateBusinessEvent(Field(entry, "message_type"))) return;
+        var wire = OperationsRealtimeEnvelope.ParseWire(name => Field(entry, name));
+        var type = wire?.Type ?? "";
+        var projection = wire is null ? null : OperationsRealtimeEnvelope.Parse(type, wire.Payload);
+        var eventId = wire?.Id ?? Guid.Empty;
+        var validId = eventId != Guid.Empty;
         using var scope = scopeFactory.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<OperationsDbContext>();
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);

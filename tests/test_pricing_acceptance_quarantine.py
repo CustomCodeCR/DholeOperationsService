@@ -10,6 +10,7 @@ import uuid
 ROOT = Path(__file__).resolve().parents[1]
 WORKER = ROOT / "src/Dhole.Operations.Workers/Services/OperationsPricingAcceptanceInboxWorker.cs"
 QUARANTINE = re.search(r'const string script = """\s*(.*?)\s*""";', WORKER.read_text(), re.S).group(1)
+AUTO_REPLAY = re.search(r'const string replayScript = """\s*(.*?)\s*""";', WORKER.read_text(), re.S).group(1)
 REPLAY = (ROOT / "scripts/replay_pricing_acceptance_quarantine.lua").read_text()
 
 
@@ -65,15 +66,16 @@ class PricingAcceptanceQuarantineTest(unittest.TestCase):
         self.dlq = self.stream + ":dlq"
         self.retry = self.stream + ":retry"
         self.marker = self.stream + ":replay"
+        self.cursor = self.stream + ":cursor"
         self.r("XGROUP", "CREATE", self.stream, self.group, "0-0", "MKSTREAM")
 
     def tearDown(self):
-        self.r("DEL", self.stream, self.dlq, self.retry, self.marker)
+        self.r("DEL", self.stream, self.dlq, self.retry, self.marker, self.cursor)
         self.redis.close()
 
     def add(self, event):
         return self.r("XADD", self.stream, "*", "header:source_service", "DholePricingService",
-                      "header:event_id", event, "payload_json", '{"quote":"test"}')
+                      "header:event_id", event, "message_type", "pricing.quote.accepted.v1", "payload_json", '{"quote":"test"}')
 
     def quarantine(self, entry, reason):
         return self.r("EVAL", QUARANTINE, 3, self.stream, self.dlq, self.retry,
@@ -104,6 +106,22 @@ class PricingAcceptanceQuarantineTest(unittest.TestCase):
         self.assertEqual(["ALREADY_REPLAYED", replay[1]], self.replay(dlq_id, "apply"))
         self.assertEqual(3, self.r("XLEN", self.stream))
         self.assertEqual(1, self.r("XLEN", self.dlq))
+
+    def test_transient_quarantine_automatic_replay_is_once_only_and_preserves_event(self):
+        valid = self.add(str(uuid.uuid4()))
+        permanent = self.add(str(uuid.uuid4()))
+        self.r("XREADGROUP", "GROUP", self.group, "worker", "STREAMS", self.stream, ">")
+        self.assertEqual(1, self.quarantine(valid, "CRM_HTTP_503"))
+        self.assertEqual(1, self.quarantine(permanent, "CRM_AUTHORIZATION_403"))
+        keys = (self.stream, self.dlq, self.marker, self.cursor)
+        self.assertEqual(1, self.r("EVAL", AUTO_REPLAY, 4, *keys, self.group))
+        self.assertEqual(0, self.r("EVAL", AUTO_REPLAY, 4, *keys, self.group))
+        self.r("DEL", self.cursor)  # restart/re-scan: durable marker remains
+        self.assertEqual(0, self.r("EVAL", AUTO_REPLAY, 4, *keys, self.group))
+        rows = self.r("XRANGE", self.stream, "-", "+")
+        self.assertEqual(3, len(rows))
+        self.assertEqual(rows[0][1], rows[-1][1])
+        self.assertEqual(2, self.r("XLEN", self.dlq))
 
     def test_no_ack_when_original_was_trimmed(self):
         entry = self.add(str(uuid.uuid4()))
