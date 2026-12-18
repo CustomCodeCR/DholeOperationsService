@@ -110,7 +110,7 @@ public static class OperationsCaseWorkspaceEndpoints
                 var stage = stages.FirstOrDefault(s => s.DepartmentCode == code);
                 // Superusuarios can inspect every department even before a stage exists.
                 // No write permission is invented for a stage that has not started.
-                var level = OperationsCaseAccess.IsSystemAdministrator(http.User)
+                var level = (OperationsCaseAccess.IsSystemAdministrator(http.User) || OperationsCaseAccess.HasGlobalCaseAccess(http.User))
                     ? "READ_ONLY" : "LOCKED";
                 if (stage is not null)
                 {
@@ -1380,7 +1380,7 @@ public static class OperationsCaseWorkspaceEndpoints
         if (operation is null ||
             operation.Status is not ("DRAFT" or "PENDING_VALIDATION" or "APERTURA_REQUIERE_CAMBIOS"))
             return false;
-        if (mayUpdate && OperationsCaseAccess.IsSystemAdministrator(http.User)) return true;
+        if (mayUpdate && (OperationsCaseAccess.IsSystemAdministrator(http.User) || OperationsCaseAccess.HasGlobalCaseAccess(http.User))) return true;
         if (mayUpdate && operation.ApertureType == "MANUAL" && operation.CreatedBy == actor) return true;
         var stage = await db.CaseStages.AsNoTracking()
             .Where(s => s.CaseId == id && s.DepartmentCode == "APERTURAS" &&

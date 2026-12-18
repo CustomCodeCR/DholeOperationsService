@@ -38,7 +38,7 @@ public static class OperationsWorkflow2027Endpoints
     {
         var actor = OperationsCaseAccess.UserId(http.User);
         return actor.HasValue && Has(http, "operations.itinerary.configure") &&
-            (OperationsCaseAccess.IsSystemAdministrator(http.User) ||
+            (OperationsCaseAccess.IsSystemAdministrator(http.User) || OperationsCaseAccess.HasGlobalCaseAccess(http.User) ||
              (Has(http, "operations.case.read-all") && await db.TeamMembers.AsNoTracking().AnyAsync(m =>
                 m.UserId == actor.Value && m.Team.IsActive && m.Team.CompanyId == operation.CompanyId &&
                 m.RoleCode == OperationsTeamResponsibility.OperationsHead, ct)));

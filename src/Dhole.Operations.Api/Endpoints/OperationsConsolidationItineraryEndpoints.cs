@@ -22,6 +22,8 @@ public static class OperationsConsolidationItineraryEndpoints
     {
         if (!CanRead(http) || !OperationsCaseAccess.HasScope(http.User,ManageScope)) return false;
         if (OperationsCaseAccess.IsSystemAdministrator(http.User)) return true;
+        if (OperationsCaseAccess.HasGlobalCaseAccess(http.User))
+            return await new OperationsCaseAccess(db).ResolveCompanyIdAsync(http.User, ct) == company;
         var actor=OperationsCaseAccess.UserId(http.User);
         return await db.TeamMembers.AnyAsync(m=>m.UserId==actor && m.Team.IsActive &&
             m.Team.CompanyId==company && m.RoleCode=="OPERATIONS_HEAD",ct);
