@@ -37,7 +37,7 @@ public static class OperationsCollaborationEndpoints
         var admin = OperationsCaseAccess.IsSystemAdministrator(http.User);
         var memberships = await db.TeamMembers.AsNoTracking().Where(m => m.UserId == actor.Value && m.Team.IsActive && m.Team.CompanyId == company && (!documentOnly || m.Team.DepartmentCode == "DOCUMENTACION"))
             .Select(m => new { m.TeamId, m.RoleCode, m.Team.DepartmentCode, m.IsSupervisor }).ToArrayAsync(ct);
-        var global = admin || memberships.Any(m => m.RoleCode is OperationsTeamResponsibility.LogisticsManager or OperationsTeamResponsibility.OperationsHead);
+        var global = admin || OperationsCaseAccess.HasGlobalCaseAccess(http.User) || memberships.Any(m => m.RoleCode is OperationsTeamResponsibility.LogisticsManager or OperationsTeamResponsibility.OperationsHead);
         var origin = memberships.Any(m => m.RoleCode == OperationsTeamResponsibility.OriginSupervisor && m.DepartmentCode == "COORDINACION_ORIGEN");
         // Catalog ownership is independent of the stages created so far.
         var teams = await db.Teams.AsNoTracking().Where(t => t.CompanyId == company && t.IsActive)
@@ -72,7 +72,7 @@ public static class OperationsCollaborationEndpoints
     internal static async Task<bool> CanReadInternalLogAsync(Guid caseId, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct)
     {
         if (!OperationsCaseAccess.HasScope(http.User,"operations.internal-note.read") || !await access.CanReadAsync(caseId,http.User,ct)) return false;
-        if (OperationsCaseAccess.IsSystemAdministrator(http.User)) return true;
+        if (OperationsCaseAccess.IsSystemAdministrator(http.User) || OperationsCaseAccess.HasGlobalCaseAccess(http.User)) return true;
         var actor = OperationsCaseAccess.UserId(http.User);
         if (!actor.HasValue) return false;
         var company = await db.Cases.Where(c => c.Id == caseId).Select(c => c.CompanyId).SingleAsync(ct);
@@ -95,7 +95,7 @@ public static class OperationsCollaborationEndpoints
     {
         if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.collaboration.edit-customer-status") || !await Writable(db,id,ct) || !await access.CanReadAsync(id,http.User,ct)) return false;
         var teams = await Permissions(id,http,access,db,ct);
-        if (OperationsCaseAccess.IsSystemAdministrator(http.User)) return await access.CanReadAsync(id,http.User,ct);
+        if (OperationsCaseAccess.IsSystemAdministrator(http.User) || OperationsCaseAccess.HasGlobalCaseAccess(http.User)) return await access.CanReadAsync(id,http.User,ct);
         var actor = OperationsCaseAccess.UserId(http.User);
         if (actor.HasValue && await db.Cases.AnyAsync(c=>c.Id == id && db.TeamMembers.Any(m=>m.UserId == actor.Value && m.Team.IsActive && m.Team.CompanyId == c.CompanyId && (m.RoleCode == OperationsTeamResponsibility.OperationsHead || m.RoleCode == OperationsTeamResponsibility.LogisticsManager)),ct) && await access.CanReadAsync(id,http.User,ct)) return true;
         var stages = await db.CaseStages.AsNoTracking().Where(s => s.CaseId == id && s.TeamId.HasValue).ToArrayAsync(ct);
