@@ -287,6 +287,8 @@ public sealed class OperationsOpeningCatalogValidator(IHttpClientFactory factory
             "airlineId" => new[] { "airlines" },
             "airConnectionAirport" => new[] { "pol" },
             "service" => new[] { "pricing-services" },
+            "landEquipment" => new[] { "land-equipment-sizes" },
+            "containerType" => new[] { "container-types" },
             _ => Array.Empty<string>()
         };
         if (groups.Length == 0 || id == Guid.Empty) return new("OPERATIONS_ORIGIN_CATALOG_INVALID", 400, [field]);

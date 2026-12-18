@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Dhole.Operations.Api.Integrations;
+using Dhole.Operations.Application.Cases;
 using Dhole.Operations.Domain.Services;
 using Dhole.Operations.Api.Security;
 using Dhole.Operations.Domain.Models;
@@ -33,7 +34,8 @@ public static class OperationsCaseWorkspaceEndpoints
 
     public sealed record UpdateOriginStatusRequest(long ExpectedVersion, string StatusCode);
     public sealed record ConfirmOriginWeightRequest(long ExpectedVersion, decimal Value, string Unit);
-    public sealed record UpdateOriginPlanningRequest(long ExpectedVersion, string? Etd, string? Eta, string? ConsolidationReference, string? ClientPoReference = null, string? InvoiceReference = null, string? ConsolidationId = null, int? ConsolidationNumber = null, string? BookingNumber = null, string? BookingConfirmedDate = null, string? ShippingOrderDate = null, Dictionary<string, JsonElement>? OriginDetails = null, Dictionary<string, OperationsOpeningCatalogValidator.OriginRouteSelection>? Route = null, string? Incoterm = null, decimal? ActualWeightValue = null, string? ActualWeightUnit = null, string? ShipmentType = null, string? TransportType = null, Guid? CarrierId = null, Guid? AgentId = null, string? Airline = null, string? ItineraryId = null, string? GcfMode = null, string? GcfValue = null, JsonElement? PickupLocations = null, Guid? PickupServiceId = null);
+    public sealed record UpdateOriginPlanningRequest(long ExpectedVersion, string? Etd, string? Eta, string? ConsolidationReference, string? ClientPoReference = null, string? InvoiceReference = null, string? ConsolidationId = null, int? ConsolidationNumber = null, string? BookingNumber = null, string? BookingConfirmedDate = null, string? ShippingOrderDate = null, Dictionary<string, JsonElement>? OriginDetails = null, Dictionary<string, OperationsOpeningCatalogValidator.OriginRouteSelection>? Route = null, string? Incoterm = null, decimal? ActualWeightValue = null, string? ActualWeightUnit = null, string? ShipmentType = null, string? TransportType = null, Guid? CarrierId = null, Guid? AgentId = null, string? Airline = null, string? ItineraryId = null, string? GcfMode = null, string? GcfValue = null, JsonElement? PickupLocations = null, Guid? PickupServiceId = null, Guid? OriginTeamId = null, Guid? OriginUserId = null, PlannedEquipment[]? Equipment = null);
+    public sealed record PlannedEquipment(Guid EquipmentCatalogId, int Quantity);
 
     public static bool TryExwPickupLocations(JsonElement input, out JsonArray? points)
     {
@@ -421,7 +423,7 @@ public static class OperationsCaseWorkspaceEndpoints
         // commercial snapshot, CRM executive and validated workflow are immutable here.
         api.MapPatch("/cases/{id:guid}", async (
             Guid id, UpdateCaseRequest request, HttpContext http,
-            OperationsCaseAccess access, OperationsDbContext db, OperationsCrmAccountResolver crm, CancellationToken ct) =>
+            OperationsCaseAccess access, OperationsDbContext db, OperationsCrmAccountResolver crm, OperationsOpeningCatalogValidator catalog, CancellationToken ct) =>
         {
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null || !await CanEditApertureAsync(
@@ -454,6 +456,9 @@ public static class OperationsCaseWorkspaceEndpoints
             operation.ComplexityPoints = request.ComplexityPoints;
             operation.OriginCountryCode = origin;
             operation.DestinationCountryCode = destination;
+            if (!request.OpeningData.HasValue && (before.ModalityCode != modality || before.OriginCountryCode != origin ||
+                before.DestinationCountryCode != destination))
+                return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_ROUTE_INVALID" });
             if (request.OpeningData.HasValue)
             {
                 if (request.OpeningData.Value.ValueKind != JsonValueKind.Object ||
@@ -465,6 +470,33 @@ public static class OperationsCaseWorkspaceEndpoints
                     var submitted = (System.Text.Json.Nodes.JsonObject)incoming.DeepClone();
                     var previous = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
                     OperationsCargoMeasurements.PreserveOriginFields(incoming, previous);
+                    var openingTransport = OperationsOriginTransport.Normalize(incoming["transportType"]?.ToString(), incoming["shipmentType"]?.ToString() ?? modality);
+                    var verifiedCountries = new Dictionary<string, string>(StringComparer.Ordinal);
+                    foreach (var field in new[] { "pol", "poe", "pod" })
+                    {
+                        if (string.IsNullOrWhiteSpace(incoming[field]?.ToString())) continue;
+                        var changedRoute = !JsonNode.DeepEquals(previous[field], incoming[field]) ||
+                            !JsonNode.DeepEquals(previous[field + "CatalogId"], incoming[field + "CatalogId"]) ||
+                            before.ModalityCode != modality || before.OriginCountryCode != origin || before.DestinationCountryCode != destination;
+                        if (!changedRoute) continue;
+                        if (!Guid.TryParse(incoming[field + "CatalogId"]?.ToString(), out var routeId))
+                            return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_ROUTE_INVALID", field });
+                        var resolution = await catalog.ValidateOriginRouteAsync(field,
+                            new(routeId, incoming[field + "CatalogCode"]?.ToString() ?? "", incoming[field]?.ToString() ?? ""),
+                            OperationsOriginTransport.Terminal(openingTransport), http.Request.Headers.Authorization.ToString(), ct);
+                        if (resolution.ErrorCode is not null || resolution.CountryCode is null)
+                            return Results.Json(new { code = resolution.ErrorCode ?? "OPERATIONS_ORIGIN_ROUTE_COUNTRY_UNVERIFIED", field },
+                                statusCode: resolution.ErrorCode is null ? 400 : resolution.StatusCode);
+                        verifiedCountries[field] = resolution.CountryCode;
+                    }
+                    // A persisted route is authoritative; a country-only edit must include the corresponding catalog location.
+                    if (before.OriginCountryCode != origin && !verifiedCountries.ContainsKey("pol") && !string.IsNullOrWhiteSpace(previous["pol"]?.ToString()) ||
+                        before.DestinationCountryCode != destination && !verifiedCountries.ContainsKey("pod") && !verifiedCountries.ContainsKey("poe") &&
+                        (!string.IsNullOrWhiteSpace(previous["pod"]?.ToString()) || !string.IsNullOrWhiteSpace(previous["poe"]?.ToString())))
+                        return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_ROUTE_INVALID" });
+                    OperationsRouteEditPolicy.ApplyVerifiedCountries(operation, incoming, openingTransport, verifiedCountries);
+                    if (operation.OriginCountryCode != origin || operation.DestinationCountryCode != destination)
+                        return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_ROUTE_INVALID" });
                     if (submitted.TryGetPropertyValue("itinerarySelectionId", out var itinerarySelection) && itinerarySelection is not null)
                     {
                         if (!OperationsCaseAccess.HasScope(http.User, "operations.consolidation-itinerary.read")) return Results.Forbid();
@@ -594,13 +626,19 @@ public static class OperationsCaseWorkspaceEndpoints
         // Operational dates and consolidation are controlled by the Origin stage.
         api.MapPost("/cases/{id:guid}/origin/planning", async (
             Guid id, UpdateOriginPlanningRequest input, HttpContext http,
-            OperationsCaseAccess access, OperationsDbContext db, IConfiguration configuration, OperationsCrmAccountResolver crm, OperationsOpeningCatalogValidator catalog, CancellationToken ct) =>
+            OperationsCaseAccess access, OperationsDbContext db, IConfiguration configuration, OperationsCrmAccountResolver crm, OperationsOpeningCatalogValidator catalog, IOperationsAssignmentEligibility eligibility, CancellationToken ct) =>
         {
             if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.origin.edit-planning")) return Results.Forbid();
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null || !OperationsCaseAccess.HasScope(http.User, "operations.origin.update") ||
                 !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
             await using var tx = await db.Database.BeginTransactionAsync(ct);
+            // Assignment workers acquire this pool lock before reconciliation's case lock.
+            var company = await db.Cases.AsNoTracking().Where(c => c.Id == id)
+                .Select(c => (Guid?)c.CompanyId).SingleOrDefaultAsync(ct);
+            if (!company.HasValue) return Results.NotFound();
+            var assignmentLock = company.Value.ToString("N") + ":COORDINACION_ORIGEN";
+            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({assignmentLock}, 0));", ct);
             await OperationsStageChecklistGate.LockAsync(db, id, ct);
             var operation = await db.Cases.SingleOrDefaultAsync(x => x.Id == id, ct);
             var stage = await db.CaseStages.SingleOrDefaultAsync(x =>
@@ -612,6 +650,10 @@ public static class OperationsCaseWorkspaceEndpoints
                 return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT", currentVersion = operation.Version });
             var data = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
             var previousGcf = data["gcf"]?.ToString();
+            var previousData = (JsonObject)data.DeepClone();
+            var previousOrigin = operation.OriginCountryCode;
+            var previousDestination = operation.DestinationCountryCode;
+            var previousModality = operation.ModalityCode;
             var currentShipment = data["shipmentType"]?.ToString()?.Trim().ToUpperInvariant() ?? operation.ModalityCode;
             var currentTransport = OperationsOriginTransport.Normalize(data["transportType"]?.ToString(), operation.ModalityCode);
             var shipment = input.ShipmentType?.Trim().ToUpperInvariant() ?? currentShipment;
@@ -626,17 +668,23 @@ public static class OperationsCaseWorkspaceEndpoints
                     var nextModality = OperationsOriginTransport.Modality(transportType, shipment);
                     var progress = await db.OriginProgress.AsNoTracking().SingleOrDefaultAsync(x => x.CaseStageId == stage.Id, ct);
                     if (progress?.ActualDepartureAtUtc is not null ||
-                        await db.ItineraryLegs.AnyAsync(x => x.CaseId == id, ct))
+                        await db.ItineraryLegs.AnyAsync(x => x.CaseId == id && x.Status != "CANCELLED", ct))
                         return Results.Conflict(new { code = "OPERATIONS_ORIGIN_CLASSIFICATION_ITINERARY_REVIEW_REQUIRED" });
                     if (progress is not null && !OperationsOriginStatusPolicy.Allowed(nextModality, data.ToJsonString()).Contains(progress.StatusCode))
-                        return Results.Conflict(new { code = "OPERATIONS_ORIGIN_CLASSIFICATION_STATUS_REVIEW_REQUIRED" });
+                    {
+                        var tracked = await db.OriginProgress.SingleAsync(x => x.CaseStageId == stage.Id, ct);
+                        var previousStatus = tracked.StatusCode;
+                        tracked.StatusCode = "ORIGIN_COORDINATION";
+                        tracked.Version++; tracked.UpdatedAtUtc = DateTimeOffset.UtcNow;
+                        OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.origin.status.reclassified",
+                            new { status = previousStatus }, new { status = tracked.StatusCode });
+                    }
                     // Never discard physical identifiers or change the opening quantity/type of equipment implicitly.
                     if (shipment != currentShipment &&
                         (data["equipmentUnits"] is System.Text.Json.Nodes.JsonArray units &&
                             units.Any(row => row is System.Text.Json.Nodes.JsonObject unit &&
                                 new[] { "containerNumber", "sealNumber", "equipmentLoadedDate" }.Any(key => !string.IsNullOrWhiteSpace(unit[key]?.ToString()))) ||
-                         (shipment is "FCL" or "FTL" && (OperationsOriginDetails.ExpectedEquipmentCount(data) is null ||
-                            currentShipment != shipment))))
+                         (shipment is "FCL" or "FTL" && input.Equipment is null)))
                         return Results.Conflict(new { code = "OPERATIONS_ORIGIN_CLASSIFICATION_EQUIPMENT_REVIEW_REQUIRED" });
                     if (OperationsOriginTransport.Terminal(currentTransport) != OperationsOriginTransport.Terminal(transportType) &&
                         (input.Route is null || !input.Route.ContainsKey("pol") || !input.Route.ContainsKey("poe")))
@@ -652,6 +700,42 @@ public static class OperationsCaseWorkspaceEndpoints
                         previous, new { shipment, transport = transportType, modality = nextModality });
                 }
             }
+            if (input.Equipment is not null)
+            {
+                if (shipment is not ("FCL" or "FTL") || input.Equipment.Length is < 1 or > 100 ||
+                    input.Equipment.Any(x => x is null || x.EquipmentCatalogId == Guid.Empty || x.Quantity is < 1 or > 100) ||
+                    input.Equipment.Sum(x => x.Quantity) > 100 ||
+                    input.Equipment.Select(x => x.EquipmentCatalogId).Distinct().Count() != input.Equipment.Length)
+                    return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_EQUIPMENT_INVALID" });
+                var planned = new JsonArray();
+                foreach (var row in input.Equipment)
+                {
+                    var verified = await catalog.ValidateOriginReferenceAsync(shipment == "FTL" ? "landEquipment" : "containerType",
+                        row.EquipmentCatalogId, http.Request.Headers.Authorization.ToString(), ct);
+                    if (verified.ErrorCode is not null)
+                        return Results.Json(new { code = verified.ErrorCode, field = "equipment" }, statusCode: verified.StatusCode);
+                    planned.Add(new JsonObject { ["equipmentCatalogId"] = row.EquipmentCatalogId.ToString("D"),
+                        ["equipmentCatalogCode"] = verified.Code, ["equipmentType"] = verified.Label, ["quantity"] = row.Quantity });
+                }
+                if (!JsonNode.DeepEquals(data["equipment"], planned))
+                {
+                    // Never remove identifiers or measurements recorded for physical units.
+                    if (data["equipmentUnits"] is JsonArray executed && executed.OfType<JsonObject>().Any(unit =>
+                        unit.Any(x => x.Value is not null && !string.IsNullOrWhiteSpace(x.Value.ToString()))))
+                        return Results.Conflict(new { code = "OPERATIONS_ORIGIN_CLASSIFICATION_EQUIPMENT_REVIEW_REQUIRED" });
+                    data["equipment"] = planned;
+                    data["equipmentUnits"] = null;
+                    OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.origin.equipment-plan.updated",
+                        previousData["equipment"], planned);
+                }
+            }
+            else if (classificationChanged && shipment is not ("FCL" or "FTL"))
+            {
+                // Keep measurements and physical unit history, but it is no longer the active planned group.
+                data["equipment"] = null;
+                OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.origin.equipment-plan.updated",
+                    previousData["equipment"], null);
+            }
             if ((shipment is "FTL" or "LTL") && transportType == "ROAD")
             {
                 data["shipmentType"] = shipment;
@@ -660,7 +744,11 @@ public static class OperationsCaseWorkspaceEndpoints
             if (classificationChanged &&
                 (Guid.TryParse(data["sharedItineraryId"]?.ToString(), out _) || Guid.TryParse(data["consolidationId"]?.ToString(), out _)) &&
                 input.ItineraryId is null)
-                return Results.Conflict(new { code = "OPERATIONS_ORIGIN_CLASSIFICATION_ITINERARY_REVIEW_REQUIRED" });
+            {
+                OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.origin.itinerary.unlinked-on-reclassification",
+                    new { itinerary = data["sharedItineraryId"]?.DeepClone(), consolidation = data["consolidationId"]?.DeepClone() }, null);
+                OperationsConsolidationSchedulePolicy.ClearLink(data);
+            }
             var consolidationType = input.OriginDetails is not null && input.OriginDetails.TryGetValue("consolidationType", out var selectedType)
                 ? selectedType.ValueKind == JsonValueKind.String ? selectedType.GetString() : null
                 : data["consolidationType"]?.ToString();
@@ -699,11 +787,15 @@ public static class OperationsCaseWorkspaceEndpoints
             }
             if (input.Route is { Count: > 0 } || input.Incoterm is not null)
             {
-                if (input.Route is { Count: > 0 } && await db.ItineraryLegs.AnyAsync(x => x.CaseId == id, ct))
+                if (input.Route is { Count: > 0 } && input.Route.Any(x =>
+                        x.Value is not null && !string.Equals(x.Value.Id.ToString("D"), data[x.Key + "CatalogId"]?.ToString(), StringComparison.OrdinalIgnoreCase)) &&
+                    (await db.ItineraryLegs.AnyAsync(x => x.CaseId == id && x.Status != "CANCELLED", ct) ||
+                    await db.OriginProgress.AnyAsync(x => x.CaseStageId == stage.Id && x.ActualDepartureAtUtc != null, ct)))
                     return Results.Conflict(new { code = "OPERATIONS_ORIGIN_ROUTE_ITINERARY_REVIEW_REQUIRED" });
                 var beforeRoute = data.DeepClone();
                 var transport = OperationsOriginTransport.Terminal(transportType);
                 if (input.Route is { Count: > 3 }) return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_ROUTE_INVALID" });
+                var verifiedCountries = new Dictionary<string, string>(StringComparer.Ordinal);
                 if (input.Route is not null) foreach (var (field, selection) in input.Route)
                 {
                     if (selection is null || (field == "pod" && !OperationsOriginTransport.UsesPod(transportType))) return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_ROUTE_INVALID", field });
@@ -711,15 +803,24 @@ public static class OperationsCaseWorkspaceEndpoints
                         http.Request.Headers.Authorization.ToString(), ct);
                     if (result.ErrorCode is not null)
                         return Results.Json(new { code = result.ErrorCode, field }, statusCode: result.StatusCode);
-                    var expectedCountry = field == "pol" ? operation.OriginCountryCode :
-                        field == "pod" ? operation.DestinationCountryCode :
-                        OperationsOriginRouting.Country("", data["poe"]?.ToString() ?? "");
-                    if (string.IsNullOrWhiteSpace(expectedCountry) || !string.Equals(expectedCountry, result.CountryCode, StringComparison.OrdinalIgnoreCase))
-                        return Results.Conflict(new { code = "OPERATIONS_ORIGIN_ROUTE_COUNTRY_REVIEW_REQUIRED", field });
+                    if (result.CountryCode is null)
+                        return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_ROUTE_COUNTRY_UNVERIFIED", field });
+                    verifiedCountries[field] = result.CountryCode;
                     data[field] = selection.Label.Trim();
                     data[field + "CatalogId"] = selection.Id.ToString("D");
                     data[field + "CatalogCode"] = selection.Code.Trim();
                     data[field + "TerminalType"] = field == "pod" ? "SD" : transport;
+                }
+                OperationsRouteEditPolicy.ApplyVerifiedCountries(operation, data, transportType, verifiedCountries);
+                if (input.ItineraryId is null && (previousOrigin != operation.OriginCountryCode ||
+                    previousDestination != operation.DestinationCountryCode ||
+                    !JsonNode.DeepEquals(beforeRoute["poeCatalogId"], data["poeCatalogId"]) ||
+                    !JsonNode.DeepEquals(beforeRoute["polCatalogId"], data["polCatalogId"])) &&
+                    (Guid.TryParse(data["sharedItineraryId"]?.ToString(), out _) || Guid.TryParse(data["consolidationId"]?.ToString(), out _)))
+                {
+                    OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.origin.itinerary.unlinked-on-route-edit",
+                        new { itinerary = data["sharedItineraryId"]?.DeepClone(), consolidation = data["consolidationId"]?.DeepClone() }, null);
+                    OperationsConsolidationSchedulePolicy.ClearLink(data);
                 }
                 if (input.Incoterm is not null)
                 {
@@ -738,8 +839,10 @@ public static class OperationsCaseWorkspaceEndpoints
                     data["roadCapacityConfirmed"] = null; data["roadRouteConfirmed"] = null;
                 }
                 OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.origin.route.updated",
-                    new { pol = beforeRoute["pol"], poe = beforeRoute["poe"], pod = beforeRoute["pod"], incoterm = beforeRoute["incoterm"] },
-                    new { pol = data["pol"], poe = data["poe"], pod = data["pod"], incoterm = data["incoterm"] });
+                    new { pol = beforeRoute["pol"], poe = beforeRoute["poe"], pod = beforeRoute["pod"], incoterm = beforeRoute["incoterm"],
+                        originCountry = previousOrigin, destinationCountry = previousDestination, entryCountry = beforeRoute["entryCountryCode"] },
+                    new { pol = data["pol"], poe = data["poe"], pod = data["pod"], incoterm = data["incoterm"],
+                        originCountry = operation.OriginCountryCode, destinationCountry = operation.DestinationCountryCode, entryCountry = data["entryCountryCode"] });
             }
             // EXW must include a physical collection point and a real catalog
             // service. Preserve an existing explicit pickup if the term changes away.
@@ -966,6 +1069,20 @@ public static class OperationsCaseWorkspaceEndpoints
             }
             catch (ArgumentException) { return Results.BadRequest(new { code = "OPERATIONS_GCF_REFERENCE_INVALID" }); }
             operation.OpeningDataJson = data.ToJsonString();
+            var coverageChanged = previousModality != operation.ModalityCode || currentShipment != shipment ||
+                currentTransport != transportType || previousOrigin != operation.OriginCountryCode ||
+                previousDestination != operation.DestinationCountryCode ||
+                !JsonNode.DeepEquals(previousData["entryCountryCode"], data["entryCountryCode"]);
+            string? teamResult;
+            try
+            {
+                teamResult = await OperationsRouteEditCoordinator.ReconcileAsync(db, operation, stage, actor.Value,
+                    previousDestination, coverageChanged, input.OriginTeamId, input.OriginUserId,
+                    OperationsCaseAccess.HasScope(http.User, "operations.assignment.manage"), eligibility, ct);
+            }
+            catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" }); }
+            if (teamResult is not null)
+                return teamResult == "FORBIDDEN" ? Results.Forbid() : Results.BadRequest(new { code = teamResult });
             if (newPickupReview is not null && newPickupService is not null &&
                 !await OperationsCommercialReviewEndpoints.TryQueueExwCommercialReviewAsync(
                     operation, newPickupReview, http, access, db, configuration, ct))
@@ -993,7 +1110,8 @@ public static class OperationsCaseWorkspaceEndpoints
             try
             {
                 await db.SaveChangesAsync(ct);
-                if (OperationsMaritimeChecklistPolicy.Applies(operation.ModalityCode, data) || OperationsFtlChecklistPolicy.Applies(operation.ModalityCode, data) || OperationsAirChecklistPolicy.Applies(operation.ModalityCode, data))
+                if (coverageChanged || input.Route is { Count: > 0 } || input.Incoterm is not null || input.OriginTeamId.HasValue ||
+                    OperationsMaritimeChecklistPolicy.Applies(operation.ModalityCode, data) || OperationsFtlChecklistPolicy.Applies(operation.ModalityCode, data) || OperationsAirChecklistPolicy.Applies(operation.ModalityCode, data))
                 {
                     await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);
                     await db.SaveChangesAsync(ct);
@@ -1006,6 +1124,12 @@ public static class OperationsCaseWorkspaceEndpoints
                 await tx.CommitAsync(ct);
             }
             catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" }); }
+            if (coverageChanged && stage.Status == "PENDING")
+            {
+                await OperationsRouteEditCoordinator.AssignPendingOriginAsync(http, id, stage.Id, actor.Value, ct);
+                // The pool may have created another case revision after this transaction.
+                await db.Entry(operation).ReloadAsync(ct);
+            }
             await OperationsPreparationEndpoints.AssignQueuedTransitAsync(id, http, ct);
             return Results.Ok(new { operation.Id, operation.Version });
         });
