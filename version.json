@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "1.17.0",
-  "ecosystemVersion": "7.16.0",
-  "releaseId": "DH-20261218-ORIGIN-TIMELINE-TEAMS-7160",
+  "version": "1.18.0",
+  "ecosystemVersion": "7.17.0",
+  "releaseId": "DH-20261218-IDTRA-CANCELLATION-7170",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261218-ORIGIN-TIMELINE-TEAMS-7160"
+  "businessReleaseId": "DH-20261218-IDTRA-CANCELLATION-7170"
 }

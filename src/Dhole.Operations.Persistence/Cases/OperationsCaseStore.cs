@@ -466,10 +466,19 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             // The quote lock and case lock serialize this with manual link changes.
             var existingCaseLock = "operations-quote-link:" + previous.Id.ToString("N");
             await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({existingCaseLock}, 0));", ct);
-            var existingCase = await db.Cases.SingleAsync(x => x.Id == previous.Id, ct);
+            var existingCase = (await db.Cases.FromSqlInterpolated(
+                $"SELECT * FROM operations.operations_cases WHERE id={previous.Id} FOR UPDATE").ToListAsync(ct)).Single();
             if (existingCase.SourceQuoteId != input.QuoteId || existingCase.SourceQuoteOptionId != input.AcceptedOptionId ||
                 existingCase.CompanyId != input.CompanyId || existingCase.AccountId != input.AccountId)
                 throw new InvalidOperationException("Existing QUO binding changed concurrently.");
+            if (existingCase.Status == "CANCELLED")
+            {
+                // A verified replay must neither reopen the cancelled IDTRA nor allocate a replacement.
+                if (!processed) AddPricingInboxReceipt(input.SourceEventId);
+                await db.SaveChangesAsync(ct);
+                await transaction.CommitAsync(ct);
+                return new AcceptedQuoteCaseCreatedResult(existingCase.Id, existingCase.Idtra, true);
+            }
             var primary = await db.CaseQuoteLinks.SingleOrDefaultAsync(x => x.CaseId == previous.Id && x.IsPrimary, ct);
             if (primary is null)
             {
@@ -1191,6 +1200,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             pools = pools.Where(pool => pool.Team.Id == stage.TeamId.Value).ToList();
         var load = await db.StageAssignments.AsNoTracking()
             .Where(x => x.ReleasedAtUtc == null && x.CaseStage.Case.CompanyId == operation.CompanyId &&
+                x.CaseStage.Case.Status != "CANCELLED" &&
                 x.CaseStage.Status != "COMPLETED" && x.CaseStage.Status != "SKIPPED")
             .GroupBy(x => x.UserId).Select(g => new { UserId = g.Key, Points = g.Sum(x => x.AssignedPoints) })
             .ToDictionaryAsync(x => x.UserId, x => x.Points, ct);

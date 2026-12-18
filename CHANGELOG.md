@@ -1,3 +1,7 @@
+## [1.18.0] - 2026-12-18
+
+- Cancelación terminal de expedientes IDTRA, release coordinado 7.17.0.
+
 ## [1.17.0] - 2026-12-18
 
 - Selección automática del responsable al editar equipos, usando capacidad y elegibilidad; conservar asignaciones vigentes y la decisión manual de equipo frente a reconciliación de ruta.

@@ -50,7 +50,7 @@ public static class OperationsDashboardEndpoints
             if (teamId.HasValue && !teams.Any(t => t.Id == teamId.Value))
                 return Results.Forbid();
 
-            var query = access.FilterVisibleCases(db.Cases.AsNoTracking(), http.User, company, teamId, includeDocumentation: true);
+            var query = access.FilterVisibleCases(db.Cases.AsNoTracking().Where(c => c.Status != "CANCELLED"), http.User, company, teamId, includeDocumentation: true);
 
             var documentaryView = teamId.HasValue
                 ? teams.Any(t => t.Id == teamId.Value && t.DepartmentCode == "DOCUMENTACION")
