@@ -64,7 +64,7 @@ public sealed class OperationsConfigSchemaMigrationTests
                       ('202611120001_InitialOperations','10.0.13'),
                       ('202611162310_OperationsFoundation','10.0.13'),
                       ('202611170310_OperationsFirstTables','10.0.13');
-                    CREATE TABLE public.operations_cases (id uuid PRIMARY KEY);
+                    CREATE TABLE public.operations_cases (id uuid PRIMARY KEY, created_at_utc timestamptz NOT NULL, updated_at_utc timestamptz NOT NULL);
                     CREATE TABLE public.operations_case_stages (
                         id uuid PRIMARY KEY,
                         case_id uuid NOT NULL REFERENCES public.operations_cases(id)
@@ -182,7 +182,9 @@ public sealed class OperationsConfigSchemaMigrationTests
                            AND (SELECT count(*) FROM information_schema.tables
                               WHERE table_schema='public' AND table_name LIKE 'operations_%') = 0
                            AND (SELECT count(*) FROM operations.outbox_messages) = 2
-                           AND (SELECT count(*) FROM operations.inbox_messages) = 1;
+                           AND (SELECT count(*) FROM operations.inbox_messages) = 1
+                           AND to_regclass('operations.ix_operations_cases_created_at_utc_id') IS NOT NULL
+                           AND to_regclass('operations.ix_operations_cases_updated_at_utc_id') IS NOT NULL;
                     """, sql);
                 Assert.IsTrue((bool)(await assertSql.ExecuteScalarAsync())!);
             }
