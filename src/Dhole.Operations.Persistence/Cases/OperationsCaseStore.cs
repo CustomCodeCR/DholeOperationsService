@@ -1177,7 +1177,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                 return null;
         }
         var repairingRegional = regionalRoad && pools.Count == 1 &&
-            (stage.TeamId != pools[0].Team.Id || activeAssignment is not null &&
+            (stage.TeamId.HasValue && stage.TeamId != pools[0].Team.Id || activeAssignment is not null &&
              (activeAssignment.TeamId != pools[0].Team.Id || !pools[0].Team.Members.Any(m => m.UserId == activeAssignment.UserId)));
         if (activeAssignment is not null && !repairing && !repairingRegional) return null;
         if (terrestrialOrigin && stage.TeamId.HasValue && !repairing && !regionalRoad)
@@ -1232,7 +1232,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                 {
                     TeamId = pool.Team.Id, member.UserId, pool.Priority,
                     RelativeLoad = (load.GetValueOrDefault(member.UserId) + operation.ComplexityPoints)
-                        / Math.Max(member.CapacityPoints, 1m)
+                        / (member.CapacityPoints > 0 ? member.CapacityPoints : 1m)
                 }))
             .OrderByDescending(x => regionalRoad && x.UserId == activeAssignment?.UserId)
             .ThenBy(x => x.RelativeLoad).ThenByDescending(x => x.Priority)
@@ -1283,7 +1283,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         }
         if (selected is null)
         {
-            if ((isOrigin || workflowStage) && stage.TeamId == null)
+            if ((regionalRoad || isOrigin || workflowStage) && stage.TeamId == null)
             {
                 var teamIds = pools.Select(p => p.Team.Id).Distinct().ToArray();
                 if (teamIds.Length == 1)
