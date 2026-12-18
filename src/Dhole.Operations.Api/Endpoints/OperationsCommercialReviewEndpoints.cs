@@ -807,6 +807,60 @@ public static class OperationsCommercialReviewEndpoints
         return true;
     }
 
+    // Called by the authorized case edit, before reassignment removes the actor's
+    // stage access. Preserve the accepted QUO and use the ordinary discrepancy
+    // command's durable business identity and lock, never a second Pricing API.
+    internal static async Task TryQueueRouteCommercialReviewAsync(OperationsCase operation,
+        string previousOpeningJson, string previousModality, Guid actor, HttpContext http,
+        OperationsCaseAccess access, OperationsDbContext db, IConfiguration configuration, CancellationToken ct)
+    {
+        if (operation.SourceQuoteId is null || operation.SourceQuoteOptionId is null ||
+            !(await CanRequestDiscrepancyAsync(operation, http, access, db, ct) ||
+                await access.CanEditGeneralCaseAsync(operation.Id, http.User, ct))) return;
+        var key = "operations-quote-discrepancy:" + operation.Id.ToString("N");
+        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0));", ct);
+        var snapshot = await OperationsCostRevisionReference.LoadAsync(db, operation.Id, ct);
+        if (snapshot is null) return;
+
+        IReadOnlyDictionary<string, string> incoterms;
+        try
+        {
+            incoterms = await http.RequestServices.GetRequiredService<Dhole.Operations.Infrastructure.OperationsIncotermCatalog>()
+                .ResolveAsync(ct, previousOpeningJson, operation.OpeningDataJson, snapshot.SnapshotJson);
+        }
+        catch (Grpc.Core.RpcException ex) when (!ct.IsCancellationRequested)
+        {
+            // Route identities and literal terms are still verifiable. A Config
+            // outage must not block saving the case or manufacture an Incoterm.
+            http.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("OperationsCommercialReview")
+                .LogWarning(ex, "Incoterm lookup unavailable for route review {CaseId}", operation.Id);
+            incoterms = new Dictionary<string, string>();
+        }
+        var previousOperation = new OperationsCase { Id = operation.Id, ApertureType = operation.ApertureType,
+            ModalityCode = previousModality, OpeningDataJson = previousOpeningJson };
+        var previous = OperationsQuoteComparison.Compare(previousOperation, snapshot, incoterms: incoterms);
+        var current = await CompareAuthorizedAsync(operation, snapshot, http, db, ct, incoterms);
+        var review = OperationsQuoteComparison.CreateRouteEditReview(operation, snapshot, previous, current, actor,
+            CostThreshold(configuration));
+        if (review is null) return;
+        // Existing requests are immutable unless explicitly amended by the user.
+        // Repeated edits neither duplicate them nor overwrite Pricing's claimed work.
+        if (db.QuoteDiscrepancyReviews.Local.Any(x => x.CaseId == operation.Id &&
+                (x.Fingerprint == review.Fingerprint || (x.CommercialRevision == review.CommercialRevision &&
+                    (x.Status == "PENDING_PRICING" || x.Status == "REVIEWING")))) ||
+            await db.QuoteDiscrepancyReviews.AnyAsync(x => x.CaseId == operation.Id &&
+                (x.Fingerprint == review.Fingerprint || (x.CommercialRevision == review.CommercialRevision &&
+                    (x.Status == "PENDING_PRICING" || x.Status == "REVIEWING"))), ct)) return;
+        db.QuoteDiscrepancyReviews.Add(review);
+        db.OutboxMessages.Add(OperationsOutboxFactory.CreateQuoteDiscrepancyReview(operation, review, snapshot));
+        OperationsAuditWriter.Case(db, operation.Id, null, actor, "operations.pricing-review.route-edit-requested",
+            null, new { reviewId = review.Id, review.CommercialRevision, review.Fingerprint });
+        db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.discrepancy.detected.v1",
+            JsonSerializer.Serialize(new { caseId = operation.Id, reviewRequestId = review.Id,
+                severity = OperationsQuoteComparison.RequiresFullRequotation(current, CostThreshold(configuration)) ? "RED" : "YELLOW",
+                version = operation.Version + 1 })));
+    }
+
     public static bool MatchesModificationQuote(Guid expectedRateId, Guid? linkedRateId, Guid? acceptedRateId) =>
         expectedRateId != Guid.Empty && linkedRateId == expectedRateId && acceptedRateId == expectedRateId;
 
@@ -827,11 +881,12 @@ public static class OperationsCommercialReviewEndpoints
     }
 
     private static async Task<OperationsQuoteComparison.Result> CompareAuthorizedAsync(OperationsCase operation,
-        OperationsAcceptedQuoteSnapshot? snapshot, HttpContext http, OperationsDbContext db, CancellationToken ct)
+        OperationsAcceptedQuoteSnapshot? snapshot, HttpContext http, OperationsDbContext db, CancellationToken ct,
+        IReadOnlyDictionary<string, string>? resolvedIncoterms = null)
     {
         var proposals = await db.CaseServiceLines.AsNoTracking().Where(x => x.CaseId == operation.Id &&
             x.Source == OperationsQuoteComparison.QuoteProposalSource).ToArrayAsync(ct);
-        var incoterms = await http.RequestServices.GetRequiredService<Dhole.Operations.Infrastructure.OperationsIncotermCatalog>()
+        var incoterms = resolvedIncoterms ?? await http.RequestServices.GetRequiredService<Dhole.Operations.Infrastructure.OperationsIncotermCatalog>()
             .ResolveAsync(ct, operation.OpeningDataJson, snapshot?.SnapshotJson);
         var comparison = OperationsQuoteComparison.Compare(operation, snapshot, proposals, incoterms);
         if (snapshot is null || !OperationsCaseAccess.HasScope(http.User, "operations.cost.read") ||

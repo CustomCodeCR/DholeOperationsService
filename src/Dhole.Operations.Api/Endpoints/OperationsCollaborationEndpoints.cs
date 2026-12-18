@@ -44,14 +44,19 @@ public static class OperationsCollaborationEndpoints
             .OrderBy(t => t.Name).ThenBy(t => t.Id)
             .Select(t => new { t.Id, t.Name, t.DepartmentCode,
                 StageIds = db.CaseStages.Where(s => s.CaseId == caseId && s.TeamId == t.Id && s.Status != "SKIPPED").Select(s => s.Id).ToArray() }).ToArrayAsync(ct);
+        var support = await db.CaseTeamAssociations.AsNoTracking()
+            .Where(a => a.CaseId == caseId && a.ReleasedAtUtc == null && a.Team.IsActive && a.Team.CompanyId == company)
+            .Select(a => new { a.TeamId, a.UserId }).ToArrayAsync(ct);
         var result = new List<TeamAccess>();
         foreach (var t in teams) {
             var member = memberships.Any(m => m.TeamId == t.Id);
             var supervise = memberships.Any(m => m.TeamId == t.Id && m.IsSupervisor && m.RoleCode != OperationsTeamResponsibility.Operator);
-            var manage = global || (origin && t.DepartmentCode == "COORDINACION_ORIGEN");
+            var associated = !documentOnly && member && support.Any(a => a.TeamId == t.Id);
+            var assignedSupport = associated && support.Any(a => a.TeamId == t.Id && a.UserId == actor.Value);
+            var manage = global || (origin && t.DepartmentCode == "COORDINACION_ORIGEN") || (associated && supervise);
             if (documentOnly && t.DepartmentCode != "DOCUMENTACION") continue;
             var canNote = !documentOnly && (manage || supervise);
-            var canCreateNote = canNote;
+            var canCreateNote = canNote || (assignedSupport && OperationalNoteDepartment(t.DepartmentCode));
             if (!documentOnly && !canCreateNote && member && OperationalNoteDepartment(t.DepartmentCode))
                 foreach (var stageId in t.StageIds)
                     if (await access.CanEditAssignedStageAsync(stageId,http.User,ct)) { canCreateNote = true; break; }

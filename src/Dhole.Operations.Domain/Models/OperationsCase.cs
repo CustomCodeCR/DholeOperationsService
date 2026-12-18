@@ -99,3 +99,18 @@ public sealed class OperationsStageAssignment
     public DateTimeOffset AssignedAtUtc { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset? ReleasedAtUtc { get; set; }
 }
+
+/// <summary>Explicit supporting team responsibility, independent of exclusive primary stage assignment.</summary>
+public sealed class OperationsCaseTeamAssociation
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid CaseId { get; set; }
+    public OperationsCase Case { get; set; } = null!;
+    public Guid TeamId { get; set; }
+    public OperationsTeam Team { get; set; } = null!;
+    public Guid UserId { get; set; }
+    public Guid AssignedBy { get; set; }
+    public DateTimeOffset AssignedAtUtc { get; set; } = DateTimeOffset.UtcNow;
+    public Guid? ReleasedBy { get; set; }
+    public DateTimeOffset? ReleasedAtUtc { get; set; }
+}

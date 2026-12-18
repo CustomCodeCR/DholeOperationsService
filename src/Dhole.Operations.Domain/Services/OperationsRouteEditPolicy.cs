@@ -7,6 +7,9 @@ namespace Dhole.Operations.Domain.Services;
 /// A legacy country or user-provided label must not veto a valid new location.</summary>
 public static class OperationsRouteEditPolicy
 {
+    public static bool CanReassignOriginStage(OperationsCaseStage stage) =>
+        stage.DepartmentCode == "COORDINACION_ORIGEN" && stage.Status is ("READY" or "IN_PROGRESS" or "PENDING");
+
     public static void ApplyVerifiedCountries(OperationsCase operation, JsonObject opening, string transport,
         IReadOnlyDictionary<string, string> countries)
     {

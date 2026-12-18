@@ -95,7 +95,7 @@ public static class OperationsItineraryEndpoints
                 foreach (var stage in stages.Where(s => authorized.Contains(s.Id) && s.DepartmentCode == "TRANSITO" &&
                     (s.Status is "READY" or "IN_PROGRESS")))
                     if (await access.CanEditAssignedStageAsync(stage.Id, http.User, ct)) editableTransit.Add(stage.Id);
-            var legs = await db.ItineraryLegs.AsNoTracking().Where(x => x.CaseId == id).OrderBy(x => x.Sequence).ToArrayAsync(ct);
+            var legs = await db.ItineraryLegs.AsNoTracking().Where(x => x.CaseId == id && x.Status != "CANCELLED").OrderBy(x => x.Sequence).ToArrayAsync(ct);
             var actualScope = Has(http, "dhole.operations.itinerary.confirm-actuals");
             var originCompleted = stages.Any(s => s.DepartmentCode == "COORDINACION_ORIGEN" && s.Status == "COMPLETED");
             var now = DateTimeOffset.UtcNow;
@@ -261,7 +261,7 @@ public static class OperationsItineraryEndpoints
                 if (serviceIds.Distinct().Count() != serviceIds.Length)
                     return Results.Conflict(new { code = "OPERATIONS_ITINERARY_SERVICE_ALLOCATION_REVIEW" });
 
-                var existing = await db.ItineraryLegs.AsNoTracking().Where(x => x.CaseId == id).OrderBy(x => x.Sequence).ToArrayAsync(ct);
+                var existing = await db.ItineraryLegs.AsNoTracking().Where(x => x.CaseId == id && x.Status != "CANCELLED").OrderBy(x => x.Sequence).ToArrayAsync(ct);
                 if (existing.Length > 0)
                 {
                     // Create-only: exact replay can return existing IDs; never
@@ -340,7 +340,7 @@ public static class OperationsItineraryEndpoints
             {
                 await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
                 await OperationsStageChecklistGate.LockAsync(db, id, ct);
-                var allLegs = await db.ItineraryLegs.Where(x => x.CaseId == id).ToArrayAsync(ct);
+                var allLegs = await db.ItineraryLegs.Where(x => x.CaseId == id && x.Status != "CANCELLED").ToArrayAsync(ct);
                 var leg = allLegs.SingleOrDefault(x => x.Id == legId);
                 var operation = await db.Cases.SingleOrDefaultAsync(c => c.Id == id, ct);
                 if (leg is null || operation is null || operation.Status is "CANCELLED" or "COMPLETED" ||

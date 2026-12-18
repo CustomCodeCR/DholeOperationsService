@@ -35,35 +35,10 @@ internal static class OperationsRouteEditCoordinator
         var previousTeam = origin.TeamId;
         if (explicitAssignment)
         {
-            if (!await db.TeamMembers.AsNoTracking().AnyAsync(m => m.TeamId == teamId!.Value &&
-                m.UserId == userId!.Value && m.IsAvailable && m.CapacityPoints > 0 && m.Team.IsActive &&
-                m.Team.CompanyId == operation.CompanyId && m.Team.DepartmentCode == origin.DepartmentCode, ct))
-                return "OPERATIONS_ORIGIN_ASSIGNMENT_INVALID";
-            var recipient = await eligibility.GetRecipientAsync(userId!.Value, ct);
-            if (recipient is null) return "OPERATIONS_ORIGIN_ASSIGNMENT_INVALID";
-            var active = await db.StageAssignments.Where(x => x.CaseStageId == origin.Id && x.ReleasedAtUtc == null).ToListAsync(ct);
-            if (active.Count != 1 || active[0].TeamId != teamId || active[0].UserId != userId)
-            {
-                foreach (var row in active) row.ReleasedAtUtc = DateTimeOffset.UtcNow;
-                // Release the partial-unique-index row before inserting replacement.
-                await db.SaveChangesAsync(ct);
-                var assignment = new OperationsStageAssignment { CaseStageId = origin.Id, TeamId = teamId!.Value,
-                    UserId = userId!.Value, AssignedPoints = operation.ComplexityPoints, AssignedBy = actor };
-                origin.TeamId = teamId; origin.Version++;
-                db.StageAssignments.Add(assignment);
-                db.OutboxMessages.Add(OperationsOutboxFactory.CreateOriginAssignedNotification(operation.Id, operation.Idtra,
-                    assignment.Id, assignment.UserId));
-                if (System.Net.Mail.MailAddress.TryCreate(recipient.Email, out var email))
-                    db.OutboxMessages.Add(OperationsOutboxFactory.CreateOriginAssignedNotification(operation.Id, operation.Idtra,
-                        assignment.Id, assignment.UserId, email.Address));
-                OperationsAuditWriter.Case(db, operation.Id, origin.Id, actor, ManuallyAssigned,
-                    new { teamId = previousTeam, userIds = active.Select(x => x.UserId) }, new { teamId, userId });
-                db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.origin.assigned.v1",
-                    JsonSerializer.Serialize(new { caseId = operation.Id, stageId = origin.Id,
-                        version = operation.Version + 1, teamId, assignedUserId = userId })));
-            }
+            var error = await AssignExplicitAsync(db, operation, origin, actor, teamId, userId, mayAssign, eligibility, ct);
+            if (error is not null) return error;
         }
-        else if (coverageChanged)
+        else if (coverageChanged && OperationsRouteEditPolicy.CanReassignOriginStage(origin))
         {
             var targetTeams = expectedName is null ? Array.Empty<Guid>() :
                 await db.Teams.AsNoTracking().Where(t => t.CompanyId == operation.CompanyId &&
@@ -91,7 +66,11 @@ internal static class OperationsRouteEditCoordinator
             {
                 var old = stages.FirstOrDefault(s => s.DepartmentCode == oldDepartment);
                 // Do not discard local export or explicit transfer coverage.
-                var remainsApplicable = old is not null && OperationsDestinationCommonPolicy.LocalExport(operation, oldDestinationCountry!);
+                var remainsApplicable = old is not null && (OperationsDestinationCommonPolicy.LocalExport(operation, oldDestinationCountry!) ||
+                    await db.ItineraryLegs.AnyAsync(l => l.CaseId == operation.Id && l.DestinationStageId == old.Id &&
+                        l.DestinationKind == "ENTRY_TRANSFER" && l.Status != "CANCELLED", ct));
+                if (old is not null && !remainsApplicable && old.Status is ("READY" or "IN_PROGRESS"))
+                    return "OPERATIONS_DESTINATION_EXECUTION_REVIEW_REQUIRED";
                 if (old is not null && !remainsApplicable && old.Status is ("WAITING_ARRIVAL" or "PENDING"))
                 {
                     old.Status = "SKIPPED"; old.Version++;
@@ -117,7 +96,8 @@ internal static class OperationsRouteEditCoordinator
                 }
             }
             var transit = stages.FirstOrDefault(s => s.DepartmentCode == "TRANSITO");
-            var direct = OperationsTransportOwnership.Transport(operation) is "ROAD" or "AIR";
+            var direct = OperationsTransportOwnership.Transport(operation) is ("ROAD" or "AIR") &&
+                !await db.ItineraryLegs.AnyAsync(l => l.CaseId == operation.Id && l.Status != "CANCELLED", ct);
             if (transit is not null && direct && transit.Status is ("WAITING_ARRIVAL" or "PENDING"))
             {
                 transit.Status = "SKIPPED"; transit.Version++;
@@ -136,6 +116,50 @@ internal static class OperationsRouteEditCoordinator
         if (coverageChanged || explicitAssignment)
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.collaboration.changed.v1",
                 JsonSerializer.Serialize(new { caseId = operation.Id })));
+        return null;
+    }
+
+    internal static async Task<string?> AssignExplicitAsync(OperationsDbContext db, OperationsCase operation,
+        OperationsCaseStage stage, Guid actor, Guid? teamId, Guid? userId, bool mayAssign,
+        IOperationsAssignmentEligibility eligibility, CancellationToken ct)
+    {
+        if (!mayAssign || stage.CaseId != operation.Id || stage.DepartmentCode == "APERTURAS" ||
+            stage.Status is not ("READY" or "IN_PROGRESS")) return "FORBIDDEN";
+        if (teamId is null || userId is null || teamId == Guid.Empty || userId == Guid.Empty ||
+            !await db.TeamMembers.AsNoTracking().AnyAsync(m => m.TeamId == teamId.Value && m.UserId == userId.Value &&
+                m.IsAvailable && m.CapacityPoints > 0 && m.Team.IsActive && m.Team.CompanyId == operation.CompanyId &&
+                m.Team.DepartmentCode == stage.DepartmentCode, ct)) return "OPERATIONS_ORIGIN_ASSIGNMENT_INVALID";
+        var recipient = await eligibility.GetRecipientAsync(userId.Value, ct);
+        if (recipient is null) return "OPERATIONS_ORIGIN_ASSIGNMENT_INVALID";
+        var active = await db.StageAssignments.Where(x => x.CaseStageId == stage.Id && x.ReleasedAtUtc == null).ToListAsync(ct);
+        if (active.Count == 1 && active[0].TeamId == teamId && active[0].UserId == userId) return null;
+        var previous = stage.TeamId;
+        foreach (var row in active) row.ReleasedAtUtc = DateTimeOffset.UtcNow;
+        // Release the partial-unique-index row before inserting replacement.
+        await db.SaveChangesAsync(ct);
+        var assignment = new OperationsStageAssignment { CaseStageId = stage.Id, TeamId = teamId.Value,
+            UserId = userId.Value, AssignedPoints = operation.ComplexityPoints, AssignedBy = actor };
+        stage.TeamId = teamId; stage.Version++;
+        db.StageAssignments.Add(assignment);
+        // If an additional team becomes primary, retire its separate supporting association.
+        foreach (var support in await db.CaseTeamAssociations.Where(a => a.CaseId == operation.Id &&
+            a.TeamId == teamId.Value && a.ReleasedAtUtc == null).ToArrayAsync(ct))
+        { support.ReleasedAtUtc = DateTimeOffset.UtcNow; support.ReleasedBy = actor; }
+        var origin = stage.DepartmentCode == "COORDINACION_ORIGEN";
+        db.OutboxMessages.Add(origin
+            ? OperationsOutboxFactory.CreateOriginAssignedNotification(operation.Id, operation.Idtra, assignment.Id, assignment.UserId)
+            : OperationsOutboxFactory.CreateWorkflowAssignedNotification(operation.Id, operation.Idtra, stage.DepartmentCode, assignment.Id, assignment.UserId));
+        if (System.Net.Mail.MailAddress.TryCreate(recipient.Email, out var email))
+            db.OutboxMessages.Add(origin
+                ? OperationsOutboxFactory.CreateOriginAssignedNotification(operation.Id, operation.Idtra, assignment.Id, assignment.UserId, email.Address)
+                : OperationsOutboxFactory.CreateWorkflowAssignedNotification(operation.Id, operation.Idtra, stage.DepartmentCode, assignment.Id, assignment.UserId, email.Address));
+        OperationsAuditWriter.Case(db, operation.Id, stage.Id, actor,
+            origin ? ManuallyAssigned : "operations.stage.manually-assigned",
+            new { teamId = previous, userIds = active.Select(x => x.UserId) }, new { teamId, userId });
+        db.OutboxMessages.Add(OperationsOutboxFactory.Create(origin ? "operations.origin.assigned.v1" : "operations.case.assigned.v1",
+            JsonSerializer.Serialize(new { caseId = operation.Id, stageId = stage.Id, version = operation.Version + 1,
+                teamId, assignedUserId = userId })));
+        db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.collaboration.changed.v1", JsonSerializer.Serialize(new { caseId = operation.Id })));
         return null;
     }
 

@@ -92,6 +92,14 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
         var documentScope = includeDocumentation && HasScope(user, "operations.document.manage") &&
             (department == null || department == "DOCUMENTACION");
         return query.Where(c =>
+            (department == null && c.Status != "CANCELLED" && c.Status != "COMPLETED" &&
+                db.CaseTeamAssociations.Any(a => a.CaseId == c.Id && a.ReleasedAtUtc == null &&
+                    a.Team.IsActive && a.Team.CompanyId == c.CompanyId && (!teamId.HasValue || a.TeamId == teamId) &&
+                    (admin || allScope && db.TeamMembers.Any(m => m.UserId == actor.Value && m.Team.IsActive &&
+                        m.Team.CompanyId == c.CompanyId && (m.RoleCode == OperationsTeamResponsibility.LogisticsManager ||
+                        m.RoleCode == OperationsTeamResponsibility.OperationsHead)) ||
+                    db.TeamMembers.Any(m => m.TeamId == a.TeamId && m.UserId == actor.Value &&
+                        (m.IsSupervisor || a.UserId == actor.Value))))) ||
             (documentScope && (admin
                 ? db.Teams.Any(t => t.CompanyId == c.CompanyId && t.IsActive && t.DepartmentCode == "DOCUMENTACION" &&
                     (!teamId.HasValue || t.Id == teamId))
@@ -131,6 +139,38 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
         return await FilterVisibleCases(db.Cases.AsNoTracking().Where(c => c.Id == caseId),
             user, company).AnyAsync(ct);
     }
+
+    /// <summary>General case edits require an explicit write grant and real operational responsibility.
+    /// Supporting-team visibility alone does not authorize changing a case or its departments.</summary>
+    public async Task<bool> CanEditGeneralCaseAsync(Guid caseId, ClaimsPrincipal user, CancellationToken ct)
+    {
+        var actor = UserId(user);
+        if (actor is null || !(HasScope(user, "operations.case.edit-general") || HasScope(user, "operations.case.update")) ||
+            !await CanReadAsync(caseId, user, ct)) return false;
+        var operation = await db.Cases.AsNoTracking().SingleOrDefaultAsync(c => c.Id == caseId, ct);
+        if (operation is null || operation.Status is ("CANCELLED" or "COMPLETED")) return false;
+        if (IsSystemAdministrator(user)) return true;
+        if (await IsCaseLeadershipAsync(caseId, user, ct)) return true;
+        var activeStageIds = await db.CaseStages.AsNoTracking().Where(s => s.CaseId == caseId &&
+            (s.Status == "READY" || s.Status == "IN_PROGRESS"))
+            .Select(s => s.Id).ToArrayAsync(ct);
+        foreach (var stageId in activeStageIds)
+            if (await CanEditAssignedStageAsync(stageId, user, ct)) return true;
+        return false;
+    }
+
+    public async Task<bool> IsCaseLeadershipAsync(Guid caseId, ClaimsPrincipal user, CancellationToken ct)
+    {
+        var actor = UserId(user);
+        if (actor is null || !await CanReadAsync(caseId, user, ct)) return false;
+        if (IsSystemAdministrator(user)) return true;
+        return HasScope(user, "operations.case.read-all") && await db.Cases.AsNoTracking().AnyAsync(c => c.Id == caseId &&
+            db.TeamMembers.Any(m => m.UserId == actor.Value && m.Team.IsActive && m.Team.CompanyId == c.CompanyId &&
+                (m.RoleCode == OperationsTeamResponsibility.LogisticsManager || m.RoleCode == OperationsTeamResponsibility.OperationsHead)), ct);
+    }
+
+    public async Task<bool> CanManageCaseTeamsAsync(Guid caseId, ClaimsPrincipal user, CancellationToken ct)
+        => HasScope(user, "operations.assignment.manage") && await CanEditGeneralCaseAsync(caseId, user, ct);
 
     // Documentary access is deliberately opt-in: never use it for cost, commercial
     // or stage-specific operational endpoints.

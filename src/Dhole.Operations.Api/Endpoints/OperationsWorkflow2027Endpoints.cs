@@ -133,7 +133,7 @@ public static class OperationsWorkflow2027Endpoints
                 await OperationsStageChecklistGate.LockAsync(db, id, ct);
                 await Lock(db, id, ct);
                 var operation = await db.Cases.SingleOrDefaultAsync(c => c.Id == id, ct);
-                var legs = await db.ItineraryLegs.Where(l => l.CaseId == id).OrderBy(l => l.Sequence).ToListAsync(ct);
+                var legs = await db.ItineraryLegs.Where(l => l.CaseId == id && l.Status != "CANCELLED").OrderBy(l => l.Sequence).ToListAsync(ct);
                 var leg = legs.SingleOrDefault(l => l.Id == legId);
                 if (operation is null || leg is null || !Open(operation)) return Results.Forbid();
                 var stages = await db.CaseStages.Where(s => s.CaseId == id).ToListAsync(ct);
@@ -234,7 +234,7 @@ public static class OperationsWorkflow2027Endpoints
                 await OperationsStageChecklistGate.LockAsync(db, id, ct);
                 await Lock(db, id, ct);
                 var operation = await db.Cases.SingleOrDefaultAsync(c => c.Id == id, ct);
-                var leg = await db.ItineraryLegs.SingleOrDefaultAsync(l => l.CaseId == id && l.Id == legId, ct);
+                var leg = await db.ItineraryLegs.SingleOrDefaultAsync(l => l.CaseId == id && l.Id == legId && l.Status != "CANCELLED", ct);
                 if (operation is null || leg is null || !Open(operation) || !leg.DestinationStageId.HasValue ||
                     !CountryGrant(http, leg.ToCountryCode) || !await access.CanEditAssignedStageAsync(leg.DestinationStageId.Value, http.User, ct))
                     return Results.Forbid();
@@ -285,7 +285,7 @@ public static class OperationsWorkflow2027Endpoints
                 await OperationsStageChecklistGate.LockAsync(db, id, ct);
                 await Lock(db, id, ct);
                 var operation = await db.Cases.SingleOrDefaultAsync(c => c.Id == id, ct);
-                var legs = await db.ItineraryLegs.Where(l => l.CaseId == id).OrderBy(l => l.Sequence).ToListAsync(ct);
+                var legs = await db.ItineraryLegs.Where(l => l.CaseId == id && l.Status != "CANCELLED").OrderBy(l => l.Sequence).ToListAsync(ct);
                 var leg = legs.SingleOrDefault(l => l.Id == legId);
                 if (operation is null || leg is null || !Open(operation) || !leg.DestinationStageId.HasValue ||
                     !CountryGrant(http, leg.ToCountryCode) || !await access.CanEditAssignedStageAsync(leg.DestinationStageId.Value, http.User, ct))

@@ -1,3 +1,9 @@
+## [1.15.3] - 2026-12-17
+
+- Extend confirmed route edits to authorized current-stage users and leadership without mutating closed Origin work. Add audited supporting team assignments, explicit active-stage responsible replacement, and read-only edit context.
+- Revalidate draft itinerary anchors and future arrival targets against Config while preserving actual legs, and route material commercial changes to the existing Pricing discrepancy workflow.
+- Candidate only: CI and staging verification pending.
+
 ## [1.15.2] - 2026-12-17
 
 - Verify operational route countries against selected catalog records, recalculate Origin ownership and pending destination stages, preserve historical assignments, support validated equipment plans and explicit authorized Origin responsibility overrides.

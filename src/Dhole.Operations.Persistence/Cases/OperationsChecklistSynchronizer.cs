@@ -41,7 +41,7 @@ public static class OperationsChecklistSynchronizer
             if (task.CaseStageId == target) continue;
             task.CaseStageId = target; task.Version++; task.UpdatedAtUtc = DateTimeOffset.UtcNow; changed = true;
         }
-        var itinerary = await db.ItineraryLegs.AsNoTracking().Where(l => l.CaseId == caseId)
+        var itinerary = await db.ItineraryLegs.AsNoTracking().Where(l => l.CaseId == caseId && l.Status != "CANCELLED")
             .OrderBy(l => l.Sequence).ToArrayAsync(ct);
         var panamaRoute = OperationsPanamaHandoffPolicy.Route(itinerary);
         var itineraryTransports = itinerary.Where(l => l.Status != "CANCELLED").Select(l => l.TransportCode).ToArray();

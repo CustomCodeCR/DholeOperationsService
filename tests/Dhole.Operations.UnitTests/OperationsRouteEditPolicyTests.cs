@@ -69,4 +69,14 @@ public sealed class OperationsRouteEditPolicyTests
         Assert.AreEqual("MX", operation.OriginCountryCode);
         Assert.AreEqual("CR", operation.DestinationCountryCode);
     }
+    [TestMethod]
+    public void CompletedOriginNeverReturnsToPendingAssignmentAfterGeneralRouteCorrection()
+    {
+        var stage = new OperationsCaseStage { DepartmentCode = "COORDINACION_ORIGEN", Status = "COMPLETED" };
+        Assert.IsFalse(OperationsRouteEditPolicy.CanReassignOriginStage(stage));
+        stage.Status = "SKIPPED";
+        Assert.IsFalse(OperationsRouteEditPolicy.CanReassignOriginStage(stage));
+        stage.Status = "IN_PROGRESS";
+        Assert.IsTrue(OperationsRouteEditPolicy.CanReassignOriginStage(stage));
+    }
 }

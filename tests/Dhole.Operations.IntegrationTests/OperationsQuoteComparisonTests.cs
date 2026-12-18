@@ -125,6 +125,59 @@ public sealed class OperationsQuoteComparisonTests
     }
 
     [TestMethod]
+    public void VerifiedOperationalRouteCatalogIdentityOverridesInheritedQuoteIdentity()
+    {
+        var caseId = Guid.NewGuid(); var quoteId = Guid.NewGuid(); var rateId = Guid.NewGuid();
+        var oldId = Guid.NewGuid(); var newId = Guid.NewGuid(); var actor = Guid.NewGuid();
+        var snapshot = new OperationsAcceptedQuoteSnapshot { CaseId = caseId, QuoteId = quoteId,
+            AcceptedOptionId = rateId, CommercialRevision = 1,
+            SnapshotJson = System.Text.Json.JsonSerializer.Serialize(new {
+                shipmentMode = "FCL", route = new { polId = oldId, polName = "Puerto" } }) };
+        var operation = new OperationsCase { Id = caseId, SourceQuoteId = quoteId, SourceQuoteOptionId = rateId,
+            ModalityCode = "FCL", OpeningDataJson = System.Text.Json.JsonSerializer.Serialize(new {
+                polId = oldId, polCatalogId = oldId, pol = "Puerto renombrado" }) };
+        var previous = OperationsQuoteComparison.Compare(operation, snapshot);
+        Assert.AreEqual("MATCH", previous.Rows.Single(x => x.Field == "pol").Status);
+        operation.OpeningDataJson = System.Text.Json.JsonSerializer.Serialize(new {
+            polId = oldId, polCatalogId = newId, pol = "Puerto" });
+        var current = OperationsQuoteComparison.Compare(operation, snapshot);
+        var change = current.Differences.Single(x => x.Field == "pol");
+        Assert.IsNotNull(change.CatalogChange);
+        Assert.AreEqual(oldId, change.CatalogChange.OriginalId);
+        Assert.AreEqual(newId, change.CatalogChange.RequestedId);
+        var review = OperationsQuoteComparison.CreateRouteEditReview(operation, snapshot, previous, current, actor, 6);
+        Assert.IsNotNull(review);
+        Assert.AreEqual(rateId, review.AcceptedOptionId);
+        Assert.AreEqual(current.Fingerprint, review.Fingerprint);
+        Assert.AreEqual(actor, review.RequestedBy);
+        Assert.IsTrue(review.Reason.StartsWith("Recotización integral requerida:", StringComparison.Ordinal));
+        using var payload = System.Text.Json.JsonDocument.Parse(
+            Dhole.Operations.Persistence.Messaging.OperationsOutboxFactory.CreateQuoteDiscrepancyReview(operation, review, snapshot).PayloadJson);
+        Assert.AreEqual(5, payload.RootElement.GetProperty("preferredPricingStep").GetInt32());
+        Assert.IsNull(OperationsQuoteComparison.CreateRouteEditReview(operation, snapshot, current, current, actor, 6));
+        // Label-only changes on an already-discrepant identity must not enqueue again.
+        operation.OpeningDataJson = System.Text.Json.JsonSerializer.Serialize(new {
+            polId = oldId, polCatalogId = newId, pol = "Puerto actualizado" });
+        Assert.IsNull(OperationsQuoteComparison.CreateRouteEditReview(operation, snapshot, current,
+            OperationsQuoteComparison.Compare(operation, snapshot), actor, 6));
+    }
+
+    [TestMethod]
+    public void NoRouteReviewForUnconfirmedOrUnchangedCommercialEvidence()
+    {
+        var operation = new OperationsCase { SourceQuoteId = Guid.NewGuid(), SourceQuoteOptionId = Guid.NewGuid(),
+            ModalityCode = "FCL", OpeningDataJson = """{"pol":"Miami","packageCount":10}""" };
+        var snapshot = new OperationsAcceptedQuoteSnapshot { CaseId = operation.Id, QuoteId = operation.SourceQuoteId.Value,
+            AcceptedOptionId = operation.SourceQuoteOptionId.Value, CommercialRevision = 1,
+            SnapshotJson = """{"shipmentMode":"FCL","cargo":{"packages":5}}""" };
+        var previous = OperationsQuoteComparison.Compare(operation, snapshot);
+        operation.OpeningDataJson = """{"pol":"Ningbo","packageCount":12}""";
+        var current = OperationsQuoteComparison.Compare(operation, snapshot);
+        Assert.AreEqual("UNCONFIRMED", current.Rows.Single(x => x.Field == "pol").Status);
+        Assert.IsNull(OperationsQuoteComparison.CreateRouteEditReview(operation, snapshot, previous, current, Guid.NewGuid(), 6));
+    }
+
+    [TestMethod]
     public void MissingLegacyCatalogAndOverweightEvidenceDoesNotInventAChange()
     {
         var snapshot = new OperationsAcceptedQuoteSnapshot {
