@@ -1,3 +1,8 @@
+## [1.15.9] - 2026-12-18
+
+- Decouple global case read/edit authorization from membership and assignment; preserve tenant, action, workflow and audit rules.
+- Candidate: CI and staging pending; production not authorized.
+
 ## [1.15.8] - 2026-12-18
 
 - Multiple customer selection and independent creation/update date ranges, server-side filtering and stable sorting.

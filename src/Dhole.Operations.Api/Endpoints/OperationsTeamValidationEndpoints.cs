@@ -89,9 +89,10 @@ public static class OperationsTeamValidationEndpoints
                 OperationsCaseAccess.HasScope(http.User, "operations.aperture.validation.review");
             var admin = OperationsCaseAccess.IsSystemAdministrator(http.User);
             var supervisor = actor.HasValue && await IsAperturesSupervisorAsync(db, actor.Value, stage.TeamId, stage.CompanyId, ct);
-            var supervisoryReview = mayReview && (admin || supervisor);
+            var global = OperationsCaseAccess.HasGlobalCaseAccess(http.User);
+            var supervisoryReview = mayReview && (admin || global || supervisor);
             var canAssign = actor.HasValue && (admin || (OperationsCaseAccess.HasScope(http.User, "operations.aperture.validation.assign") &&
-                OperationsCaseAccess.HasScope(http.User, "operations.team.manage") &&
+                (global || OperationsCaseAccess.HasScope(http.User, "operations.team.manage")) &&
                 await access.ResolveCompanyIdAsync(http.User, ct) == stage.CompanyId));
             var validators = await db.ApertureValidations.AsNoTracking()
                 .Where(v => v.CaseStageId == stage.Id).OrderBy(v => v.Slot)
@@ -99,9 +100,9 @@ public static class OperationsTeamValidationEndpoints
                     v.AssignedAtUtc, v.ReviewedAtUtc, v.Comment,
                     CanReview = mayReview && v.Status == "PENDING" &&
                         ((v.UserId == actor && db.TeamMembers.Any(m => m.TeamId == v.TeamId && m.UserId == v.UserId && m.Team.IsActive)) ||
-                         (supervisoryReview && (admin || v.TeamId == stage.TeamId))) &&
+                         (supervisoryReview && (admin || global || v.TeamId == stage.TeamId))) &&
                         !db.ApertureValidations.Any(previous => previous.CaseStageId == v.CaseStageId && previous.Status == "PENDING" && previous.Slot < v.Slot),
-                    SupervisoryReview = supervisoryReview && v.UserId != actor && (admin || v.TeamId == stage.TeamId) }).ToArrayAsync(ct);
+                    SupervisoryReview = supervisoryReview && v.UserId != actor && (admin || global || v.TeamId == stage.TeamId) }).ToArrayAsync(ct);
             return Results.Ok(new { stage = new { stage.Id, stage.Status, stage.TeamId }, requiredReviewers = 1, validators, canAssign,
                 reviewBlockedReason = validators.Any(v => v.CanReview) ? null :
                     !OperationsCaseAccess.HasScope(http.User, "operations.aperture.validation.review") ? "REVIEW_SCOPE_REQUIRED" :
@@ -153,7 +154,7 @@ public static class OperationsTeamValidationEndpoints
             // case; broader assignment privileges still require both management scopes.
             var manager = OperationsCaseAccess.IsSystemAdministrator(http.User) ||
                 (OperationsCaseAccess.HasScope(http.User, "operations.aperture.validation.assign") &&
-                 OperationsCaseAccess.HasScope(http.User, "operations.team.manage"));
+                 (OperationsCaseAccess.HasGlobalCaseAccess(http.User) || OperationsCaseAccess.HasScope(http.User, "operations.team.manage")));
             var creator = operation.ApertureType == "MANUAL" && operation.CreatedBy == actor.Value &&
                 operation.Status == "DRAFT" &&
                 OperationsCaseAccess.HasScope(http.User, "operations.case.create") &&
@@ -303,7 +304,7 @@ public static class OperationsTeamValidationEndpoints
                 m.UserId == actor.Value && m.Team.IsActive, ct);
             var supervisor = validation.TeamId == stage.TeamId &&
                 await IsAperturesSupervisorAsync(db, actor.Value, stage.TeamId, operation.CompanyId, ct);
-            if (!MayDecide(true, assigned, admin, supervisor)) return Results.Forbid();
+            if (!MayDecide(true, assigned, admin || OperationsCaseAccess.HasGlobalCaseAccess(http.User), supervisor)) return Results.Forbid();
             if (validation.Status == decision)
                 return Results.Ok(new { validation.Id, validation.Status, duplicate = true });
             if (validation.Status != "PENDING")

@@ -347,7 +347,7 @@ public static class OperationsPreparationEndpoints
             x.CaseId == caseId && x.DepartmentCode == "COORDINACION_ORIGEN")
             .Select(x => new { x.Id, x.TeamId }).SingleOrDefaultAsync(ct);
         if (stage is null) return false;
-        if (OperationsCaseAccess.IsSystemAdministrator(http.User)) return true;
+        if (OperationsCaseAccess.IsSystemAdministrator(http.User) || OperationsCaseAccess.HasGlobalCaseAccess(http.User)) return true;
         return await db.StageAssignments.AnyAsync(x =>
                 x.CaseStageId == stage.Id && x.UserId == actor && x.ReleasedAtUtc == null, ct) ||
             (stage.TeamId.HasValue && await db.TeamMembers.AnyAsync(x =>

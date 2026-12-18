@@ -39,6 +39,14 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
              .SelectMany(x => x.Value.Split([' ', ',', ';'], StringSplitOptions.RemoveEmptyEntries))
              .Contains(scope, StringComparer.OrdinalIgnoreCase));
 
+    // This is deliberately NOT an administrator alias. Require both the signed
+    // business role and its explicit grant; a regular team supervisor cannot elevate.
+    public static bool HasGlobalCaseAccess(ClaimsPrincipal user) =>
+        HasScope(user, "operations.case.edit-all") &&
+        user.Claims.Where(c => c.Type is ClaimTypes.Role or "role" or "roles")
+            .SelectMany(c => c.Value.Split([',', ';'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+            .Any(role => role is "Jefe Operaciones" or "Jefe de Operaciones" or "Supervisor Operaciones" or "Supervisor Operativo");
+
     public static bool IsPricingActor(ClaimsPrincipal user) =>
         user.Identity?.IsAuthenticated == true &&
         (IsSystemAdministrator(user) || user.IsInRole("Pricing") ||
@@ -83,6 +91,17 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
         {
             if (company is null) return query.Where(c => false);
             query = query.Where(c => c.CompanyId == company.Value);
+        }
+        if (!admin && HasGlobalCaseAccess(user))
+        {
+            // Team/department parameters are optional search filters, not ACLs.
+            // Company filtering above remains mandatory for this non-admin role.
+            if (teamId is null && department is null) return query;
+            return query.Where(c =>
+                c.Stages.Any(s => (!teamId.HasValue || s.TeamId == teamId) &&
+                    (department == null || s.DepartmentCode == department)) ||
+                (department == null && db.CaseTeamAssociations.Any(a => a.CaseId == c.Id &&
+                    a.ReleasedAtUtc == null && a.TeamId == teamId)));
         }
         if (admin && teamId is null && department is null) return query;
         var allScope = !admin && HasScope(user, "operations.case.read-all");
@@ -163,7 +182,7 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
     {
         var actor = UserId(user);
         if (actor is null || !await CanReadAsync(caseId, user, ct)) return false;
-        if (IsSystemAdministrator(user)) return true;
+        if (IsSystemAdministrator(user) || HasGlobalCaseAccess(user)) return true;
         return HasScope(user, "operations.case.read-all") && await db.Cases.AsNoTracking().AnyAsync(c => c.Id == caseId &&
             db.TeamMembers.Any(m => m.UserId == actor.Value && m.Team.IsActive && m.Team.CompanyId == c.CompanyId &&
                 (m.RoleCode == OperationsTeamResponsibility.LogisticsManager || m.RoleCode == OperationsTeamResponsibility.OperationsHead)), ct);
@@ -188,6 +207,8 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
             !HasScope(user, "operations.case.read")) return false;
         var company = await ResolveCompanyIdAsync(user, ct);
         if (!company.HasValue) return false;
+        if (HasGlobalCaseAccess(user))
+            return await db.Cases.AsNoTracking().AnyAsync(c => c.Id == caseId && c.CompanyId == company, ct);
         return await db.Cases.AsNoTracking().AnyAsync(c => c.Id == caseId && c.CompanyId == company &&
             db.TeamMembers.Any(m => m.UserId == actor.Value && m.Team.IsActive &&
                 m.Team.CompanyId == c.CompanyId && m.Team.DepartmentCode == "DOCUMENTACION"), ct);
@@ -254,10 +275,11 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
 
         var visible = FilterVisibleCases(db.Cases.AsNoTracking(), user, company);
         var mayReviewAperture = HasScope(user, "operations.aperture.validation.review");
+        var global = HasGlobalCaseAccess(user);
         return await db.CaseStages.AsNoTracking().AnyAsync(s =>
             s.Id == stageId && s.Status != "COMPLETED" && s.Status != "SKIPPED" &&
             visible.Any(c => c.Id == s.CaseId && c.Status != "CANCELLED" && c.Status != "COMPLETED") &&
-            (admin || (s.TeamId.HasValue && db.TeamMembers.Any(m =>
+            (admin || global || (s.TeamId.HasValue && db.TeamMembers.Any(m =>
                 m.TeamId == s.TeamId.Value && m.UserId == actor.Value &&
                 m.Team.IsActive && m.Team.CompanyId == s.Case.CompanyId &&
                 m.Team.DepartmentCode == s.DepartmentCode &&
@@ -281,7 +303,7 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
         if (actor is null || !await CanReadAsync(caseId, user, ct)) return false;
         var origin = db.CaseStages.AsNoTracking().Where(s => s.CaseId == caseId &&
             s.DepartmentCode == "COORDINACION_ORIGEN" && s.Status != "SKIPPED");
-        if (IsSystemAdministrator(user)) return await origin.AnyAsync(ct);
+        if (IsSystemAdministrator(user) || HasGlobalCaseAccess(user)) return await origin.AnyAsync(ct);
         return await origin.AnyAsync(s => db.TeamMembers.Any(m =>
             m.UserId == actor.Value && m.Team.IsActive && m.Team.CompanyId == s.Case.CompanyId &&
             (m.RoleCode == OperationsTeamResponsibility.LogisticsManager ||
