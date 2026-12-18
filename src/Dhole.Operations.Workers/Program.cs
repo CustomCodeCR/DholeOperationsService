@@ -7,7 +7,8 @@ var builder = Host.CreateApplicationBuilder(args);
 builder.Services.AddOperationsApplication();
 builder.Services.AddHttpClient<Dhole.Operations.Application.Cases.IOperationsAssignmentEligibility, Dhole.Operations.Infrastructure.OperationsAssignmentEligibility>(client => client.Timeout = TimeSpan.FromSeconds(8));
 builder.Services.AddOperationsPersistence(builder.Configuration);
-builder.Services.AddHttpClient("crm-pricing-acceptance", client => client.Timeout = TimeSpan.FromSeconds(12));
+builder.Services.AddHttpClient("crm-pricing-acceptance", client => client.Timeout = TimeSpan.FromSeconds(12))
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddOperationsInfrastructure(builder.Configuration);
 builder.Services.AddSingleton<Dhole.Operations.Infrastructure.OperationsIncotermCatalog>();
 builder.Services.AddHostedService<DatabaseMigrationService>();

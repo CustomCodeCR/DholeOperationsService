@@ -9,3 +9,5 @@
 - Required before merge: Redis restart/ack durability and concurrent replay tests, CRM/auth authorization tests, mixed valid/invalid/old PEL tests, compilation, verified route and actual staging recovery. No production deployment authorized.
 
 - Missing documentary stages are previewed independently, then restored only in apply mode with a verified active audit actor (OperationsHistoricalRecovery:ActorUserId). The documentary-only checklist pass never advances the principal stage. Existing documentary stages, assignments and closed cases are not rewritten.
+
+- Recovery 7.13.3: known transient CRM failures retain their PEL with capped backoff. Each minute the worker scans at most 25 quarantined entries and atomically replays only verified Pricing events with allowlisted transient CRM errors. Use the shared marker key `<quarantine>:replay` for the operator script; evidence remains immutable. Identity and payload conflicts still require authorized remediation. The existing operational IDTRA and sequence are never renumbered during acceptance recovery.

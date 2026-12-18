@@ -12,6 +12,31 @@ public static class OperationsRealtimeEnvelope
     public static string Fingerprint(string payload) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payload)));
 
+    // This stream also carries Pricing review commands for their own consumer group.
+    public static bool IsSeparateBusinessEvent(string type) => type is
+        "pricing.operations-review.resolved.v1" or "pricing.operations-review.revision-saved.v1" or
+        "pricing.operations-review.recovery-requested.v1";
+
+    public sealed record WireEvent(Guid Id, string Type, string Payload);
+    public static WireEvent? ParseWire(Func<string, string> field)
+    {
+        string Resolve(params string[] names)
+        {
+            var values = names.Select(field).Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.Ordinal).ToArray();
+            return values.Length == 1 ? values[0] : "";
+        }
+        var type = Resolve("type", "message_type");
+        var payload = Resolve("data", "payload_json");
+        var source = Resolve("sourceService", "header:source_service");
+        var ids = new[] { field("id"), field("header:event_id"), field("header:message_id") }
+            .Where(x => !string.IsNullOrWhiteSpace(x)).ToArray();
+        if (source != "DholeOperationsService" || ids.Length == 0 ||
+            !Guid.TryParse(ids[0], out var id) || id == Guid.Empty ||
+            ids.Any(x => !Guid.TryParse(x, out var other) || id != other) ||
+            string.IsNullOrWhiteSpace(type) || string.IsNullOrWhiteSpace(payload)) return null;
+        return new(id, type, payload);
+    }
+
     public static Projection? Parse(string type, string payload)
     {
         if (!type.StartsWith("operations.", StringComparison.Ordinal) || type.Length > 150 ||
@@ -29,7 +54,7 @@ public static class OperationsRealtimeEnvelope
             var scheduleId = type == "operations.consolidation-itinerary.changed.v1" ? Id("scheduleId") : null;
             var inventoryId=type=="operations.inventory.changed.v1" ? Id("inventoryId") : null;
             if (caseId is null && teamId is null && scheduleId is null && inventoryId is null) return null;
-            long? version = root.TryGetProperty("version", out var revision) &&
+            long? version = (root.TryGetProperty("version", out var revision) || root.TryGetProperty("Version", out revision)) &&
                 revision.ValueKind == JsonValueKind.Number && revision.TryGetInt64(out var v) && v > 0 ? v : null;
             return new(caseId, teamId, version, Fingerprint(payload), scheduleId, inventoryId);
         }
