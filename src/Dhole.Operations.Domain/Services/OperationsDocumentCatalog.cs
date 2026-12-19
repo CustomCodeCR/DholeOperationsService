@@ -130,7 +130,7 @@ public static class OperationsDocumentCatalog
     public static bool? ChecklistFact(string? code, IEnumerable<OperationsDocument> documents)
     {
         bool Received(params string[] types) => documents.Any(d => d.AccessClass == OperationsDocumentPolicy.Operational &&
-            (d.Status is "PENDING_REVIEW" or "APPROVED") && types.Contains(d.DocumentTypeCode, StringComparer.Ordinal));
+            (d.Status is not ("REMOVED" or "ANNULLED")) && types.Contains(d.DocumentTypeCode, StringComparer.Ordinal));
         return code switch
         {
             "DOC_2027_SEA_DRAFT" => Received("RECEIVED_DRAFT_HBL", "DRAFT_HBL"),
@@ -143,12 +143,26 @@ public static class OperationsDocumentCatalog
         };
     }
 
+    public static int NextVersionNumber(OperationsDocument document) =>
+        checked(document.Versions.Select(v => v.VersionNumber).DefaultIfEmpty(0).Max() + 1);
+
+    public static void RemoveVersion(OperationsDocument document, OperationsDocumentVersion target, Guid actor, DateTimeOffset now)
+    {
+        var current = CurrentVersion(document);
+        target.RemovedAtUtc = now;
+        target.RemovedBy = actor;
+        if (current?.Id != target.Id) return;
+        var fallback = LatestValidVersion(document);
+        document.CurrentVersionId = fallback?.Id;
+        document.Status = fallback is null ? "REMOVED" : "PENDING_REVIEW";
+    }
+
     public static OperationsDocumentVersion? CurrentVersion(OperationsDocument document) =>
         document.Status == "REMOVED" ? null : document.CurrentVersionId.HasValue
             ? document.Versions.FirstOrDefault(v => v.Id == document.CurrentVersionId && v.RemovedAtUtc == null)
             : document.Versions.Where(v => v.RemovedAtUtc == null).OrderByDescending(v => v.VersionNumber).FirstOrDefault();
 
     public static OperationsDocumentVersion? LatestValidVersion(OperationsDocument document) => document.Versions
-        .Where(v => v.RemovedAtUtc == null && v.ReviewStatus is "PENDING" or "APPROVED")
+        .Where(v => v.RemovedAtUtc == null && v.ReviewStatus != "ANNULLED")
         .OrderByDescending(v => v.VersionNumber).FirstOrDefault();
 }

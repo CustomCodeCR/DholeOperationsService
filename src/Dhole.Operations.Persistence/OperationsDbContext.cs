@@ -319,6 +319,7 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
             e.Property(x => x.MimeType).HasMaxLength(150);
             e.Property(x => x.Sha256).HasMaxLength(64);
             e.Property(x => x.Comment).HasColumnName("comment").HasMaxLength(2000);
+            e.Property(x => x.SizeInBytes).HasColumnName("size_in_bytes");
             e.Property(x => x.StorageOwnerStageId).HasColumnName("storage_owner_stage_id");
             e.HasOne<OperationsCaseStage>().WithMany().HasForeignKey(x => x.StorageOwnerStageId).OnDelete(DeleteBehavior.Restrict);
             e.Property(x => x.UploadedByName).HasColumnName("uploaded_by_name").HasMaxLength(255);

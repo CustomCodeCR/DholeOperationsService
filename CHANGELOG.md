@@ -1,3 +1,7 @@
+## [1.21.3] - 2026-12-19
+
+- Corrección del registro y versionado documental, historial, eliminación lógica y requisitos sin aprobación. Release candidato; CI y staging pendientes.
+
 ## [1.21.2] - 2026-12-19
 
 - Evidencia documental recibida sustituye aprobación interna en checklist, transición y documentos de soporte; conserva requisitos de tipo, alcance, exclusión de archivos retirados/rechazados y auditoría histórica.

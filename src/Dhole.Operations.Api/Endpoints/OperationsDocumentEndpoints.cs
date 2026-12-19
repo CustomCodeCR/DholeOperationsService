@@ -376,7 +376,7 @@ public static class OperationsDocumentEndpoints
                             actorName = h.ActorName ?? (h.ActorId.HasValue ? userNames.GetValueOrDefault(h.ActorId.Value) : null) }).ToArray(),
                     versions = d.Versions.Where(v => includeRemoved || v.RemovedAtUtc == null)
                         .OrderByDescending(v => v.Id == current?.Id).ThenByDescending(v => v.VersionNumber)
-                        .Select(v => new { v.Id, v.VersionNumber, v.StorageFileId, v.FileName, v.MimeType,
+                        .Select(v => new { v.Id, v.VersionNumber, v.StorageFileId, v.FileName, v.MimeType, v.SizeInBytes,
                             uploadedBy = Uploader(v), uploadedByName = v.UploadedByName ?? (Uploader(v) is Guid user ? userNames.GetValueOrDefault(user) : null),
                             v.UploadedAtUtc, v.ReviewStatus, v.Comment, storageOwnerStageId = v.StorageOwnerStageId ?? d.OwnerStageId,
                             departmentCode = v.DepartmentCode ?? d.DocumentDepartmentCode, v.RemovedAtUtc, v.RemovedBy,
@@ -443,7 +443,7 @@ public static class OperationsDocumentEndpoints
             await OperationsStageChecklistGate.LockAsync(db, id, ct);
             var operation = await db.Cases.SingleOrDefaultAsync(c => c.Id == id, ct);
             if (operation is null || operation.Status is "COMPLETED" or "CANCELLED") return Results.Forbid();
-            if (operation.Version != input.ExpectedVersion)
+            if (operation.Version != input.ExpectedVersion && (input.DocumentId.HasValue || !OperationsDocumentCatalog.IsVersioned(type)))
                 return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT", currentVersion = operation.Version });
             OperationsDocument? doc = null;
             if (input.DocumentId is Guid documentId)
@@ -458,11 +458,15 @@ public static class OperationsDocumentEndpoints
             }
             else if (OperationsDocumentCatalog.IsVersioned(type))
             {
-                // Existing versioned records represent one logical document, never one per area.
-                var active = await db.Documents.AsNoTracking().Where(x => x.CaseId == id &&
-                    x.AccessClass == OperationsDocumentPolicy.Operational && x.DocumentTypeCode == type && x.Status != "REMOVED")
-                    .Select(x => x.Id).Take(2).ToArrayAsync(ct);
-                if (active.Length > 0) return Results.Conflict(new { code = "OPERATIONS_DOCUMENT_REPLACE_REQUIRED", documentIds = active });
+                // The case-scoped transaction lock serializes discovery and append, even for distinct Storage IDs.
+                var candidates = await db.Documents.Include(x => x.Versions).Where(x => x.CaseId == id &&
+                    x.AccessClass == OperationsDocumentPolicy.Operational && x.DocumentTypeCode == type &&
+                    x.OwnerStageId != null && x.OwnerStage!.CaseId == id)
+                    .OrderByDescending(x => x.Status != "REMOVED").ThenByDescending(x => x.CreatedAtUtc)
+                    .ThenBy(x => x.Id).ToArrayAsync(ct);
+                if (candidates.Count(x => x.Status != "REMOVED") > 1)
+                    return Results.Conflict(new { code = "OPERATIONS_DOCUMENT_AMBIGUOUS", documentIds = candidates.Where(x => x.Status != "REMOVED").Select(x => x.Id) });
+                doc = candidates.FirstOrDefault();
             }
             var numberField = OperationsDocumentCatalog.NumberField(type);
             var documentNumber = string.IsNullOrWhiteSpace(input.DocumentNumber) ? doc?.DocumentNumber : input.DocumentNumber.Trim();
@@ -517,10 +521,11 @@ public static class OperationsDocumentEndpoints
             }
             var version = new OperationsDocumentVersion { DocumentId = doc.Id, StorageFileId = metadata.Id,
                 StorageOwnerStageId = input.OwnerStageId, DepartmentCode = ownerDepartment, UploadedByName = ActorName(http),
-                VersionNumber = doc.Versions.Select(v => v.VersionNumber).DefaultIfEmpty(0).Max() + 1,
-                FileName = metadata.FileName, MimeType = metadata.MimeType,
+                VersionNumber = OperationsDocumentCatalog.NextVersionNumber(doc),
+                FileName = metadata.FileName, MimeType = metadata.MimeType, SizeInBytes = metadata.SizeInBytes,
                 Sha256 = metadata.Sha256, UploadedBy = actor.Value, UploadedAtUtc = metadata.CreatedAtUtc!.Value, Comment = comment };
             doc.Versions.Add(version);
+            db.DocumentVersions.Add(version);
             doc.CurrentVersionId = version.Id;
             operation.Version++;
             operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
@@ -628,13 +633,7 @@ public static class OperationsDocumentEndpoints
             if (input.ExpectedVersion != doc.Version) return Results.Conflict(new { code = "OPERATIONS_DOCUMENT_VERSION_CONFLICT", currentVersion = doc.Version });
             var current = OperationsDocumentCatalog.CurrentVersion(doc);
             var before = new { doc.Status, doc.Version, currentVersionId = current?.Id };
-            target.RemovedAtUtc = DateTimeOffset.UtcNow; target.RemovedBy = actor.Value;
-            if (current?.Id == target.Id)
-            {
-                var fallback = OperationsDocumentCatalog.LatestValidVersion(doc);
-                doc.CurrentVersionId = fallback?.Id;
-                doc.Status = fallback?.ReviewStatus switch { "APPROVED" => "APPROVED", "PENDING" => "PENDING_REVIEW", _ => "REMOVED" };
-            }
+            OperationsDocumentCatalog.RemoveVersion(doc, target, actor.Value, DateTimeOffset.UtcNow);
             doc.Version++; operation.Version++; operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
             OperationsAuditWriter.Case(db, id, doc.OwnerStageId, actor.Value, "operations.document.version.removed", before,
                 new { documentId, versionId, currentVersionId = doc.CurrentVersionId, doc.Status, doc.Version,

@@ -362,8 +362,7 @@ public static class OperationsWorkflow2027Endpoints
                     !OperationsTransportOwnership.TransitSatisfied(operation, stages) ||
                     !stages.Any(s => OperationsItineraryPolicy.DestinationCountry(s.DepartmentCode) == operation.DestinationCountryCode && s.Status == "COMPLETED") ||
                     stages.Any(s => OperationsItineraryPolicy.DestinationCountry(s.DepartmentCode) != null && s.Status != "COMPLETED") ||
-                    !await db.Documents.AnyAsync(d => d.Status != "REMOVED" && d.CaseId == id && d.OwnerStageId != null, ct) ||
-                    await db.Documents.AnyAsync(d => d.Status != "REMOVED" && d.CaseId == id && (d.Status != "APPROVED" || d.OwnerStageId == null), ct))
+                    !await db.Documents.AnyAsync(d => d.Status != "REMOVED" && d.Status != "ANNULLED" && d.CaseId == id && d.OwnerStageId != null && d.Versions.Any(v => v.RemovedAtUtc == null), ct))
                     return Results.Conflict(new { code = "OPERATIONS_DOCUMENTATION_PENDING" });
                 var checklistBlocked = await OperationsStageChecklistGate.CheckAsync(db, operation, stage, actor.Value, null, ct);
                 if (checklistBlocked is not null) return checklistBlocked;

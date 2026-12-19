@@ -72,11 +72,11 @@ public static class OperationsRoadDocumentDraftEndpoints
         // A generic upload, a historic unowned attachment or a generated shipping order is not evidence.
         var evidence = await db.Documents.AsNoTracking().Where(d => d.Status != "REMOVED" && d.CaseId == id &&
             d.OwnerStageId != null && d.OwnerStage != null && d.OwnerStage.CaseId == id &&
-            d.AccessClass == OperationsDocumentPolicy.Operational && (d.Status == "PENDING_REVIEW" || d.Status == "APPROVED") &&
+            d.AccessClass == OperationsDocumentPolicy.Operational && (d.Status != "REMOVED" && d.Status != "ANNULLED") &&
             (d.DocumentTypeCode == "COMMERCIAL_INVOICE" || d.DocumentTypeCode == "PACKING_LIST" || d.DocumentTypeCode == "LOADING_ORDER"))
             .Select(d => new { d.DocumentTypeCode, Latest = d.Versions.Where(v => v.RemovedAtUtc == null).OrderByDescending(v => v.Id == d.CurrentVersionId).ThenByDescending(v => v.VersionNumber)
                 .Select(v => v.ReviewStatus).FirstOrDefault() }).ToListAsync(ct);
-        var received = evidence.Where(d => d.Latest is "PENDING" or "APPROVED").Select(d => d.DocumentTypeCode).ToHashSet();
+        var received = evidence.Where(d => d.Latest is not null and not "ANNULLED").Select(d => d.DocumentTypeCode).ToHashSet();
         var documents = new RoadSupportingDocuments(received.Contains("COMMERCIAL_INVOICE"),
             received.Contains("PACKING_LIST"), received.Contains("LOADING_ORDER"));
         var issuer = draft.Issuer == "Panama" ? RoadDocumentIssuer.Panama : RoadDocumentIssuer.Own;
