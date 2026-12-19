@@ -340,7 +340,7 @@ public static class OperationsChecklistSynchronizer
                         // Do not create a maritime stage or infer arrival from ETA.
                         var tracking = TransitTracking.Read(stage.TransitTrackingJson);
                         if (tracking.LegacyArrivalAt is DateTimeOffset arrival && progress!.ActualDepartureAtUtc is DateTimeOffset departure &&
-                            arrival >= departure && arrival <= now && OperationsWorkflow2027Policy.SupportedDestination(operation.DestinationCountryCode))
+                            arrival >= departure && arrival <= now && OperationsWorkflow2027Policy.SupportedDestination(operation.DestinationCountryCode, operation))
                         {
                             var department = OperationsItineraryPolicy.DestinationDepartment(operation.DestinationCountryCode!);
                             var target = await db.CaseStages.SingleOrDefaultAsync(x => x.CaseId == caseId && x.DepartmentCode == department, ct);

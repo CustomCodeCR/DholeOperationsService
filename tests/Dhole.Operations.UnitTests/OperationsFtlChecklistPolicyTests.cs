@@ -68,6 +68,7 @@ public sealed class OperationsFtlChecklistPolicyTests
         var data = new JsonObject();
         Assert.IsFalse(OperationsFtlChecklistPolicy.DepartureReady(data));
         data["actualLoadingDate"] = "2026-12-01";
+        Assert.IsTrue(OperationsFtlChecklistPolicy.DepartureReady(data), "Tracking is optional.");
         data["tracking"] = "F123";
         Assert.IsTrue(OperationsFtlChecklistPolicy.DepartureReady(data));
         Assert.IsFalse(OperationsFtlChecklistPolicy.ValidEvidence("TRANSIT_2027_TER_10", "Crossing", null));

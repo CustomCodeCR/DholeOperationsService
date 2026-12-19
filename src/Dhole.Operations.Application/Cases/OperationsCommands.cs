@@ -18,7 +18,7 @@ public sealed record CreateAcceptedQuoteCaseCommand(
 public sealed record AcceptedQuoteCaseCreatedResult(Guid Id, string Idtra, bool Existing);
 
 public sealed record AssignStageCommand(
-    Guid CaseId, Guid StageId, Guid ActorUserId, bool RepairRegionalOrigin = false);
+    Guid CaseId, Guid StageId, Guid ActorUserId, bool RepairRegionalOrigin = false, bool RepairRegionalRoad = false);
 
 public sealed record RegisterDocumentCommand(
     Guid CaseId, string DocumentTypeCode, Guid StorageFileId,
