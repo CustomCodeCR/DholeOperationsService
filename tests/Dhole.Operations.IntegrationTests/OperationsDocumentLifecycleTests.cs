@@ -102,7 +102,7 @@ public sealed class OperationsDocumentLifecycleTests
         Assert.AreEqual(id, newVersion.GetProperty("documentId").GetGuid());
         Assert.AreEqual(5, (await Get())[0].GetProperty("versions")[0].GetProperty("versionNumber").GetInt32());
         var stored = await seed.DocumentVersions.AsNoTracking().Where(v => v.DocumentId == id).ToArrayAsync();
-        Assert.AreEqual(5, stored.Length);
+        Assert.HasCount(5, stored);
         Assert.AreEqual(4, stored.Count(v => v.RemovedAtUtc != null));
         Assert.AreEqual(file1, stored.Single(v => v.VersionNumber == 1).StorageFileId);
         using var removedRead = await client.GetAsync($"/api/operations/document-stages/{owner.Id}/files/{file1}/read-access");
@@ -113,7 +113,7 @@ public sealed class OperationsDocumentLifecycleTests
             await Register(Guid.NewGuid(), latest.Version, "COMMERCIAL_INVOICE");
         }
         var unlimited = (await Get()).EnumerateArray().Where(d => d.GetProperty("documentTypeCode").GetString() == "COMMERCIAL_INVOICE").ToArray();
-        Assert.AreEqual(5, unlimited.Length);
+        Assert.HasCount(5, unlimited);
         Assert.AreEqual(5, unlimited.Select(d => d.GetProperty("id").GetGuid()).Distinct().Count());
         var one = unlimited[0];
         using var deleteOne = await client.PostAsJsonAsync($"{path}/{one.GetProperty("id").GetGuid()}/review", new {
