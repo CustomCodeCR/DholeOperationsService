@@ -146,6 +146,8 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             });
         }
         await db.SaveChangesAsync(ct);
+        await OperationsDestinationPlanning.ReconcileAsync(db, operation.Id, true, ct, creation: true);
+        await db.SaveChangesAsync(ct);
         await OperationsChecklistSynchronizer.ReconcileAsync(db, operation.Id, ct);
         await db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
@@ -742,6 +744,8 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             status = operation.Status, version = operation.Version
         });
 
+        await db.SaveChangesAsync(ct);
+        await OperationsDestinationPlanning.ReconcileAsync(db, operation.Id, true, ct, creation: true);
         await db.SaveChangesAsync(ct);
         await OperationsChecklistSynchronizer.ReconcileAsync(db, operation.Id, ct);
         await OperationsQuoteBindingSnapshot.EnqueueAsync(db, input.AcceptedOptionId, input.CompanyId,
