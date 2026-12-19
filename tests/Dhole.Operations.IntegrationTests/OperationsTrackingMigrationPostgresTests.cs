@@ -3,6 +3,7 @@ using Dhole.Operations.Persistence;
 using Dhole.Operations.Persistence.Migrations;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Migrations.Operations;
+using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
 
 namespace Dhole.Operations.IntegrationTests;
@@ -53,7 +54,13 @@ public sealed class OperationsTrackingMigrationPostgresTests
                     """);
                 var migration = new OperationsTrackingNumber20261219();
                 foreach (var sql in migration.UpOperations.OfType<SqlOperation>())
-                    await db.Database.ExecuteSqlRawAsync(sql.Sql);
+                {
+                    // EF ExecuteSqlRaw parses JSON path braces as format placeholders.
+                    await using var command = db.Database.GetDbConnection().CreateCommand();
+                    command.Transaction = tx.GetDbTransaction();
+                    command.CommandText = sql.Sql;
+                    await command.ExecuteNonQueryAsync();
+                }
                 await tx.CommitAsync();
             }
             var restored = await db.Cases.AsNoTracking().SingleAsync(x => x.Id == operation.Id);
