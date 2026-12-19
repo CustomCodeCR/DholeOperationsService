@@ -7,8 +7,8 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Dhole.Operations.Persistence.Cases;
 
-/// <summary>Creates only missing planned stages and checklist rows. Never starts a stage,
-/// changes existing assignments, or infers physical arrival from a destination address.</summary>
+/// <summary>Creates missing planned stages and checklist rows and corrects planned Regional ownership.
+/// Never starts a stage, changes active assignments, or infers physical arrival.</summary>
 public static class OperationsDestinationPlanning
 {
     public static string? FinalDepartment(OperationsCase operation)
@@ -47,18 +47,37 @@ public static class OperationsDestinationPlanning
                     null, new { stage.DepartmentCode, stage.Status, stage.TeamId, source = "destination-planning" });
             }
         }
-        foreach (var future in stages.Where(s => s.Status == "WAITING_ARRIVAL" && s.TeamId == null &&
-            s.DepartmentCode == department && originalStageIds.Contains(s.Id)))
+        var regional = IsRegionalRoute(operation, legs);
+        foreach (var future in stages.Where(s => s.Status == "WAITING_ARRIVAL" &&
+            (s.TeamId == null || regional) && s.DepartmentCode == department && originalStageIds.Contains(s.Id)))
         {
-            if (await ResolveTeamAsync(db, operation, future.DepartmentCode, legs, ct) is not Guid plannedTeam) continue;
+            if (await ResolveTeamAsync(db, operation, future.DepartmentCode, legs, ct) is not Guid plannedTeam ||
+                future.TeamId == plannedTeam) continue;
+            // A planned stage must not acquire an operator or advance its status.
+            // An existing active assignment is handled by the operational assignment flow.
+            if (await db.StageAssignments.AnyAsync(a => a.CaseStageId == future.Id && a.ReleasedAtUtc == null, ct)) continue;
             added++;
             stageAdded = true;
             if (apply)
             {
                 var tracked = await db.CaseStages.SingleAsync(s => s.Id == future.Id, ct);
-                if (tracked.TeamId.HasValue || tracked.Status != "WAITING_ARRIVAL") continue;
+                if (tracked.Status != "WAITING_ARRIVAL" || tracked.TeamId == plannedTeam ||
+                    (tracked.TeamId.HasValue && !regional)) continue;
+                var previousTeam = tracked.TeamId;
                 tracked.TeamId = plannedTeam; tracked.Version++;
-                OperationsAuditWriter.Case(db, caseId, tracked.Id, Guid.Empty, "operations.workflow.stage.prepared", null,
+                if (regional && previousTeam.HasValue)
+                {
+                    var members = await db.TeamMembers.Where(m => m.TeamId == plannedTeam).Select(m => m.UserId).ToArrayAsync(ct);
+                    foreach (var task in await db.CaseTasks.Where(t => t.CaseStageId == tracked.Id &&
+                        t.OwnerTeamId == previousTeam && (t.Status == "PENDING" || t.Status == "IN_PROGRESS")).ToListAsync(ct))
+                    {
+                        task.OwnerTeamId = plannedTeam;
+                        if (task.AssignedUserId.HasValue && !members.Contains(task.AssignedUserId.Value)) task.AssignedUserId = null;
+                        task.Version++; task.UpdatedAtUtc = DateTimeOffset.UtcNow;
+                    }
+                }
+                OperationsAuditWriter.Case(db, caseId, tracked.Id, Guid.Empty, "operations.workflow.stage.prepared",
+                    new { teamId = previousTeam },
                     new { tracked.DepartmentCode, tracked.Status, tracked.TeamId, source = "destination-planning-owner-repair" });
             }
         }
@@ -85,14 +104,17 @@ public static class OperationsDestinationPlanning
                 JsonSerializer.Serialize(new { caseId })));
         return added;
     }
+    private static bool IsRegionalRoute(OperationsCase operation, OperationsItineraryLeg[] legs) =>
+        OperationsOriginRouting.IsRegionalRoad(operation.ModalityCode, operation.OriginCountryCode, operation.DestinationCountryCode) &&
+        OperationsOriginRouting.Country(OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson))["entryCountryCode"]?.ToString(), null) != "PA" &&
+        !legs.Any(l => l.FromCountryCode == "PA" || l.ToCountryCode == "PA" || l.TransportCode != "ROAD");
+
     private static async Task<Guid?> ResolveTeamAsync(OperationsDbContext db, OperationsCase operation,
         string department, OperationsItineraryLeg[] legs, CancellationToken ct)
     {
         var country = OperationsItineraryPolicy.DestinationCountry(department);
         // Preselect only an unambiguous authorized catalog pool. Do not allocate an operator.
-        var regional = OperationsOriginRouting.IsRegionalRoad(operation.ModalityCode, operation.OriginCountryCode, operation.DestinationCountryCode) &&
-            OperationsOriginRouting.Country(OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson))["entryCountryCode"]?.ToString(), null) != "PA" &&
-            !legs.Any(l => l.FromCountryCode == "PA" || l.ToCountryCode == "PA" || l.TransportCode != "ROAD");
+        var regional = IsRegionalRoute(operation, legs);
         Guid[] pools;
         if (regional)
             pools = await db.Teams.AsNoTracking().Where(t => t.CompanyId == operation.CompanyId && t.IsActive &&

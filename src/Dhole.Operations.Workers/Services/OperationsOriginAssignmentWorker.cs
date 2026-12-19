@@ -130,7 +130,8 @@ public sealed class OperationsOriginAssignmentWorker(
                         s.Case.OriginCountryCode != "PA" && s.Case.DestinationCountryCode != "PA" &&
                         (!db.Teams.Any(t => t.Id == s.TeamId && t.IsActive && t.Name == OperationsOriginRouting.CentralAmericaTeam &&
                           t.DepartmentCode == "COORDINACION_ORIGEN") ||
-                         !db.StageAssignments.Any(a => a.CaseStageId == s.Id && a.ReleasedAtUtc == null)))
+                         !db.StageAssignments.Any(a => a.CaseStageId == s.Id && a.ReleasedAtUtc == null &&
+                            a.TeamId == s.TeamId && db.TeamMembers.Any(m => m.TeamId == a.TeamId && m.UserId == a.UserId))))
                     .Select(s => new { s.Id, s.CaseId, s.DepartmentCode, s.Case.CreatedBy, s.Case.ModalityCode,
                         s.Case.OriginCountryCode, s.Case.DestinationCountryCode }).ToArrayAsync(stoppingToken);
                 foreach (var stage in regionalStages.Where(s => OperationsOriginRouting.IsRegionalRoadStage(s.DepartmentCode) &&

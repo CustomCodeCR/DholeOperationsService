@@ -79,4 +79,49 @@ public sealed class OperationsDestinationPlanningPostgresTests
         Assert.AreEqual(0, await OperationsDestinationPlanning.ReconcileAsync(db, operation.Id, true, ct));
         await transaction.RollbackAsync();
     }
+
+    [DataRow("FTL", "GT", "CR", "CR", true)]
+    [DataRow("LTL", "BZ", "CR", "CR", true)]
+    [DataRow("FTL", "PA", "CR", "CR", false)]
+    [DataRow("LTL", "HN", "CR", "PA", false)]
+    [DataRow("FTL", "CR", "CR", "CR", false)]
+    [DataRow("FCL", "GT", "CR", "CR", false)]
+    [TestMethod]
+    public async Task PlannedDestinationCorrectsRegionalOwnerWithoutStartingStage(string mode, string from, string to, string entry, bool regional)
+    {
+        var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
+        if (string.IsNullOrWhiteSpace(connection)) Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
+        await using var db = new OperationsDbContext(new DbContextOptionsBuilder<OperationsDbContext>().UseNpgsql(connection!).Options);
+        await db.Database.MigrateAsync();
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        var operation = new OperationsCase
+        {
+            CompanyId = Guid.NewGuid(), AccountId = Guid.NewGuid(), ExecutiveUserId = Guid.NewGuid(),
+            CreatedBy = Guid.NewGuid(), Idtra = "IDTRA" + Guid.NewGuid().ToString("N")[..24],
+            SeriesCode = "IDTRA", OriginCountryCode = from, DestinationCountryCode = to,
+            ModalityCode = mode, Status = "ACTIVE",
+            OpeningDataJson = System.Text.Json.JsonSerializer.Serialize(new { shipmentType = mode, entryCountryCode = entry })
+        };
+        var local = new OperationsTeam { CompanyId = operation.CompanyId, DepartmentCode = "COSTA_RICA", Name = "Operaciones Costa Rica" };
+        var regionalTeam = new OperationsTeam { CompanyId = operation.CompanyId, DepartmentCode = "COORDINACION_ORIGEN",
+            Name = Dhole.Operations.Domain.Services.OperationsOriginRouting.CentralAmericaTeam };
+        var destination = new OperationsCaseStage { CaseId = operation.Id, DepartmentCode = "COSTA_RICA", Status = "WAITING_ARRIVAL", TeamId = local.Id };
+        var task = new OperationsCaseTask { CaseId = operation.Id, CaseStageId = destination.Id, Title = "Existing task",
+            Status = "PENDING", OwnerTeamId = local.Id, CreatedBy = operation.CreatedBy };
+        db.AddRange(operation, local, regionalTeam, destination, task);
+        await db.SaveChangesAsync();
+        var ct = CancellationToken.None;
+        await OperationsDestinationPlanning.ReconcileAsync(db, operation.Id, false, ct);
+        Assert.AreEqual(local.Id, (await db.CaseStages.AsNoTracking().SingleAsync(s => s.Id == destination.Id)).TeamId);
+        await OperationsDestinationPlanning.ReconcileAsync(db, operation.Id, true, ct);
+        await db.SaveChangesAsync();
+        var result = await db.CaseStages.AsNoTracking().SingleAsync(s => s.Id == destination.Id);
+        Assert.AreEqual(regional ? regionalTeam.Id : local.Id, result.TeamId);
+        Assert.AreEqual("WAITING_ARRIVAL", result.Status);
+        Assert.IsNull(result.StartedAtUtc);
+        Assert.AreEqual(regional ? regionalTeam.Id : local.Id, (await db.CaseTasks.AsNoTracking().SingleAsync(t => t.Id == task.Id)).OwnerTeamId);
+        Assert.IsFalse(await db.StageAssignments.AnyAsync(a => a.CaseStageId == destination.Id));
+        Assert.AreEqual(0, await OperationsDestinationPlanning.ReconcileAsync(db, operation.Id, true, ct));
+        await transaction.RollbackAsync();
+    }
 }
