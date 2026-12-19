@@ -13,6 +13,15 @@ public sealed class OperationsGeneratedChecklistEvidenceTests
         OperationsGeneratedChecklistEvidence.Matches(code, action, before, after, Data(opening), stage, legs ?? [], docs ?? []);
 
     [TestMethod]
+    public void SharedTrackingRetainsExistingUsaEvidenceAndDoesNotAcceptDeletion()
+    {
+        const string tracking = """{"tracking":"0001-#A/009"}""";
+        Assert.IsTrue(Match("ORIGIN_2027_USA_PRO","operations.tracking-number.updated","{}",tracking,tracking));
+        Assert.IsFalse(Match("ORIGIN_2027_USA_PRO","operations.tracking-number.updated",tracking,"""{"tracking":null}""","{}"));
+        Assert.IsFalse(Match("ORIGIN_2027_USA_PRO","operations.tracking-number.updated","{}",tracking,"{}"));
+    }
+
+    [TestMethod]
     public void OriginRequiresChangedValidatedFieldsAndCurrentValues()
     {
         const string after = """{"cargoReadyDate":"2026-12-10","stackable":false}""";

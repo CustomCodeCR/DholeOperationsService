@@ -1,3 +1,7 @@
+## [1.19.0] - 2026-12-19
+
+- Número de tracking IDTRA compartido entre Origen y USA, guardado manual, permisos y realtime; consulta transversal. Candidato, validaciones remotas pendientes.
+
 ## [1.18.0] - 2026-12-18
 
 ## [1.18.1] - 2026-12-18
