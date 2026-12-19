@@ -1,0 +1,123 @@
+using System.Text.Json;
+using Dhole.Operations.Domain.Models;
+using Dhole.Operations.Domain.Services;
+using Dhole.Operations.Persistence.Audit;
+using Dhole.Operations.Persistence.Messaging;
+using Microsoft.EntityFrameworkCore;
+
+namespace Dhole.Operations.Persistence.Cases;
+
+/// <summary>Creates only missing planned stages and checklist rows. Never starts a stage,
+/// changes existing assignments, or infers physical arrival from a destination address.</summary>
+public static class OperationsDestinationPlanning
+{
+    public static string? FinalDepartment(OperationsCase operation)
+    {
+        var country = OperationsOriginRouting.Country(operation.DestinationCountryCode, null);
+        return OperationsWorkflow2027Policy.SupportedDestination(country, operation)
+            ? OperationsItineraryPolicy.DestinationDepartment(country!) : null;
+    }
+
+    public static async Task<int> ReconcileAsync(OperationsDbContext db, Guid caseId, bool apply, CancellationToken ct, bool creation = false)
+    {
+        var key = "operations-collaboration:" + caseId.ToString("N");
+        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0));", ct);
+        var operation = await (apply ? db.Cases.AsTracking() : db.Cases.AsNoTracking()).SingleOrDefaultAsync(c => c.Id == caseId &&
+            c.Status != "CANCELLED" && c.Status != "COMPLETED" && c.Status != "CLOSED", ct);
+        if (operation is null) return 0;
+        var stages = await db.CaseStages.AsNoTracking().Where(s => s.CaseId == caseId).ToListAsync(ct);
+        var legs = await db.ItineraryLegs.AsNoTracking().Where(l => l.CaseId == caseId && l.Status != "CANCELLED").ToArrayAsync(ct);
+        var services = await db.CaseServiceLines.AsNoTracking().Where(s => s.CaseId == caseId).ToArrayAsync(ct);
+        var tasks = await db.CaseTasks.AsNoTracking().Where(t => t.CaseId == caseId).ToArrayAsync(ct);
+        var originalStageIds = stages.Select(s => s.Id).ToHashSet();
+        var added = 0;
+        var stageAdded = false;
+        var department = FinalDepartment(operation);
+        if (department is not null && !stages.Any(s => s.DepartmentCode == department))
+        {
+            var stage = new OperationsCaseStage { CaseId = caseId, DepartmentCode = department, Status = "WAITING_ARRIVAL" };
+            stage.TeamId = await ResolveTeamAsync(db, operation, department, legs, ct);
+            stages.Add(stage);
+            stageAdded = true;
+            added++;
+            if (apply)
+            {
+                db.CaseStages.Add(stage);
+                OperationsAuditWriter.Case(db, caseId, stage.Id, Guid.Empty, "operations.workflow.stage.prepared",
+                    null, new { stage.DepartmentCode, stage.Status, stage.TeamId, source = "destination-planning" });
+            }
+        }
+        foreach (var future in stages.Where(s => s.Status == "WAITING_ARRIVAL" && s.TeamId == null &&
+            s.DepartmentCode == department && originalStageIds.Contains(s.Id)))
+        {
+            if (await ResolveTeamAsync(db, operation, future.DepartmentCode, legs, ct) is not Guid plannedTeam) continue;
+            added++;
+            stageAdded = true;
+            if (apply)
+            {
+                var tracked = await db.CaseStages.SingleAsync(s => s.Id == future.Id, ct);
+                if (tracked.TeamId.HasValue || tracked.Status != "WAITING_ARRIVAL") continue;
+                tracked.TeamId = plannedTeam; tracked.Version++;
+                OperationsAuditWriter.Case(db, caseId, tracked.Id, Guid.Empty, "operations.workflow.stage.prepared", null,
+                    new { tracked.DepartmentCode, tracked.Status, tracked.TeamId, source = "destination-planning-owner-repair" });
+            }
+        }
+        foreach (var stage in stages.Where(s => s.Status is not ("COMPLETED" or "SKIPPED" or "CANCELLED") &&
+            OperationsItineraryPolicy.DestinationCountry(s.DepartmentCode) is not null))
+        {
+            var checks = OperationsDestinationCommonPolicy.StageChecks(operation, stage, legs, services, stages, [], [], DateTimeOffset.UtcNow);
+            foreach (var check in checks.Where(c => !tasks.Any(t => t.CaseStageId == stage.Id && t.RuleCode == c.Code)))
+            {
+                added++;
+                if (apply) db.CaseTasks.Add(new OperationsCaseTask { CaseId = caseId, CaseStageId = stage.Id,
+                    Title = check.Code + " · " + check.Title, RuleCode = check.Code, CreatedBy = Guid.Empty });
+            }
+        }
+        if (apply && stageAdded && !creation)
+        {
+            operation.Version++;
+            operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
+            db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
+                JsonSerializer.Serialize(new { caseId, version = operation.Version })));
+        }
+        if (apply && added > 0)
+            db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.collaboration.changed.v1",
+                JsonSerializer.Serialize(new { caseId })));
+        return added;
+    }
+    private static async Task<Guid?> ResolveTeamAsync(OperationsDbContext db, OperationsCase operation,
+        string department, OperationsItineraryLeg[] legs, CancellationToken ct)
+    {
+        var country = OperationsItineraryPolicy.DestinationCountry(department);
+        // Preselect only an unambiguous authorized catalog pool. Do not allocate an operator.
+        var regional = OperationsOriginRouting.IsRegionalRoad(operation.ModalityCode, operation.OriginCountryCode, operation.DestinationCountryCode) &&
+            OperationsOriginRouting.Country(OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson))["entryCountryCode"]?.ToString(), null) != "PA" &&
+            !legs.Any(l => l.FromCountryCode == "PA" || l.ToCountryCode == "PA" || l.TransportCode != "ROAD");
+        Guid[] pools;
+        if (regional)
+            pools = await db.Teams.AsNoTracking().Where(t => t.CompanyId == operation.CompanyId && t.IsActive &&
+                t.DepartmentCode == "COORDINACION_ORIGEN" && t.Name == OperationsOriginRouting.CentralAmericaTeam).Select(t => t.Id).ToArrayAsync(ct);
+        else
+            pools = await db.AssignmentRules.AsNoTracking().Where(r => r.IsActive && r.Team.IsActive &&
+                r.Team.CompanyId == operation.CompanyId && r.DepartmentCode == department && r.Team.DepartmentCode == department &&
+                (r.ModalityCode == null || r.ModalityCode == operation.ModalityCode) &&
+                (r.OriginCountryCode == null || r.OriginCountryCode == operation.OriginCountryCode) &&
+                (r.DestinationCountryCode == null || r.DestinationCountryCode == country))
+                .Select(r => r.TeamId).Distinct().ToArrayAsync(ct);
+        if (!regional && pools.Length == 0 && !await db.AssignmentRules.AnyAsync(r =>
+            r.Team.CompanyId == operation.CompanyId && r.DepartmentCode == department, ct))
+        {
+            var expectedName = department switch
+            {
+                "COSTA_RICA" => "Operaciones Costa Rica", "PANAMA" => "Operaciones Panamá",
+                "DESTINO_GT" => "Operaciones Guatemala", "DESTINO_SV" => "Operaciones El Salvador",
+                "DESTINO_HN" => "Operaciones Honduras", "DESTINO_NI" => "Operaciones Nicaragua",
+                "DESTINO_CO" => "Operaciones Colombia", "DESTINO_CW" => "Operaciones Curazao", _ => null
+            };
+            var candidates = await db.Teams.AsNoTracking().Where(t => t.CompanyId == operation.CompanyId &&
+                t.DepartmentCode == department && t.IsActive).Select(t => new { t.Id, t.Name }).ToArrayAsync(ct);
+            if (candidates.Length == 1 && candidates[0].Name == expectedName) pools = [candidates[0].Id];
+        }
+        return pools.Length == 1 ? pools[0] : null;
+    }
+}

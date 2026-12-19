@@ -80,4 +80,19 @@ public class OperationsSummaryChecklistTests
         Assert.AreEqual("NEW",result[0].Code);
         Assert.IsEmpty(OperationsSummaryChecklist.TeamPlans(stages,tasks,plans,[]));
     }
+
+    [TestMethod]
+    public void PersistedFutureDestinationRulesRemainPlannedWithoutDuplicateCounts()
+    {
+        var stage = Guid.NewGuid();
+        var team = Guid.NewGuid();
+        var result = OperationsSummaryChecklist.Build([new(stage,"COSTA_RICA","WAITING_ARRIVAL",team)],
+            [new(Guid.NewGuid(),stage,null,"COSTA_RICA","DES-02","PENDING",null)],
+            [new(stage,"COSTA_RICA","DES-02","Confirmar arribo")], "COSTA_RICA", true, true, [team]);
+        var row = result.Departments.Single(r => r.DepartmentCode == "COSTA_RICA");
+        Assert.AreEqual("PLANNED", row.State);
+        Assert.AreEqual(1,row.Planned);
+        Assert.AreEqual(1,row.Total);
+        Assert.AreEqual(0,row.Completed);
+    }
 }

@@ -18,7 +18,7 @@ public static class OperationsChecklistSynchronizer
         var operation = await db.Cases.AsNoTracking().SingleOrDefaultAsync(c => c.Id == caseId && c.Status != "CANCELLED" && c.Status != "COMPLETED",ct);
         if (operation is null) return;
         var allStages = await db.CaseStages.AsNoTracking().Where(s => s.CaseId == caseId && s.Status != "SKIPPED").ToArrayAsync(ct);
-        var stages = allStages.Where(s => s.TeamId.HasValue || s.DepartmentCode == "DOCUMENTACION" && s.Status != "CANCELLED").ToArray();
+        var stages = allStages.Where(s => s.TeamId.HasValue || (s.DepartmentCode == "DOCUMENTACION" || OperationsItineraryPolicy.DestinationCountry(s.DepartmentCode) != null) && s.Status != "CANCELLED").ToArray();
         var tasks = await db.CaseTasks.Where(t => t.CaseId == caseId && (t.CaseStageId != null || t.OwnerTeamId != null)).ToListAsync(ct);
         var serviceEntities = await db.CaseServiceLines.AsNoTracking().Where(s => s.CaseId == caseId).ToArrayAsync(ct);
         var serviceRows = serviceEntities.Select(s=>new OperationsChecklistPolicy.Service(s.ServiceCode,s.ServiceName)).ToArray();
@@ -35,7 +35,7 @@ public static class OperationsChecklistSynchronizer
         // Reassignment must not transfer ownership to the new team.
         foreach (var task in tasks.Where(t => !documentationOnly && t.OwnerTeamId.HasValue && t.Status is ("PENDING" or "IN_PROGRESS")))
         {
-            var matching = stages.Where(s => s.TeamId == task.OwnerTeamId && s.Status != "COMPLETED").ToArray();
+            var matching = stages.Where(s => s.TeamId == task.OwnerTeamId && s.Status is not ("COMPLETED" or "WAITING_ARRIVAL")).ToArray();
             if (matching.Any(s => s.Id == task.CaseStageId)) continue;
             var target = matching.Length == 1 ? matching[0].Id : (Guid?)null;
             if (task.CaseStageId == target) continue;
@@ -81,7 +81,7 @@ public static class OperationsChecklistSynchronizer
                 // If the underlying condition disappears, cancel only untouched generated activities.
                 // Do not silently remove completed work or a user-edited activity.
                 foreach (var task in tasks.Where(t => t.CaseStageId == stage.Id && t.RuleCode != null && (stage.DepartmentCode == "COORDINACION_ORIGEN" && t.CreatedBy == Guid.Empty && t.Status is ("PENDING" or "IN_PROGRESS" or "COMPLETED") ||
-                    OperationsDestinationCommonPolicy.IsRule(t.RuleCode) && t.CreatedBy == Guid.Empty && t.Status is ("PENDING" or "IN_PROGRESS" or "COMPLETED") || t.Status == "PENDING" && t.Version == 1) &&
+                    OperationsDestinationCommonPolicy.IsRule(t.RuleCode) && t.CreatedBy == Guid.Empty && t.Status is ("PENDING" or "IN_PROGRESS") || t.Status == "PENDING" && t.Version == 1) &&
                     !rules.Any(r => r.Code == t.RuleCode)).ToArray())
                 {
                     task.Status = "SKIPPED"; task.Version++; task.UpdatedAtUtc = DateTimeOffset.UtcNow; changed = true;

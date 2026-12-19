@@ -27,9 +27,10 @@ public sealed class OperationsPanamaHandoffPostgresTests
         operation.Status = "ACTIVE";
         var transit = new OperationsCaseStage { CaseId = operation.Id, DepartmentCode = "TRANSITO", Status = historicallyClosed ? "COMPLETED" : "IN_PROGRESS" };
         var panama = new OperationsCaseStage { CaseId = operation.Id, DepartmentCode = "PANAMA", Status = "WAITING_ARRIVAL" };
-        var final = new OperationsCaseStage { CaseId = operation.Id, DepartmentCode = "COSTA_RICA", Status = "WAITING_ARRIVAL" };
+        var final = await db.CaseStages.SingleAsync(s => s.CaseId == operation.Id && s.DepartmentCode == "COSTA_RICA", ct);
+        Assert.AreEqual("WAITING_ARRIVAL", final.Status);
         var stages = new[] { transit, panama, final };
-        db.CaseStages.AddRange(stages);
+        db.CaseStages.AddRange(transit, panama);
         var team = new OperationsTeam { CompanyId = company, DepartmentCode = "TRANSITO", Name = "Transit-" + Guid.NewGuid() };
         db.Teams.Add(team); transit.TeamId = team.Id;
         var service = new OperationsCaseServiceLine { CaseId = operation.Id, ServiceCode = "PA-TRANSFER", ServiceName = "Panama transfer", CreatedBy = actor };

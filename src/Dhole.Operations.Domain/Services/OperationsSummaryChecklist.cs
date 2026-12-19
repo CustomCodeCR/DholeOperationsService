@@ -42,13 +42,16 @@ public static class OperationsSummaryChecklist
         IReadOnlyCollection<Planned> planned, string? destinationDepartment, bool itineraryConfigured, bool openCase, IReadOnlyCollection<Guid>? visibleTeamIds = null, IReadOnlyCollection<string>? itineraryDepartments = null)
     {
         var stageMap = stages.ToDictionary(s => s.Id);
-        var eligible = tasks.Where(t => t.Status is not ("CANCELLED" or "SKIPPED") &&
+        bool IsFuture(Task t) => t.StageId.HasValue && stageMap.TryGetValue(t.StageId.Value, out var stage) &&
+            stage.Status == "WAITING_ARRIVAL" && t.RuleCode != null &&
+            t.Status is ("PENDING" or "IN_PROGRESS") && planned.Any(p => p.StageId == t.StageId && p.Code == t.RuleCode);
+        var eligible = tasks.Where(t => !IsFuture(t) && t.Status is not ("CANCELLED" or "SKIPPED") &&
             (!t.StageId.HasValue || !stageMap.TryGetValue(t.StageId.Value, out var stage) || stage.Status != "SKIPPED"));
         var unique = eligible.GroupBy(t => t.RuleCode is null ? ("custom", t.Id, "") :
             (t.StageId.HasValue ? "stage" : "team", t.StageId ?? t.OwnerTeamId ?? Guid.Empty, t.RuleCode))
             .Select(g => g.OrderByDescending(Done).ThenBy(t => t.Id).First()).ToArray();
         // A cancelled rule is not recreated by the summary; the synchronizer owns its lifecycle.
-        var registered = tasks.Where(t => t.RuleCode != null && t.Status != "SKIPPED")
+        var registered = tasks.Where(t => !IsFuture(t) && t.RuleCode != null && t.Status != "SKIPPED")
             .Select(t => (t.StageId, Department: t.StageId.HasValue ? "" : t.Department, t.RuleCode!)).ToHashSet();
         var future = planned.Where(p => !registered.Contains((p.StageId, p.StageId.HasValue ? "" : p.Department, p.Code)) &&
                 (!p.StageId.HasValue || !stageMap.TryGetValue(p.StageId.Value,out var stage) || stage.Status is not ("SKIPPED" or "COMPLETED")))
@@ -69,7 +72,8 @@ public static class OperationsSummaryChecklist
             var skipped = total == 0 && (knownNotApplicable || (matching.Length > 0 && matching.All(s => s.Status == "SKIPPED")));
             var applicable = !destination || (destinationDepartment != null && Group(destinationDepartment) == department) || routeDepartments.Contains(department);
             var state = skipped ? "NOT_APPLICABLE" :
-                matching.Any(s => s.Status is not ("COMPLETED" or "SKIPPED")) ? (total == 0 ? "UNCONFIGURED" : "ACTIVE") :
+                matching.Any(s => s.Status is not ("COMPLETED" or "SKIPPED" or "WAITING_ARRIVAL")) ? (total == 0 ? "UNCONFIGURED" : "ACTIVE") :
+                matching.Any(s => s.Status == "WAITING_ARRIVAL") ? (total == 0 ? "UNCONFIGURED" : "PLANNED") :
                 matching.Any(s => s.Status == "COMPLETED") ? "HISTORICAL" :
                 total > 0 ? "PLANNED" : openCase && applicable ? "UNCONFIGURED" : "UNRESOLVED";
             return new Row(department, state, total, completed, total - completed, upcoming, Percent(total, completed));
