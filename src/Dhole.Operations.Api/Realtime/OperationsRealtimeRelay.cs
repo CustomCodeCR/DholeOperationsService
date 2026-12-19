@@ -97,7 +97,7 @@ public sealed class OperationsRealtimeRelay(
             using var recipientScope = scopes.CreateScope();
             var access = recipientScope.ServiceProvider.GetRequiredService<OperationsCaseAccess>();
             if (!OperationsCaseAccess.HasScope(subscription.User, "operations.realtime.read") ||
-                !await access.CanReadAsync(subscription.CaseId, subscription.User, ct))
+                !await access.CanReadDocumentAsync(subscription.CaseId, subscription.User, ct))
             {
                 if (subscriptions.Remove(subscription))
                     await hub.Clients.Client(subscription.ConnectionId)

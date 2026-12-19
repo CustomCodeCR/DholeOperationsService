@@ -13,6 +13,9 @@ public sealed class OperationsDocument
     public string? AccessClass { get; set; }
     // Documentary classification is independent of the workflow/security owner.
     public string? DocumentDepartmentCode { get; set; }
+    public string? DocumentNumber { get; set; }
+    public Guid? CurrentVersionId { get; set; }
+    public Guid? MasterDocumentId { get; set; }
     public long Version { get; set; } = 1;
     public string Status { get; set; } = "PENDING_REVIEW";
     public DateTimeOffset CreatedAtUtc { get; set; } = DateTimeOffset.UtcNow;
@@ -26,6 +29,11 @@ public sealed class OperationsDocumentVersion
     public OperationsDocument Document { get; set; } = null!;
     public int VersionNumber { get; set; }
     public Guid StorageFileId { get; set; }
+    public Guid? StorageOwnerStageId { get; set; }
+    public string? UploadedByName { get; set; }
+    public string? DepartmentCode { get; set; }
+    public DateTimeOffset? RemovedAtUtc { get; set; }
+    public Guid? RemovedBy { get; set; }
     public string FileName { get; set; } = string.Empty;
     public string MimeType { get; set; } = string.Empty;
     public string? Sha256 { get; set; }
@@ -33,6 +41,16 @@ public sealed class OperationsDocumentVersion
     public Guid UploadedBy { get; set; }
     public DateTimeOffset UploadedAtUtc { get; set; } = DateTimeOffset.UtcNow;
     public string ReviewStatus { get; set; } = "PENDING";
+}
+
+public sealed class OperationsDocumentCaseLink
+{
+    public Guid DocumentId { get; set; }
+    public OperationsDocument Document { get; set; } = null!;
+    public Guid CaseId { get; set; }
+    public OperationsCase Case { get; set; } = null!;
+    public Guid LinkedBy { get; set; }
+    public DateTimeOffset LinkedAtUtc { get; set; } = DateTimeOffset.UtcNow;
 }
 
 public sealed class OperationsDocumentExtractionJob

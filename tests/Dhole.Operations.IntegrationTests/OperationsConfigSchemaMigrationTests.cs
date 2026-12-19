@@ -39,6 +39,8 @@ public sealed class OperationsConfigSchemaMigrationTests
             var legacyOperator = Guid.NewGuid();
             var legacySupervisor = Guid.NewGuid();
             var companyId = Guid.NewGuid();
+            var legacyDocumentId = Guid.NewGuid();
+            var legacyVersionId = Guid.NewGuid();
 
             await using (var legacy = new OperationsDbContext(options))
             {
@@ -124,6 +126,8 @@ public sealed class OperationsConfigSchemaMigrationTests
                     VALUES (@team,@company,'APERTURAS','Legacy Pool',true),
                            (@originTeam,@company,'COORDINACION_ORIGEN','Origen · FCL internacional',true),
                            (@obsoleteTransit,@company,'COORDINACION_ORIGEN','Origen · Tránsito',true);
+                    INSERT INTO public.operations_documents (id) VALUES (@legacyDocument);
+                    INSERT INTO public.operations_document_versions (id) VALUES (@legacyVersion);
                     INSERT INTO public.operations_team_members
                         (id,team_id,user_id,is_supervisor,is_available,capacity_points,role_code)
                     VALUES (gen_random_uuid(),@obsoleteTransit,@legacyOperator,false,true,10,'OPERATOR'),
@@ -139,6 +143,8 @@ public sealed class OperationsConfigSchemaMigrationTests
                     cmd.Parameters.AddWithValue("obsoleteTransit", obsoleteTransitId);
                     cmd.Parameters.AddWithValue("legacyOperator", legacyOperator);
                     cmd.Parameters.AddWithValue("legacySupervisor", legacySupervisor);
+                    cmd.Parameters.AddWithValue("legacyDocument", legacyDocumentId);
+                    cmd.Parameters.AddWithValue("legacyVersion", legacyVersionId);
                     await cmd.ExecuteNonQueryAsync();
                 }
                 await legacy.Database.MigrateAsync();
@@ -183,9 +189,18 @@ public sealed class OperationsConfigSchemaMigrationTests
                               WHERE table_schema='public' AND table_name LIKE 'operations_%') = 0
                            AND (SELECT count(*) FROM operations.outbox_messages) = 2
                            AND (SELECT count(*) FROM operations.inbox_messages) = 1
+                           AND (SELECT count(*) FROM operations.operations_documents WHERE id=@legacyDocument
+                                  AND owner_stage_id IS NULL AND document_number IS NULL AND current_version_id IS NULL AND master_document_id IS NULL) = 1
+                           AND (SELECT count(*) FROM operations.operations_document_versions WHERE id=@legacyVersion
+                                  AND storage_owner_stage_id IS NULL AND uploaded_by_name IS NULL AND department_code IS NULL AND removed_at_utc IS NULL) = 1
+                           AND (SELECT count(*) FROM operations.operations_documents) = 1
+                           AND (SELECT count(*) FROM operations.operations_document_versions) = 1
+                           AND (SELECT count(*) FROM operations.operations_document_case_links) = 0
                            AND to_regclass('operations.ix_operations_cases_created_at_utc_id') IS NOT NULL
                            AND to_regclass('operations.ix_operations_cases_updated_at_utc_id') IS NOT NULL;
                     """, sql);
+                assertSql.Parameters.AddWithValue("legacyDocument", legacyDocumentId);
+                assertSql.Parameters.AddWithValue("legacyVersion", legacyVersionId);
                 Assert.IsTrue((bool)(await assertSql.ExecuteScalarAsync())!);
             }
         }

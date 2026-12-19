@@ -23,12 +23,12 @@ AND table_name IN (
 'operations_cases','operations_case_sequences','operations_case_stages',
 'operations_teams','operations_team_members','operations_assignment_rules',
 'operations_stage_assignments','operations_documents','operations_document_versions',
-'operations_document_extraction_jobs','outbox_messages','inbox_messages',
+'operations_document_extraction_jobs','operations_document_case_links','outbox_messages','inbox_messages',
 'operations_case_quote_links','operations_case_quote_costs','operations_case_milestones',
 'operations_case_tasks','operations_case_notes','operations_case_audit_entries');"
 count="$(docker exec "$container" psql -X -A -t -v ON_ERROR_STOP=1 -U "$user" -d "$db" -c "$sql" | tr -d '\r')"
-if [[ "$count" != "18" ]]; then
-  echo "Operations schema incomplete: found $count of 18 expected tables ($COMPOSE_PROJECT)" >&2
+if [[ "$count" != "19" ]]; then
+  echo "Operations schema incomplete: found $count of 19 expected tables ($COMPOSE_PROJECT)" >&2
   exit 1
 fi
 applied="$(docker exec "$container" psql -X -A -t -v ON_ERROR_STOP=1 -U "$user" -d "$db" -c \
@@ -49,6 +49,12 @@ test "$road_table" = "1" || { echo "Road document draft table missing" >&2; exit
 road_migration="$(docker exec "$container" psql -X -A -t -v ON_ERROR_STOP=1 -U "$user" -d "$db" -c 'SELECT count(*) FROM "__EFMigrationsHistory" WHERE "MigrationId" = '\''202612101900_OperationsRoadDocumentDraft'\'';' | tr -d '\r')"
 test "$road_migration" = "1" || { echo "Road document migration not recorded" >&2; exit 1; }
 echo "Operations schema verified: base tables, road document draft and migration, Config-compatible inbox/outbox ($COMPOSE_PROJECT)"
+
+unified_migration="$(docker exec "$container" psql -X -A -t -v ON_ERROR_STOP=1 -U "$user" -d "$db" -c 'SELECT count(*) FROM "__EFMigrationsHistory" WHERE "MigrationId" = '\''202612192100_OperationsUnifiedDocuments'\'';' | tr -d '\r')"
+test "$unified_migration" = "1" || { echo "Unified document migration not recorded" >&2; exit 1; }
+unified_columns="$(docker exec "$container" psql -X -A -t -v ON_ERROR_STOP=1 -U "$user" -d "$db" -c "SELECT count(*) FROM information_schema.columns WHERE table_schema='operations' AND ((table_name='operations_documents' AND column_name IN ('document_number','current_version_id','master_document_id')) OR (table_name='operations_document_versions' AND column_name IN ('storage_owner_stage_id','uploaded_by_name','department_code','removed_at_utc','removed_by')));" | tr -d '\r')"
+test "$unified_columns" = "8" || { echo "Unified documentary metadata columns incomplete" >&2; exit 1; }
+echo "Operations unified documentary schema verified ($COMPOSE_PROJECT)"
 
 transit_column="$(docker exec "$container" psql -X -A -t -v ON_ERROR_STOP=1 -U "$user" -d "$db" -c "SELECT count(*) FROM information_schema.columns WHERE table_schema='operations' AND table_name='operations_case_stages' AND column_name='transit_tracking_json' AND data_type='jsonb';" | tr -d '\r')"
 test "$transit_column" = "1" || { echo "Transit tracking migration missing" >&2; exit 1; }
