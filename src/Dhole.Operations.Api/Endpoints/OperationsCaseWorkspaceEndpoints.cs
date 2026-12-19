@@ -1362,7 +1362,7 @@ public static class OperationsCaseWorkspaceEndpoints
             d.Status != "REMOVED" && d.CaseId == operation.Id && d.OwnerStageId != null && d.OwnerStage != null &&
             d.OwnerStage.CaseId == operation.Id && d.AccessClass == OperationsDocumentPolicy.Operational &&
             (d.DocumentTypeCode == "SHIPPING_ORDER" || d.DocumentTypeCode == "GENERATED_SHIPPING_ORDER") &&
-            (d.Status == "APPROVED" || d.Status == "PENDING_REVIEW") && d.Versions.Any(v => v.RemovedAtUtc == null && (v.ReviewStatus == "PENDING" || v.ReviewStatus == "APPROVED")), ct);
+            (d.Status != "REMOVED" && d.Status != "ANNULLED") && d.Versions.Any(v => v.RemovedAtUtc == null && v.ReviewStatus != "ANNULLED"), ct);
         if (!hasShippingOrder) return;
         if (progress is null)
         {

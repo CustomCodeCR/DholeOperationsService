@@ -483,7 +483,7 @@ public static class OperationsDestinationCommonPolicy
         }
     }
 
-    public static bool IsReceivedDocument(OperationsDocument d) => d.AccessClass == OperationsDocumentPolicy.Operational && (d.Status is "PENDING_REVIEW" or "APPROVED");
+    public static bool IsReceivedDocument(OperationsDocument d) => d.AccessClass == OperationsDocumentPolicy.Operational && (d.Status is not ("REMOVED" or "ANNULLED"));
     public static bool DocumentMatches(Scope scope, string code, OperationsDocument d) => d.AccessClass == OperationsDocumentPolicy.Operational &&
         IsReceivedDocument(d) && (code switch
     {
