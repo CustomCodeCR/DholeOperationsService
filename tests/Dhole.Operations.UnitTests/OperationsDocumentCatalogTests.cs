@@ -46,10 +46,11 @@ public sealed class OperationsDocumentCatalogTests
         Assert.AreEqual(current.Id, OperationsDocumentCatalog.CurrentVersion(document)!.Id);
         current.RemovedAtUtc = DateTimeOffset.UtcNow;
         var fallback = OperationsDocumentCatalog.LatestValidVersion(document);
-        Assert.AreEqual(first.Id, fallback!.Id);
+        Assert.AreEqual(rejected.Id, fallback!.Id);
         document.CurrentVersionId = fallback.Id;
-        Assert.AreEqual(first.Id, OperationsDocumentCatalog.CurrentVersion(document)!.Id);
+        Assert.AreEqual(rejected.Id, OperationsDocumentCatalog.CurrentVersion(document)!.Id);
         first.RemovedAtUtc = DateTimeOffset.UtcNow;
+        rejected.RemovedAtUtc = DateTimeOffset.UtcNow;
         Assert.IsNull(OperationsDocumentCatalog.LatestValidVersion(document));
     }
 
@@ -67,10 +68,44 @@ public sealed class OperationsDocumentCatalogTests
         child.Status = "APPROVED";
         Assert.IsTrue(OperationsDocumentCatalog.ChecklistFact("DOC_2027_SEA_RELEASE", [master, child]) ?? false);
         child.Status = "REJECTED";
-        Assert.IsFalse(OperationsDocumentCatalog.ChecklistFact("DOC_2027_SEA_RELEASE", [master, child]) ?? true);
+        Assert.IsTrue(OperationsDocumentCatalog.ChecklistFact("DOC_2027_SEA_RELEASE", [master, child]) ?? false);
         child.Status = "REMOVED";
         Assert.IsFalse(OperationsDocumentCatalog.ChecklistFact("DOC_2027_SEA_RELEASE", [master, child]) ?? true);
         Assert.IsNull(OperationsDocumentCatalog.ChecklistFact("DOC_2027_COORDINATION", [master, child]));
+    }
+
+    [TestMethod]
+    public void VersionLifecycleKeepsStableIdentityAndNeverReusesRemovedNumbers()
+    {
+        var doc = new OperationsDocument { DocumentTypeCode = "CERTIFICATE_OF_ORIGIN" };
+        var id = doc.Id;
+        var actor = Guid.NewGuid();
+        OperationsDocumentVersion Add() {
+            var version = new OperationsDocumentVersion { DocumentId = doc.Id, StorageFileId = Guid.NewGuid(),
+                VersionNumber = OperationsDocumentCatalog.NextVersionNumber(doc) };
+            doc.Versions.Add(version);
+            doc.CurrentVersionId = version.Id;
+            doc.Status = "PENDING_REVIEW";
+            return version;
+        }
+        var v1 = Add(); var v2 = Add(); var v3 = Add();
+        Assert.AreEqual(1, v1.VersionNumber);
+        Assert.AreEqual(2, v2.VersionNumber);
+        Assert.AreEqual(3, v3.VersionNumber);
+        OperationsDocumentCatalog.RemoveVersion(doc, v3, actor, DateTimeOffset.UtcNow);
+        Assert.AreEqual(v2.Id, OperationsDocumentCatalog.CurrentVersion(doc)!.Id);
+        var v4 = Add();
+        Assert.AreEqual(4, v4.VersionNumber);
+        OperationsDocumentCatalog.RemoveVersion(doc, v1, actor, DateTimeOffset.UtcNow);
+        Assert.AreEqual(v4.Id, OperationsDocumentCatalog.CurrentVersion(doc)!.Id);
+        CollectionAssert.AreEqual(new[] { 2, 4 }, doc.Versions.Where(v => v.RemovedAtUtc is null).Select(v => v.VersionNumber).ToArray());
+        OperationsDocumentCatalog.RemoveVersion(doc, v4, actor, DateTimeOffset.UtcNow);
+        OperationsDocumentCatalog.RemoveVersion(doc, v2, actor, DateTimeOffset.UtcNow);
+        Assert.AreEqual("REMOVED", doc.Status);
+        Assert.IsNull(OperationsDocumentCatalog.CurrentVersion(doc));
+        Assert.AreEqual(5, Add().VersionNumber);
+        Assert.AreEqual(id, doc.Id);
+        Assert.AreEqual(actor, v3.RemovedBy);
     }
 
     [TestMethod]

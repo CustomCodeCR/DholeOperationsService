@@ -1,3 +1,7 @@
+## [1.21.4] - 2026-12-19
+
+- Corrección del registro y versionado documental, historial, eliminación lógica y requisitos sin aprobación. Release candidato; CI y staging pendientes.
+
 ## [1.21.3] - 2026-12-19 (Dhole 7.21.4)
 
 - Reconciliar propietarios Regional de destinos previstos incorrectamente asignados, sin iniciar etapas ni perder checklist; recuperar asignaciones con equipo u operador obsoleto.

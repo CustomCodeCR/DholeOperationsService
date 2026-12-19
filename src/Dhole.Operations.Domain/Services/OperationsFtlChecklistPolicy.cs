@@ -88,7 +88,7 @@ public static class OperationsFtlChecklistPolicy
 
     public static bool DocumentReady(IReadOnlyCollection<OperationsDocument> docs, string type) =>
         docs.Any(d => d.AccessClass == OperationsDocumentPolicy.Operational && d.DocumentTypeCode == type &&
-            d.Status is "APPROVED" or "PENDING_REVIEW");
+            d.Status is not ("REMOVED" or "ANNULLED"));
 
     private static bool PastDate(JsonNode? node) => DateOnly.TryParseExact(Text(node), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day) && day <= DateOnly.FromDateTime(DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(-6)).DateTime);
     public static bool ExportCoordinationRequired(JsonObject data) =>
