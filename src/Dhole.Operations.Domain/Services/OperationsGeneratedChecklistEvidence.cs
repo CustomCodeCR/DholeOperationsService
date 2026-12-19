@@ -13,7 +13,7 @@ public static class OperationsGeneratedChecklistEvidence
         "operations.aperture.validation.reviewed", "operations.origin.details.updated",
         "operations.origin.route.updated", "operations.origin.status.changed",
         "operations.itinerary.estimates.updated", "operations.origin.planning.updated", "operations.document.registered",
-        "operations.document.reviewed", "operations.checklist.completion.changed", "operations.transit.tracking.recorded"
+        "operations.document.reviewed", "operations.checklist.completion.changed", "operations.transit.tracking.recorded", "operations.tracking-number.updated"
     ];
 
     public static bool Supports(string? code) => code is
@@ -77,7 +77,7 @@ public static class OperationsGeneratedChecklistEvidence
         return code switch
         {
             "ORIGIN_2027_USA_PRO" => new[] { "proNumber", "roadWaybillNumber", "tracking" }
-                .Any(key => Details(key) && Present(opening[key]) && Same(key)),
+                .Any(key => (Details(key) || key == "tracking" && action == "operations.tracking-number.updated" && Changed(key)) && Present(opening[key]) && Same(key)),
             "OPENING_REVIEW" => stageStatus == "COMPLETED" &&
                 action == "operations.aperture.validation.reviewed" && True(after["approved"]),
             "EQUIPMENT" => FtlEquipmentRecorded(),

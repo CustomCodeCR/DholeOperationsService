@@ -61,7 +61,7 @@ internal static class OperationsRouteEditCoordinator
         {
             var stages = await db.CaseStages.Where(s => s.CaseId == operation.Id).ToListAsync(ct);
             var oldDepartment = oldDestinationCountry is null ? null : OperationsItineraryPolicy.DestinationDepartment(oldDestinationCountry);
-            var nextDepartment = OperationsWorkflow2027Policy.SupportedDestination(operation.DestinationCountryCode)
+            var nextDepartment = OperationsWorkflow2027Policy.SupportedDestination(operation.DestinationCountryCode, operation)
                 ? OperationsItineraryPolicy.DestinationDepartment(operation.DestinationCountryCode!) : null;
             if (oldDepartment != nextDepartment)
             {

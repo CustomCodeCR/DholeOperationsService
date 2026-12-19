@@ -78,17 +78,17 @@ public static class OperationsWorkflow2027Endpoints
                 var regionalCr = OperationsDestinationCommonPolicy.RegionalCrRoute(operation) &&
                     OperationsDestinationCommonPolicy.RegionalCrApplicable(operation,await db.CaseServiceLines.AsNoTracking().Where(s=>s.CaseId==id).ToArrayAsync(ct));
                 var exportDepartment = localExport ? OperationsItineraryPolicy.DestinationDepartment(exportCountry!) : null;
-                if (transfers.Any(x => x is null || !OperationsWorkflow2027Policy.SupportedDestination(x.CountryCode) ||
+                if (transfers.Any(x => x is null || !OperationsWorkflow2027Policy.SupportedDestination(x.CountryCode, operation) ||
                     x.ServiceLineId == Guid.Empty || x.CountryCode == operation.DestinationCountryCode || localExport && x.CountryCode == exportCountry) ||
                     transfers.Select(x => x.ServiceLineId).Distinct().Count() != transfers.Length ||
-                    (!OperationsWorkflow2027Policy.SupportedDestination(operation.DestinationCountryCode) && !localExport))
+                    (!OperationsWorkflow2027Policy.SupportedDestination(operation.DestinationCountryCode, operation) && !localExport))
                     return Results.BadRequest(new { code = "OPERATIONS_DESTINATION_COVERAGE_UNVERIFIED" });
                 foreach (var transfer in transfers)
                     if (!await db.CaseServiceLines.AsNoTracking().AnyAsync(s => s.Id == transfer.ServiceLineId &&
                         s.CaseId == id && !s.RequiresPricingReview, ct))
                         return Results.Conflict(new { code = "OPERATIONS_ITINERARY_SERVICE_UNVERIFIED" });
                 var departments = transfers.Select(x => OperationsItineraryPolicy.DestinationDepartment(x.CountryCode))
-                    .Concat(OperationsWorkflow2027Policy.SupportedDestination(operation.DestinationCountryCode) ? new[] { OperationsItineraryPolicy.DestinationDepartment(operation.DestinationCountryCode!) } : Array.Empty<string>())
+                    .Concat(OperationsWorkflow2027Policy.SupportedDestination(operation.DestinationCountryCode, operation) ? new[] { OperationsItineraryPolicy.DestinationDepartment(operation.DestinationCountryCode!) } : Array.Empty<string>())
                     .Concat(localExport ? new[] { exportDepartment! } : Array.Empty<string>())
                     .Concat(regionalCr ? new[] { OperationsDestinationCommonPolicy.RegionalCrDepartment } : Array.Empty<string>())
                     .Append("DOCUMENTACION").Distinct(StringComparer.Ordinal).ToArray();
@@ -182,7 +182,7 @@ public static class OperationsWorkflow2027Endpoints
                     {
                         var destination = stages.SingleOrDefault(s => s.Id == leg.DestinationStageId &&
                             s.DepartmentCode == OperationsItineraryPolicy.DestinationDepartment(leg.ToCountryCode));
-                        if (destination is null || !OperationsWorkflow2027Policy.SupportedDestination(leg.ToCountryCode) ||
+                        if (destination is null || !OperationsWorkflow2027Policy.SupportedDestination(leg.ToCountryCode, operation) ||
                             destination.Status is not ("WAITING_ARRIVAL" or "PENDING" or "READY" or "IN_PROGRESS") ||
                             (leg.DestinationKind == "ENTRY_TRANSFER" && (!leg.DestinationServiceLineId.HasValue ||
                                 !await db.CaseServiceLines.AnyAsync(x => x.Id == leg.DestinationServiceLineId && x.CaseId == id && !x.RequiresPricingReview, ct))))

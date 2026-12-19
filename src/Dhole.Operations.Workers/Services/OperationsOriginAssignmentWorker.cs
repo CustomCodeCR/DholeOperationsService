@@ -121,6 +121,31 @@ public sealed class OperationsOriginAssignmentWorker(
                 else if (incompleteLandOrigin.Length > 0)
                     logger.LogDebug("Historical Origin recovery dry-run: {Count} unassigned land stages", incompleteLandOrigin.Length);
 
+                // Reconcile only active operational stages, never completed history or unvalidated openings.
+                var regionalStages = await db.CaseStages.AsNoTracking()
+                    .Where(s => (s.Status == "PENDING" || s.Status == "READY" || s.Status == "IN_PROGRESS") &&
+                        (s.Case.Status == "ACTIVE" || s.Case.Status == "OPEN" || s.Case.Status == "APERTURA_VALIDADA") &&
+                        (s.Case.ModalityCode == "FTL" || s.Case.ModalityCode == "LTL") &&
+                        s.Case.OriginCountryCode != s.Case.DestinationCountryCode &&
+                        s.Case.OriginCountryCode != "PA" && s.Case.DestinationCountryCode != "PA" &&
+                        (!db.Teams.Any(t => t.Id == s.TeamId && t.IsActive && t.Name == OperationsOriginRouting.CentralAmericaTeam &&
+                          t.DepartmentCode == "COORDINACION_ORIGEN") ||
+                         !db.StageAssignments.Any(a => a.CaseStageId == s.Id && a.ReleasedAtUtc == null)))
+                    .Select(s => new { s.Id, s.CaseId, s.DepartmentCode, s.Case.CreatedBy, s.Case.ModalityCode,
+                        s.Case.OriginCountryCode, s.Case.DestinationCountryCode }).ToArrayAsync(stoppingToken);
+                foreach (var stage in regionalStages.Where(s => OperationsOriginRouting.IsRegionalRoadStage(s.DepartmentCode) &&
+                    OperationsOriginRouting.IsRegionalRoad(s.ModalityCode, s.OriginCountryCode, s.DestinationCountryCode)))
+                {
+                    try
+                    {
+                        using var regionalScope = scopeFactory.CreateScope();
+                        await regionalScope.ServiceProvider.GetRequiredService<AssignStageHandler>().HandleAsync(
+                            new AssignStageCommand(stage.CaseId, stage.Id, stage.CreatedBy, RepairRegionalRoad: true), stoppingToken);
+                    }
+                    catch (Exception error) when (error is not OperationCanceledException)
+                    { logger.LogWarning(error, "Regional assignment reconciliation failed for {CaseId}", stage.CaseId); }
+                }
+
                 // Reconcile existing CR export Origin assignments without touching manually
                 // pinned ownership or releasing an operator before the replacement is eligible.
                 var regionalExports = await db.CaseStages.AsNoTracking()

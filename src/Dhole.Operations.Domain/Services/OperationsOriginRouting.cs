@@ -88,6 +88,15 @@ public static class OperationsOriginRouting
             Country(origin, null) is string from && Country(destination, null) is string to &&
             from != to && CentralAmerica.Contains(from) && CentralAmerica.Contains(to);
 
+    // Explicit Panama endpoints or itinerary visits are excluded by the caller.
+    public static bool IsRegionalRoad(string modality, string? origin, string? destination) =>
+        IsCentralAmericanRoad(modality, origin, destination) && Country(origin, null) != "PA" &&
+        Country(destination, null) != "PA";
+
+    public static bool IsRegionalRoadStage(string department) =>
+        department is "COORDINACION_ORIGEN" or "TRANSITO" or "COSTA_RICA" or
+            "DESTINO_CR" or "DESTINO_GT" or "DESTINO_SV" or "DESTINO_HN" or "DESTINO_NI" or "DESTINO_BZ";
+
     public static bool IsCostaRicaRegionalRoadExport(string modality, string? origin, string? destination)
     {
         var mode = RoutingModality(modality);
