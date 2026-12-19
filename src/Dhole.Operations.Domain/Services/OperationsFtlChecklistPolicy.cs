@@ -103,7 +103,7 @@ public static class OperationsFtlChecklistPolicy
 
     public static bool CurrentFacts(string? code, JsonObject data, IReadOnlyCollection<OperationsDocument> docs) => code switch
     {
-        "ORIGIN_2027_CUTOFF" => OperationsOriginDetails.HasCargoCutoff(data),
+        "ORIGIN_2027_CUTOFF" => OperationsOriginDetails.HasCargoCutoff(data) || OperationsOriginDetails.ValidCutoffInstant(Text(data["cutoffSiAt"])) || OperationsOriginDetails.ValidCutoffInstant(Text(data["sharedScheduleDocumentCutoffAt"])),
         "ORIGIN_2027_TER_01" => RouteReady(data),
         "ORIGIN_2027_ROAD_CARRIER" => CarrierReady(data),
         "ORIGIN_2027_TER_03" => PickupReady(data),
