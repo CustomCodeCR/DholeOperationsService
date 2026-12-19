@@ -111,6 +111,8 @@ public sealed class OperationsDestinationRegionalDraftTests
         Assert.IsFalse(Policy.DocumentMatches(cr,"CR_DUA_ANTICIPATED_DOCUMENT",document));
         Assert.IsFalse(Policy.DocumentMatches(cr with {StageId=Guid.NewGuid()},"CR_DUA_REDESTINATION_DOCUMENT",document));
         document.Status="PENDING_REVIEW";
+        Assert.IsTrue(Policy.DocumentMatches(cr,"CR_DUA_REDESTINATION_DOCUMENT",document));
+        document.Status="REJECTED";
         Assert.IsFalse(Policy.DocumentMatches(cr,"CR_DUA_REDESTINATION_DOCUMENT",document));
     }
 

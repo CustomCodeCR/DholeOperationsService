@@ -1,3 +1,7 @@
+## [1.21.2] - 2026-12-19
+
+- Evidencia documental recibida sustituye aprobación interna en checklist, transición y documentos de soporte; conserva requisitos de tipo, alcance, exclusión de archivos retirados/rechazados y auditoría histórica.
+
 ## [1.21.1] - 2026-12-19 (Dhole 7.21.2)
 
 - Habilita la recuperación idempotente de destino como valor predeterminado (con opt-out explícito); aísla errores por expediente.

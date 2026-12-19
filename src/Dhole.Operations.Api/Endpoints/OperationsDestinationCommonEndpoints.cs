@@ -101,7 +101,7 @@ public static class OperationsDestinationCommonEndpoints
                     var checks=Policy.Evaluate(scope,value,data.Documents,data.Stages,data.Tasks,now);
                     var documentation=data.Stages.SingleOrDefault(s=>s.DepartmentCode=="DOCUMENTACION");
                     var releaseTask=data.Tasks.FirstOrDefault(t=>t.CaseStageId==documentation?.Id && t.RuleCode=="DOC_2027_RELEASE" && t.Status=="COMPLETED");
-                    var releaseDocs=data.Documents.Where(d=>documentation!=null && d.OwnerStageId==documentation.Id && Policy.IsApprovedDocument(d) &&
+                    var releaseDocs=data.Documents.Where(d=>documentation!=null && d.OwnerStageId==documentation.Id && Policy.IsReceivedDocument(d) &&
                         d.DocumentTypeCode is "DOCUMENTARY_RELEASE" or "DELIVERY_ORDER" or "TELEX_RELEASE" or "SEA_WAYBILL" or "ORIGINAL_BL")
                         .Select(d=>new {d.Id,label=d.Versions.OrderByDescending(v=>v.VersionNumber).FirstOrDefault()?.FileName??d.DocumentTypeCode}).ToArray();
                     rows.Add(new {scope,stageVersion=stage.Version,stageStatus=stage.Status,

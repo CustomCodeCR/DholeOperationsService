@@ -62,7 +62,8 @@ public sealed class OperationsGeneratedChecklistEvidenceTests
             DocumentDepartmentCode = "DOCUMENTACION", Status = "APPROVED" };
         var review = System.Text.Json.JsonSerializer.Serialize(new { documentId = doc.Id, decision = "APPROVED" });
         Assert.IsTrue(Match("DOC_2027_SEA_DRAFT","operations.document.reviewed",null,review,"{}",docs:[doc]));
-        Assert.IsFalse(Match("DOC_2027_SEA_DRAFT","operations.document.registered",null,review,"{}",docs:[doc]));
+        doc.Status = "PENDING_REVIEW";
+        Assert.IsTrue(Match("DOC_2027_SEA_DRAFT","operations.document.registered",null,review,"{}",docs:[doc]));
         doc.Status = "REJECTED";
         Assert.IsFalse(Match("DOC_2027_SEA_DRAFT","operations.document.reviewed",null,review,"{}",docs:[doc]));
         doc.Status = "PENDING_REVIEW"; doc.DocumentTypeCode = "GENERATED_ARRIVAL_NOTICE"; doc.DocumentDepartmentCode = "TRANSITO";
