@@ -124,4 +124,15 @@ public sealed class OperationsChecklistPolicyTests
         data["consolidationType"] = "EXTERNAL";
         Assert.IsTrue(OperationsMaritimeChecklistPolicy.CurrentFacts("ORIGIN_2027_ORIGIN_DOCUMENTS","LCL",data,DateTimeOffset.UtcNow));
     }
+    [TestMethod]
+    [DataRow("FTL")]
+    [DataRow("LTL")]
+    public void RoadCutoffRuleUsesRecordedFactsWithoutBlockingLegacyCases(string mode)
+    {
+        var noCutoff = OperationsChecklistPolicy.Rules("COORDINACION_ORIGEN",mode,"CR", """{"transportType":"ROAD"}""",[], "GT");
+        Assert.IsFalse(noCutoff.Any(r => r.Code == "ORIGIN_2027_CUTOFF"));
+        var withCutoff = OperationsChecklistPolicy.Rules("COORDINACION_ORIGEN",mode,"CR", """{"transportType":"ROAD","cargoCutoffAt":"2026-12-20T15:30-06:00"}""",[], "GT");
+        Assert.IsTrue(withCutoff.Any(r => r.Code == "ORIGIN_2027_CUTOFF"));
+        Assert.IsTrue(OperationsFtlChecklistPolicy.CurrentFacts("ORIGIN_2027_CUTOFF", OperationsCargoMeasurements.Parse("""{"cargoCutoffAt":"2026-12-20T15:30-06:00"}"""), []));
+    }
 }
