@@ -39,8 +39,8 @@ public static class OperationsRegionalTaxEndpoints
         var scopes=await Scopes(db,stage.Case,stage,ct);
         var saved=Policy.Read(stage.DestinationCommonJson);
         if(!scopes.Any(s=>saved.TryGetValue(s.Key,out var progress)&&Policy.TaxRequest(progress.Fields,out _,out _)))return false;
-        return await db.Documents.AsNoTracking().AnyAsync(d=>d.CaseId==stage.CaseId&&d.OwnerStageId==stageId&&d.AccessClass=="OPERATIONAL"&&d.Status=="APPROVED"&&
-            d.DocumentTypeCode=="REG_TAX_PAYMENT_RECEIPT"&&d.Versions.Any(v=>v.StorageFileId==fileId),ct);
+        return await db.Documents.AsNoTracking().AnyAsync(d=>d.CaseId==stage.CaseId&&d.OwnerStageId==stageId&&d.AccessClass=="OPERATIONAL"&&d.Status!="REMOVED"&&d.Status!="ANNULLED"&&
+            d.DocumentTypeCode=="REG_TAX_PAYMENT_RECEIPT"&&d.Versions.Any(v=>v.StorageFileId==fileId&&v.RemovedAtUtc==null),ct);
     }
 
     public static IEndpointRouteBuilder MapOperationsRegionalTaxEndpoints(this IEndpointRouteBuilder app)
@@ -59,12 +59,12 @@ public static class OperationsRegionalTaxEndpoints
                 var saved=Policy.Read(stage.DestinationCommonJson);
                 foreach(var scope in await Scopes(db,stage.Case,stage,ct)){
                     if(!saved.TryGetValue(scope.Key,out var progress)||!Policy.TaxRequest(progress.Fields,out var amount,out var requested))continue;
-                    var docs=await db.Documents.AsNoTracking().Where(d=>d.CaseId==stage.CaseId&&d.OwnerStageId==stage.Id&&d.DocumentTypeCode=="REG_TAX_PAYMENT_RECEIPT"&&d.AccessClass=="OPERATIONAL"&&d.Status=="APPROVED").Include(d=>d.Versions).ToArrayAsync(ct);
+                    var docs=await db.Documents.AsNoTracking().Where(d=>d.CaseId==stage.CaseId&&d.OwnerStageId==stage.Id&&d.DocumentTypeCode=="REG_TAX_PAYMENT_RECEIPT"&&d.AccessClass=="OPERATIONAL"&&d.Status!="REMOVED"&&d.Status!="ANNULLED").Include(d=>d.Versions).ToArrayAsync(ct);
                     items.Add(new {caseId=stage.CaseId,idtra=stage.Case.Idtra,caseVersion=stage.Case.Version,stageId=stage.Id,stageVersion=stage.Version,
                         scopeKey=scope.Key,country=scope.Country,reference=progress.Fields["REG_TAX_REFERENCE"],amount,currency=progress.Labels?.GetValueOrDefault("REG_TAX_CURRENCY")??progress.Fields["REG_TAX_CURRENCY"],
                         requestedAt=requested,tax=progress.Tax,canConfirm=progress.Tax is null&&stage.Status is ("READY" or "IN_PROGRESS"),
-                        documents=docs.Select(d=>new {value=d.Id,label=d.Versions.OrderByDescending(v=>v.VersionNumber).FirstOrDefault()?.FileName??d.DocumentTypeCode,
-                            fileId=d.Versions.OrderByDescending(v=>v.VersionNumber).FirstOrDefault()?.StorageFileId})});
+                        documents=docs.Select(d=>new {value=d.Id,label=d.Versions.Where(v=>v.RemovedAtUtc==null).OrderByDescending(v=>v.VersionNumber).FirstOrDefault()?.FileName??d.DocumentTypeCode,
+                            fileId=d.Versions.Where(v=>v.RemovedAtUtc==null).OrderByDescending(v=>v.VersionNumber).FirstOrDefault()?.StorageFileId})});
                 }
             }
             http.Response.Headers.CacheControl="private, no-store";

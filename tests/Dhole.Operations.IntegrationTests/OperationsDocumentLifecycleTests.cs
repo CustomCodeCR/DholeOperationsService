@@ -1,0 +1,148 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Security.Claims;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using Dhole.Operations.Api.Endpoints;
+using Dhole.Operations.Api.Integrations;
+using Dhole.Operations.Api.Security;
+using Dhole.Operations.Application.Cases;
+using Dhole.Operations.Persistence;
+using Dhole.Operations.Persistence.Cases;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+
+namespace Dhole.Operations.IntegrationTests;
+
+[TestClass]
+public sealed class OperationsDocumentLifecycleTests
+{
+    [TestMethod]
+    public async Task AutomaticRegistrationHistoryDeletionAndConcurrentUploads()
+    {
+        var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
+        if (string.IsNullOrWhiteSpace(connection)) Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
+        var actor = Guid.NewGuid();
+        var options = new DbContextOptionsBuilder<OperationsDbContext>().UseNpgsql(connection).Options;
+        await using var seed = new OperationsDbContext(options);
+        await seed.Database.MigrateAsync();
+        var handler = new CreateManualCaseHandler(new OperationsCaseStore(seed));
+        var created = await handler.HandleAsync(new CreateManualCaseCommand(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), "FCL", 1, 2m, actor, "CN", "CR"), CancellationToken.None);
+        var owner = await seed.CaseStages.SingleAsync(s => s.CaseId == created.Id && s.DepartmentCode == "DOCUMENTACION");
+        var initial = await seed.Cases.AsNoTracking().SingleAsync(c => c.Id == created.Id);
+
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Configuration["OperationsDocuments:Enabled"] = "true";
+        builder.Configuration["OperationsDocuments:StorageBaseUrl"] = "http://storage.test";
+        builder.Services.AddDbContext<OperationsDbContext>(o => o.UseNpgsql(connection));
+        builder.Services.AddScoped<OperationsCaseAccess>();
+        builder.Services.AddScoped<OperationsAssignedUserLabels>();
+        builder.Services.AddAuthentication("test").AddScheme<AuthenticationSchemeOptions, TestAuth>("test", _ => {});
+        builder.Services.AddAuthorization();
+        builder.Services.AddHttpClient("operations-document-storage").ConfigurePrimaryHttpMessageHandler(() => new StorageStub(actor));
+        await using var app = builder.Build();
+        app.UseAuthentication();
+        app.UseAuthorization();
+        app.MapOperationsDocumentEndpoints();
+        await app.StartAsync();
+        using var client = app.GetTestClient();
+        client.DefaultRequestHeaders.Authorization = new("Bearer", actor.ToString());
+        var path = $"/api/operations/cases/{created.Id}/documents/v2";
+        async Task<JsonElement> Get()
+        {
+            using var response = await client.GetAsync(path);
+            Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+            return (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("items");
+        }
+        async Task<JsonElement> Register(Guid file, long expected, string type = "CERTIFICATE_OF_ORIGIN")
+        {
+            using var response = await client.PostAsJsonAsync(path, new { ownerStageId = owner.Id, storageFileId = file,
+                documentTypeCode = type, expectedVersion = expected, documentDepartmentCode = "DOCUMENTACION" });
+            Assert.IsTrue(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+            return await response.Content.ReadFromJsonAsync<JsonElement>();
+        }
+        var file1 = Guid.NewGuid(); var file2 = Guid.NewGuid(); var file3 = Guid.NewGuid();
+        var first = await Register(file1, initial.Version);
+        var id = first.GetProperty("documentId").GetGuid();
+        await Task.WhenAll(Register(file2, initial.Version), Register(file3, initial.Version));
+        Assert.IsTrue((await Register(file1, initial.Version)).GetProperty("duplicate").GetBoolean());
+        var items = await Get();
+        var doc = items.EnumerateArray().Single();
+        Assert.AreEqual(id, doc.GetProperty("id").GetGuid());
+        var versions = doc.GetProperty("versions").EnumerateArray().ToArray();
+        CollectionAssert.AreEqual(new[] { 3, 2, 1 }, versions.Select(v => v.GetProperty("versionNumber").GetInt32()).ToArray());
+        var current = versions[0].GetProperty("id").GetGuid();
+        var v1 = versions[2].GetProperty("id").GetGuid();
+        async Task Remove(Guid version, JsonElement snapshot)
+        {
+            using var response = await client.PostAsJsonAsync($"{path}/{id}/versions/{version}/remove",
+                new { expectedVersion = snapshot.GetProperty("version").GetInt64(), reason = "QA" });
+            Assert.AreEqual(HttpStatusCode.OK, response.StatusCode, await response.Content.ReadAsStringAsync());
+        }
+        await Remove(current, doc);
+        doc = (await Get()).EnumerateArray().Single();
+        Assert.AreEqual(2, doc.GetProperty("versions")[0].GetProperty("versionNumber").GetInt32());
+        await Register(Guid.NewGuid(), initial.Version);
+        doc = (await Get()).EnumerateArray().Single();
+        Assert.AreEqual(4, doc.GetProperty("versions")[0].GetProperty("versionNumber").GetInt32());
+        await Remove(v1, doc);
+        doc = (await Get()).EnumerateArray().Single();
+        CollectionAssert.AreEqual(new[] { 4, 2 }, doc.GetProperty("versions").EnumerateArray().Select(v => v.GetProperty("versionNumber").GetInt32()).ToArray());
+        using var removed = await client.PostAsJsonAsync($"{path}/{id}/review", new { expectedVersion = doc.GetProperty("version").GetInt64(), decision = "REMOVED", reason = "QA" });
+        Assert.AreEqual(HttpStatusCode.OK, removed.StatusCode, await removed.Content.ReadAsStringAsync());
+        Assert.AreEqual(0, (await Get()).GetArrayLength());
+        var newVersion = await Register(Guid.NewGuid(), initial.Version);
+        Assert.AreEqual(id, newVersion.GetProperty("documentId").GetGuid());
+        Assert.AreEqual(5, (await Get())[0].GetProperty("versions")[0].GetProperty("versionNumber").GetInt32());
+        var stored = await seed.DocumentVersions.AsNoTracking().Where(v => v.DocumentId == id).ToArrayAsync();
+        Assert.HasCount(5, stored);
+        Assert.AreEqual(4, stored.Count(v => v.RemovedAtUtc != null));
+        Assert.AreEqual(file1, stored.Single(v => v.VersionNumber == 1).StorageFileId);
+        using var removedRead = await client.GetAsync($"/api/operations/document-stages/{owner.Id}/files/{file1}/read-access");
+        Assert.AreEqual(HttpStatusCode.Forbidden, removedRead.StatusCode);
+        for (var i = 0; i < 5; i++)
+        {
+            var latest = await seed.Cases.AsNoTracking().SingleAsync(c => c.Id == created.Id);
+            await Register(Guid.NewGuid(), latest.Version, "COMMERCIAL_INVOICE");
+        }
+        var unlimited = (await Get()).EnumerateArray().Where(d => d.GetProperty("documentTypeCode").GetString() == "COMMERCIAL_INVOICE").ToArray();
+        Assert.HasCount(5, unlimited);
+        Assert.AreEqual(5, unlimited.Select(d => d.GetProperty("id").GetGuid()).Distinct().Count());
+        var one = unlimited[0];
+        using var deleteOne = await client.PostAsJsonAsync($"{path}/{one.GetProperty("id").GetGuid()}/review", new {
+            expectedVersion = one.GetProperty("version").GetInt64(), decision = "REMOVED", reason = "QA"
+        });
+        Assert.AreEqual(HttpStatusCode.OK, deleteOne.StatusCode);
+        Assert.AreEqual(4, (await Get()).EnumerateArray().Count(d => d.GetProperty("documentTypeCode").GetString() == "COMMERCIAL_INVOICE"));
+    }
+
+    private sealed class TestAuth(IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger, UrlEncoder encoder)
+        : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
+    {
+        protected override Task<AuthenticateResult> HandleAuthenticateAsync()
+        {
+            var actor = Request.Headers.Authorization.ToString().Replace("Bearer ", "");
+            if (!Guid.TryParse(actor, out _)) return Task.FromResult(AuthenticateResult.Fail("Missing actor"));
+            var identity = new ClaimsIdentity([new Claim("sub", actor), new Claim("role", "SuperAdmin"), new Claim("name", "QA")], Scheme.Name);
+            return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(identity), Scheme.Name)));
+        }
+    }
+    private sealed class StorageStub(Guid actor) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var id = Guid.Parse(request.RequestUri!.Segments[^2].TrimEnd('/'));
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new {
+                id, fileName = $"{id}.pdf", mimeType = "application/pdf", sha256 = new string('a', 64),
+                sizeInBytes = 100L, uploadedByUserId = actor, createdAtUtc = DateTimeOffset.UtcNow
+            }) });
+        }
+    }
+}

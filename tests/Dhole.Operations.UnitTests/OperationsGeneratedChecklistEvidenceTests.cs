@@ -65,6 +65,8 @@ public sealed class OperationsGeneratedChecklistEvidenceTests
         doc.Status = "PENDING_REVIEW";
         Assert.IsTrue(Match("DOC_2027_SEA_DRAFT","operations.document.registered",null,review,"{}",docs:[doc]));
         doc.Status = "REJECTED";
+        Assert.IsTrue(Match("DOC_2027_SEA_DRAFT","operations.document.reviewed",null,review,"{}",docs:[doc]));
+        doc.Status = "REMOVED";
         Assert.IsFalse(Match("DOC_2027_SEA_DRAFT","operations.document.reviewed",null,review,"{}",docs:[doc]));
         doc.Status = "PENDING_REVIEW"; doc.DocumentTypeCode = "GENERATED_ARRIVAL_NOTICE"; doc.DocumentDepartmentCode = "TRANSITO";
         Assert.IsTrue(Match("TRANSIT_2027_ARRIVAL_NOTICE","operations.document.registered",null,review,"{}",docs:[doc]));

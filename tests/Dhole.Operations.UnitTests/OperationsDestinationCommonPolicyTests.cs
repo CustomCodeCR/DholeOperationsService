@@ -28,6 +28,8 @@ public sealed class OperationsDestinationCommonPolicyTests
         Assert.IsFalse(NoticeReady(scope with { Arrival = null }, [document]));
         Assert.IsFalse(NoticeReady(scope with { Arrival = Now.AddDays(1) }, [document]));
         document.Status = "REJECTED";
+        Assert.IsTrue(NoticeReady(scope, [document]));
+        document.Status = "REMOVED";
         Assert.IsFalse(NoticeReady(scope, [document]));
     }
 
@@ -79,6 +81,8 @@ public sealed class OperationsDestinationCommonPolicyTests
         Assert.HasCount(26,checks);
         Assert.IsTrue(checks.All(c=>c.Complete));
         delivery.Status="REJECTED";
+        Assert.IsTrue(Policy.Evaluate(scope,progress,docs,stages,tasks,Now).Single(c=>c.Code=="DES-08").Complete);
+        delivery.Status="REMOVED";
         checks=Policy.Evaluate(scope,progress,docs,stages,tasks,Now);
         Assert.IsFalse(checks.Single(c=>c.Code=="DES-08").Complete);
         Assert.IsFalse(checks.Single(c=>c.Code=="CRC-04").Complete);
@@ -162,6 +166,8 @@ public sealed class OperationsDestinationCommonPolicyTests
         fields["PA_SETTLEMENT_EXTRA_PROOF"]=authorization.Id.ToString("D");
         Assert.IsTrue(Policy.Evaluate(scope,progress,[..docs,authorization],[],[],Now).Single(c=>c.Code=="PAN-08").Complete);
         ti.Status="REJECTED";
+        Assert.IsTrue(Policy.Evaluate(scope,progress,docs,[],[],Now).Single(c=>c.Code=="PAN-03").Complete);
+        ti.Status="REMOVED";
         Assert.IsFalse(Policy.Evaluate(scope,progress,docs,[],[],Now).Single(c=>c.Code=="PAN-03").Complete);
         fields["PA_TI_EXECUTION"]="2026-12-13";
         Assert.IsFalse(Policy.ValidInput(scope,fields,[],Now));

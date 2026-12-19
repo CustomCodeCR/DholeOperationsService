@@ -96,14 +96,14 @@ public sealed class OperationsTransitionChecklist(IHttpClientFactory factory, IC
                     .Select(v => new { v.StorageFileId, v.ReviewStatus }).First() }).ToArrayAsync(ct);
         var evidence = progress?.EvidenceStorageFileId;
         var departureVerified = progress?.ActualDepartureAtUtc is not null &&
-            evidence.HasValue && documents.Any(d => (d.Status is "PENDING_REVIEW" or "APPROVED") &&
-                (d.Latest.ReviewStatus is "PENDING" or "APPROVED") && d.Latest.StorageFileId == evidence.Value);
+            evidence.HasValue && documents.Any(d => (d.Status is not ("REMOVED" or "ANNULLED")) &&
+                d.Latest.ReviewStatus != "ANNULLED" && d.Latest.StorageFileId == evidence.Value);
         facts["ACTUAL_DEPARTURE"] = departureVerified
             ? new("CONFIRMED", "OPERATIONS_DEPARTURE", "EVIDENCE_REGISTERED")
             : new("PENDING", "OPERATIONS_DEPARTURE", "ACTUAL_DEPARTURE_EVIDENCE_REQUIRED");
 
         foreach (var type in new[] { "HBL", "MBL", "BOOKING", "SHIPPING_ORDER" })
-            facts[type] = documents.Any(d => d.DocumentTypeCode == type && (d.Status is "PENDING_REVIEW" or "APPROVED") && (d.Latest.ReviewStatus is "PENDING" or "APPROVED"))
+            facts[type] = documents.Any(d => d.DocumentTypeCode == type && (d.Status is not ("REMOVED" or "ANNULLED")) && d.Latest.ReviewStatus != "ANNULLED")
                 ? new("CONFIRMED", "OPERATIONS_DOCUMENTS", "DOCUMENT_REGISTERED")
                 : new("PENDING", "OPERATIONS_DOCUMENTS", "DOCUMENT_REQUIRED");
 
