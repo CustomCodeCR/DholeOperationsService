@@ -63,6 +63,7 @@ public sealed class OperationsDestinationCommonPolicyTests
         var stages=new[]{new OperationsCaseStage{Id=docsStage,DepartmentCode="DOCUMENTACION",Status="IN_PROGRESS"}};
         var tasks=new[]{new OperationsCaseTask{CaseStageId=docsStage,RuleCode="DOC_2027_RELEASE",Status="COMPLETED"}};
         var fields=new Dictionary<string,string>{
+            ["PREALERT_REFERENCE"]="Recibida",["DOCUMENT_REVIEW_REFERENCE"]="Revisada",["ETA_CONFIRMATION_REFERENCE"]="Confirmada",["CLIENT_ARRIVAL_NOTICE_REFERENCE"]="Aviso",["ARRIVAL_COORDINATION_REFERENCE"]="Coordinada",["CARGO_RELEASE_REFERENCE"]="Liberada",["FINAL_COST_REVIEW_REFERENCE"]="Revisados",
             ["DISCHARGE_DATE"]="2026-12-10",["WAREHOUSE"]=Guid.NewGuid().ToString(),["ACTUAL_WAREHOUSE_ENTRY"]="2026-12-10",["WAREHOUSE_ENTRY_REFERENCE"]="Ingreso",
             ["ACTUAL_DECONSOLIDATION"]="2026-12-11",["DECONSOLIDATION_REFERENCE"]="Desconsolidado",["CUSTOMS_AGENCY"]=Guid.NewGuid().ToString(),
             ["CUSTOMS_DECLARATION"]="D-1",["CUSTOMS_SUBMISSION_DATE"]="2026-12-10",["CUSTOMS_RELEASE_DATE"]="2026-12-11",["CUSTOMS_STATUS"]="RELEASED",
@@ -75,7 +76,7 @@ public sealed class OperationsDestinationCommonPolicyTests
         var progress=new Policy.Progress(fields,[unit],Now,true);
         Assert.IsTrue(Policy.ValidInput(scope,fields,[unit],Now));
         var checks=Policy.Evaluate(scope,progress,docs,stages,tasks,Now);
-        Assert.HasCount(19,checks);
+        Assert.HasCount(26,checks);
         Assert.IsTrue(checks.All(c=>c.Complete));
         delivery.Status="REJECTED";
         checks=Policy.Evaluate(scope,progress,docs,stages,tasks,Now);
@@ -223,5 +224,29 @@ public sealed class OperationsDestinationCommonPolicyTests
         var leg=new OperationsItineraryLeg{DestinationStageId=pa.Id,DestinationKind="ENTRY_TRANSFER",ToCountryCode="PA",TransportCode="MARITIME",Status="COMPLETED"};
         Assert.IsEmpty(Policy.Scopes(operation,pa,[leg],[],[pa,cr,origin]));
         Assert.IsEmpty(Policy.Scopes(operation,cr,[leg],[],[pa,cr,origin]));
+    }
+
+    [TestMethod]
+    [DataRow("FCL","MARITIME")]
+    [DataRow("LCL","MARITIME")]
+    [DataRow("AIR","AIR")]
+    [DataRow("FTL","ROAD")]
+    [DataRow("LTL","ROAD")]
+    public void FutureDestinationHasApplicableRulesWithoutFabricatedArrival(string modality,string transport)
+    {
+        var operation = new OperationsCase { OriginCountryCode = "CN", DestinationCountryCode = "CR",
+            ModalityCode = modality, OpeningDataJson = System.Text.Json.JsonSerializer.Serialize(new {
+                shipmentType = modality, transportType = transport, poeCatalogId = Guid.NewGuid(),
+                podCatalogId = Guid.NewGuid(), pol = "Shanghai", poe = "Caldera", pod = "San José" }) };
+        var stage = new OperationsCaseStage { DepartmentCode = "COSTA_RICA", Status = "WAITING_ARRIVAL" };
+        var scope = Policy.Scopes(operation, stage, [], [], [stage]).Single();
+        Assert.AreEqual("CR", scope.Country);
+        Assert.IsNull(scope.Arrival);
+        Assert.IsFalse(scope.Customs);
+        Assert.IsFalse(scope.Delivery);
+        var checks = Policy.StageChecks(operation, stage, [], [], [stage], [], [], Now);
+        Assert.IsTrue(checks.Any(c => c.Code == "DES-02" && !c.Complete));
+        Assert.IsFalse(checks.Any(c => c.Code is "DES-06" or "DES-07" or "DES-08"));
+        Assert.AreEqual("WAITING_ARRIVAL", stage.Status);
     }
 }

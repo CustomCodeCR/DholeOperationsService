@@ -114,7 +114,7 @@ public static class OperationsDestinationCommonPolicy
     public static Scope[] Scopes(OperationsCase operation, OperationsCaseStage stage, IReadOnlyCollection<OperationsItineraryLeg> legs,
         IReadOnlyCollection<OperationsCaseServiceLine> services, IReadOnlyCollection<OperationsCaseStage> stages)
     {
-        if (OperationsItineraryPolicy.DestinationCountry(stage.DepartmentCode) is not { } country || !OperationsWorkflow2027Policy.SupportedDestination(country, operation) || stage.Status == "SKIPPED") return [];
+        if (OperationsItineraryPolicy.DestinationCountry(stage.DepartmentCode) is not { } country || !OperationsWorkflow2027Policy.SupportedDestination(country, operation) || stage.Status is ("SKIPPED" or "CANCELLED")) return [];
         var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
         if(stage.DepartmentCode==RegionalCrDepartment)
         {
@@ -184,23 +184,29 @@ public static class OperationsDestinationCommonPolicy
                     .Append(Text(opening["pickupAddress"])).Where(x=>!string.IsNullOrWhiteSpace(x)).Select(x=>x!).Distinct(StringComparer.Ordinal).ToArray()) with
                 {Customs=RegionalCountry(country)&&services.Any(s=>Code(s,"CUSTOMS_FOREIGN","EXPORT_CUSTOMS","CUSTOMS_EXPORT"))}];
         if (active.Length > 0)
-            return active.Where(l => l.DestinationStageId == stage.Id && l.ToCountryCode == country &&
+        {
+            var scoped = active.Where(l => l.DestinationStageId == stage.Id && l.ToCountryCode == country &&
                     (l.DestinationKind == "FINAL" && country == operation.DestinationCountryCode ||
                      l.DestinationKind == "ENTRY_TRANSFER" && l.DestinationServiceLineId.HasValue &&
                      services.Any(s => s.Id == l.DestinationServiceLineId && !s.RequiresPricingReview)))
                 .OrderBy(l => l.Sequence).Select(l => Build(l, null, l.TransportCode, l.EstimatedArrivalAtUtc,
                     l.Status == "COMPLETED" && l.ActualDepartureAtUtc.HasValue && l.ActualArrivalAtUtc >= l.ActualDepartureAtUtc ? l.ActualArrivalAtUtc : null,
                     l.ToLocationId, l.ToLabel)).ToArray();
+            if (scoped.Length > 0 || stage.Status != "WAITING_ARRIVAL") return scoped;
+        }
         if (country != operation.DestinationCountryCode) return [];
         var mode = OperationsTransportOwnership.Transport(operation);
         if (mode is not ("MARITIME" or "ROAD" or "AIR")) return [];
-        if (mode=="MARITIME" && Id(Text(opening["poeCatalogId"])) is Guid entry && Id(Text(opening["podCatalogId"])) is Guid finalId && entry!=finalId)
+        var distinctEntry = mode=="MARITIME" && Id(Text(opening["poeCatalogId"])) is Guid entry && Id(Text(opening["podCatalogId"])) is Guid finalId && entry!=finalId;
+        var entryCountry = OperationsOriginRouting.Country(Text(opening["entryCountryCode"]), null);
+        var domesticEntry = distinctEntry && entryCountry == country;
+        if (distinctEntry && !domesticEntry && stage.Status != "WAITING_ARRIVAL")
             return []; // A legacy port call cannot attest final arrival in a multimodal route.
         var owner = stages.SingleOrDefault(s => s.DepartmentCode == (mode is "ROAD" or "AIR" ? "COORDINACION_ORIGEN" : "TRANSITO"));
         var tracking = TransitTracking.Read(owner?.TransitTrackingJson);
-        var actual = owner?.Status == "COMPLETED" && tracking.ArrivalEvidence?.Trim().Length >= 10 ? tracking.LegacyArrivalAt : null;
-        var terminalId = mode == "MARITIME" ? Id(Text(opening["podCatalogId"])) ?? Id(Text(opening["poeCatalogId"])) : Id(Text(opening["poeCatalogId"]));
-        var terminalLabel = mode == "MARITIME" ? Text(opening["pod"]) ?? Text(opening["poe"]) : Text(opening["poe"]);
+        var actual = (!distinctEntry || domesticEntry) && active.Length == 0 && stage.Status != "WAITING_ARRIVAL" && owner?.Status == "COMPLETED" && tracking.ArrivalEvidence?.Trim().Length >= 10 ? tracking.LegacyArrivalAt : null;
+        var terminalId = mode == "MARITIME" && !domesticEntry ? Id(Text(opening["podCatalogId"])) ?? Id(Text(opening["poeCatalogId"])) : Id(Text(opening["poeCatalogId"]));
+        var terminalLabel = mode == "MARITIME" && !domesticEntry ? Text(opening["pod"]) ?? Text(opening["poe"]) : Text(opening["poe"]);
         return [Build(null,owner,mode,tracking.LegacyEta ?? Instant(Text(opening["eta"])),actual,terminalId,terminalLabel)];
     }
 
@@ -242,6 +248,14 @@ public static class OperationsDestinationCommonPolicy
             }
             return fields.ToArray();
         }
+        Add("PREALERT_REFERENCE","Referencia de prealerta recibida","text",1);
+        Add("DOCUMENT_REVIEW_REFERENCE","Revisión documental y resultado","text",1);
+        Add("ETA_CONFIRMATION_REFERENCE","Confirmación de ETA (referencia)","text",1);
+        Add("CLIENT_ARRIVAL_NOTICE_REFERENCE","Notificación de llegada al cliente (referencia)","text",1);
+        Add("ARRIVAL_COORDINATION_REFERENCE","Coordinación de llegada (referencia)","text",1);
+        if (scope.Discharge || scope.Delivery || scope.Warehouse)
+            Add("CARGO_RELEASE_REFERENCE","Liberación física de carga (referencia)","text",3);
+        Add("FINAL_COST_REVIEW_REFERENCE","Validación de costos finales y diferencias (referencia)","text",5);
         if (scope.Transport == "MARITIME") Add("ARRIVAL_NOTICE","Aviso de arribo recibido","document",1);
         if (!scope.TerminalId.HasValue) Add("TERMINAL","Terminal de llegada","location",1);
         if (scope.Discharge) Add("DISCHARGE_DATE","Fecha real de descarga","date",1);
@@ -291,6 +305,9 @@ public static class OperationsDestinationCommonPolicy
         if (scope.Delivery)
         {
             Add("LOCAL_CARRIER","Transportista local","carrier",4);
+            Add("LOCAL_DRIVER","Conductor","text",4);
+            Add("LOCAL_PLATE","Placa","text",4);
+            Add("LOCAL_UNIT","Unidad","text",4);
             Add("PICKUP_LOCATION","Lugar de retiro","location",4);
             Add("DELIVERY_ADDRESS",scope.Kind=="FINAL"?"Dirección de entrega":"Ubicación de transferencia",scope.Kind=="FINAL"?"address":"location",4);
             Add("DELIVERY_CONTACT","Contacto de entrega","contact",4);
@@ -606,6 +623,11 @@ public static class OperationsDestinationCommonPolicy
             Add("DES-12","Validar gestiones locales y transferir resultados",data.Validated && result.All(r=>r.Complete));
             return result.ToArray();
         }
+        Add("DES-13","Recibir prealerta",Has("PREALERT_REFERENCE"));
+        Add("DES-14","Revisar documentación",Has("DOCUMENT_REVIEW_REFERENCE"));
+        Add("DES-15","Confirmar ETA",(scope.Eta.HasValue || scope.Arrival.HasValue) && Has("ETA_CONFIRMATION_REFERENCE"));
+        Add("DES-16","Notificar llegada al cliente",Has("CLIENT_ARRIVAL_NOTICE_REFERENCE"));
+        Add("DES-17","Coordinar llegada",Has("ARRIVAL_COORDINATION_REFERENCE"));
         if (scope.Transport == "MARITIME") Add("DES-01","Recibir aviso de arribo",(scope.Eta.HasValue || (scope.Arrival.HasValue && scope.Arrival.Value <= now)) &&
             (Doc("ARRIVAL_NOTICE") || !Has("ARRIVAL_NOTICE") && scope.NoticeUnambiguous && docs.Count(d=>DocumentMatches(scope,"ARRIVAL_NOTICE",d))==1));
         var arrived = scope.Arrival.HasValue && scope.Arrival.Value <= now;
@@ -622,6 +644,8 @@ public static class OperationsDestinationCommonPolicy
         var release = documentation is not null && tasks.Any(t=>t.CaseStageId==documentation.Id && t.RuleCode=="DOC_2027_RELEASE" && t.Status=="COMPLETED") &&
             docs.Any(d=>d.OwnerStageId==documentation.Id && IsApprovedDocument(d) && d.DocumentTypeCode is "DOCUMENTARY_RELEASE" or "DELIVERY_ORDER" or "TELEX_RELEASE" or "SEA_WAYBILL" or "ORIGINAL_BL");
         Add("DES-05","Confirmar liberación documental",release);
+        if (scope.Discharge || scope.Delivery || scope.Warehouse)
+            Add("DES-18","Confirmar liberación física de carga",arrived && Has("CARGO_RELEASE_REFERENCE"));
         if (scope.Customs) Add("DES-06","Validar gestión aduanal",Has("CUSTOMS_AGENCY","CUSTOMS_DECLARATION","CUSTOMS_SUBMISSION_DATE","CUSTOMS_RELEASE_DATE") &&
             Get("CUSTOMS_STATUS")=="RELEASED" && Doc("CUSTOMS_RELEASE_PROOF"));
         if (scope.Delivery)
@@ -701,6 +725,7 @@ public static class OperationsDestinationCommonPolicy
                 connection>=LocalDate(scope.Arrival!.Value,scope.Country) && connection<=today);
             Add("REG-11","Gestionar incidencias y rutas alternativas",Done("DES-10"));
         }
+        Add("DES-19","Validar costos finales",Has("FINAL_COST_REVIEW_REFERENCE"));
         Add("DES-12","Validar gestiones locales y transferir resultados",data.Validated && result.All(r=>r.Complete));
         return result.ToArray();
     }
@@ -748,5 +773,5 @@ public static class OperationsDestinationCommonPolicy
             .OrderBy(check=>check.Code,StringComparer.Ordinal).ToArray();
     }
 
-    public static bool IsRule(string? code) => code is "DES-01" or "DES-02" or "DES-03" or "DES-04" or "DES-05" or "DES-06" or "DES-07" or "DES-08" or "DES-09" or "DES-10" or "DES-11" or "DES-12" or "CRC-01" or "CRC-02" or "CRC-03" or "CRC-04" or "CRC-05" or "CRC-06" or "CRC-07" or "CRC-08" or "PAN-01" or "PAN-02" or "PAN-06" or "PAN-07" or "PAN-09" or "PAN-10" or "PAN-11" or "PAN-03" or "PAN-04" or "PAN-05" or "PAN-08" or "REG-01" or "REG-02" or "REG-03" or "REG-04" or "REG-BORDER" or "REG-09" or "REG-05" or "REG-06" or "REG-07" or "REG-08" or "REG-10" or "REG-11";
+    public static bool IsRule(string? code) => code is "DES-13" or "DES-14" or "DES-15" or "DES-16" or "DES-17" or "DES-18" or "DES-19" or "DES-01" or "DES-02" or "DES-03" or "DES-04" or "DES-05" or "DES-06" or "DES-07" or "DES-08" or "DES-09" or "DES-10" or "DES-11" or "DES-12" or "CRC-01" or "CRC-02" or "CRC-03" or "CRC-04" or "CRC-05" or "CRC-06" or "CRC-07" or "CRC-08" or "PAN-01" or "PAN-02" or "PAN-06" or "PAN-07" or "PAN-09" or "PAN-10" or "PAN-11" or "PAN-03" or "PAN-04" or "PAN-05" or "PAN-08" or "REG-01" or "REG-02" or "REG-03" or "REG-04" or "REG-BORDER" or "REG-09" or "REG-05" or "REG-06" or "REG-07" or "REG-08" or "REG-10" or "REG-11";
 }

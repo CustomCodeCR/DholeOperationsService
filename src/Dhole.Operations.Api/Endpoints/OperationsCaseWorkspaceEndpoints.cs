@@ -242,7 +242,7 @@ public static class OperationsCaseWorkspaceEndpoints
                     (Has("operations.destination." + country.ToLowerInvariant()) || Has("operations.destination.all"));
                 if(department==OperationsDestinationCommonPolicy.RegionalCrDepartment)
                     permitted=Has("operations.destination.read") && (Has(OperationsDestinationCommonPolicy.RegionalCrScope)||Has("operations.destination.all"));
-                if (!await CanReadDepartment(department, permitted)) continue;
+                if (!(admin || OperationsCaseAccess.HasGlobalCaseAccess(http.User)) && !await CanReadDepartment(department, permitted)) continue;
                 foreach (var stage in stages.Where(s => s.DepartmentCode == department &&
                     OperationsItineraryPolicy.IsDestinationForCase(department, podCountry,
                         transfers.Any(t => t.DestinationStageId == s.Id && t.ToCountryCode == country) ||
