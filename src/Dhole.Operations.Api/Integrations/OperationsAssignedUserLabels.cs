@@ -39,4 +39,37 @@ public sealed class OperationsAssignedUserLabels(IHttpClientFactory clients, ICo
         }
         return result;
     }
+    // The caller supplies only actor IDs already visible in an authorized case.
+    // Historical/deactivated identities are resolved through the trusted internal service contract.
+    public async Task<Dictionary<Guid, string>> ReadDocumentActorsAsync(IEnumerable<Guid> authorizedIds, CancellationToken ct)
+    {
+        var ids = authorizedIds.Where(x => x != Guid.Empty).Distinct().ToArray();
+        var result = new Dictionary<Guid, string>();
+        var address = configuration["Auth:OperationsPool:BaseAddress"];
+        var key = configuration["Auth:OperationsPool:InternalServiceKey"];
+        if (!Uri.TryCreate(address, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https") ||
+            !string.IsNullOrEmpty(uri.UserInfo) || string.IsNullOrWhiteSpace(key)) return result;
+        foreach (var batch in ids.Chunk(100))
+        {
+            try
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Get, new Uri(new Uri(uri.ToString().TrimEnd('/') + "/"),
+                    $"api/internal/auth/operations-audit-actors?ids={string.Join(',', batch)}"));
+                req.Headers.TryAddWithoutValidation("X-Dhole-Service-Key", key);
+                using var response = await clients.CreateClient("auth-operations-users").SendAsync(req, ct);
+                if (!response.IsSuccessStatusCode) continue;
+                using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
+                if (!doc.RootElement.TryGetProperty("items", out var items) || items.ValueKind != JsonValueKind.Array) continue;
+                foreach (var item in items.EnumerateArray())
+                    if (item.TryGetProperty("id", out var rawId) && rawId.TryGetGuid(out var id) && batch.Contains(id) &&
+                        item.TryGetProperty("displayName", out var value) && value.ValueKind == JsonValueKind.String &&
+                        value.GetString() is { Length: > 0 and <= 255 } name)
+                        result[id] = name;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or JsonException or InvalidOperationException) { }
+        }
+        foreach (var pair in await ReadAsync(ids.Where(id => !result.ContainsKey(id)), ct)) result[pair.Key] = pair.Value;
+        return result;
+    }
 }

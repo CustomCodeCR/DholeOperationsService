@@ -36,7 +36,7 @@ public static class OperationsFclChecklistPolicy
     public static bool TerminalDelivered(JsonObject data, DateTimeOffset now) =>
         Instant(data["cutoffCyAt"], out _) && PastInstant(data["terminalDeliveredAt"], now);
     public static bool HasShippingOrder(IEnumerable<OperationsDocument> documents, Guid stageId) => documents.Any(d =>
-        d.AccessClass == OperationsDocumentPolicy.Operational && (d.DocumentDepartmentCode == "COORDINACION_ORIGEN" || (d.DocumentDepartmentCode is null && d.OwnerStageId == stageId)) &&
+        d.AccessClass == OperationsDocumentPolicy.Operational &&
         OperationsOriginBookingPolicy.IsShippingOrder(d.DocumentTypeCode) && d.Status is ("APPROVED" or "PENDING_REVIEW"));
     public static bool EquipmentIdentified(JsonObject data)
     {

@@ -53,7 +53,7 @@ public static class OperationsTransitTrackingPolicy
                 ? legs.OrderBy(l => l.Sequence).First().ActualDepartureAtUtc.HasValue
                 : received && tracking.Observations.Any(o => !string.IsNullOrWhiteSpace(o.Status)),
             "TRANSIT_2027_ARRIVAL_NOTICE" => documents.Any(d => d.AccessClass == OperationsDocumentPolicy.Operational &&
-                d.DocumentDepartmentCode == "TRANSITO" && d.DocumentTypeCode is ("ARRIVAL_NOTICE" or "GENERATED_ARRIVAL_NOTICE") &&
+                d.DocumentTypeCode is ("ARRIVAL_NOTICE" or "GENERATED_ARRIVAL_NOTICE" or "CLIENT_ARRIVAL_NOTICE") &&
                 d.Status is ("PENDING_REVIEW" or "APPROVED")),
             // Only the actual transfer command completes this task.
             _ => false

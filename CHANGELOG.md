@@ -1,3 +1,11 @@
+## [1.20.0] — 2026-12-19 (Dhole 7.20.0)
+
+- Canonical workbook document catalog with stable existing codes and compatibility variants.
+- Case-wide versioned/unlimited documents, per-version storage ownership, upload identity, removal with audit and current-valid version fallback.
+- Authorized Master links across cases and independent child relationships, shared operational document numbers, protected file access checks.
+- Documentary checklist current facts and cross-stage evidence with outbox case invalidation.
+- Idempotent documentary comments and safe reverse synchronization of unambiguous operational transport references.
+
 ## [1.19.3] - 2026-12-19
 
 - Origen único para todos los equipos; Cutoffs por modalidad, herencia de itinerarios y registro manual con zona horaria. Candidato, CI y staging pendientes.
