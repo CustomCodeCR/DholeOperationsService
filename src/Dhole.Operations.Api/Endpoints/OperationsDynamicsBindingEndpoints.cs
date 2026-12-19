@@ -1,4 +1,5 @@
 using System.Data;
+using Dhole.Operations.Application.Cases;
 using System.Security.Cryptography;
 using System.Text;
 using Dhole.Operations.Persistence;
@@ -10,9 +11,11 @@ namespace Dhole.Operations.Api.Endpoints;
 /// <summary>Private Pricing-to-Operations capability; never accepts a user bearer as service authority.</summary>
 public static class OperationsDynamicsBindingEndpoints
 {
-    public sealed record BindingLink(Guid CaseId, string Idtra);
+    public sealed record BindingLink(Guid CaseId, string Idtra, string? Team = null,
+        string[]? TeamEmails = null, DateTimeOffset? OpenedAtUtc = null,
+        string[]? Instructions = null, bool Linked = false);
     public sealed record BindingResult(Guid RateId, Guid AccountId, string State, BindingLink[] Links);
-    public sealed record BindingRequest(Guid AccountId, string? ProjectedIdtras, long ProjectionVersion);
+    public sealed record BindingRequest(Guid AccountId, string? ProjectedIdtras, long ProjectionVersion, bool IncludeOpeningDetails = false);
 
     public static IEndpointRouteBuilder MapOperationsDynamicsBindingEndpoints(this IEndpointRouteBuilder app)
     {
@@ -27,7 +30,7 @@ public static class OperationsDynamicsBindingEndpoints
            CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(expected), Encoding.UTF8.GetBytes(supplied));
 
     private static async Task<IResult> ResolveAsync(Guid rateId, BindingRequest input, HttpContext http,
-        IConfiguration config, OperationsDbContext db, CancellationToken ct)
+        IConfiguration config, OperationsDbContext db, IOperationsAssignmentEligibility eligibility, CancellationToken ct)
     {
         if (!Authorized(config["PricingDynamicsBinding:InternalServiceKey"],
             http.Request.Headers["X-Dhole-Pricing-Binding-Key"].ToString()))
@@ -81,6 +84,37 @@ public static class OperationsDynamicsBindingEndpoints
                         actor, links.Length, false, ct, correlation);
                     await db.SaveChangesAsync(ct);
                 }
+            }
+        }
+        // Optional notification projection; Dynamics callers keep their existing contract.
+        if (input.IncludeOpeningDetails)
+        {
+            for (var i = 0; i < links.Length; i++)
+            {
+                var link = links[i];
+                var operation = await db.Cases.AsNoTracking().SingleAsync(c => c.Id == link.CaseId, ct);
+                var stage = await db.CaseStages.AsNoTracking()
+                    .Where(s => s.CaseId == link.CaseId && s.TeamId != null && s.DepartmentCode != "DOCUMENTACION" && s.Status != "SKIPPED" && s.Status != "CANCELLED")
+                    .OrderBy(s => s.StartedAtUtc == null).ThenBy(s => s.StartedAtUtc).ThenBy(s => s.DepartmentCode == "APERTURAS" ? 0 : 1).ThenBy(s => s.Id)
+                    .FirstOrDefaultAsync(ct);
+                var team = stage?.TeamId is Guid teamId
+                    ? await db.Teams.AsNoTracking().Include(t => t.Members)
+                        .SingleOrDefaultAsync(t => t.Id == teamId && t.IsActive && t.CompanyId == company, ct)
+                    : null;
+                var emails = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (team is not null)
+                    foreach (var member in team.Members)
+                    {
+                        var recipient = await eligibility.GetRecipientAsync(member.UserId, ct);
+                        if (System.Net.Mail.MailAddress.TryCreate(recipient?.Email, out var address))
+                            emails.Add(address.Address);
+                    }
+                var instructions = await db.SpecialInstructions.AsNoTracking()
+                    .Where(x => x.CaseId == link.CaseId && x.DeletedAtUtc == null)
+                    .OrderBy(x => x.CreatedAtUtc).Select(x => x.Body).Distinct().ToArrayAsync(ct);
+                links[i] = link with { Team = team?.Name, TeamEmails = emails.ToArray(),
+                    OpenedAtUtc = operation.CreatedAtUtc, Instructions = instructions,
+                    Linked = operation.ApertureType == "MANUAL" };
             }
         }
         await tx.CommitAsync(ct);
