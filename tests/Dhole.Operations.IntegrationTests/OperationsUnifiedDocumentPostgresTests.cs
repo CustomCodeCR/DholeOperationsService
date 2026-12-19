@@ -88,7 +88,7 @@ public sealed class OperationsUnifiedDocumentPostgresTests
             var current = await db.Documents.SingleAsync(d => d.Id == document.Id);
             current.DocumentNumber = "MBL-B"; current.Version++;
             var reconcile = await OperationsDocumentEndpoints.NotifyLinkedCases(db, current, "mblNumber", actor, CancellationToken.None);
-            Assert.AreEqual(0, reconcile.Length);
+            Assert.IsEmpty(reconcile);
             await db.SaveChangesAsync();
             await tx.CommitAsync();
         }
