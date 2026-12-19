@@ -264,6 +264,16 @@ public static class OperationsCollaborationEndpoints
             if(openCase && !documentOnly)
             {
                 var fullStages=await db.CaseStages.AsNoTracking().Where(s=>s.CaseId==id).ToArrayAsync(ct);
+                // Legacy cases may not yet have a persisted destination stage. Project only
+                // rule definitions for the final country, using the same policy as recovery.
+                // This is a read-only projection: no task or stage IDs leave this summary.
+                if (OperationsDestinationPlanning.FinalDepartment(operation) is { } plannedDepartment &&
+                    !fullStages.Any(s => s.DepartmentCode == plannedDepartment))
+                {
+                    var preview = new OperationsCaseStage { CaseId = id, DepartmentCode = plannedDepartment, Status = "WAITING_ARRIVAL" };
+                    summaryPlans.AddRange(OperationsDestinationCommonPolicy.StageChecks(operation,preview,itineraryLegs,serviceEntities,fullStages,[],[],DateTimeOffset.UtcNow)
+                        .Select(check=>new OperationsSummaryChecklist.Planned(null,plannedDepartment,check.Code,check.Code+" · "+check.Title)));
+                }
                 foreach(var stage in fullStages.Where(s=>s.Status is not ("COMPLETED" or "SKIPPED") && OperationsItineraryPolicy.DestinationCountry(s.DepartmentCode)!=null))
                     summaryPlans.AddRange(OperationsDestinationCommonPolicy.StageChecks(operation,stage,itineraryLegs,serviceEntities,fullStages,[],[],DateTimeOffset.UtcNow)
                         .Select(check=>new OperationsSummaryChecklist.Planned(stage.Id,stage.DepartmentCode,check.Code,check.Code+" · "+check.Title)));
