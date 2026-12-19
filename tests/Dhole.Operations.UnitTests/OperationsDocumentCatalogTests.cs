@@ -56,7 +56,7 @@ public sealed class OperationsDocumentCatalogTests
     [TestMethod]
     public void ExternalDefinitiveChecklistWorksAcrossDepartmentsAndRejectsDrafts()
     {
-        OperationsDocument Doc(string code, string department, string status = "APPROVED") => new() {
+        OperationsDocument Doc(string code, string department, string status = "PENDING_REVIEW") => new() {
             DocumentTypeCode = code, DocumentDepartmentCode = department, Status = status, AccessClass = OperationsDocumentPolicy.Operational
         };
         var master = Doc("SEA_WAYBILL", "COORDINACION_ORIGEN");
@@ -64,6 +64,8 @@ public sealed class OperationsDocumentCatalogTests
         var draft = Doc("ORIGINAL_BL", "TRANSITO");
         Assert.IsTrue(OperationsDocumentCatalog.ChecklistFact("DOC_2027_SEA_RELEASE", [master, child]) ?? false);
         Assert.IsFalse(OperationsDocumentCatalog.ChecklistFact("DOC_2027_SEA_RELEASE", [master, draft]) ?? true);
+        child.Status = "APPROVED";
+        Assert.IsTrue(OperationsDocumentCatalog.ChecklistFact("DOC_2027_SEA_RELEASE", [master, child]) ?? false);
         child.Status = "REJECTED";
         Assert.IsFalse(OperationsDocumentCatalog.ChecklistFact("DOC_2027_SEA_RELEASE", [master, child]) ?? true);
         child.Status = "REMOVED";
