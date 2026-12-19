@@ -8,6 +8,8 @@ public sealed class OperationsCase
     public string Idtra { get; set; } = string.Empty;
     public string CustomerStatusNotes { get; set; } = string.Empty;
     public long CustomerStatusVersion { get; set; }
+    public string? TrackingNumber { get; set; }
+    public long TrackingNumberVersion { get; set; }
     public string OpeningDataJson { get; set; } = "{}";
     public string SeriesCode { get; set; } = string.Empty;
     public long SequenceNumber { get; set; }

@@ -1122,6 +1122,19 @@ public static class OperationsCaseWorkspaceEndpoints
                     data["roadCarrierReference"] = verified.Label;
                 }
                 else if (input.OriginDetails.ContainsKey("roadCarrier")) data["roadCarrierReference"] = null;
+                if (input.OriginDetails.ContainsKey("tracking"))
+                {
+                    var tracking = data["tracking"]?.ToString();
+                    tracking = string.IsNullOrWhiteSpace(tracking) ? null : tracking;
+                    if (tracking != operation.TrackingNumber)
+                    {
+                        var previousTracking = new { tracking = operation.TrackingNumber, version = operation.TrackingNumberVersion };
+                        operation.TrackingNumber = tracking;
+                        operation.TrackingNumberVersion++;
+                        OperationsAuditWriter.Case(db,id,stage.Id,actor.Value,"operations.tracking-number.updated",
+                            previousTracking,new { tracking, version = operation.TrackingNumberVersion });
+                    }
+                }
                 OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.origin.details.updated",
                     oldDetails, OperationsOriginDetails.ProjectDetails(data));
             }
