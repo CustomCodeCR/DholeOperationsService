@@ -1,3 +1,7 @@
+## [1.19.2] - 2026-12-19
+
+- Expose optional confirmed case notification details via existing authenticated internal binding endpoint; preserve default Dynamics contract.
+
 ## [1.19.1] - 2026-12-19
 
 - Hotfix coordinado: migración del número de tracking conserva registros cancelados y restaura su protección; prueba de regresión PostgreSQL.
