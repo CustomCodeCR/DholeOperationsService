@@ -90,10 +90,9 @@ public sealed class OperationsTransitionChecklist(IHttpClientFactory factory, IC
             facts["ETD"] = facts["ETA"] = new("PENDING", "OPERATIONS_PLANNING", "INCONSISTENT_ESTIMATES");
 
         var progress = await db.OriginProgress.AsNoTracking().SingleOrDefaultAsync(p => p.CaseStageId == stage.Id, ct);
-        var documents = await db.Documents.AsNoTracking().Where(d => d.Status != "REMOVED" && d.CaseId == operation.Id &&
-            d.OwnerStageId == stage.Id && d.AccessClass == OperationsDocumentPolicy.Operational &&
-            d.Versions.Any()).Select(d => new { d.DocumentTypeCode, d.Status,
-                Latest = d.Versions.OrderByDescending(v => v.VersionNumber)
+        var documents = await db.Documents.AsNoTracking().Where(d => d.Status != "REMOVED" && (d.CaseId == operation.Id || db.DocumentCaseLinks.Any(l => l.CaseId == operation.Id && l.DocumentId == d.Id && l.Case.CompanyId == d.Case.CompanyId)) &&
+            d.AccessClass == OperationsDocumentPolicy.Operational && d.Versions.Any(v => v.RemovedAtUtc == null)).Select(d => new { d.DocumentTypeCode, d.Status,
+                Latest = d.Versions.Where(v => v.RemovedAtUtc == null).OrderByDescending(v => v.Id == d.CurrentVersionId).ThenByDescending(v => v.VersionNumber)
                     .Select(v => new { v.StorageFileId, v.ReviewStatus }).First() }).ToArrayAsync(ct);
         var evidence = progress?.EvidenceStorageFileId;
         var departureVerified = progress?.ActualDepartureAtUtc is not null &&

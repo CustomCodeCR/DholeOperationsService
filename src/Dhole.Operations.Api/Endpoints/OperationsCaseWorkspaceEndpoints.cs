@@ -1077,6 +1077,10 @@ public static class OperationsCaseWorkspaceEndpoints
                 var oldDetails = OperationsOriginDetails.ProjectDetails(data);
                 if (!OperationsOriginDetails.TryApply(data, profile, input.OriginDetails, out var invalidField))
                     return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_FIELD_INVALID", field = invalidField });
+                var documentError = await OperationsDocumentEndpoints.SyncOperationalNumbersAsync(db, id, stage.Id, actor.Value,
+                    http, input.OriginDetails, oldDetails, data, ct);
+                if (documentError == "OPERATIONS_DOCUMENT_NUMBER_FORBIDDEN") return Results.Forbid();
+                if (documentError is not null) return Results.Conflict(new { code = documentError });
                 foreach (var key in new[] { "shippers", "consignee", "notify" })
                 {
                     if (!input.OriginDetails.TryGetValue(key, out var value)) continue;
@@ -1347,9 +1351,8 @@ public static class OperationsCaseWorkspaceEndpoints
         var hasShippingOrder = incomingShippingOrder || await db.Documents.AsNoTracking().AnyAsync(d =>
             d.Status != "REMOVED" && d.CaseId == operation.Id && d.OwnerStageId != null && d.OwnerStage != null &&
             d.OwnerStage.CaseId == operation.Id && d.AccessClass == OperationsDocumentPolicy.Operational &&
-            (d.DocumentDepartmentCode ?? d.OwnerStage.DepartmentCode) == "COORDINACION_ORIGEN" &&
             (d.DocumentTypeCode == "SHIPPING_ORDER" || d.DocumentTypeCode == "GENERATED_SHIPPING_ORDER") &&
-            d.Status != "REJECTED" && d.Versions.Any(v => v.ReviewStatus != "REJECTED"), ct);
+            (d.Status == "APPROVED" || d.Status == "PENDING_REVIEW") && d.Versions.Any(v => v.RemovedAtUtc == null && (v.ReviewStatus == "PENDING" || v.ReviewStatus == "APPROVED")), ct);
         if (!hasShippingOrder) return;
         if (progress is null)
         {
