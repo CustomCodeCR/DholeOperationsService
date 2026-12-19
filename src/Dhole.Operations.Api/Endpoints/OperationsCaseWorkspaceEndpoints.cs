@@ -250,6 +250,16 @@ public static class OperationsCaseWorkspaceEndpoints
                     destinationStages.Add(new { stageId = stage.Id, countryCode = country, stageStatus = stage.Status });
             }
 
+            // Case readers with the final-country grant may preview generic planned rules
+            // before a destination team is assigned. This does not grant stage data or writes.
+            var finalCountry = OperationsOriginRouting.Country(podCountry, null);
+            var destinationPreview = finalCountry != null &&
+                OperationsWorkflow2027Policy.SupportedDestination(finalCountry, operation) &&
+                (admin || OperationsCaseAccess.HasGlobalCaseAccess(http.User) ||
+                    Has("operations.destination.read") && (Has("operations.destination.all") || Has("operations.destination." + finalCountry.ToLowerInvariant())) ||
+                    finalCountry == "CR" && Has("operations.costa-rica.manage") ||
+                    finalCountry == "PA" && Has("operations.panama.manage"));
+
             // No access to the legacy unfiltered commercial projection is implied.
             // The new QUO view is locked until its resource-scoped contract exists.
             // Destination remains read-only until country/tramo policies exist.
@@ -260,7 +270,7 @@ public static class OperationsCaseWorkspaceEndpoints
                 new { code = "DOCUMENTACION", accessLevel = await access.CanWorkDocumentationAsync(id, http.User, ct) ? "EDITABLE" : "READ_ONLY" },
                 new { code = "COORDINACION_ORIGEN", accessLevel = DepartmentNavigationLevel(admin, originRead, operation.Status != "CANCELLED" && originEdit) },
                 new { code = "TRANSITO", accessLevel = DepartmentNavigationLevel(admin, transitRead, operation.Status != "CANCELLED" && transitEdit) },
-                new { code = "DESTINO", accessLevel = DepartmentNavigationLevel(admin, destinationStages.Count > 0, false) }
+                new { code = "DESTINO", accessLevel = DepartmentNavigationLevel(admin, destinationStages.Count > 0 || destinationPreview, false) }
             };
             return Results.Ok(new { caseId = id, contractVersion = 2, tabs, destinationStages,
                 canEditGeneral = await access.CanEditGeneralCaseAsync(id, http.User, ct) &&

@@ -1,3 +1,8 @@
+## [1.21.1] - 2026-12-19 (Dhole 7.21.2)
+
+- Habilita la recuperación idempotente de destino como valor predeterminado (con opt-out explícito); aísla errores por expediente.
+- Proyecta actividades previstas del destino final antes de asignación sin conceder acceso a evidencia, IDs de tareas ni escritura.
+
 ## [1.20.0] — 2026-12-19 (Dhole 7.20.0)
 
 ## [1.21.0] - 2026-12-19

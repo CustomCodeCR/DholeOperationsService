@@ -56,17 +56,24 @@ public sealed class OperationsChecklistBackfillWorker(IServiceScopeFactory scope
             var ids = await db.Cases.AsNoTracking().Where(c => c.Status != "CANCELLED" &&
                 c.Status != "COMPLETED" && c.Status != "CLOSED" && c.DestinationCountryCode != null &&
                 (!target.HasValue || c.Id == target.Value)).Select(c => c.Id).ToArrayAsync(ct);
-            var apply = configuration.GetValue<bool>("OperationsDestinationRecovery:Apply");
+            var apply = configuration.GetValue("OperationsDestinationRecovery:Apply", true);
             var missing = 0;
             foreach (var id in ids)
             {
-                using var itemScope = scopes.CreateScope();
-                var item = itemScope.ServiceProvider.GetRequiredService<OperationsDbContext>();
-                await using var tx = await item.Database.BeginTransactionAsync(ct);
-                var count = await OperationsDestinationPlanning.ReconcileAsync(item, id, apply, ct);
-                missing += count;
-                if (count > 0) logger.LogInformation("Destination recovery {Mode}: case {CaseId}, {Count} missing rows", apply ? "apply" : "dry-run", id, count);
-                if (apply) { await item.SaveChangesAsync(ct); await tx.CommitAsync(ct); }
+                try
+                {
+                    using var itemScope = scopes.CreateScope();
+                    var item = itemScope.ServiceProvider.GetRequiredService<OperationsDbContext>();
+                    await using var tx = await item.Database.BeginTransactionAsync(ct);
+                    var count = await OperationsDestinationPlanning.ReconcileAsync(item, id, apply, ct);
+                    if (apply) { await item.SaveChangesAsync(ct); await tx.CommitAsync(ct); }
+                    missing += count;
+                    if (count > 0) logger.LogInformation("Destination recovery {Mode}: case {CaseId}, {Count} missing rows", apply ? "apply" : "dry-run", id, count);
+                }
+                catch (Exception error) when (error is not OperationCanceledException)
+                {
+                    logger.LogWarning(error, "Destination recovery failed for case {CaseId}", id);
+                }
             }
             logger.LogInformation("Destination recovery {Mode}: {Count} missing stage/checklist rows", apply ? "apply" : "dry-run", missing);
         }
