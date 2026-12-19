@@ -30,6 +30,7 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
     public DbSet<OperationsAssignmentRule> AssignmentRules => Set<OperationsAssignmentRule>();
     public DbSet<OperationsStageAssignment> StageAssignments => Set<OperationsStageAssignment>();
     public DbSet<OperationsDocument> Documents => Set<OperationsDocument>();
+    public DbSet<OperationsDocumentCaseLink> DocumentCaseLinks => Set<OperationsDocumentCaseLink>();
     public DbSet<OperationsDocumentVersion> DocumentVersions => Set<OperationsDocumentVersion>();
     public DbSet<OperationsDocumentExtractionJob> ExtractionJobs => Set<OperationsDocumentExtractionJob>();
     public DbSet<OperationsAcceptedQuoteSnapshot> AcceptedQuoteSnapshots => Set<OperationsAcceptedQuoteSnapshot>();
@@ -297,6 +298,10 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
             e.HasKey(x => x.Id);
             e.HasOne(x => x.Case).WithMany().HasForeignKey(x => x.CaseId).OnDelete(DeleteBehavior.Cascade);
             e.Property(x => x.DocumentTypeCode).HasMaxLength(60);
+            e.Property(x => x.DocumentNumber).HasColumnName("document_number").HasMaxLength(160);
+            e.Property(x => x.CurrentVersionId).HasColumnName("current_version_id");
+            e.Property(x => x.MasterDocumentId).HasColumnName("master_document_id");
+            e.HasOne<OperationsDocument>().WithMany().HasForeignKey(x => x.MasterDocumentId).OnDelete(DeleteBehavior.Restrict);
             e.Property(x => x.Status).HasMaxLength(30);
             e.Property(x => x.AccessClass).HasMaxLength(30);
             e.Property(x => x.DocumentDepartmentCode).HasColumnName("document_department_code").HasMaxLength(40);
@@ -314,9 +319,23 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
             e.Property(x => x.MimeType).HasMaxLength(150);
             e.Property(x => x.Sha256).HasMaxLength(64);
             e.Property(x => x.Comment).HasColumnName("comment").HasMaxLength(2000);
+            e.Property(x => x.StorageOwnerStageId).HasColumnName("storage_owner_stage_id");
+            e.HasOne<OperationsCaseStage>().WithMany().HasForeignKey(x => x.StorageOwnerStageId).OnDelete(DeleteBehavior.Restrict);
+            e.Property(x => x.UploadedByName).HasColumnName("uploaded_by_name").HasMaxLength(255);
+            e.Property(x => x.DepartmentCode).HasColumnName("department_code").HasMaxLength(40);
+            e.Property(x => x.RemovedAtUtc).HasColumnName("removed_at_utc");
+            e.Property(x => x.RemovedBy).HasColumnName("removed_by");
             e.Property(x => x.ReviewStatus).HasMaxLength(30);
             e.HasIndex(x => new { x.DocumentId, x.VersionNumber }).IsUnique();
             e.HasIndex(x => x.StorageFileId).IsUnique();
+        });
+        m.Entity<OperationsDocumentCaseLink>(e =>
+        {
+            e.ToTable("operations_document_case_links");
+            e.HasKey(x => new { x.DocumentId, x.CaseId });
+            e.HasOne(x => x.Document).WithMany().HasForeignKey(x => x.DocumentId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne(x => x.Case).WithMany().HasForeignKey(x => x.CaseId).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x => x.CaseId);
         });
         m.Entity<OperationsDocumentExtractionJob>(e =>
         {

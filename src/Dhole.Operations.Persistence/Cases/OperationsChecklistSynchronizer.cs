@@ -47,7 +47,7 @@ public static class OperationsChecklistSynchronizer
         var itineraryTransports = itinerary.Where(l => l.Status != "CANCELLED").Select(l => l.TransportCode).ToArray();
         var directNonMaritime = OperationsTransportOwnership.DirectNonMaritime(operation, itineraryTransports);
         var teamNames = await db.Teams.AsNoTracking().Where(t => t.CompanyId == operation.CompanyId).ToDictionaryAsync(t => t.Id, t => t.Name, ct);
-        var documents = await db.Documents.AsNoTracking().Where(d => d.Status != "REMOVED" && d.CaseId == caseId &&
+        var documents = await db.Documents.AsNoTracking().Where(d => d.Status != "REMOVED" && (d.CaseId == caseId || db.DocumentCaseLinks.Any(l => l.DocumentId == d.Id && l.CaseId == caseId && l.Case.CompanyId == d.Case.CompanyId)) &&
             d.AccessClass == OperationsDocumentPolicy.Operational).ToArrayAsync(ct);
         foreach (var stage in stages.Where(s => !documentationOnly || s.DepartmentCode == "DOCUMENTACION"))
         {
@@ -91,7 +91,28 @@ public static class OperationsChecklistSynchronizer
             // Generated rules are separate from user-defined automatic triggers.
             // Existing tasks are upgraded without recreating them or modifying manual completion.
             var stageLegs = itinerary.Where(l => OperationsPanamaHandoffPolicy.OwnerStageId(l, panamaRoute, DateTimeOffset.UtcNow) == stage.Id && l.Status != "CANCELLED").ToArray();
-            var stageDocuments = documents.Where(d => d.OwnerStageId == stage.Id).ToArray();
+            var stageDocuments = documents;
+            if (stage.DepartmentCode == "DOCUMENTACION" && stage.Status is not ("SKIPPED" or "CANCELLED"))
+            {
+                foreach (var task in tasks.Where(t => t.CaseStageId == stage.Id && rules.Any(r => r.Code == t.RuleCode)))
+                {
+                    if (OperationsDocumentCatalog.ChecklistFact(task.RuleCode, documents) is not bool valid) continue;
+                    if (valid && task.Status is ("PENDING" or "IN_PROGRESS"))
+                    {
+                        task.Status = "COMPLETED"; task.CompletedAtUtc = DateTimeOffset.UtcNow;
+                        task.CompletedBy = null; task.CompletionSource = "AUTOMATIC";
+                    }
+                    else if (!valid && task.Status == "COMPLETED" && task.CompletionSource == "AUTOMATIC")
+                    {
+                        task.Status = "PENDING"; task.CompletedAtUtc = null; task.CompletedBy = null; task.CompletionSource = null;
+                    }
+                    else continue;
+                    task.Version++; task.UpdatedAtUtc = DateTimeOffset.UtcNow; changed = true;
+                    OperationsAuditWriter.Case(db, caseId, stage.Id, Guid.Empty,
+                        valid ? "operations.checklist.automatically-completed" : "operations.checklist.evidence.invalidated", null,
+                        new { task.Id, task.RuleCode, source = "DOCUMENT_CATALOG" });
+                }
+            }
             if (OperationsStageChecklistPolicy.IsActive(stage.Status) && destinationChecks.Length>0)
             {
                 var now=DateTimeOffset.UtcNow;

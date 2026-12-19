@@ -114,10 +114,58 @@ public static class OperationsDashboardEndpoints
                     PendingReviews = documentaryView ? 0 : c.PendingReviews };
             }).ToArray();
 
+            object? documentStats = null;
+            if (documentaryView && OperationsCaseAccess.HasScope(http.User, "dhole.operations.documents.view"))
+            {
+                var authorizedCaseIds = query.Select(c => c.Id);
+                var docs = db.Documents.AsNoTracking().Where(d => d.AccessClass == OperationsDocumentPolicy.Operational &&
+                    d.OwnerStage != null && d.OwnerStage.CaseId == d.CaseId && d.Status != "REMOVED" &&
+                    (authorizedCaseIds.Contains(d.CaseId) || db.DocumentCaseLinks.Any(l => l.DocumentId == d.Id &&
+                        l.Case.CompanyId == d.Case.CompanyId && authorizedCaseIds.Contains(l.CaseId))));
+                var docTasks = db.CaseTasks.AsNoTracking().Where(t => authorizedCaseIds.Contains(t.CaseId) &&
+                    t.RuleCode != null && t.RuleCode.StartsWith("DOC_2027_") &&
+                    t.Status != "CANCELLED" && t.Status != "SKIPPED");
+                var openCases = query.Where(c => c.Status != "COMPLETED" && c.Status != "CLOSED");
+                var pending = docTasks.Where(t => t.Status != "COMPLETED");
+                var generalCodes = new[] { "DOC_2027_DRAFT_REVIEW", "DOC_2027_RELEASE", "DOC_2027_TRACEABILITY", "DOC_2027_DIGITAL_FILE", "DOC_2027_COORDINATION", "DOC_2027_STATUS" };
+                var generationCodes = new[] { "DOC_2027_SEA_DRAFT", "DOC_2027_SEA_ORIGINAL", "DOC_2027_AIR_DRAFT", "DOC_2027_ROAD_ORIGINAL" };
+                var masterCodes = new[] { "SEA_WAYBILL", "EXTERNAL_ORIGINAL_MAWB" };
+                var childCodes = new[] { "TELEX_RELEASE", "EXTERNAL_ORIGINAL_HBL", "EXTERNAL_ORIGINAL_HAWB" };
+                var facts = await openCases.Select(c => new {
+                    c.Id,
+                    maritime = c.ModalityCode == "FCL" || c.ModalityCode == "LCL" ||
+                        db.ItineraryLegs.Any(l => l.CaseId == c.Id && l.Status != "CANCELLED" && l.TransportCode == "MARITIME"),
+                    air = c.ModalityCode == "AIR" || c.ModalityCode == "AIRCONSOL" ||
+                        db.ItineraryLegs.Any(l => l.CaseId == c.Id && l.Status != "CANCELLED" && l.TransportCode == "AIR"),
+                    approvedTypes = docs.Where(d => d.Status == "APPROVED" && (masterCodes.Contains(d.DocumentTypeCode) || childCodes.Contains(d.DocumentTypeCode)) &&
+                        (d.CaseId == c.Id || db.DocumentCaseLinks.Any(l => l.DocumentId == d.Id && l.CaseId == c.Id && l.Case.CompanyId == d.Case.CompanyId)))
+                        .Select(d => d.DocumentTypeCode).ToArray(),
+                    hasTasks = docTasks.Any(t => t.CaseId == c.Id),
+                    hasPending = pending.Any(t => t.CaseId == c.Id),
+                    hasGeneralPending = pending.Any(t => t.CaseId == c.Id && generalCodes.Contains(t.RuleCode!))
+                }).ToArrayAsync(ct);
+                bool MasterPending(string[] types, bool maritime, bool air) => maritime && !types.Contains("SEA_WAYBILL") || air && !types.Contains("EXTERNAL_ORIGINAL_MAWB");
+                bool ChildPending(string[] types, bool maritime, bool air) => maritime && !types.Contains("TELEX_RELEASE") && !types.Contains("EXTERNAL_ORIGINAL_HBL") || air && !types.Contains("EXTERNAL_ORIGINAL_HAWB");
+                documentStats = new {
+                    pendingCases = facts.Count(c => !c.hasTasks || c.hasPending || MasterPending(c.approvedTypes, c.maritime, c.air) || ChildPending(c.approvedTypes, c.maritime, c.air)),
+                    masterPending = facts.Count(c => MasterPending(c.approvedTypes, c.maritime, c.air)),
+                    childPending = facts.Count(c => ChildPending(c.approvedTypes, c.maritime, c.air)),
+                    generalPending = facts.Count(c => c.hasGeneralPending || !c.hasTasks),
+                    received = await docs.CountAsync(ct),
+                    pendingReview = await docs.CountAsync(d => d.Status == "PENDING_REVIEW" || d.Status == "CHANGES_REQUIRED", ct),
+                    approved = await docs.CountAsync(d => d.Status == "APPROVED", ct),
+                    rejected = await docs.CountAsync(d => d.Status == "REJECTED", ct),
+                    pendingGeneration = await pending.CountAsync(t => generationCodes.Contains(t.RuleCode!), ct),
+                    overdue = await pending.CountAsync(t => t.DueAtUtc != null && t.DueAtUtc < DateTimeOffset.UtcNow, ct),
+                    completedCases = facts.Count(c => c.hasTasks && !c.hasPending && !MasterPending(c.approvedTypes, c.maritime, c.air) && !ChildPending(c.approvedTypes, c.maritime, c.air))
+                };
+            }
+
             return Results.Ok(new
             {
                 teams,
                 stats = new { total, manual, automatic, awaitingAssignment, inReview, approved },
+                documentStats,
                 items
             });
         }).RequireAuthorization();
