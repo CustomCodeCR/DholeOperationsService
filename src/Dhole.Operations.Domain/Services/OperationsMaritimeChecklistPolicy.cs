@@ -53,7 +53,7 @@ public static class OperationsMaritimeChecklistPolicy
             "ORIGIN_2027_WAREHOUSE" => Warehouse(data, now),
             "CONSOLIDATION" => Consolidation(data) && Warehouse(data, now),
             "ORIGIN_2027_CONSOLIDATION_CLOSE" => Closed(data, now),
-            "ORIGIN_2027_CUTOFF" => Date(data["consolidationCutoffDate"], out _) || Closed(data, now),
+            "ORIGIN_2027_CUTOFF" => OperationsOriginDetails.HasCargoCutoff(data) || Closed(data, now),
             "ORIGIN_2027_STACKABILITY" => data["stackable"] is JsonValue stackable && stackable.TryGetValue<bool>(out _),
             "ORIGIN_2027_SPACE" => True(data["spaceConfirmed"]) || OperationsFclChecklistPolicy.CurrentFacts(code, data, now),
             "ORIGIN_2027_LCL_CHARGEABLE_WEIGHT" => OperationsCargoMeasurements.Positive(data["actualWeightKg"]) is not null && OperationsCargoMeasurements.Positive(data["volumeCbm"]) is not null,

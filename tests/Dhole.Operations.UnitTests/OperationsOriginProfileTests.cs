@@ -33,7 +33,7 @@ public sealed class OperationsOriginProfileTests
             "warehouseEntryNumber", "warehouseEntryDate", "estimatedWarehouseEntryDate", "cargoValue",
             "consolidationType", "consolidationId", "whs", "gcf", "bookingConfirmedDate",
             "warehouseReceiptReference", "warehouseReceivedPackageCount", "warehouseReceptionNotes",
-            "consolidationCutoffDate", "actualConsolidationDate", "spaceConfirmed",
+            "consolidationCutoffDate", "cargoCutoffAt", "cutoffSiAt", "actualConsolidationDate", "spaceConfirmed",
             "cargoLengthCm", "cargoWidthCm", "cargoHeightCm", "imoClass", "unNumber"
         }, Codes(profile));
     }

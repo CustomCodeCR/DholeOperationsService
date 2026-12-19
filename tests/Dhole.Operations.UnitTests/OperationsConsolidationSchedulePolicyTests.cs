@@ -62,4 +62,28 @@ public sealed class OperationsConsolidationSchedulePolicyTests
         schedule.CompanyId=operation.CompanyId;operation.Status="COMPLETED";
         Assert.IsFalse(OperationsConsolidationSchedulePolicy.Apply(operation,schedule));
     }
+    [TestMethod]
+    public void InheritedCutoffsPreserveManualFallbackAndReconcileWithoutDuplicateUpdates()
+    {
+        var id = Guid.NewGuid();
+        var company = Guid.NewGuid();
+        var data = OperationsCargoMeasurements.Parse("""{"cargoCutoffAt":"2026-12-19T08:00-06:00"}""");
+        var schedule = new OperationsConsolidationSchedule {Id=id, CompanyId=company, Modality="LTL", Name="LTL-TEST",
+            Cutoff=new DateOnly(2026,12,20), CargoCutoffAt="2026-12-20T12:00-06:00", DocumentCutoffAt="2026-12-19T16:00-06:00"};
+        OperationsConsolidationSchedulePolicy.Link(data,schedule);
+        Assert.AreEqual(schedule.CargoCutoffAt,data["sharedScheduleCargoCutoffAt"]?.ToString());
+        Assert.AreEqual(schedule.DocumentCutoffAt,data["sharedScheduleDocumentCutoffAt"]?.ToString());
+        var operation = new OperationsCase {CompanyId=company,ModalityCode="LTL",Status="ACTIVE",OpeningDataJson=data.ToJsonString()};
+        Assert.IsFalse(OperationsConsolidationSchedulePolicy.Apply(operation,schedule));
+        schedule.Version++; schedule.CargoCutoffAt=null;
+        Assert.IsTrue(OperationsConsolidationSchedulePolicy.Apply(operation,schedule));
+        data=OperationsCargoMeasurements.Parse(operation.OpeningDataJson);
+        Assert.IsNull(data["sharedScheduleCargoCutoffAt"]);
+        Assert.AreEqual("2026-12-19T08:00-06:00",data["cargoCutoffAt"]?.ToString());
+        Assert.IsTrue(OperationsOriginDetails.HasCargoCutoff(data));
+        Assert.IsFalse(OperationsOriginDetails.ValidCutoffInstant("2026-12-20"));
+        OperationsConsolidationSchedulePolicy.ClearLink(data);
+        Assert.IsNull(data["sharedScheduleDocumentCutoffAt"]);
+        Assert.AreEqual("2026-12-19T08:00-06:00",data["cargoCutoffAt"]?.ToString());
+    }
 }

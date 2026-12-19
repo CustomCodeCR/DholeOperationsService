@@ -53,7 +53,8 @@ public static class OperationsOriginProfile
         F("warehouseReceiptReference", "WAREHOUSE", "REFERENCE"),
         F("warehouseReceivedPackageCount", "WAREHOUSE", "INTEGER"),
         F("warehouseReceptionNotes", "WAREHOUSE", "TEXT"),
-        F("consolidationCutoffDate", "CONSOLIDATION", "DATE"),
+        F("consolidationCutoffDate", "CUTOFFS", "DATE"),
+        F("cargoCutoffAt", "CUTOFFS", "TEMPORAL"), F("cutoffSiAt", "CUTOFFS", "TEMPORAL"),
         F("actualConsolidationDate", "CONSOLIDATION", "DATE"),
         F("spaceConfirmed", "CONSOLIDATION", "BOOLEAN"),
         F("cargoLengthCm", "CARGO", "MEASUREMENT"), F("cargoWidthCm", "CARGO", "MEASUREMENT"),
@@ -62,6 +63,7 @@ public static class OperationsOriginProfile
     // ROAD FTL shares case data and equipment allocation with Aperturas.
     // Route, ETD/ETA, confirmed departure and documents use the existing operational services.
     private static readonly Field[] Ftl = [
+        F("cargoCutoffAt", "CUTOFFS", "TEMPORAL"), F("cutoffSiAt", "CUTOFFS", "TEMPORAL"),
         F("roadCarrier", "COORDINATION", "CATALOG"), F("roadRouteConfirmed", "SHIPMENT", "BOOLEAN"),
         F("driver", "COORDINATION", "TEXT"),
         F("passport", "COORDINATION", "TEXT"),
@@ -90,7 +92,7 @@ public static class OperationsOriginProfile
         F("imo", "CARGO", "BOOLEAN"), F("overweight", "CARGO", "BOOLEAN")
     ];
     private static readonly Field[] Ltl = [
-        .. Ftl.Where(f => f.Code is "driver" or "passport" or "driverLicense" or "driverNationality" or "tractorPlate" or "trailerPlate" or "exitCustoms" or "entryCustoms" or "carrierCode" or "actualLoadingDate" or "roadCarrier" or "roadRouteConfirmed" or "roadBorderNotes" or "roadBorderDate" or "roadDocumentsSentDate" or "roadExportConfirmedDate" or
+        .. Ftl.Where(f => f.Code is "cargoCutoffAt" or "cutoffSiAt" or "driver" or "passport" or "driverLicense" or "driverNationality" or "tractorPlate" or "trailerPlate" or "exitCustoms" or "entryCustoms" or "carrierCode" or "actualLoadingDate" or "roadCarrier" or "roadRouteConfirmed" or "roadBorderNotes" or "roadBorderDate" or "roadDocumentsSentDate" or "roadExportConfirmedDate" or
             "roadReservationReference" or "roadReservationConfirmedDate" or "roadCapacityConfirmed" or
             "plannedPickupDate" or "actualPickupDate" or "tracking" or "roadWaybillNumber" or "cartaPorteReference" or
             "clientPoReference" or "invoiceReference" or "imo"),

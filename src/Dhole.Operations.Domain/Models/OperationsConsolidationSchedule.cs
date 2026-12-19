@@ -11,6 +11,8 @@ public sealed class OperationsConsolidationSchedule
     public string? Origin { get; set; }
     public string? Destination { get; set; }
     public DateOnly? Cutoff { get; set; }
+    public string? CargoCutoffAt { get; set; }
+    public string? DocumentCutoffAt { get; set; }
     public DateOnly? Etd { get; set; }
     public long Version { get; set; } = 1;
     public bool Active { get; set; } = true;
