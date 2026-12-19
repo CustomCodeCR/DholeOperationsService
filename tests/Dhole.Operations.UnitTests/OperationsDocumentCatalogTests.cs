@@ -62,12 +62,12 @@ public sealed class OperationsDocumentCatalogTests
         var master = Doc("SEA_WAYBILL", "COORDINACION_ORIGEN");
         var child = Doc("TELEX_RELEASE", "DOCUMENTACION");
         var draft = Doc("ORIGINAL_BL", "TRANSITO");
-        Assert.IsTrue(OperationsDocumentCatalog.ChecklistFact("DOC_2027_SEA_RELEASE", [master, child]) == true);
-        Assert.IsFalse(OperationsDocumentCatalog.ChecklistFact("DOC_2027_SEA_RELEASE", [master, draft]) != false);
+        Assert.IsTrue(OperationsDocumentCatalog.ChecklistFact("DOC_2027_SEA_RELEASE", [master, child]) ?? false);
+        Assert.IsFalse(OperationsDocumentCatalog.ChecklistFact("DOC_2027_SEA_RELEASE", [master, draft]) ?? true);
         child.Status = "REJECTED";
-        Assert.IsFalse(OperationsDocumentCatalog.ChecklistFact("DOC_2027_SEA_RELEASE", [master, child]) != false);
+        Assert.IsFalse(OperationsDocumentCatalog.ChecklistFact("DOC_2027_SEA_RELEASE", [master, child]) ?? true);
         child.Status = "REMOVED";
-        Assert.IsFalse(OperationsDocumentCatalog.ChecklistFact("DOC_2027_SEA_RELEASE", [master, child]) != false);
+        Assert.IsFalse(OperationsDocumentCatalog.ChecklistFact("DOC_2027_SEA_RELEASE", [master, child]) ?? true);
         Assert.IsNull(OperationsDocumentCatalog.ChecklistFact("DOC_2027_COORDINATION", [master, child]));
     }
 
