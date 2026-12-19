@@ -126,19 +126,19 @@ public static class OperationsDocumentCatalog
         _ => null
     };
 
-    // Documentary requirements rely on approved external documents, not origin department.
+    // Documentary requirements rely on received external documents, not origin department.
     public static bool? ChecklistFact(string? code, IEnumerable<OperationsDocument> documents)
     {
-        bool Approved(params string[] types) => documents.Any(d => d.AccessClass == OperationsDocumentPolicy.Operational &&
-            d.Status == "APPROVED" && types.Contains(d.DocumentTypeCode, StringComparer.Ordinal));
+        bool Received(params string[] types) => documents.Any(d => d.AccessClass == OperationsDocumentPolicy.Operational &&
+            (d.Status is "PENDING_REVIEW" or "APPROVED") && types.Contains(d.DocumentTypeCode, StringComparer.Ordinal));
         return code switch
         {
-            "DOC_2027_SEA_DRAFT" => Approved("RECEIVED_DRAFT_HBL", "DRAFT_HBL"),
-            "DOC_2027_SEA_ORIGINAL" => Approved("ORIGINAL_BL", "GENERATED_HBL"),
-            "DOC_2027_SEA_RELEASE" => Approved("SEA_WAYBILL") && Approved("TELEX_RELEASE", "EXTERNAL_ORIGINAL_HBL"),
-            "DOC_2027_AIR_DRAFT" => Approved("RECEIVED_DRAFT_HAWB"),
-            "DOC_2027_AIR_ORIGINAL" => Approved("EXTERNAL_ORIGINAL_MAWB") && Approved("EXTERNAL_ORIGINAL_HAWB"),
-            "DOC_2027_ROAD_ORIGINAL" => Approved("CARTA_PORTE", "ROAD_WAYBILL", "ROAD_BOL"),
+            "DOC_2027_SEA_DRAFT" => Received("RECEIVED_DRAFT_HBL", "DRAFT_HBL"),
+            "DOC_2027_SEA_ORIGINAL" => Received("ORIGINAL_BL", "GENERATED_HBL"),
+            "DOC_2027_SEA_RELEASE" => Received("SEA_WAYBILL") && Received("TELEX_RELEASE", "EXTERNAL_ORIGINAL_HBL"),
+            "DOC_2027_AIR_DRAFT" => Received("RECEIVED_DRAFT_HAWB"),
+            "DOC_2027_AIR_ORIGINAL" => Received("EXTERNAL_ORIGINAL_MAWB") && Received("EXTERNAL_ORIGINAL_HAWB"),
+            "DOC_2027_ROAD_ORIGINAL" => Received("CARTA_PORTE", "ROAD_WAYBILL", "ROAD_BOL"),
             _ => null // no false completion for manual reviews, releases or ambiguous leg requirements
         };
     }

@@ -483,7 +483,7 @@ public static class OperationsDestinationCommonPolicy
         }
     }
 
-    public static bool IsApprovedDocument(OperationsDocument d) => d.AccessClass == OperationsDocumentPolicy.Operational && d.Status == "APPROVED";
+    public static bool IsReceivedDocument(OperationsDocument d) => d.AccessClass == OperationsDocumentPolicy.Operational && (d.Status is "PENDING_REVIEW" or "APPROVED");
     public static bool DocumentMatches(Scope scope, string code, OperationsDocument d) => d.AccessClass == OperationsDocumentPolicy.Operational &&
         (code == "ARRIVAL_NOTICE" ? d.Status is "PENDING_REVIEW" or "APPROVED" : IsApprovedDocument(d)) && (code switch
     {

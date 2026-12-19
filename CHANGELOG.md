@@ -1,3 +1,7 @@
+## [1.21.1] - 2026-12-19
+
+- Evidencia documental recibida sustituye aprobación interna en checklist, transición y documentos de soporte; conserva requisitos de tipo, alcance, exclusión de archivos retirados/rechazados y auditoría histórica.
+
 ## [1.20.0] — 2026-12-19 (Dhole 7.20.0)
 
 ## [1.21.0] - 2026-12-19

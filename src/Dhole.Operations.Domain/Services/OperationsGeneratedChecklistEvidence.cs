@@ -46,14 +46,13 @@ public static class OperationsGeneratedChecklistEvidence
         var before = Parse(beforeJson);
         bool Changed(params string[] keys) => keys.Any(key => !JsonNode.DeepEquals(before?[key], after[key]));
         bool Details(params string[] keys) => action == "operations.origin.details.updated" && Changed(keys);
-        bool Document(string department, string[] types, bool approval)
+        bool Document(string[] types)
         {
-            if (action != (approval ? "operations.document.reviewed" : "operations.document.registered") ||
+            if (action is not ("operations.document.registered" or "operations.document.reviewed") ||
                 !Id(after["documentId"], out var id)) return false;
-            if (approval && Text(after["decision"]) != "APPROVED") return false;
             return documents.Any(d => d.Id == id && d.AccessClass == OperationsDocumentPolicy.Operational &&
                 types.Contains(d.DocumentTypeCode, StringComparer.Ordinal) &&
-                (approval ? d.Status == "APPROVED" : d.Status is "PENDING_REVIEW" or "APPROVED"));
+                (d.Status is "PENDING_REVIEW" or "APPROVED"));
         }
         // TER-06 reuses the existing equipment rule and its audited evidence.
         bool FtlEquipmentRecorded()
@@ -119,8 +118,8 @@ public static class OperationsGeneratedChecklistEvidence
                     l.EstimatedArrivalAtUtc.HasValue && l.EstimatedArrivalAtUtc.Value >= l.EstimatedDepartureAtUtc.Value)) ||
                 (action == "operations.transit.tracking.recorded" && legs.Count == 0 && True(after["direct"]) &&
                     Present(after["departureAt"]) && Present(after["legacyEta"])),
-            "TRANSIT_2027_ARRIVAL_NOTICE" => Document("TRANSITO", ["ARRIVAL_NOTICE", "GENERATED_ARRIVAL_NOTICE"], false),
-            "DOC_2027_SEA_DRAFT" => Document("DOCUMENTACION", ["DRAFT_HBL"], true),
+            "TRANSIT_2027_ARRIVAL_NOTICE" => Document(["ARRIVAL_NOTICE", "GENERATED_ARRIVAL_NOTICE"]),
+            "DOC_2027_SEA_DRAFT" => Document(["DRAFT_HBL", "RECEIVED_DRAFT_HBL"]),
             _ => false
         };
     }
