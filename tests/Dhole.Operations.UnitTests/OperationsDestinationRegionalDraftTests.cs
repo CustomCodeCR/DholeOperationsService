@@ -113,6 +113,8 @@ public sealed class OperationsDestinationRegionalDraftTests
         document.Status="PENDING_REVIEW";
         Assert.IsTrue(Policy.DocumentMatches(cr,"CR_DUA_REDESTINATION_DOCUMENT",document));
         document.Status="REJECTED";
+        Assert.IsTrue(Policy.DocumentMatches(cr,"CR_DUA_REDESTINATION_DOCUMENT",document));
+        document.Status="REMOVED";
         Assert.IsFalse(Policy.DocumentMatches(cr,"CR_DUA_REDESTINATION_DOCUMENT",document));
     }
 

@@ -219,9 +219,9 @@ public static class OperationsPreparationEndpoints
                  !await access.CanEditAssignedStageAsync(stage.Id, http.User, ct))) return Results.Forbid();
             if (!dateOnly && (checklist.EnforcementEnabled || fcl) &&
                 !await db.Documents.AsNoTracking().AnyAsync(d => d.Status != "REMOVED" && d.CaseId == id && d.OwnerStageId == stage.Id &&
-                    d.AccessClass == OperationsDocumentPolicy.Operational && d.Status == "APPROVED" &&
+                    d.AccessClass == OperationsDocumentPolicy.Operational && d.Status != "ANNULLED" &&
                     d.Versions.Any(v => v.StorageFileId == input.EvidenceStorageFileId &&
-                        v.ReviewStatus == "APPROVED" && !d.Versions.Any(later => later.VersionNumber > v.VersionNumber)), ct))
+                        v.RemovedAtUtc == null && !d.Versions.Any(later => later.RemovedAtUtc == null && later.VersionNumber > v.VersionNumber)), ct))
                 return Results.BadRequest(new { code = "DEPARTURE_APPROVED_EVIDENCE_REQUIRED" });
             var progress = await db.OriginProgress.SingleOrDefaultAsync(x => x.CaseStageId == stage.Id, ct);
             if (progress?.ActualDepartureAtUtc is not null)

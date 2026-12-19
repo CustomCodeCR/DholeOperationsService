@@ -52,7 +52,7 @@ public static class OperationsGeneratedChecklistEvidence
                 !Id(after["documentId"], out var id)) return false;
             return documents.Any(d => d.Id == id && d.AccessClass == OperationsDocumentPolicy.Operational &&
                 types.Contains(d.DocumentTypeCode, StringComparer.Ordinal) &&
-                (d.Status is "PENDING_REVIEW" or "APPROVED"));
+                (d.Status is not ("REMOVED" or "ANNULLED")));
         }
         // TER-06 reuses the existing equipment rule and its audited evidence.
         bool FtlEquipmentRecorded()

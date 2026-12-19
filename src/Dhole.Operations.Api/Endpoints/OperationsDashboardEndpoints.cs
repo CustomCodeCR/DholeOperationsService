@@ -137,7 +137,7 @@ public static class OperationsDashboardEndpoints
                         db.ItineraryLegs.Any(l => l.CaseId == c.Id && l.Status != "CANCELLED" && l.TransportCode == "MARITIME"),
                     air = c.ModalityCode == "AIR" || c.ModalityCode == "AIRCONSOL" ||
                         db.ItineraryLegs.Any(l => l.CaseId == c.Id && l.Status != "CANCELLED" && l.TransportCode == "AIR"),
-                    approvedTypes = docs.Where(d => d.Status == "APPROVED" && (masterCodes.Contains(d.DocumentTypeCode) || childCodes.Contains(d.DocumentTypeCode)) &&
+                    receivedTypes = docs.Where(d => d.Status != "ANNULLED" && d.Versions.Any(v => v.RemovedAtUtc == null) && (masterCodes.Contains(d.DocumentTypeCode) || childCodes.Contains(d.DocumentTypeCode)) &&
                         (d.CaseId == c.Id || db.DocumentCaseLinks.Any(l => l.DocumentId == d.Id && l.CaseId == c.Id && l.Case.CompanyId == d.Case.CompanyId)))
                         .Select(d => d.DocumentTypeCode).ToArray(),
                     hasTasks = docTasks.Any(t => t.CaseId == c.Id),
@@ -147,9 +147,9 @@ public static class OperationsDashboardEndpoints
                 bool MasterPending(string[] types, bool maritime, bool air) => maritime && !types.Contains("SEA_WAYBILL") || air && !types.Contains("EXTERNAL_ORIGINAL_MAWB");
                 bool ChildPending(string[] types, bool maritime, bool air) => maritime && !types.Contains("TELEX_RELEASE") && !types.Contains("EXTERNAL_ORIGINAL_HBL") || air && !types.Contains("EXTERNAL_ORIGINAL_HAWB");
                 documentStats = new {
-                    pendingCases = facts.Count(c => !c.hasTasks || c.hasPending || MasterPending(c.approvedTypes, c.maritime, c.air) || ChildPending(c.approvedTypes, c.maritime, c.air)),
-                    masterPending = facts.Count(c => MasterPending(c.approvedTypes, c.maritime, c.air)),
-                    childPending = facts.Count(c => ChildPending(c.approvedTypes, c.maritime, c.air)),
+                    pendingCases = facts.Count(c => !c.hasTasks || c.hasPending || MasterPending(c.receivedTypes, c.maritime, c.air) || ChildPending(c.receivedTypes, c.maritime, c.air)),
+                    masterPending = facts.Count(c => MasterPending(c.receivedTypes, c.maritime, c.air)),
+                    childPending = facts.Count(c => ChildPending(c.receivedTypes, c.maritime, c.air)),
                     generalPending = facts.Count(c => c.hasGeneralPending || !c.hasTasks),
                     received = await docs.CountAsync(ct),
                     pendingReview = await docs.CountAsync(d => d.Status == "PENDING_REVIEW" || d.Status == "CHANGES_REQUIRED", ct),
@@ -157,7 +157,7 @@ public static class OperationsDashboardEndpoints
                     rejected = await docs.CountAsync(d => d.Status == "REJECTED", ct),
                     pendingGeneration = await pending.CountAsync(t => generationCodes.Contains(t.RuleCode!), ct),
                     overdue = await pending.CountAsync(t => t.DueAtUtc != null && t.DueAtUtc < DateTimeOffset.UtcNow, ct),
-                    completedCases = facts.Count(c => c.hasTasks && !c.hasPending && !MasterPending(c.approvedTypes, c.maritime, c.air) && !ChildPending(c.approvedTypes, c.maritime, c.air))
+                    completedCases = facts.Count(c => c.hasTasks && !c.hasPending && !MasterPending(c.receivedTypes, c.maritime, c.air) && !ChildPending(c.receivedTypes, c.maritime, c.air))
                 };
             }
 
