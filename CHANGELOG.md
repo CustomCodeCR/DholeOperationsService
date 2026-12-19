@@ -1,5 +1,8 @@
 ## [1.20.0] — 2026-12-19 (Dhole 7.20.0)
 
+## [1.21.0] - 2026-12-19
+- Planificación y checklist de Destino desde la apertura; consulta futura de solo lectura, recuperación idempotente y reutilización de la timeline operativa.
+
 - Canonical workbook document catalog with stable existing codes and compatibility variants.
 - Case-wide versioned/unlimited documents, per-version storage ownership, upload identity, removal with audit and current-valid version fallback.
 - Authorized Master links across cases and independent child relationships, shared operational document numbers, protected file access checks.
