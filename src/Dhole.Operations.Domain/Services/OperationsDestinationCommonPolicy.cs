@@ -485,7 +485,7 @@ public static class OperationsDestinationCommonPolicy
 
     public static bool IsReceivedDocument(OperationsDocument d) => d.AccessClass == OperationsDocumentPolicy.Operational && (d.Status is "PENDING_REVIEW" or "APPROVED");
     public static bool DocumentMatches(Scope scope, string code, OperationsDocument d) => d.AccessClass == OperationsDocumentPolicy.Operational &&
-        (code == "ARRIVAL_NOTICE" ? d.Status is "PENDING_REVIEW" or "APPROVED" : IsApprovedDocument(d)) && (code switch
+        IsReceivedDocument(d) && (code switch
     {
         "ARRIVAL_NOTICE" => (d.OwnerStageId == scope.NoticeStageId || d.OwnerStageId == scope.StageId) && d.DocumentTypeCode is "ARRIVAL_NOTICE" or "GENERATED_ARRIVAL_NOTICE",
         "CUSTOMS_RELEASE_PROOF" => d.OwnerStageId == scope.StageId && d.DocumentTypeCode == "CUSTOMS_RELEASE",
@@ -642,7 +642,7 @@ public static class OperationsDestinationCommonPolicy
             Add("DES-04","Controlar días libres",allUnits && data.Units.All(u=>FreeDays(scope,u,docs,today).Expiry.HasValue));
         var documentation = stages.SingleOrDefault(s=>s.DepartmentCode=="DOCUMENTACION");
         var release = documentation is not null && tasks.Any(t=>t.CaseStageId==documentation.Id && t.RuleCode=="DOC_2027_RELEASE" && t.Status=="COMPLETED") &&
-            docs.Any(d=>d.OwnerStageId==documentation.Id && IsApprovedDocument(d) && d.DocumentTypeCode is "DOCUMENTARY_RELEASE" or "DELIVERY_ORDER" or "TELEX_RELEASE" or "SEA_WAYBILL" or "ORIGINAL_BL");
+            docs.Any(d=>d.OwnerStageId==documentation.Id && IsReceivedDocument(d) && d.DocumentTypeCode is "DOCUMENTARY_RELEASE" or "DELIVERY_ORDER" or "TELEX_RELEASE" or "SEA_WAYBILL" or "ORIGINAL_BL");
         Add("DES-05","Confirmar liberación documental",release);
         if (scope.Discharge || scope.Delivery || scope.Warehouse)
             Add("DES-18","Confirmar liberación física de carga",arrived && Has("CARGO_RELEASE_REFERENCE"));
