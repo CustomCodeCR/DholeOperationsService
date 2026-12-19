@@ -1,3 +1,8 @@
+## [1.21.3] - 2026-12-19 (Dhole 7.21.4)
+
+- Reconciliar propietarios Regional de destinos previstos incorrectamente asignados, sin iniciar etapas ni perder checklist; recuperar asignaciones con equipo u operador obsoleto.
+- Regresión PostgreSQL para FTL/LTL, Belice, Panamá, nacional y marítimo.
+
 ## [1.21.2] - 2026-12-19
 
 - Evidencia documental recibida sustituye aprobación interna en checklist, transición y documentos de soporte; conserva requisitos de tipo, alcance, exclusión de archivos retirados/rechazados y auditoría histórica.
