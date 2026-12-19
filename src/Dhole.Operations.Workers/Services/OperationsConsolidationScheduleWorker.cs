@@ -18,7 +18,7 @@ public sealed class OperationsConsolidationScheduleWorker(IServiceScopeFactory s
     private const string EventName = "pricing.consolidation-schedule.changed.v1";
     private const string Consumer = "operations-consolidation-schedule";
     private sealed record ScheduleEvent(Guid ConsolidationId, string Name, string Modality, string? Origin,
-        string? Destination, DateOnly? Cutoff, DateOnly? Etd, long Version, bool Active);
+        string? Destination, DateOnly? Cutoff, DateOnly? Etd, long Version, bool Active, string? CargoCutoffAt = null, string? DocumentCutoffAt = null);
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     protected override async Task ExecuteAsync(CancellationToken ct)
@@ -77,6 +77,8 @@ public sealed class OperationsConsolidationScheduleWorker(IServiceScopeFactory s
         if (input is null || input.ConsolidationId==Guid.Empty || input.Version<1 ||
             string.IsNullOrWhiteSpace(input.Name) || input.Name.Length>250 || input.Modality!="LCL" ||
             input.Origin?.Length>250 || input.Destination?.Length>250 ||
+            (input.CargoCutoffAt is not null && !OperationsOriginDetails.ValidCutoffInstant(input.CargoCutoffAt)) ||
+            (input.DocumentCutoffAt is not null && !OperationsOriginDetails.ValidCutoffInstant(input.DocumentCutoffAt)) ||
             (input.Cutoff.HasValue && input.Etd.HasValue && input.Cutoff.Value>input.Etd.Value))
             throw new InvalidOperationException("Invalid Pricing consolidation schedule.");
         using var scope=scopes.CreateScope();
@@ -91,7 +93,7 @@ public sealed class OperationsConsolidationScheduleWorker(IServiceScopeFactory s
         {
             if (row is null) { row=new OperationsConsolidationSchedule { Id=input.ConsolidationId,Source="PRICING" }; db.ConsolidationSchedules.Add(row); }
             row.Name=input.Name; row.Modality=input.Modality; row.Origin=input.Origin; row.Destination=input.Destination;
-            row.Cutoff=input.Cutoff; row.Etd=input.Etd; row.Version=input.Version; row.Active=input.Active;
+            row.Cutoff=input.Cutoff; row.CargoCutoffAt=input.CargoCutoffAt; row.DocumentCutoffAt=input.DocumentCutoffAt; row.Etd=input.Etd; row.Version=input.Version; row.Active=input.Active;
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.consolidation-itinerary.changed.v1",
                 JsonSerializer.Serialize(new { scheduleId=row.Id,version=row.Version })));
         }
@@ -120,6 +122,8 @@ public sealed class OperationsConsolidationScheduleWorker(IServiceScopeFactory s
                    c.opening_data_json->>'sharedScheduleAppliedVersion' IS DISTINCT FROM s.version::text OR
                    c.opening_data_json->>'consolidationReference' IS DISTINCT FROM s.name OR
                    c.opening_data_json->>'consolidationCutoffDate' IS DISTINCT FROM s.cutoff::text OR
+                   c.opening_data_json->>'sharedScheduleCargoCutoffAt' IS DISTINCT FROM s.cargo_cutoff_at OR
+                   c.opening_data_json->>'sharedScheduleDocumentCutoffAt' IS DISTINCT FROM s.document_cutoff_at OR
                    (s.etd IS NOT NULL AND c.opening_data_json->>'etm' IS DISTINCT FROM s.etd::text))
             ORDER BY c.id LIMIT 100
             """).ToArrayAsync(ct);

@@ -14,7 +14,7 @@ public static class OperationsConsolidationItineraryEndpoints
 {
     private const string ReadScope="operations.consolidation-itinerary.read";
     private const string ManageScope="operations.consolidation-itinerary.manage";
-    public sealed record SaveSchedule(string Name,string Modality,string Origin,string Destination,DateOnly? Cutoff,DateOnly? Etd,long? ExpectedVersion);
+    public sealed record SaveSchedule(string Name,string Modality,string Origin,string Destination,DateOnly? Cutoff,DateOnly? Etd,long? ExpectedVersion,string? CargoCutoffAt=null,string? DocumentCutoffAt=null);
     public sealed record LinkCase(string Idtra);
     private static bool CanRead(HttpContext http) => OperationsCaseAccess.HasScope(http.User,ReadScope) &&
         OperationsCaseAccess.HasScope(http.User,"operations.case.read") && OperationsCaseAccess.UserId(http.User).HasValue;
@@ -33,7 +33,9 @@ public static class OperationsConsolidationItineraryEndpoints
         input.Modality is "LCL" or "LTL" or "FCL" or "FTL" or "AIR" &&
         !string.IsNullOrWhiteSpace(input.Origin) && input.Origin.Length<=250 &&
         !string.IsNullOrWhiteSpace(input.Destination) && input.Destination.Length<=250 &&
-        OperationsConsolidationSchedulePolicy.ValidDates(input.Cutoff,input.Etd);
+        OperationsConsolidationSchedulePolicy.ValidDates(input.Cutoff,input.Etd) &&
+        (string.IsNullOrEmpty(input.CargoCutoffAt) || OperationsOriginDetails.ValidCutoffInstant(input.CargoCutoffAt)) &&
+        (string.IsNullOrEmpty(input.DocumentCutoffAt) || OperationsOriginDetails.ValidCutoffInstant(input.DocumentCutoffAt));
 
     private static void Notify(OperationsDbContext db, OperationsConsolidationSchedule row) =>
         db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.consolidation-itinerary.changed.v1",
@@ -68,7 +70,7 @@ public static class OperationsConsolidationItineraryEndpoints
             var current=page??1; var size=pageSize??25;
             var total=await query.CountAsync(ct);
             var items=await query.OrderByDescending(s=>s.Etd).ThenBy(s=>s.Id).Skip((current-1)*size).Take(size)
-                .Select(s=>new {s.Id,s.Name,s.Modality,s.Origin,s.Destination,s.Cutoff,s.Etd,s.Version,s.Source,
+                .Select(s=>new {s.Id,s.Name,s.Modality,s.Origin,s.Destination,s.Cutoff,s.Etd,s.Version,s.Source,s.CargoCutoffAt,s.DocumentCutoffAt,
                     gcfMaster=db.GcfReferences.Where(g=>g.OwnerKey=="schedule:"+s.Id.ToString() && g.RetiredAtUtc==null)
                         .Select(g=>g.Code).FirstOrDefault()}).ToArrayAsync(ct);
             var canManage=company.HasValue && await CanManage(http,db,company.Value,ct);
@@ -82,7 +84,7 @@ public static class OperationsConsolidationItineraryEndpoints
             if (!company.HasValue || !await CanManage(http,db,company.Value,ct)) return Results.Forbid();
             if (!Valid(input)) return Results.BadRequest(new {code="OPERATIONS_CONSOLIDATION_SCHEDULE_INVALID"});
             var row=new OperationsConsolidationSchedule {Id=Guid.NewGuid(),CompanyId=company,Name=input.Name.Trim(),
-                Modality=input.Modality,Origin=input.Origin.Trim(),Destination=input.Destination.Trim(),Cutoff=input.Cutoff,Etd=input.Etd};
+                Modality=input.Modality,Origin=input.Origin.Trim(),Destination=input.Destination.Trim(),Cutoff=input.Cutoff,Etd=input.Etd,CargoCutoffAt=string.IsNullOrEmpty(input.CargoCutoffAt)?null:input.CargoCutoffAt,DocumentCutoffAt=string.IsNullOrEmpty(input.DocumentCutoffAt)?null:input.DocumentCutoffAt};
             await using var tx=await db.Database.BeginTransactionAsync(ct);
             db.ConsolidationSchedules.Add(row);
             if (row.Modality=="LTL")
@@ -103,11 +105,14 @@ public static class OperationsConsolidationItineraryEndpoints
             if (!Valid(input) || input.Modality!=row.Modality) return Results.BadRequest(new {code="OPERATIONS_CONSOLIDATION_SCHEDULE_INVALID"});
             if (input.ExpectedVersion!=row.Version) return Results.Conflict(new {code="OPERATIONS_CONSOLIDATION_SCHEDULE_VERSION_CONFLICT"});
             await using var tx=await db.Database.BeginTransactionAsync(ct);
-            var before=new {row.Name,row.Origin,row.Destination,row.Cutoff,row.Etd,row.Version};
+            var before=new {row.Name,row.Origin,row.Destination,row.Cutoff,row.Etd,row.Version,row.CargoCutoffAt,row.DocumentCutoffAt};
             if (row.Modality=="LTL")
                 await OperationsGcfStore.EnsureMasterAsync(db,row.Id,OperationsCaseAccess.UserId(http.User)!.Value,DateTimeOffset.UtcNow,ct);
             row.Name=input.Name.Trim();row.Origin=input.Origin.Trim();row.Destination=input.Destination.Trim();
-            row.Cutoff=input.Cutoff;row.Etd=input.Etd;row.Version++;
+            row.Cutoff=input.Cutoff;row.Etd=input.Etd;
+            if (input.CargoCutoffAt is not null) row.CargoCutoffAt=string.IsNullOrEmpty(input.CargoCutoffAt)?null:input.CargoCutoffAt;
+            if (input.DocumentCutoffAt is not null) row.DocumentCutoffAt=string.IsNullOrEmpty(input.DocumentCutoffAt)?null:input.DocumentCutoffAt;
+            row.Version++;
             Notify(db,row);
             OperationsAuditWriter.Entity(db,"OperationsConsolidationSchedule",row.Id,OperationsCaseAccess.UserId(http.User)!.Value,
                 "operations.consolidation-itinerary.updated",before,row);

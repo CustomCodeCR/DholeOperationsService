@@ -111,6 +111,9 @@ public static class OperationsChecklistPolicy
             if (road) Add("ROAD_CARRIER", shipment is "FTL" or "LTL" ? "TER-02 · Confirmar transportista SRM, reserva y capacidad" : "Confirmar transportista terrestre y programación");
             if (road && (shipment is "FTL" or "LTL"))
             {
+                // Road cutoffs are optional operational facts; never introduce a new blocking obligation for existing cases.
+                if (OperationsOriginDetails.HasCargoCutoff(data) || OperationsOriginDetails.ValidCutoffInstant(Text("cutoffSiAt")) || OperationsOriginDetails.ValidCutoffInstant(Text("sharedScheduleDocumentCutoffAt")))
+                    Add("CUTOFF", "Registrar cutoff de recepción de carga y documental aplicable");
                 Add("TER_01", "TER-01 · Confirmar ruta, direcciones y conexiones");
                 if (pickup) Add("TER_03", "TER-03 · Registrar programación y lugar de recolección");
                 Add("TER_04", shipment == "LTL" ? "TER-04 · Validar peso, volumen, bultos y estibabilidad" : "TER-04 · Validar peso, volumen, bultos y restricciones de cada furgón");
