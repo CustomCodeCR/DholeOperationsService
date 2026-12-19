@@ -158,22 +158,34 @@ public static class OperationsDocumentEndpoints
         return null;
     }
 
-    private static async Task<Guid[]> NotifyLinkedCases(OperationsDbContext db, OperationsDocument document,
+    private static bool IsTerminalCase(string status) => status is "CANCELLED" or "COMPLETED" or "CLOSED";
+
+    internal static async Task<Guid[]> NotifyLinkedCases(OperationsDbContext db, OperationsDocument document,
         string? numberField, Guid actor, CancellationToken ct)
     {
         var ids = await db.DocumentCaseLinks.AsNoTracking().Where(l => l.DocumentId == document.Id)
-            .Select(l => l.CaseId).ToArrayAsync(ct);
-        var cases = await db.Cases.Where(c => ids.Contains(c.Id)).OrderBy(c => c.Id).ToArrayAsync(ct);
-        foreach (var linkedCase in cases)
+            .Select(l => l.CaseId).OrderBy(id => id).ToArrayAsync(ct);
+        var activeIds = new List<Guid>();
+        foreach (var id in ids)
         {
-            if (numberField is not null && linkedCase.Status is not ("CANCELLED" or "COMPLETED"))
+            // Serialize with cancellation/completion before deciding whether this linked case may be mutated.
+            var locked = await db.Cases.FromSqlInterpolated($"SELECT * FROM operations.operations_cases WHERE id = {id} FOR UPDATE")
+                .AsNoTracking().ToListAsync(ct);
+            if (locked.Count == 0) continue;
+            if (IsTerminalCase(locked[0].Status))
+            {
+                // The shared document projection still changes, but terminal case data, audit, and checklist are immutable.
+                db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.document.master.updated.v1",
+                    JsonSerializer.Serialize(new { caseId = id, documentId = document.Id, version = document.Version })));
+                continue;
+            }
+
+            var linkedCase = await db.Cases.SingleAsync(c => c.Id == id, ct);
+            if (numberField is not null && document.Status != "REMOVED" && document.DocumentNumber is not null)
             {
                 var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(linkedCase.OpeningDataJson));
-                if (document.Status != "REMOVED" && document.DocumentNumber is not null)
-                {
-                    opening[numberField] = document.DocumentNumber;
-                    linkedCase.OpeningDataJson = opening.ToJsonString();
-                }
+                opening[numberField] = document.DocumentNumber;
+                linkedCase.OpeningDataJson = opening.ToJsonString();
             }
             linkedCase.Version++;
             linkedCase.UpdatedAtUtc = DateTimeOffset.UtcNow;
@@ -181,8 +193,9 @@ public static class OperationsDocumentEndpoints
                 new { documentId = document.Id, document.Status, document.Version });
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
                 JsonSerializer.Serialize(new { caseId = linkedCase.Id, version = linkedCase.Version })));
+            activeIds.Add(id);
         }
-        return ids;
+        return activeIds.ToArray();
     }
 
     private static async Task ReconcileDocuments(OperationsDbContext db, Guid caseId, Guid[] linkedCases, CancellationToken ct)
@@ -707,10 +720,13 @@ public static class OperationsDocumentEndpoints
             await OperationsStageChecklistGate.LockAsync(db, caseId, ct);
         if (!await CanModifyDocuments(sourceId, http, access, db, ct) || !await CanModifyDocuments(input.LinkedCaseId, http, access, db, ct))
             return Results.Forbid();
-        var source = await db.Cases.SingleOrDefaultAsync(c => c.Id == sourceId, ct);
-        var linked = await db.Cases.SingleOrDefaultAsync(c => c.Id == input.LinkedCaseId, ct);
+        var cases = new List<OperationsCase>();
+        foreach (var caseId in new[] { sourceId, input.LinkedCaseId }.Order())
+            cases.AddRange(await db.Cases.FromSqlInterpolated($"SELECT * FROM operations.operations_cases WHERE id = {caseId} FOR UPDATE").ToListAsync(ct));
+        var source = cases.SingleOrDefault(c => c.Id == sourceId);
+        var linked = cases.SingleOrDefault(c => c.Id == input.LinkedCaseId);
         if (source is null || linked is null || source.CompanyId != linked.CompanyId ||
-            source.Status is "CANCELLED" or "COMPLETED" || linked.Status is "CANCELLED" or "COMPLETED") return Results.Forbid();
+            IsTerminalCase(source.Status) || IsTerminalCase(linked.Status)) return Results.Forbid();
         if (!await Transversal(db, sourceId).AnyAsync(d => d.Id == documentId && d.CaseId == sourceId, ct)) return Results.NotFound();
         var doc = await db.Documents.SingleAsync(d => d.Id == documentId && d.CaseId == sourceId, ct);
         var numberField = OperationsDocumentCatalog.NumberField(doc.DocumentTypeCode);
