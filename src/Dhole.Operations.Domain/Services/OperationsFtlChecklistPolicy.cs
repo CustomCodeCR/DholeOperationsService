@@ -94,7 +94,7 @@ public static class OperationsFtlChecklistPolicy
     public static bool ExportCoordinationRequired(JsonObject data) =>
         (Text(data["incoterm"]).ToUpperInvariant() is "FCA" or "FAS" or "FOB" or "CFR" or "CIF" or "CPT" or "CIP" or "DAP" or "DPU" or "DDP") ||
         HasService(data, values => System.Text.RegularExpressions.Regex.IsMatch(string.Join(" ", values), @"(aduana|customs|despacho).*(export|origen)|(export|origen).*(aduana|customs|despacho)", System.Text.RegularExpressions.RegexOptions.IgnoreCase));
-    public static bool CoordinationAutomatic(string? code) => code is "ORIGIN_2027_TER_07" or "ORIGIN_2027_TER_08";
+    public static bool CoordinationAutomatic(string? code) => code is "ORIGIN_2027_TER_07" or "ORIGIN_2027_TER_08" or "ORIGIN_2027_CUTOFF";
     public static bool NeedsEvidence(string? code) => code is
         "ORIGIN_2027_TER_11" or "TRANSIT_2027_TER_10" or "DESTINATION_FTL_TER_12";
 
@@ -103,6 +103,7 @@ public static class OperationsFtlChecklistPolicy
 
     public static bool CurrentFacts(string? code, JsonObject data, IReadOnlyCollection<OperationsDocument> docs) => code switch
     {
+        "ORIGIN_2027_CUTOFF" => OperationsOriginDetails.HasCargoCutoff(data),
         "ORIGIN_2027_TER_01" => RouteReady(data),
         "ORIGIN_2027_ROAD_CARRIER" => CarrierReady(data),
         "ORIGIN_2027_TER_03" => PickupReady(data),

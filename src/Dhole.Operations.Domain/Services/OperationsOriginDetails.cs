@@ -8,7 +8,7 @@ namespace Dhole.Operations.Domain.Services;
 public static class OperationsOriginDetails
 {
     private static readonly HashSet<string> Dates = ["cargoReadyDate", "estimatedLoadingDate", "warehouseEntryDate", "estimatedWarehouseEntryDate", "bookingRequestedDate", "consolidationCutoffDate", "actualConsolidationDate", "roadReservationConfirmedDate", "plannedPickupDate", "actualPickupDate", "actualLoadingDate", "roadBorderDate", "roadDocumentsSentDate", "roadExportConfirmedDate", "bookingConfirmedDate", "airCargoReceivedDate", "estimatedLocalDeliveryDate", "actualLocalDeliveryDate", "pickupTrackingUpdatedDate"];
-    private static readonly HashSet<string> Instants = ["cutoffSiAt", "siSentAt", "cutoffVgmAt", "vgmSentAt", "cutoffCyAt", "terminalDeliveredAt", "airCargoCutoffAt"];
+    private static readonly HashSet<string> Instants = ["cutoffSiAt", "siSentAt", "cutoffVgmAt", "vgmSentAt", "cutoffCyAt", "terminalDeliveredAt", "airCargoCutoffAt", "cargoCutoffAt"];
     private static readonly HashSet<string> Flags = ["imo", "overweight", "stackable", "spaceConfirmed", "roadCapacityConfirmed", "roadRouteConfirmed", "dangerousGoods", "airTerminalAccepted", "airDgAccepted"];
     private static readonly HashSet<string> Text = ["hblNumber", "mblNumber", "departureVessel", "departureVoyage", "cargoDescription", "warehouseEntryNumber", "gcf", "tracking", "clientPoReference", "invoiceReference", "externalConsolidationReference", "warehouseReceiptReference", "warehouseReceptionNotes", "imoClass", "unNumber", "roadReservationReference", "roadWaybillNumber", "cartaPorteReference", "roadBorderNotes", "roadItinerary", "flight", "bookingNumber", "hawb", "mawb", "airWeightBasis", "airRestrictions", "airPickupProvider", "proNumber", "pickupReference", "localDeliveryReceiptReference", "localPickupCarrier", "driver", "passport", "driverLicense", "driverNationality", "tractorPlate", "trailerPlate", "exitCustoms", "entryCustoms", "carrierCode"];
     private static readonly HashSet<string> LclNumbers = ["warehouseReceivedPackageCount", "cargoLengthCm", "cargoWidthCm", "cargoHeightCm", "airVolumetricDivisor", "airChargeableWeightKg"];
@@ -20,6 +20,14 @@ public static class OperationsOriginDetails
         "equipment" => "equipmentUnits", "imo" => "isImo", "whs" => "warehouseId",
         "carrier" => "carrierId", "roadCarrier" => "roadCarrierId", "dangerousGoods" => "isImo", _ => key
     };
+
+    public static bool HasCargoCutoff(JsonObject data) =>
+        DateOnly.TryParseExact(data["consolidationCutoffDate"]?.ToString(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _) ||
+        ValidCutoffInstant(data["sharedScheduleCargoCutoffAt"]?.ToString()) || ValidCutoffInstant(data["cargoCutoffAt"]?.ToString());
+
+    public static bool ValidCutoffInstant(string? value) => value is not null &&
+        System.Text.RegularExpressions.Regex.IsMatch(value, @"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,7})?)?(Z|[+-]\d{2}:\d{2})$") &&
+        DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.None, out _);
 
     private static IEnumerable<string> WireKeys() => Dates.Concat(Instants).Concat(Flags).Concat(Text).Concat(Units).Concat(LclNumbers)
         .Concat(new[] { "packageCount", "volumeValue", "cargoValue", "equipment", "shippers", "consignee", "notify", "whs", "carrier", "roadCarrier", "consolidationType", "airlineId", "airConnectionAirport" });

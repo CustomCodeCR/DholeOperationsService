@@ -210,4 +210,17 @@ public sealed class OperationsOriginDetailsTests
         Assert.AreEqual("155", opening["packageCount"]!.ToString());
     }
 
+    [TestMethod]
+    [DataRow("LCL", "MARITIME")]
+    [DataRow("LTL", "ROAD")]
+    [DataRow("FTL", "ROAD")]
+    public void ManualCutoffsUseExplicitOffsets(string mode, string transport)
+    {
+        var opening = OperationsCargoMeasurements.Parse("{}");
+        var profile = OperationsOriginProfile.Resolve(mode, transport, false, false);
+        Assert.IsTrue(OperationsOriginDetails.TryApply(opening, profile,
+            Patch("""{"cargoCutoffAt":"2026-12-20T15:30-06:00","cutoffSiAt":"2026-12-20T12:30-06:00"}"""), out _));
+        Assert.IsTrue(OperationsOriginDetails.HasCargoCutoff(opening));
+        Assert.IsFalse(OperationsOriginDetails.TryApply(opening, profile, Patch("""{"cargoCutoffAt":"2026-12-20"}"""), out _));
+    }
 }

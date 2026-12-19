@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "1.19.2",
-  "ecosystemVersion": "7.19.2",
-  "releaseId": "DH-20261219-CONFIRMED-IDTRA-NOTIFICATIONS-7192",
+  "version": "1.19.3",
+  "ecosystemVersion": "7.19.3",
+  "releaseId": "DH-20261219-ORIGIN-CUTOFFS-7193",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261219-CONFIRMED-IDTRA-NOTIFICATIONS-7192"
+  "businessReleaseId": "DH-20261219-ORIGIN-CUTOFFS-7193"
 }
