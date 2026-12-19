@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "1.21.1",
-  "ecosystemVersion": "7.21.2",
-  "releaseId": "DH-20261219-DESTINATION-RUNTIME-7212",
+  "version": "1.21.2",
+  "ecosystemVersion": "7.21.3",
+  "releaseId": "DH-20261219-DOCUMENT-REGISTRY-7213",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261219-DESTINATION-RUNTIME-7212"
+  "businessReleaseId": "DH-20261219-DOCUMENT-REGISTRY-7213"
 }
