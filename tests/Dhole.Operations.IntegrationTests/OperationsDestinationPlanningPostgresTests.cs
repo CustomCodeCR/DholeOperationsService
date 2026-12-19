@@ -49,4 +49,34 @@ public sealed class OperationsDestinationPlanningPostgresTests
         Assert.HasCount(tasks.Length, await db.CaseTasks.AsNoTracking().Where(t => t.CaseStageId == destination.Id).ToArrayAsync());
         await transaction.RollbackAsync();
     }
+
+    [TestMethod]
+    public async Task UnassignedDestinationRetainsPlannedRulesAndCannotStart()
+    {
+        var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
+        if (string.IsNullOrWhiteSpace(connection)) Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
+        await using var db = new OperationsDbContext(new DbContextOptionsBuilder<OperationsDbContext>().UseNpgsql(connection!).Options);
+        await db.Database.MigrateAsync();
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        var operation = new OperationsCase
+        {
+            CompanyId = Guid.NewGuid(), AccountId = Guid.NewGuid(), ExecutiveUserId = Guid.NewGuid(),
+            CreatedBy = Guid.NewGuid(), Idtra = "IDTRA" + Guid.NewGuid().ToString("N")[..24],
+            SeriesCode = "IDTRA", OriginCountryCode = "CN", DestinationCountryCode = "CR",
+            ModalityCode = "FCL", Status = "ACTIVE",
+            OpeningDataJson = """{"shipmentType":"FCL","transportType":"MARITIME","entryCountryCode":"CR"}"""
+        };
+        db.Add(operation);
+        await db.SaveChangesAsync();
+        var ct = CancellationToken.None;
+        Assert.IsGreaterThan(1, await OperationsDestinationPlanning.ReconcileAsync(db, operation.Id, true, ct));
+        await db.SaveChangesAsync();
+        var destination = await db.CaseStages.AsNoTracking().SingleAsync(s => s.CaseId == operation.Id);
+        Assert.IsNull(destination.TeamId);
+        Assert.IsNull(destination.StartedAtUtc);
+        Assert.AreEqual("WAITING_ARRIVAL", destination.Status);
+        Assert.IsTrue(await db.CaseTasks.AnyAsync(t => t.CaseStageId == destination.Id && t.Status == "PENDING"));
+        Assert.AreEqual(0, await OperationsDestinationPlanning.ReconcileAsync(db, operation.Id, true, ct));
+        await transaction.RollbackAsync();
+    }
 }
