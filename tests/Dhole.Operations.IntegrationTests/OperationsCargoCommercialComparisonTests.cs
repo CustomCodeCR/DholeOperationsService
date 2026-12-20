@@ -57,4 +57,29 @@ public sealed class OperationsCargoCommercialComparisonTests
         Assert.AreEqual("CHANGED",result.Rows.Single(x=>x.Field=="cargoOverweightUnits").Status);
         Assert.AreEqual("MATCH",result.Rows.Single(x=>x.Field=="equipment").Status);
     }
+    [TestMethod]
+    [DataRow("LCL")]
+    [DataRow("LTL")]
+    [DataRow("AIR")]
+    public void AcceptedCargoRevisionReconcilesDimensionsAndChargeableWeight(string mode)
+    {
+        var operation = new OperationsCase { Id=Guid.NewGuid(),ModalityCode=mode, OpeningDataJson="{}",
+            CargoDetailJson=JsonSerializer.Serialize(new Detail(mode,6000,[Cargo() with { Size=new(200,100,100,"CM"),Stackable=false }])) };
+        var quoteId=Guid.NewGuid();var optionId=Guid.NewGuid();
+        var snapshot = new OperationsAcceptedQuoteSnapshot { CaseId=operation.Id,QuoteId=quoteId,AcceptedOptionId=optionId,CommercialRevision=1,
+            SnapshotJson=JsonSerializer.Serialize(new { shipmentMode=mode,cargo=new {weightKg=100,volumeCbm=2,packages=2,
+                airChargeableWeightKg=100,cargoLinesJson="""[{"packages":2,"lengthCm":100,"widthCm":100,"heightCm":100,"isStackable":true}]"""},costLines=Array.Empty<object>() }) };
+        var comparison=OperationsQuoteComparison.Compare(operation,snapshot);
+        var review=new OperationsQuoteDiscrepancyReview {CaseId=operation.Id,QuoteId=quoteId,AcceptedOptionId=optionId,
+            CommercialRevision=1,Fingerprint=comparison.Fingerprint};
+        var saved=JsonSerializer.Serialize(new {quoteId,acceptedOptionId=optionId,commercialRevision=2,shipmentMode=mode,
+            cargo=new {weightKg=100,volumeCbm=4,packages=2,airChargeableWeightKg=4000000m/6000m,
+                cargoLinesJson="""[{"packages":2,"lengthCm":200,"widthCm":100,"heightCm":100,"isStackable":false}]"""},costLines=Array.Empty<object>()});
+        var original=snapshot.SnapshotJson;
+        Assert.IsTrue(OperationsCostRevisionReference.TryBuildSavedSnapshot(operation,snapshot,review,2,[],[],saved,
+            out var reconciled,out var reason,commerciallyAccepted:true),reason);
+        Assert.AreEqual(original,snapshot.SnapshotJson);
+        var accepted=new OperationsAcceptedQuoteSnapshot {CaseId=operation.Id,QuoteId=quoteId,AcceptedOptionId=optionId,CommercialRevision=2,SnapshotJson=reconciled!};
+        Assert.IsFalse(OperationsQuoteComparison.Compare(operation,accepted).Differences.Any());
+    }
 }

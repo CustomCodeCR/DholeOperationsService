@@ -28,7 +28,9 @@ public static class OperationsQuoteComparison
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         string? ConfirmedPickupAddress = null,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-        OperationsCargoCommercialEvidence.DraftLine[]? CargoDraft = null);
+        OperationsCargoCommercialEvidence.DraftLine[]? CargoDraft = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        OperationsCargoCommercialEvidence.EquipmentWeightGroup[]? EquipmentWeightDraft = null);
     public sealed record Result(bool HasSnapshot, string Fingerprint, IReadOnlyList<Row> Rows)
     {
         public IEnumerable<Row> Differences => Rows.Where(x => x.Status == "CHANGED");
@@ -343,13 +345,15 @@ public static class OperationsQuoteComparison
             // Partial line evidence is never filled by legacy aggregate or quote estimates.
             OperationsCargoCommercialEvidence.Profile? actual = null;
             OperationsCargoCommercialEvidence.DraftLine[]? draft = null;
+            OperationsCargoCommercialEvidence.EquipmentWeightGroup[]? weightDraft = null;
             var cargoStart = rows.Count;
             try {
-                var equipment = OperationsCargoDetail.EquipmentFor(operation.Id,
-                    OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson)));
+                var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
+                var equipment = OperationsCargoDetail.EquipmentFor(operation.Id,opening);
                 var ids = equipment.Select(x=>x.Id).ToHashSet();
                 actual = OperationsCargoCommercialEvidence.Actual(detail,ids,Number(cargo,"overweightThresholdKg"));
                 draft = OperationsCargoCommercialEvidence.ConsolidatedDraft(detail,ids);
+                weightDraft = OperationsCargoCommercialEvidence.FullEquipmentDraft(detail,equipment,opening);
             }
             catch (ArgumentException) { /* incompatible legacy equipment: show unconfirmed, never fabricate */ }
             if (comparePackages) Add("packageCount", "Bultos", Quantity(quoted.Packages,"bultos"),Quantity(actual?.Packages,"bultos"));
@@ -371,6 +375,9 @@ public static class OperationsQuoteComparison
             var firstCargoChange = rows.FindIndex(cargoStart,r=>r.Status=="CHANGED");
             if (firstCargoChange >= 0 && draft is { Length: > 0 and <= 500 } && quoted.Dimensions is not null && quoted.Stackability is not null && quoted.GrossKg.HasValue && quoted.VolumeCbm.HasValue && quoted.Packages.HasValue)
                 rows[firstCargoChange] = rows[firstCargoChange] with { CargoDraft=draft };
+            var firstWeightChange = rows.FindIndex(cargoStart,r=>r.Status=="CHANGED" && (r.Field is "weightValue" or "cargoOverweightUnits"));
+            if (firstWeightChange >= 0 && weightDraft is { Length: > 0 })
+                rows[firstWeightChange] = rows[firstWeightChange] with { EquipmentWeightDraft=weightDraft };
         }
         else if (detail is not { Lines.Length: > 0 })
         {

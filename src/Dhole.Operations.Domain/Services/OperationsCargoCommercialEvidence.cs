@@ -60,13 +60,13 @@ public static class OperationsCargoCommercialEvidence
     }
 
     public record DraftLine(long Quantity, decimal GrossKg, decimal LengthCm, decimal WidthCm,
-        decimal HeightCm, bool IsStackable, string UnitType);
+        decimal HeightCm, bool IsStackable, string UnitType, decimal? AirFactor = null);
 
     // Commercial draft evidence excludes descriptions, CABYS, IDs and other
     // non-commercial metadata. The accepted quote remains unchanged.
     public static DraftLine[]? ConsolidatedDraft(OperationsCargoDetail.Detail detail, IReadOnlySet<Guid> equipmentIds)
     {
-        if (detail.Modality is not ("LCL" or "LTL")) return null;
+        if (detail.Modality is not ("LCL" or "LTL" or "AIR")) return null;
         var rows = OperationsCargoDetail.Validate(detail,equipmentIds);
         if (rows.Length == 0 || rows.Any(r=>r.Line.Size is null || r.GrossUnitKg is null ||
             r.Line.Stackable is null || string.IsNullOrWhiteSpace(r.Line.PackageCode))) return null;
@@ -80,7 +80,31 @@ public static class OperationsCargoCommercialEvidence
         return data.GroupBy(r=>new { r.Length,r.Width,r.Height,r.Stackable,r.Kind,r.GrossUnitKg })
             .OrderBy(g=>g.Key.Length).ThenBy(g=>g.Key.Width).ThenBy(g=>g.Key.Height).ThenBy(g=>g.Key.Stackable)
             .ThenBy(g=>g.Key.Kind,StringComparer.Ordinal).ThenBy(g=>g.Key.GrossUnitKg)
-            .Select(g=>new DraftLine(g.Sum(r=>r.Quantity),g.Sum(r=>r.Quantity*r.GrossUnitKg),g.Key.Length,g.Key.Width,g.Key.Height,g.Key.Stackable,g.Key.Kind)).ToArray();
+            .Select(g=>new DraftLine(g.Sum(r=>r.Quantity),g.Sum(r=>r.Quantity*r.GrossUnitKg),g.Key.Length,g.Key.Width,g.Key.Height,g.Key.Stackable,g.Key.Kind, detail.Modality == "AIR" ? detail.AirFactor : null)).ToArray();
+    }
+
+    public record EquipmentWeightGroup(Guid EquipmentTypeId, decimal[] UnitWeightsKg);
+    public static EquipmentWeightGroup[]? FullEquipmentDraft(OperationsCargoDetail.Detail detail,
+        OperationsCargoDetail.Equipment[] equipment, System.Text.Json.Nodes.JsonObject opening)
+    {
+        if (!OperationsCargoDetail.IsFull(detail.Modality) ||
+            opening["equipment"] is not System.Text.Json.Nodes.JsonArray groups ||
+            OperationsOriginDetails.ExpectedEquipmentCount(opening) != equipment.Length)
+            return null;
+        var rows = OperationsCargoDetail.Validate(detail,equipment.Select(e=>e.Id).ToHashSet());
+        var weights = equipment.Select(e=>OperationsCargoDetail.Sum(rows.Where(r=>r.Line.EquipmentId==e.Id),detail.Modality,detail.AirFactor).GrossKg).ToArray();
+        if (weights.Any(w=>w is null or <= 0)) return null;
+        var offset=0;
+        var result=new List<EquipmentWeightGroup>();
+        foreach (var group in groups)
+        {
+            if (!Guid.TryParse(group?["equipmentCatalogId"]?.ToString(),out var id) || id==Guid.Empty ||
+                !int.TryParse(group?["quantity"]?.ToString(),out var count) || count<=0 ||
+                offset+count>weights.Length || result.Any(r=>r.EquipmentTypeId==id)) return null;
+            result.Add(new(id,weights.Skip(offset).Take(count).Select(w=>w!.Value).ToArray()));
+            offset+=count;
+        }
+        return offset==weights.Length ? result.ToArray() : null;
     }
 
     public static Profile Actual(OperationsCargoDetail.Detail detail, IReadOnlySet<Guid> equipmentIds, decimal? overweightThreshold)
