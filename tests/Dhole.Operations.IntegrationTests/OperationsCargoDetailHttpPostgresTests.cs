@@ -79,6 +79,15 @@ public sealed class OperationsCargoDetailHttpPostgresTests
             return await response.Content.ReadFromJsonAsync<JsonElement>();
         }
         var initial = await Get(path);
+        foreach (var readonlyStage in new[] { "RESUMEN", "TRANSITO", "DESTINO", "PANAMA", "COSTA_RICA", "REGIONAL" })
+        {
+            var projection = await Get(path + "?stage=" + readonlyStage);
+            Assert.IsFalse(projection.GetProperty("canEdit").GetBoolean());
+            using var rejected = await client.PutAsJsonAsync(path,
+                new { expectedVersion = initial.GetProperty("version").GetInt64(), lines = Array.Empty<Line>(), stage = readonlyStage });
+            Assert.AreEqual(HttpStatusCode.Forbidden, rejected.StatusCode);
+        }
+
         Assert.AreEqual("LEGACY", initial.GetProperty("totalsSource").GetString());
         Assert.AreEqual(9, initial.GetProperty("legacyTotals").GetProperty("packageCount").GetInt32());
         var hit = await Get("/api/operations/cargo/cabys?q=caja");
