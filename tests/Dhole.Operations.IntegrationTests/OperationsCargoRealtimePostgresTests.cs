@@ -171,7 +171,12 @@ public sealed class OperationsCargoRealtimePostgresTests
                 Assert.AreEqual(3L,snapshot.GetProperty("version").GetInt64());
             }
             await Add(4);
-            await Until(async ()=>await Receipts()==3 && received.Contains(4));
+            await Until(async ()=>{
+                await using var check=services.CreateAsyncScope();
+                var receiptContext=check.ServiceProvider.GetRequiredService<OperationsDbContext>();
+                return await Receipts()==3 && received.Contains(4) &&
+                    await receiptContext.OutboxMessages.CountAsync(x=>x.EventName==type && x.Status==OutboxMessageStatus.Processed,ct)==3;
+            });
             Assert.AreEqual(1,received.Count(x=>x==2));
             await using var verify = services.CreateAsyncScope();
             var context = verify.ServiceProvider.GetRequiredService<OperationsDbContext>();
@@ -197,7 +202,7 @@ public sealed class OperationsCargoRealtimePostgresTests
         {
             var token=Request.Headers.Authorization.ToString().Replace("Bearer ","");
             var allowed=Guid.TryParse(token,out var id);
-            var claims=new List<Claim>{new("sub",allowed?id.ToString():Guid.NewGuid().ToString()),new("scope","operations.realtime.read operations.case.read")};
+            var claims=new List<Claim>{new("sub",allowed?id.ToString():"8bee8cbf-e2f8-41ff-9b11-90ebf42a09b6"),new("scope","operations.realtime.read operations.case.read")};
             if(allowed) claims.Add(new("role","SuperAdmin"));
             return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(new ClaimsIdentity(claims,Scheme.Name)),Scheme.Name)));
         }
