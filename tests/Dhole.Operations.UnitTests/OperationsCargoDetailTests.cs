@@ -10,6 +10,46 @@ public sealed class OperationsCargoDetailTests
         3,new(350,"KG"),new(300,"KG"),null,new(120,100,150,"CM"),true);
 
     [TestMethod]
+    public void ReportedFclDraftUsesTotalsWithoutRequiringDimensions()
+    {
+        var equipment=Guid.NewGuid();
+        var line=NewLine(equipment) with {Quantity=558,Gross=new(12503,"KG",true),Net=new(10589,"KG",true),
+            Volume=new(35,"CBM",true),Size=null,Stackable=null};
+        var totals=Sum(Validate(new Detail("FCL",6000,[line]),new HashSet<Guid>{equipment}),"FCL",6000);
+        Assert.AreEqual(558L,totals.Packages);
+        Assert.AreEqual(12503m,totals.GrossKg);
+        Assert.AreEqual(10589m,totals.NetKg);
+        Assert.AreEqual(35m,totals.VolumeCbm);
+    }
+
+    [TestMethod]
+    public void PersistedEquipmentIdentitySurvivesReorderingAndConditionsRemainIndependent()
+    {
+        var caseId=Guid.NewGuid();
+        var opening=System.Text.Json.Nodes.JsonNode.Parse("""{"equipment":[{"quantity":2,"equipmentType":"40HC"}],"equipmentUnits":[{"containerNumber":"ONE"},{"containerNumber":"TWO"}],"isImo":true}""")!.AsObject();
+        var legacy=EquipmentFor(caseId,opening);
+        var units=(System.Text.Json.Nodes.JsonArray)opening["equipmentUnits"]!;
+        units[0]!["equipmentId"]=legacy[0].Id.ToString();
+        units[1]!["equipmentId"]=legacy[1].Id.ToString();
+        opening["equipmentUnits"]=new System.Text.Json.Nodes.JsonArray(units[1]!.DeepClone(),units[0]!.DeepClone());
+        var reordered=EquipmentFor(caseId,opening);
+        Assert.AreEqual(legacy[1].Id,reordered[0].Id);
+        Assert.AreEqual(legacy[0].Id,reordered[1].Id);
+        SetEquipmentConditions(opening,[new(legacy[0].Id,null,"ONE",null,null,null,true,false),
+            new(legacy[1].Id,null,"TWO",null,null,null,false,true)]);
+        Assert.IsTrue(opening["isImo"]!.GetValue<bool>());
+        Assert.IsTrue(opening["overweight"]!.GetValue<bool>());
+        Assert.IsTrue(opening["isImoHistorical"]!.GetValue<bool>());
+    }
+
+    [TestMethod]
+    public void ConsolidatedDraftAcceptsManualVolumeWithoutMultiplication()
+    {
+        var line=NewLine() with {Size=null,Volume=new(12,"CBM",true)};
+        Assert.AreEqual(12m,Validate(new Detail("LCL",6000,[line]),new HashSet<Guid>())[0].VolumeCbm);
+    }
+
+    [TestMethod]
     [DataRow("LCL")]
     [DataRow("LTL")]
     [DataRow("AIR")]

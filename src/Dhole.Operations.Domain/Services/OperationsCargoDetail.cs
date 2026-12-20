@@ -31,7 +31,10 @@ public static class OperationsCargoDetail
         public decimal? NetLb => NetKg / 0.45359237m;
         public decimal? VolumeCft => VolumeCbm / 0.028316846592m;
     }
-    public record Equipment(Guid Id, int Position, string? Number);
+    public record Equipment(Guid Id, int Position, string? Number, Guid? CatalogId = null, string? Type = null,
+        string? Seal = null, string? LoadedDate = null, string? VehiclePlate = null, bool? Imo = null, bool? Overweight = null, JsonObject? Historical = null);
+    public record EquipmentEdit(Guid Id, Guid? CatalogId, string? Number, string? Seal, string? LoadedDate,
+        string? VehiclePlate, bool? Imo, bool? Overweight);
     public record Detail(string Modality, decimal AirFactor, Line[] Lines, DateTimeOffset? ConfirmedAtUtc = null, Guid? ConfirmedBy = null);
 
     // Before an IDTRA exists, equipment IDs belong only to a draft. Map those IDs to
@@ -65,9 +68,76 @@ public static class OperationsCargoDetail
     {
         var units = opening["equipmentUnits"] as JsonArray;
         var count = OperationsOriginDetails.ExpectedEquipmentCount(opening) ?? units?.Count ?? 0;
-        return Enumerable.Range(0,count).Select(i => new Equipment(
-            new Guid(SHA256.HashData(Encoding.UTF8.GetBytes($"{caseId:D}:cargo-equipment:{i}")).AsSpan(0,16)),
-            i, units != null && i < units.Count ? (units[i] as JsonObject)?["containerNumber"]?.ToString() : null)).ToArray();
+        var planned = (opening["equipment"] as JsonArray ?? new JsonArray()).OfType<JsonObject>()
+            .SelectMany(group => int.TryParse(group["quantity"]?.ToString(), out var quantity) && quantity is > 0 and <= 100
+                ? Enumerable.Repeat(group, quantity) : Enumerable.Empty<JsonObject>()).ToArray();
+        return Enumerable.Range(0,count).Select(i =>
+        {
+            var unit = units != null && i < units.Count ? units[i] as JsonObject : null;
+            var group = i < planned.Length ? planned[i] : null;
+            Guid? catalogId = Guid.TryParse(unit?["equipmentCatalogId"]?.ToString() ?? group?["equipmentCatalogId"]?.ToString(), out var catalog) ? catalog : null;
+            var id = Guid.TryParse(unit?["equipmentId"]?.ToString(), out var persistentId) && persistentId != Guid.Empty
+                ? persistentId : LegacyEquipmentId(caseId,i);
+            bool? Flag(string name) => bool.TryParse(unit?[name]?.ToString(), out var flag) ? flag : null;
+            return new Equipment(id,i,unit?["containerNumber"]?.ToString(),catalogId,
+                unit?["equipmentType"]?.ToString() ?? group?["equipmentType"]?.ToString(),unit?["sealNumber"]?.ToString(),
+                unit?["equipmentLoadedDate"]?.ToString(),unit?["vehiclePlate"]?.ToString(),Flag("dangerousGoods"),Flag("overweight"), unit is null ? null : new JsonObject(unit.Where(x=>x.Key is "weightValue" or "weightUnit" or "volumeValue" or "volumeUnit" or "packageCount" or "packageType" or "cargoDescription").Select(x=>KeyValuePair.Create(x.Key,x.Value?.DeepClone()))));
+        }).ToArray();
+    }
+
+    private static Guid LegacyEquipmentId(Guid caseId, int position) =>
+        new(SHA256.HashData(Encoding.UTF8.GetBytes($"{caseId:D}:cargo-equipment:{position}")).AsSpan(0,16));
+
+    // Existing ordered legacy slots receive their original IDs on first explicit equipment edit.
+    // Once saved, IDs travel with physical units rather than their array position.
+    public static bool HasStableEquipment(JsonObject opening) =>
+        opening["equipmentUnits"] is JsonArray rows && rows.Count > 0 &&
+        rows.All(r => Guid.TryParse(r?["equipmentId"]?.ToString(), out var id) && id != Guid.Empty);
+
+    public static void SetEquipmentConditions(JsonObject opening, EquipmentEdit[] units)
+    {
+        void Aggregate(string field, IEnumerable<bool?> values)
+        {
+            var flags = values.ToArray();
+            if (flags.All(f => f is null)) return; // retain an undistributed historical value
+            if (!opening.ContainsKey(field + "Historical") && opening[field] is not null)
+                opening[field + "Historical"] = opening[field]?.DeepClone();
+            opening[field] = flags.Any(f => f == true) ? JsonValue.Create(true) :
+                flags.All(f => f == false) ? JsonValue.Create(false) : null;
+        }
+        Aggregate("isImo",units.Select(u=>u.Imo));
+        Aggregate("overweight",units.Select(u=>u.Overweight));
+    }
+
+    // Compatibility projection for confirmed cargo. Never persist these derived
+    // aggregates over legacy measurements or document snapshots.
+    public static JsonObject OperationalFacts(Guid caseId, string openingJson, string? cargoJson)
+    {
+        var opening=OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(openingJson));
+        var detail=Read(cargoJson);
+        if (detail is not {Lines.Length:>0,ConfirmedAtUtc:not null}) return opening;
+        var equipment=EquipmentFor(caseId,opening);
+        CalculatedLine[] rows;
+        try { rows=Validate(detail,equipment.Select(e=>e.Id).ToHashSet()); }
+        catch (ArgumentException) { return opening; } // legacy incompatibility remains visible in cargo validation
+        var totals=Sum(rows,detail.Modality,detail.AirFactor);
+        opening["packageCount"]=totals.Packages;opening["actualWeightKg"]=totals.GrossKg;
+        opening["actualWeightValue"]=totals.GrossKg;opening["actualWeightUnit"]=totals.GrossKg.HasValue?"KG":null;
+        opening["volumeCbm"]=totals.VolumeCbm;opening["volumeValue"]=totals.VolumeCbm;
+        opening["volumeUnit"]=totals.VolumeCbm.HasValue?"CBM":null;
+        opening["cargoDescription"]=string.Join("; ",rows.Select(r=>r.Line.CommercialDescription).Where(d=>!string.IsNullOrWhiteSpace(d)).Distinct());
+        if (opening["equipmentUnits"] is JsonArray units)
+            foreach (var e in equipment)
+                if (e.Position<units.Count && units[e.Position] is JsonObject unit)
+                {
+                    var group=rows.Where(r=>r.Line.EquipmentId==e.Id).ToArray();
+                    var total=Sum(group,detail.Modality,detail.AirFactor);
+                    unit["weightValue"]=total.GrossKg;unit["weightUnit"]=total.GrossKg.HasValue?"KG":null;
+                    unit["volumeValue"]=total.VolumeCbm;unit["volumeUnit"]=total.VolumeCbm.HasValue?"CBM":null;
+                    unit["packageCount"]=total.Packages;unit["cargoDescription"]=string.Join("; ",group.Select(r=>r.Line.CommercialDescription).Where(d=>!string.IsNullOrWhiteSpace(d)).Distinct());
+                    unit["packageType"]=group.Length>0 && group.Select(r=>r.Line.PackageName).Distinct().Count()==1?group[0].Line.PackageName:null;
+                }
+        return opening;
     }
 
     private static decimal Factor(string unit, bool volume) => (volume,unit) switch
@@ -97,7 +167,7 @@ public static class OperationsCargoDetail
             if (line.Quantity <= 0 || line.Quantity > 1_000_000 ||
                 (full ? line.EquipmentId is not Guid id || !equipmentIds.Contains(id) : line.EquipmentId.HasValue) ||
                 (full && (line.Size is not null || line.Stackable.HasValue)) ||
-                (!full && line.Volume is not null) ||
+                (line.Size is not null && line.Volume is not null) ||
                 line.CommercialDescription?.Length > 4000 || line.PackageTypeId == Guid.Empty ||
                 (line.CabysCode != null && (line.CabysCode.Length != 13 || !line.CabysCode.All(c => c is >= '0' and <= '9'))))
                 throw new ArgumentException("Invalid cargo line.");
