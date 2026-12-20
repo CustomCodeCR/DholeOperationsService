@@ -1,3 +1,7 @@
+## [1.22.0] - 2026-12-20
+
+- Modelo de mercancías, cálculos, permisos, auditoría y migración aditiva.
+
 ## [1.21.4] - 2026-12-19
 
 - Corrección del registro y versionado documental, historial, eliminación lógica y requisitos sin aprobación. Release candidato; CI y staging pendientes.

@@ -1,0 +1,162 @@
+using System.Net.Http.Headers;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Dhole.Operations.Api.Integrations;
+using Dhole.Operations.Api.Security;
+using Dhole.Operations.Domain.Models;
+using Dhole.Operations.Domain.Services;
+using Dhole.Operations.Persistence;
+using Dhole.Operations.Persistence.Audit;
+using Dhole.Operations.Persistence.Messaging;
+using Microsoft.EntityFrameworkCore;
+using static Dhole.Operations.Domain.Services.OperationsCargoDetail;
+
+namespace Dhole.Operations.Api.Endpoints;
+
+public static class OperationsCargoDetailEndpoints
+{
+    public record Edit(long ExpectedVersion, Guid? TeamId, Line[] Lines);
+
+    public static void MapOperationsCargoDetailEndpoints(this IEndpointRouteBuilder app)
+    {
+        var api = app.MapGroup("/api/operations/cases/{id:guid}/cargo-detail").RequireAuthorization();
+        api.MapGet("/", async (Guid id, HttpContext http, OperationsDbContext db, OperationsCaseAccess access, IConfiguration config, CancellationToken ct) =>
+        {
+            if (!await access.CanReadDocumentAsync(id,http.User,ct)) return Results.NotFound();
+            var operation = await db.Cases.AsNoTracking().SingleAsync(x => x.Id == id,ct);
+            return Results.Ok(Project(operation,config));
+        });
+        api.MapPut("/", async (Guid id, Edit input, HttpContext http, OperationsDbContext db, OperationsCaseAccess access,
+            OperationsOpeningCatalogValidator catalog, IHttpClientFactory clients, IConfiguration config, CancellationToken ct) =>
+        {
+            var actor = OperationsCaseAccess.UserId(http.User);
+            if (!actor.HasValue || !await access.CanReadDocumentAsync(id,http.User,ct)) return Results.NotFound();
+            var operation = await db.Cases.SingleAsync(x => x.Id == id,ct);
+            if (operation.Status is "CANCELLED" or "COMPLETED") return Results.Conflict();
+            var allowed = OperationsCaseAccess.IsSystemAdministrator(http.User) || await access.IsCaseLeadershipAsync(id,http.User,ct);
+            if (!allowed && OperationsCaseAccess.HasScope(http.User,"operations.cargo.edit"))
+                allowed = await access.CanWorkDocumentationAsync(id,http.User,ct);
+            if (!allowed && (OperationsCaseAccess.HasScope(http.User,"operations.origin.update") ||
+                OperationsCaseAccess.HasScope(http.User,"operations.aperture.update")))
+            {
+                var stages = await db.CaseStages.AsNoTracking().Where(s => s.CaseId == id &&
+                    (s.DepartmentCode == "APERTURAS" || s.DepartmentCode == "COORDINACION_ORIGEN") &&
+                    (s.Status == "READY" || s.Status == "IN_PROGRESS" || s.Status == "CHANGES_REQUIRED"))
+                    .ToArrayAsync(ct);
+                foreach (var stage in stages)
+                    if (await access.CanEditAssignedStageAsync(stage.Id,http.User,ct)) { allowed = true; break; }
+            }
+            if (!allowed) return Results.Forbid();
+            if (operation.Version != input.ExpectedVersion) return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" });
+            if (input.TeamId.HasValue && !await db.TeamMembers.AnyAsync(m => m.TeamId == input.TeamId && m.UserId == actor &&
+                m.Team.IsActive && m.Team.CompanyId == operation.CompanyId,ct)) return Results.Forbid();
+            var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
+            var modality = Modality(operation.ModalityCode,opening);
+            var equipment = EquipmentFor(id,opening);
+            var before = Read(operation.CargoDetailJson);
+            var factor = before?.AirFactor ?? AirFactor(config);
+            var next = new Detail(modality,factor,input.Lines);
+            try { Validate(next,equipment.Select(x => x.Id).ToHashSet()); }
+            catch (ArgumentException e) { return Results.BadRequest(new { code = "CARGO_INVALID", message = e.Message }); }
+            var previous = before?.Lines.ToDictionary(x => x.Id) ?? new Dictionary<Guid,Line>();
+            var verified = new List<Line>();
+            var authorization = http.Request.Headers.Authorization.ToString();
+            foreach (var row in input.Lines)
+            {
+                previous.TryGetValue(row.Id,out var old);
+                var line = row with { CabysDescription = null, PackageCode = null, PackageName = null };
+                if (row.PackageTypeId is Guid package)
+                {
+                    if (old?.PackageTypeId == package)
+                        line = line with { PackageCode = old!.PackageCode, PackageName = old!.PackageName };
+                    else
+                    {
+                        var resolution = await catalog.ValidateOriginReferenceAsync("packageType",package,authorization,ct);
+                        if (resolution.ErrorCode is not null) return Results.Json(new { code=resolution.ErrorCode },statusCode:resolution.StatusCode);
+                        line = line with { PackageCode=resolution.Code, PackageName=resolution.Label };
+                    }
+                }
+                if (row.CabysCode is not null)
+                {
+                    if (old?.CabysCode == row.CabysCode) line = line with { CabysDescription = old!.CabysDescription };
+                    else
+                    {
+                        try
+                        {
+                            using var response = await Cabys(clients,authorization,"codigo="+Uri.EscapeDataString(row.CabysCode),ct);
+                            if (!response.IsSuccessStatusCode) return Results.Json(new { code="CABYS_UNAVAILABLE" },statusCode:503);
+                            using var doc = JsonDocument.Parse(await response.Content.ReadAsStreamAsync(ct));
+                            if (!doc.RootElement.TryGetProperty("cabys",out var items) || items.ValueKind != JsonValueKind.Array)
+                                return Results.Json(new { code="CABYS_INVALID_CONTRACT" },statusCode:503);
+                            var match = items.EnumerateArray().FirstOrDefault(x => x.TryGetProperty("codigo",out var code) && code.ToString()==row.CabysCode);
+                            if (match.ValueKind == JsonValueKind.Undefined || !match.TryGetProperty("descripcion",out var description) ||
+                                string.IsNullOrWhiteSpace(description.GetString())) return Results.BadRequest(new { code="CABYS_NOT_FOUND" });
+                            line = line with { CabysDescription=description.GetString() };
+                        }
+                        catch (Exception e) when (e is HttpRequestException or JsonException or TaskCanceledException)
+                        { return Results.Json(new { code="CABYS_UNAVAILABLE" },statusCode:503); }
+                    }
+                    if (string.IsNullOrWhiteSpace(line.CommercialDescription))
+                        line = line with { CommercialDescription=old?.CommercialDescription ?? line.CabysDescription };
+                }
+                verified.Add(line);
+            }
+            next = next with { Lines = verified.ToArray() };
+            var json = JsonSerializer.Serialize(next);
+            if (json == operation.CargoDetailJson) return Results.Ok(Project(operation,config));
+            operation.CargoDetailJson=json;
+            operation.Version++;
+            operation.UpdatedAtUtc=DateTimeOffset.UtcNow;
+            OperationsAuditWriter.Case(db,id,null,actor.Value,"operations.cargo.detail.updated",
+                new { detail=before,teamId=input.TeamId },new { detail=next,teamId=input.TeamId });
+            db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.cargo.changed.v1",
+                JsonSerializer.Serialize(new { caseId=id,version=operation.Version })));
+            try { await db.SaveChangesAsync(ct); }
+            catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code="OPERATIONS_CASE_VERSION_CONFLICT" }); }
+            return Results.Ok(Project(operation,config));
+        });
+
+        app.MapGet("/api/operations/cargo/cabys",async (string q, int? top, HttpContext http,IHttpClientFactory clients,CancellationToken ct) =>
+        {
+            if (!OperationsCaseAccess.HasScope(http.User,"operations.catalog.cabys.read")) return Results.Forbid();
+            if (string.IsNullOrWhiteSpace(q) || q.Trim().Length < 3 || q.Length > 200) return Results.BadRequest();
+            try
+            {
+                using var response = await Cabys(clients,http.Request.Headers.Authorization.ToString(),
+                    $"q={Uri.EscapeDataString(q.Trim())}&top={Math.Clamp(top ?? 20,1,50)}",ct);
+                if (!response.IsSuccessStatusCode) return Results.Json(new { code="CABYS_UNAVAILABLE" },statusCode:503);
+                using var doc=JsonDocument.Parse(await response.Content.ReadAsStreamAsync(ct));
+                return Results.Json(doc.RootElement.Clone());
+            }
+            catch (Exception e) when (e is HttpRequestException or JsonException or TaskCanceledException)
+            { return Results.Json(new { code="CABYS_UNAVAILABLE" },statusCode:503); }
+        }).RequireAuthorization();
+    }
+
+    private static decimal AirFactor(IConfiguration config) =>
+        decimal.TryParse(config["OperationsCargo:AirVolumetricFactor"],System.Globalization.NumberStyles.Number,
+            System.Globalization.CultureInfo.InvariantCulture,out var factor) && factor > 0 && factor <= 1_000_000m ? factor : DefaultAirFactor;
+
+    private static async Task<HttpResponseMessage> Cabys(IHttpClientFactory clients,string authorization,string query,CancellationToken ct)
+    {
+        using var request=new HttpRequestMessage(HttpMethod.Get,"api/pricing/cabys?"+query);
+        request.Headers.Authorization=AuthenticationHeaderValue.Parse(authorization);
+        return await clients.CreateClient("pricing-hbl-freight").SendAsync(request,ct);
+    }
+
+    private static object Project(OperationsCase operation,IConfiguration config)
+    {
+        var opening=OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
+        var modality=Modality(operation.ModalityCode,opening);
+        var equipment=EquipmentFor(operation.Id,opening);
+        var detail=Read(operation.CargoDetailJson) ?? new Detail(modality,AirFactor(config),[]);
+        if (detail.Lines.Length==0) detail=detail with { Modality=modality };
+        var rows=detail.Lines.Length==0 ? Array.Empty<CalculatedLine>() : Validate(detail,equipment.Select(x=>x.Id).ToHashSet());
+        return new { operation.Version, detail.Modality, detail.AirFactor, lines=rows,
+            equipment=equipment.Select(e=>new { equipment=e, totals=Sum(rows.Where(r=>r.Line.EquipmentId==e.Id),detail.Modality,detail.AirFactor) }),
+            totals=rows.Length==0 ? null : Sum(rows,detail.Modality,detail.AirFactor),
+            legacyTotals=new { packageCount=opening["packageCount"], grossKg=opening["actualWeightKg"],
+                estimatedKg=opening["estimatedWeightKg"], volumeCbm=opening["volumeCbm"] },
+            totalsSource=rows.Length==0 ? "LEGACY" : "DETAIL" };
+    }
+}
