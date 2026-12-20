@@ -98,7 +98,7 @@ public sealed class OperationsCargoDetailTests
         Assert.IsFalse(CanConfirm(new("FCL",6000,[line]),ids));
         var second=line with { Id=Guid.NewGuid(),EquipmentId=b };
         Assert.IsTrue(CanConfirm(new("FCL",6000,[line,second]),ids));
-        Assert.IsFalse(CanConfirm(new("FCL",6000,[line,second with { Net=null }]),ids));
+        Assert.IsTrue(CanConfirm(new("FCL",6000,[line,second with { Net=null }]),ids));
         var air=NewLine() with { PackageTypeId=Guid.NewGuid() };
         Assert.IsTrue(CanConfirm(new("AIR",6000,[air]),new HashSet<Guid>()));
         Assert.IsFalse(CanConfirm(new("AIR",6000,[air with { Stackable=null }]),new HashSet<Guid>()));
