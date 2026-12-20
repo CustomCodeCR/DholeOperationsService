@@ -31,6 +31,7 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
     public DbSet<OperationsStageAssignment> StageAssignments => Set<OperationsStageAssignment>();
     public DbSet<OperationsDocument> Documents => Set<OperationsDocument>();
     public DbSet<OperationsDocumentCaseLink> DocumentCaseLinks => Set<OperationsDocumentCaseLink>();
+    public DbSet<OperationsCargoDocumentSnapshot> CargoDocumentSnapshots => Set<OperationsCargoDocumentSnapshot>();
     public DbSet<OperationsDocumentVersion> DocumentVersions => Set<OperationsDocumentVersion>();
     public DbSet<OperationsDocumentExtractionJob> ExtractionJobs => Set<OperationsDocumentExtractionJob>();
     public DbSet<OperationsAcceptedQuoteSnapshot> AcceptedQuoteSnapshots => Set<OperationsAcceptedQuoteSnapshot>();
@@ -311,6 +312,20 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
             e.HasIndex(x => x.OwnerStageId);
             e.HasIndex(x => new { x.CaseId, x.DocumentTypeCode });
         });
+        m.Entity<OperationsCargoDocumentSnapshot>(e =>
+        {
+            e.ToTable("operations_cargo_document_snapshots");
+            e.HasKey(x => x.Id);
+            e.HasOne<OperationsCase>().WithMany().HasForeignKey(x => x.AnchorCaseId).OnDelete(DeleteBehavior.Restrict);
+            e.Property(x => x.ScopeKey).HasMaxLength(120);
+            e.Property(x => x.SourceCaseIds).HasColumnType("uuid[]");
+            e.Property(x => x.Kind).HasMaxLength(40);
+            e.Property(x => x.CargoFingerprint).HasMaxLength(64);
+            e.Property(x => x.PayloadSha256).HasMaxLength(64);
+            e.Property(x => x.PayloadJson).HasColumnType("text");
+            e.HasIndex(x => new { x.CompanyId, x.ScopeKey, x.Kind, x.VersionNumber }).IsUnique();
+            e.HasIndex(x => new { x.CompanyId, x.ScopeKey, x.Kind, x.RequestId }).IsUnique();
+        });
         m.Entity<OperationsDocumentVersion>(e =>
         {
             e.ToTable("operations_document_versions");
@@ -322,6 +337,8 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
             e.Property(x => x.Comment).HasColumnName("comment").HasMaxLength(2000);
             e.Property(x => x.SizeInBytes).HasColumnName("size_in_bytes");
             e.Property(x => x.StorageOwnerStageId).HasColumnName("storage_owner_stage_id");
+            e.HasOne<OperationsCargoDocumentSnapshot>().WithMany().HasForeignKey(x => x.CargoSnapshotId).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x => x.CargoSnapshotId).IsUnique();
             e.HasOne<OperationsCaseStage>().WithMany().HasForeignKey(x => x.StorageOwnerStageId).OnDelete(DeleteBehavior.Restrict);
             e.Property(x => x.UploadedByName).HasColumnName("uploaded_by_name").HasMaxLength(255);
             e.Property(x => x.DepartmentCode).HasColumnName("department_code").HasMaxLength(40);

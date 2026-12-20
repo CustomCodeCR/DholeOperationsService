@@ -25,7 +25,7 @@ public static class OperationsDocumentEndpoints
     public sealed record RemoveVersionRequest(long ExpectedVersion, string Reason);
     public sealed record LinkRequest(long ExpectedVersion, Guid LinkedCaseId);
     public sealed record CommentRequest(long ExpectedVersion, string Comment, Guid RequestId);
-    internal sealed record StorageMetadata(Guid Id, string FileName, string MimeType, string? Sha256, long SizeInBytes, Guid? UploadedByUserId = null, DateTimeOffset? CreatedAtUtc = null);
+    internal sealed record StorageMetadata(Guid Id, string FileName, string MimeType, string? Sha256, long SizeInBytes, Guid? UploadedByUserId = null, DateTimeOffset? CreatedAtUtc = null, Guid? StorageArtifactVersionId = null, bool? ImmutableArtifact = null);
 
     private static bool Enabled(IConfiguration config) =>
         bool.TryParse(config["OperationsDocuments:Enabled"], out var enabled) && enabled;
@@ -210,6 +210,7 @@ public static class OperationsDocumentEndpoints
     {
         var api = app.MapGroup("/api/operations").RequireAuthorization();
         HouseBillDocumentDraftEndpoints.Map(api);
+        OperationsCargoDocumentEndpoints.Map(api);
         api.MapGet("/document-stages/{stageId:guid}/upload-access", async (
             Guid stageId, HttpContext http, OperationsCaseAccess access, OperationsDbContext db,
             IConfiguration config, CancellationToken ct) =>
@@ -376,7 +377,7 @@ public static class OperationsDocumentEndpoints
                             actorName = h.ActorName ?? (h.ActorId.HasValue ? userNames.GetValueOrDefault(h.ActorId.Value) : null) }).ToArray(),
                     versions = d.Versions.Where(v => includeRemoved || v.RemovedAtUtc == null)
                         .OrderByDescending(v => v.Id == current?.Id).ThenByDescending(v => v.VersionNumber)
-                        .Select(v => new { v.Id, v.VersionNumber, v.StorageFileId, v.FileName, v.MimeType, v.SizeInBytes,
+                        .Select(v => new { v.Id, v.VersionNumber, v.StorageFileId, v.StorageArtifactVersionId, v.CargoSnapshotId, v.FileName, v.MimeType, v.SizeInBytes,
                             uploadedBy = Uploader(v), uploadedByName = v.UploadedByName ?? (Uploader(v) is Guid user ? userNames.GetValueOrDefault(user) : null),
                             v.UploadedAtUtc, v.ReviewStatus, v.Comment, storageOwnerStageId = v.StorageOwnerStageId ?? d.OwnerStageId,
                             departmentCode = v.DepartmentCode ?? d.DocumentDepartmentCode, v.RemovedAtUtc, v.RemovedBy,
@@ -521,7 +522,7 @@ public static class OperationsDocumentEndpoints
             }
             var version = new OperationsDocumentVersion { DocumentId = doc.Id, StorageFileId = metadata.Id,
                 StorageOwnerStageId = input.OwnerStageId, DepartmentCode = ownerDepartment, UploadedByName = ActorName(http),
-                VersionNumber = OperationsDocumentCatalog.NextVersionNumber(doc),
+                VersionNumber = OperationsDocumentCatalog.NextVersionNumber(doc), StorageArtifactVersionId = metadata.StorageArtifactVersionId,
                 FileName = metadata.FileName, MimeType = metadata.MimeType, SizeInBytes = metadata.SizeInBytes,
                 Sha256 = metadata.Sha256, UploadedBy = actor.Value, UploadedAtUtc = metadata.CreatedAtUtc!.Value, Comment = comment };
             doc.Versions.Add(version);
@@ -786,7 +787,9 @@ public static class OperationsDocumentEndpoints
             return value is not null && value.Id == input.StorageFileId && value.SizeInBytes > 0 &&
                 !string.IsNullOrWhiteSpace(value.FileName) && value.FileName.Length <= 255 &&
                 OperationsDocumentPolicy.SupportsMime(value.MimeType) && value.Sha256 is { Length: 64 } &&
-                value.Sha256.All(Uri.IsHexDigit) ? value : null;
+                value.Sha256.All(Uri.IsHexDigit) &&
+                (value.ImmutableArtifact is null || value.ImmutableArtifact == true && value.StorageArtifactVersionId is Guid artifactId && artifactId != Guid.Empty)
+                ? value : null;
         }
         catch (HttpRequestException) { return null; }
         catch (JsonException) { return null; }
