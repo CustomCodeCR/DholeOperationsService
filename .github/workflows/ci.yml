@@ -57,6 +57,7 @@ jobs:
         run: dotnet build DholeOperationsService.slnx -c Release --no-restore --warnaserror
       - name: Test
         env:
+          DHOLE_TEST_REDIS_PORT: '56379'
           DHOLE_ROAD_RENDER_QA_DIR: ${{ runner.temp }}/road-render-qa
         run: dotnet test DholeOperationsService.slnx -c Release --no-build --logger trx
       - name: Select road renderer package cache

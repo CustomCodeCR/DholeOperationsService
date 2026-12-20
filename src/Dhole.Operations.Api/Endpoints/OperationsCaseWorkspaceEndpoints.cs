@@ -467,6 +467,8 @@ public static class OperationsCaseWorkspaceEndpoints
             var before = new { operation.ModalityCode, operation.Priority,
                 operation.ComplexityPoints, operation.OriginCountryCode,
                 operation.DestinationCountryCode, operation.OpeningDataJson, operation.Version };
+            if (OperationsCargoDetail.Read(operation.CargoDetailJson)?.Lines.Length > 0 && operation.ModalityCode != modality)
+                return Results.Conflict(new { code = "OPERATIONS_CARGO_DETAIL_RECLASSIFICATION_REQUIRED" });
             operation.ModalityCode = modality;
             operation.Priority = request.Priority;
             operation.ComplexityPoints = request.ComplexityPoints;
@@ -536,6 +538,9 @@ public static class OperationsCaseWorkspaceEndpoints
                         http.Request.Headers.Authorization.ToString(), actor, ct);
                     if (divisionResult.ErrorCode is not null)
                         return Results.Json(new { code = divisionResult.ErrorCode }, statusCode: divisionResult.StatusCode);
+                    if (!OperationsCargoDetail.PreservesEquipment(OperationsCargoDetail.Read(operation.CargoDetailJson),
+                        OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(before.OpeningDataJson)),incoming))
+                        return Results.Conflict(new { code = "OPERATIONS_CARGO_DETAIL_EQUIPMENT_REVIEW_REQUIRED" });
                     operation.OpeningDataJson = incoming.ToJsonString();
                 }
                 catch (ArgumentException) { return Results.BadRequest(new { code = "OPERATIONS_OPENING_MEASUREMENT_INVALID" }); }
@@ -736,6 +741,8 @@ public static class OperationsCaseWorkspaceEndpoints
                     return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_TRANSPORT_INVALID" });
                 if (classificationChanged)
                 {
+                    if (OperationsCargoDetail.Read(operation.CargoDetailJson)?.Lines.Length > 0)
+                        return Results.Conflict(new { code = "OPERATIONS_CARGO_DETAIL_RECLASSIFICATION_REQUIRED" });
                     var nextModality = OperationsOriginTransport.Modality(transportType, shipment);
                     var progress = await db.OriginProgress.AsNoTracking().SingleOrDefaultAsync(x => x.CaseStageId == stage.Id, ct);
                     if (progress?.ActualDepartureAtUtc is not null || stage.Status == "COMPLETED" ||
@@ -791,6 +798,8 @@ public static class OperationsCaseWorkspaceEndpoints
                 }
                 if (!JsonNode.DeepEquals(data["equipment"], planned))
                 {
+                    if (OperationsCargoDetail.Read(operation.CargoDetailJson)?.Lines.Length > 0)
+                        return Results.Conflict(new { code = "OPERATIONS_CARGO_DETAIL_EQUIPMENT_REVIEW_REQUIRED" });
                     // Never remove identifiers or measurements recorded for physical units.
                     if (data["equipmentUnits"] is JsonArray executed && executed.OfType<JsonObject>().Any(unit =>
                         unit.Any(x => x.Value is not null && !string.IsNullOrWhiteSpace(x.Value.ToString()))))
@@ -1173,6 +1182,8 @@ public static class OperationsCaseWorkspaceEndpoints
                     return Results.Conflict(new { code = "OPERATIONS_GCF_REFERENCE_CONFLICT" });
             }
             catch (ArgumentException) { return Results.BadRequest(new { code = "OPERATIONS_GCF_REFERENCE_INVALID" }); }
+            if (!OperationsCargoDetail.PreservesEquipment(OperationsCargoDetail.Read(operation.CargoDetailJson),previousData,data))
+                return Results.Conflict(new { code = "OPERATIONS_CARGO_DETAIL_EQUIPMENT_REVIEW_REQUIRED" });
             operation.OpeningDataJson = data.ToJsonString();
             if (newPickupReview is null && (classificationChanged || input.Route is { Count: > 0 } || input.Incoterm is not null ||
                 input.CarrierId.HasValue || input.AgentId.HasValue || input.Airline is not null || input.Equipment is not null ||

@@ -1,4 +1,5 @@
 using Dhole.Operations.Domain.Models;
+using Dhole.Operations.Domain.Services;
 
 namespace Dhole.Operations.Application.Cases;
 
@@ -6,7 +7,7 @@ public sealed record CreateManualCaseCommand(
     Guid CompanyId, Guid AccountId, Guid ExecutiveUserId,
     string ModalityCode, short Priority, decimal ComplexityPoints, Guid ActorUserId,
     string? OriginCountryCode = null, string? DestinationCountryCode = null,
-    string? OpeningDataJson = null, bool SendDirectlyToOrigin = false, Guid? QuoteRateId = null);
+    string? OpeningDataJson = null, bool SendDirectlyToOrigin = false, Guid? QuoteRateId = null, OperationsCargoDetail.InitialDetail? InitialCargo = null);
 
 /// <summary>Only called by the verified Pricing Stream + CRM internal account contract.</summary>
 public sealed record CreateAcceptedQuoteCaseCommand(

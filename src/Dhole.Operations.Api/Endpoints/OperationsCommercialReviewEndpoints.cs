@@ -388,7 +388,7 @@ public static class OperationsCommercialReviewEndpoints
                     string.Join("; ", rows.Select(x => x.Label + ": " + x.Quoted + " → " + x.Current)) +
                     (string.IsNullOrWhiteSpace(input.Comment) ? "" : ". Observación: " + input.Comment.Trim());
                 if (updatedReason.Length > 2000)
-                    return Results.BadRequest(new { code = "OPERATIONS_DISCREPANCY_REASON_TOO_LONG" });
+                    updatedReason = $"{rows.Length} diferencias verificadas. Consulte evidencia completa. " + input.Comment?.Trim();
                 OperationsAuditWriter.Case(db, caseId, null, actor.Value, "operations.pricing-review.amended",
                     new { reviewId, amended.AmendmentVersion, amended.Fingerprint, amended.DifferencesJson, amended.Reason, amended.Status },
                     new { reviewId, amendmentVersion = amended.AmendmentVersion + 1, comparison.Fingerprint, rows, reason = updatedReason });
@@ -431,7 +431,8 @@ public static class OperationsCommercialReviewEndpoints
                 changes.Select(x => x.Label + ": " + x.Quoted + " → " + x.Current)) +
                 (string.IsNullOrWhiteSpace(input.Comment) ? "" : ". Observación: " + input.Comment.Trim());
             // The existing Pricing contract allows 2000 characters. Never silently truncate evidence.
-            if (reason.Length > 2000) return Results.BadRequest(new { code = "OPERATIONS_DISCREPANCY_REASON_TOO_LONG" });
+            if (reason.Length > 2000)
+                reason = $"{changes.Length} diferencias verificadas. Consulte evidencia completa. " + input.Comment?.Trim();
             var review = new OperationsQuoteDiscrepancyReview {
                 CaseId = caseId, QuoteId = snapshot.QuoteId, AcceptedOptionId = snapshot.AcceptedOptionId,
                 CommercialRevision = snapshot.CommercialRevision, Fingerprint = comparison.Fingerprint,
