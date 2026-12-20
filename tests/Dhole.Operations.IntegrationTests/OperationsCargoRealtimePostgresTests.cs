@@ -1,3 +1,22 @@
+using System.Security.Claims;
+using System.Text.Encodings.Web;
+using System.Net.Http.Json;
+using Dhole.Operations.Application.Cases;
+using Dhole.Operations.Persistence.Cases;
+using Dhole.Operations.Api.Hubs;
+using Dhole.Operations.Api.Realtime;
+using Dhole.Operations.Api.Security;
+using Dhole.Operations.Api.Endpoints;
+using Dhole.Operations.Api.Integrations;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.SignalR;
+using Microsoft.AspNetCore.SignalR.Client;
+using Microsoft.AspNetCore.Http.Connections;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using System.Collections.Concurrent;
 using System.Text.Json;
 using CustomCodeFramework.Messaging.Outbox;
@@ -38,7 +57,8 @@ public sealed class OperationsCargoRealtimePostgresTests
         var services = new ServiceCollection().AddDbContext<OperationsDbContext>(o=>o.UseNpgsql(connectionBuilder.ConnectionString)).BuildServiceProvider();
         await using var ownedServices = services;
         var scopes = services.GetRequiredService<IServiceScopeFactory>();
-        var caseId = Guid.NewGuid();
+        var caseId = Guid.Empty;
+        var actor=Guid.NewGuid();
         const string type = "operations.case.cargo.changed.v1";
         var published = new ConcurrentQueue<Guid>();
         var channel = RedisChannel.Literal("dhole.operations.realtime");
@@ -59,6 +79,8 @@ public sealed class OperationsCargoRealtimePostgresTests
         {
             await using var scope = services.CreateAsyncScope();
             var context = scope.ServiceProvider.GetRequiredService<OperationsDbContext>();
+            var operation=await context.Cases.SingleAsync(x=>x.Id==caseId,ct);
+            operation.Version=version;
             context.OutboxMessages.Add(OperationsOutboxFactory.Create(type,JsonSerializer.Serialize(new {caseId,version})));
             await context.SaveChangesAsync(ct);
         }
@@ -74,39 +96,110 @@ public sealed class OperationsCargoRealtimePostgresTests
         }
         var publisher = new OperationsOutboxPublisher(scopes,redis,config,NullLogger<OperationsOutboxPublisher>.Instance);
         var consumer = new OperationsInboxConsumer(scopes,redis,config,NullLogger<OperationsInboxConsumer>.Instance);
+        WebApplication? app=null;
+        HubConnection? client=null;
         try
         {
             await using (var setup = services.CreateAsyncScope())
-                await setup.ServiceProvider.GetRequiredService<OperationsDbContext>().Database.MigrateAsync(ct);
+            {
+                var context=setup.ServiceProvider.GetRequiredService<OperationsDbContext>();
+                await context.Database.MigrateAsync(ct);
+                caseId=(await new CreateManualCaseHandler(new OperationsCaseStore(context)).HandleAsync(
+                    new CreateManualCaseCommand(Guid.NewGuid(),Guid.NewGuid(),Guid.NewGuid(),"LCL",1,1m,actor),ct)).Id;
+            }
+            var builder=WebApplication.CreateBuilder();
+            builder.WebHost.UseTestServer();
+            builder.Services.AddDbContext<OperationsDbContext>(o=>o.UseNpgsql(connectionBuilder.ConnectionString));
+            builder.Services.AddScoped<OperationsCaseAccess>();
+            builder.Services.AddScoped<OperationsOpeningCatalogValidator>();
+            builder.Services.AddHttpClient();
+            builder.Services.AddSingleton<IConnectionMultiplexer>(redis);
+            builder.Services.AddSingleton<OperationsRealtimeSubscriptions>();
+            builder.Services.AddSignalR();
+            builder.Services.AddHostedService<OperationsRealtimeRelay>();
+            builder.Services.AddAuthentication("test").AddScheme<AuthenticationSchemeOptions,RealtimeAuth>("test",_=>{});
+            builder.Services.AddAuthorization(o=>o.AddPolicy("OperationsRealtimeRead",p=>p.RequireAssertion(c=>OperationsCaseAccess.HasScope(c.User,"operations.realtime.read"))));
+            app=builder.Build();
+            app.UseAuthentication();app.UseAuthorization();
+            app.MapHub<OperationsHub>("/hub");
+            app.MapOperationsCargoDetailEndpoints();
+            await app.StartAsync(ct);
+            HubConnection Connect(string token) => new HubConnectionBuilder().WithUrl("http://localhost/hub",o=>{
+                o.Transports=HttpTransportType.LongPolling;
+                o.AccessTokenProvider=()=>Task.FromResult<string?>(token);
+                o.HttpMessageHandlerFactory=_=>app!.GetTestServer().CreateHandler();
+            }).WithAutomaticReconnect().Build();
+            // Use the real hub protocol and HTTP authorization, not a mocked hub context.
+            client=Connect(actor.ToString());
+            var received=new ConcurrentQueue<long>();
+            using var registration=client.On<JsonElement>("operationsChanged",message=>{
+                if(message.GetProperty("caseId").GetGuid()==caseId && message.GetProperty("sourceEventName").GetString()==type)
+                    received.Enqueue(message.GetProperty("version").GetInt64());
+            });
+            await client.StartAsync(ct);
+            await client.InvokeAsync("JoinCase",caseId,ct);
+            await using (var unauthorized=Connect("denied"))
+            {
+                await unauthorized.StartAsync(ct);
+                await Assert.ThrowsExactlyAsync<HubException>(()=>unauthorized.InvokeAsync("JoinCase",caseId,ct));
+            }
             await Add(2);
             await publisher.StartAsync(ct);
             await consumer.StartAsync(ct);
-            await Until(async ()=>await Receipts()==1 && published.Count==1);
+            await Until(async ()=>await Receipts()==1 && published.Count==1 && received.Contains(2));
+            await client.StopAsync(ct);
             await consumer.StopAsync(ct); consumer.Dispose();
             // Replay exact message after a consumer restart; the durable receipt suppresses duplicate notification.
-            var first = (await db.StreamRangeAsync(stream)).Single();
+            var first = (await db.StreamRangeAsync(stream)).Single(e=>e.Values.Any(v=>v.Value.ToString()==type));
             await db.StreamAddAsync(stream,first.Values);
             // A second change occurs while the consumer is offline.
             await Add(3);
-            await Until(async ()=>await db.StreamLengthAsync(stream)==3);
+            await Until(async ()=>(await db.StreamRangeAsync(stream)).Count(e=>e.Values.Any(v=>v.Value.ToString()==type))==3);
             consumer = new OperationsInboxConsumer(scopes,redis,config,NullLogger<OperationsInboxConsumer>.Instance);
             await consumer.StartAsync(ct);
             await Until(async ()=>await Receipts()==2 && published.Count==2 &&
                 (await db.StreamPendingAsync(stream,group)).PendingMessageCount==0);
             Assert.HasCount(2,published.Distinct().ToArray());
+            // Rejoining after a disconnect recovers from the current REST snapshot;
+            // subsequent changes arrive over the authenticated SignalR connection.
+            await client.StartAsync(ct);
+            await client.InvokeAsync("JoinCase",caseId,ct);
+            using (var http=app.GetTestClient())
+            {
+                http.DefaultRequestHeaders.Authorization=new("Bearer",actor.ToString());
+                var snapshot=await http.GetFromJsonAsync<JsonElement>($"/api/operations/cases/{caseId}/cargo-detail/",ct);
+                Assert.AreEqual(3L,snapshot.GetProperty("version").GetInt64());
+            }
+            await Add(4);
+            await Until(async ()=>await Receipts()==3 && received.Contains(4));
+            Assert.AreEqual(1,received.Count(x=>x==2));
             await using var verify = services.CreateAsyncScope();
             var context = verify.ServiceProvider.GetRequiredService<OperationsDbContext>();
-            Assert.HasCount(2,await context.OutboxMessages.Where(x=>x.EventName==type && x.Status==OutboxMessageStatus.Processed).ToArrayAsync(ct));
+            Assert.HasCount(3,await context.OutboxMessages.Where(x=>x.EventName==type && x.Status==OutboxMessageStatus.Processed).ToArrayAsync(ct));
         }
         finally
         {
             using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            if(client is not null) await client.DisposeAsync();
+            if(app is not null) {await app.StopAsync(cleanup.Token);await app.DisposeAsync();}
             await consumer.StopAsync(cleanup.Token); consumer.Dispose();
             await publisher.StopAsync(cleanup.Token); publisher.Dispose();
             await subscription.UnsubscribeAsync();
             await db.KeyDeleteAsync(stream);
             await using var drop = new NpgsqlCommand($"DROP DATABASE {name} WITH (FORCE)",admin);
             await drop.ExecuteNonQueryAsync();
+        }
+    }
+    private sealed class RealtimeAuth(IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger, UrlEncoder encoder)
+        : AuthenticationHandler<AuthenticationSchemeOptions>(options,logger,encoder)
+    {
+        protected override Task<AuthenticateResult> HandleAuthenticateAsync()
+        {
+            var token=Request.Headers.Authorization.ToString().Replace("Bearer ","");
+            var allowed=Guid.TryParse(token,out var id);
+            var claims=new List<Claim>{new("sub",allowed?id.ToString():Guid.NewGuid().ToString()),new("scope","operations.realtime.read operations.case.read")};
+            if(allowed) claims.Add(new("role","SuperAdmin"));
+            return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(new ClaimsIdentity(claims,Scheme.Name)),Scheme.Name)));
         }
     }
 }
