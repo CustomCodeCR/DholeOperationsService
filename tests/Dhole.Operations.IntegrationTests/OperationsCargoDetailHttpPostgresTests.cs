@@ -1,0 +1,194 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Security.Claims;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using Dhole.Operations.Api.Endpoints;
+using Dhole.Operations.Api.Integrations;
+using Dhole.Operations.Api.Security;
+using Dhole.Operations.Application.Cases;
+using Dhole.Operations.Domain.Services;
+using Dhole.Operations.Persistence;
+using Dhole.Operations.Persistence.Cases;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using static Dhole.Operations.Domain.Services.OperationsCargoDetail;
+
+namespace Dhole.Operations.IntegrationTests;
+
+[TestClass]
+public sealed class OperationsCargoDetailHttpPostgresTests
+{
+    private const string Cabys = "1234567890123";
+    [TestMethod]
+    [DataRow("FCL")]
+    [DataRow("FTL")]
+    [DataRow("LCL")]
+    [DataRow("LTL")]
+    [DataRow("AIR")]
+    public async Task RealCargoApiValidatesCatalogsVersionsAuditAndSnapshotHistory(string mode)
+    {
+        var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
+        if (string.IsNullOrWhiteSpace(connection)) Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
+        var actor = Guid.NewGuid(); var package = Guid.NewGuid();
+        var options = new DbContextOptionsBuilder<OperationsDbContext>().UseNpgsql(connection).Options;
+        await using var seed = new OperationsDbContext(options);
+        await seed.Database.MigrateAsync();
+        var created = await new CreateManualCaseHandler(new OperationsCaseStore(seed)).HandleAsync(
+            new CreateManualCaseCommand(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), mode, 1, 2m, actor, "CN", "CR"), CancellationToken.None);
+        var operation = await seed.Cases.SingleAsync(c => c.Id == created.Id);
+        var opening = OperationsCargoMeasurements.Parse(operation.OpeningDataJson);
+        opening["packageCount"] = 9;
+        opening["estimatedWeightKg"] = 123;
+        if (IsFull(mode)) opening["equipment"] = System.Text.Json.Nodes.JsonNode.Parse("""[{"equipmentType":"40HC","quantity":2}]""");
+        if (IsFull(mode)) opening["equipmentUnits"] = System.Text.Json.Nodes.JsonNode.Parse("""[{"containerNumber":"ABCD1","sealNumber":"M1"},{"containerNumber":"ABCD2","sealNumber":"M2"}]""");
+        operation.OpeningDataJson = opening.ToJsonString();
+        await seed.SaveChangesAsync();
+
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Configuration["OperationsDocuments:Enabled"] = "true";
+        builder.Configuration["Config:ApiBaseUrl"] = "http://config.test";
+        builder.Services.AddDbContext<OperationsDbContext>(o => o.UseNpgsql(connection));
+        builder.Services.AddScoped<OperationsCaseAccess>();
+        builder.Services.AddScoped<OperationsOpeningCatalogValidator>();
+        builder.Services.AddAuthentication("test").AddScheme<AuthenticationSchemeOptions, TestAuth>("test", _ => {});
+        builder.Services.AddAuthorization();
+        builder.Services.AddHttpClient("config-operations-opening").ConfigurePrimaryHttpMessageHandler(() => new CatalogStub(package, false));
+        builder.Services.AddHttpClient("pricing-hbl-freight", client => client.BaseAddress = new Uri("http://pricing.test/"))
+            .ConfigurePrimaryHttpMessageHandler(() => new CatalogStub(package, true));
+        await using var app = builder.Build();
+        app.UseAuthentication(); app.UseAuthorization();
+        app.MapOperationsCargoDetailEndpoints();
+        OperationsCargoDocumentEndpoints.Map(app.MapGroup("/api/operations").RequireAuthorization());
+        await app.StartAsync();
+        using var client = app.GetTestClient();
+        client.DefaultRequestHeaders.Authorization = new("Bearer", actor.ToString());
+        var path = $"/api/operations/cases/{created.Id}/cargo-detail/";
+        var docPath = $"/api/operations/cases/{created.Id}/documents/v2/cargo-snapshots";
+        async Task<JsonElement> Get(string target)
+        {
+            using var response = await client.GetAsync(target);
+            Assert.AreEqual(HttpStatusCode.OK, response.StatusCode, await response.Content.ReadAsStringAsync());
+            return await response.Content.ReadFromJsonAsync<JsonElement>();
+        }
+        var initial = await Get(path);
+        Assert.AreEqual("LEGACY", initial.GetProperty("totalsSource").GetString());
+        Assert.AreEqual(9, initial.GetProperty("legacyTotals").GetProperty("packageCount").GetInt32());
+        var hit = await Get("/api/operations/cargo/cabys?q=caja");
+        Assert.AreEqual(Cabys, hit.GetProperty("cabys")[0].GetProperty("codigo").GetString());
+        var equipment = initial.GetProperty("equipment").EnumerateArray().Select(e => e.GetProperty("equipment").GetProperty("id").GetGuid()).ToArray();
+        var full = IsFull(mode);
+        Line[] rows = Enumerable.Range(0, 2).Select(i => new Line(Guid.NewGuid(), full ? equipment[i] : null, Cabys, "NO CONFIAR",
+            "Descripción comercial " + i, package, "WRONG", "NO CONFIAR", 2, new(100, "LB"), new(80, "LB"),
+            full ? new(1, "CFT") : null, full ? null : new(100, 100, 100, "CM"), full ? null : i == 0)).ToArray();
+        long version = initial.GetProperty("version").GetInt64();
+        async Task<HttpResponseMessage> Put(long expected, Line[] value, bool confirm = false) =>
+            await client.PutAsJsonAsync(path, new { expectedVersion = expected, lines = value, confirm });
+        using var saved = await Put(version, rows, true);
+        Assert.AreEqual(HttpStatusCode.OK, saved.StatusCode, await saved.Content.ReadAsStringAsync());
+        var data = await saved.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.AreEqual("DETAIL", data.GetProperty("totalsSource").GetString());
+        var total = data.GetProperty("totals");
+        Assert.AreEqual(4L, total.GetProperty("packages").GetInt64());
+        Assert.AreEqual(181.436948m, total.GetProperty("grossKg").GetDecimal());
+        Assert.AreEqual(145.1495584m, total.GetProperty("netKg").GetDecimal());
+        Assert.AreEqual(full ? 4 * .028316846592m : 4m, total.GetProperty("volumeCbm").GetDecimal());
+        if (mode == "AIR")
+            Assert.AreEqual(total.GetProperty("volumetricKg").GetDecimal(), total.GetProperty("chargeableKg").GetDecimal());
+        Assert.AreEqual("Caja", data.GetProperty("lines")[0].GetProperty("line").GetProperty("packageName").GetString());
+        Assert.AreEqual("Descripción oficial", data.GetProperty("lines")[0].GetProperty("line").GetProperty("cabysDescription").GetString());
+        Assert.AreEqual(rows[0].CommercialDescription, data.GetProperty("lines")[0].GetProperty("line").GetProperty("commercialDescription").GetString());
+        var prep = await Get(docPath + "?kind=PACKING_LIST");
+        var fingerprint = prep.GetProperty("fingerprint").GetString();
+        var requestId = Guid.NewGuid();
+        using var captured = await client.PostAsJsonAsync(docPath, new { kind = "PACKING_LIST", expectedFingerprint = fingerprint, expectedVersion = 0, requestId });
+        Assert.AreEqual(HttpStatusCode.OK, captured.StatusCode, await captured.Content.ReadAsStringAsync());
+        var snapshotId = (await captured.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("snapshotId").GetGuid();
+        version = data.GetProperty("version").GetInt64();
+        var changed = rows[0] with { CommercialDescription = "Cargo corregido", EquipmentId = full ? equipment[1] : null };
+        var writes = await Task.WhenAll(Put(version, [changed]), Put(version, [changed with { CommercialDescription = "Otro editor" }]));
+        try { CollectionAssert.AreEquivalent(new[] { HttpStatusCode.OK, HttpStatusCode.Conflict }, writes.Select(r => r.StatusCode).ToArray()); }
+        finally { foreach (var response in writes) response.Dispose(); }
+        var after = await Get(path);
+        Assert.AreEqual(2L, after.GetProperty("totals").GetProperty("packages").GetInt64());
+        Assert.AreEqual(rows[0].Id, after.GetProperty("lines")[0].GetProperty("line").GetProperty("id").GetGuid());
+        Assert.AreEqual(JsonValueKind.Null, after.GetProperty("confirmedAtUtc").ValueKind);
+        var history = await Get(docPath + "?kind=PACKING_LIST");
+        Assert.IsTrue(history.GetProperty("history")[0].GetProperty("potentiallyOutdated").GetBoolean());
+        var original = await Get(docPath + "?snapshotId=" + snapshotId);
+        Assert.AreEqual(4L, original.GetProperty("cargo").GetProperty("totals").GetProperty("packages").GetInt64());
+        Assert.AreEqual(2, await seed.CaseAuditEntries.CountAsync(a => a.CaseId == created.Id && a.ActionCode == "operations.cargo.detail.updated"));
+        var cargoEvents = await seed.OutboxMessages.Where(m => m.EventName == "operations.case.cargo.changed.v1").Select(m => m.PayloadJson).ToArrayAsync();
+        Assert.IsTrue(cargoEvents.Any(payload => {
+            using var evt = JsonDocument.Parse(payload);
+            return evt.RootElement.TryGetProperty("caseId", out var eventCase) && eventCase.GetGuid() == created.Id;
+        }));
+        using var outsider = app.GetTestClient();
+        outsider.DefaultRequestHeaders.Authorization = new("Bearer", Guid.NewGuid().ToString());
+        outsider.DefaultRequestHeaders.Add("X-QA-No-Role", "true");
+        using var denied = await outsider.GetAsync(path);
+        Assert.AreEqual(HttpStatusCode.NotFound, denied.StatusCode);
+    }
+
+    [TestMethod]
+    [DataRow("FCL")]
+    [DataRow("FTL")]
+    [DataRow("LCL")]
+    [DataRow("LTL")]
+    [DataRow("AIR")]
+    public async Task InitialManualCargoIsSavedWithCaseAndAudit(string mode)
+    {
+        var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
+        if (string.IsNullOrWhiteSpace(connection)) Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
+        var options = new DbContextOptionsBuilder<OperationsDbContext>().UseNpgsql(connection).Options;
+        await using var db = new OperationsDbContext(options);
+        await db.Database.MigrateAsync();
+        var full = IsFull(mode);
+        Guid[] draftIds = full ? [Guid.NewGuid(),Guid.NewGuid()] : [];
+        var actor=Guid.NewGuid();
+        var line = new Line(Guid.NewGuid(),full ? draftIds[1] : null,Cabys,"Oficial","Comercial",Guid.NewGuid(),"BOX","Caja",
+            3,new(10,"KG"),new(8,"KG"),full ? new(2,"CBM") : null,full ? null : new(100,100,100,"CM"),full ? null : true);
+        var opening = full ? """{"equipment":[{"equipmentType":"40HC","quantity":2}]}""" : "{}";
+        var result = await new CreateManualCaseHandler(new OperationsCaseStore(db)).HandleAsync(
+            new CreateManualCaseCommand(Guid.NewGuid(),Guid.NewGuid(),Guid.NewGuid(),mode,1,2m,actor,
+                "CN","CR",opening,InitialCargo:new(draftIds,new(mode,6000,[line]))),CancellationToken.None);
+        var saved = await db.Cases.AsNoTracking().SingleAsync(c=>c.Id==result.Id);
+        var detail = Read(saved.CargoDetailJson)!;
+        Assert.AreEqual(line.Id,detail.Lines[0].Id);
+        var ids=EquipmentFor(saved.Id,OperationsCargoMeasurements.Parse(saved.OpeningDataJson));
+        Assert.AreEqual(full ? ids[1].Id : (Guid?)null,detail.Lines[0].EquipmentId);
+        Assert.AreEqual(30m,Sum(Validate(detail, ids.Select(x=>x.Id).ToHashSet()),mode,6000).GrossKg);
+        Assert.IsNull(detail.ConfirmedAtUtc);
+        Assert.AreEqual(1,await db.CaseAuditEntries.CountAsync(x=>x.CaseId==saved.Id && x.ActionCode=="operations.cargo.detail.updated"));
+        var events=await db.OutboxMessages.Where(x=>x.EventName=="operations.case.cargo.changed.v1").Select(x=>x.PayloadJson).ToListAsync();
+        Assert.IsTrue(events.Any(x=>JsonDocument.Parse(x).RootElement.GetProperty("caseId").GetGuid()==saved.Id));
+    }
+
+    private sealed class TestAuth(IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger, UrlEncoder encoder)
+        : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
+    {
+        protected override Task<AuthenticateResult> HandleAuthenticateAsync()
+        {
+            var actor = Request.Headers.Authorization.ToString().Replace("Bearer ", "");
+            if (!Guid.TryParse(actor, out _)) return Task.FromResult(AuthenticateResult.Fail("Missing actor"));
+            var claims = new List<Claim> { new("sub", actor), new("name", "QA") };
+            if (!Request.Headers.ContainsKey("X-QA-No-Role")) claims.Add(new("role", "SuperAdmin"));
+            var identity = new ClaimsIdentity(claims, Scheme.Name);
+            return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(identity), Scheme.Name)));
+        }
+    }
+    private sealed class CatalogStub(Guid package, bool pricing) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = pricing
+                ? JsonContent.Create(new { cabys = new[] { new { codigo = Cabys, descripcion = "Descripción oficial" } } })
+                : JsonContent.Create(new[] { new { id = package, isActive = true, value = "Caja", label = "Caja", code = "BOX" } }) });
+    }
+}
