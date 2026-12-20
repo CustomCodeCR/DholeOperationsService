@@ -26,7 +26,9 @@ public static class OperationsQuoteComparison
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         string[]? ConfirmedCostIds = null,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-        string? ConfirmedPickupAddress = null);
+        string? ConfirmedPickupAddress = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        OperationsCargoCommercialEvidence.DraftLine[]? CargoDraft = null);
     public sealed record Result(bool HasSnapshot, string Fingerprint, IReadOnlyList<Row> Rows)
     {
         public IEnumerable<Row> Differences => Rows.Where(x => x.Status == "CHANGED");
@@ -253,7 +255,15 @@ public static class OperationsQuoteComparison
             quoted = Label(quoted); actual = Label(actual);
             var status = knownEqual ? "MATCH" : confirmedAddition && quoted is null && actual is not null ? "CHANGED" : quoted is null || actual is null ? "UNCONFIRMED" :
                 string.Equals(quoted, actual, StringComparison.OrdinalIgnoreCase) ? "MATCH" : "CHANGED";
-            rows.Add(new(key, label, quoted, actual, status));
+            // Bound large dimension profiles for the existing immutable messaging contract.
+            if ((quoted?.Length ?? 0) > 5000 || (actual?.Length ?? 0) > 5000)
+            {
+                string? Compact(string? value) => value is null || value.Length <= 5000 ? value :
+                    value[..450] + " … SHA256 " + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
+                rows.Add(new(key,label,Compact(quoted),Compact(actual),status,
+                    Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { quoted,actual }))))));
+            }
+            else rows.Add(new(key, label, quoted, actual, status));
         }
         void AddCatalog(string key, string label, JsonElement quotedData, JsonElement actualData,
             string idKey, string? quotedName, string? actualName, string? currentIdKey = null)
@@ -298,26 +308,93 @@ public static class OperationsQuoteComparison
         var currentTransport = OperationsOriginTransport.Normalize(Text(current, "transportType"), currentShipment);
         if (OperationsOriginTransport.UsesPod(currentTransport))
             AddCatalog("pod", "POD · Destino", route, current, "podId", Text(route, "podName"), Text(current, "pod"), "podCatalogId");
-        Add("cargoDescription", "Descripción de mercancía", CargoDescription(cargo), Text(current, "cargoDescription"));
-        Add("packageCount", "Bultos", Quantity(Number(cargo, "packages"), "bultos"),
-            Quantity(Get(current, "packageCount").ValueKind != JsonValueKind.Undefined ? Number(current, "packageCount") : Number(current, "packages"), "bultos"));
-        Add("weightValue", "Peso (kg)", Quantity(Number(cargo, "weightKg"), "kg"),
-            Quantity(CurrentQuantity(current, "actualWeightValue", "actualWeightUnit", "actualWeightKg", "KG", "LB", 0.45359237m)
-                ?? (Number(current, "quotedWeightKg").HasValue || operation.ApertureType == "AUTOMATIC"
-                    ? null : CurrentQuantity(current, "weightValue", "weightUnit", "weightKg", "KG", "LB", 0.45359237m)), "kg"));
-        Add("volumeValue", "Volumen (CBM)", Quantity(Number(cargo, "volumeCbm"), "CBM"),
-            Quantity(CurrentQuantity(current, "volumeValue", "volumeUnit", "volumeCbm", "CBM", "CFT", 0.028316846592m), "CBM"));
-        if (currentShipment is "LCL" or "LTL")
+        // Description, CABYS and line identities are documentary data, not commercial changes.
+        // Full-load cargo is only compared where a quoted charge basis depends on it.
+        var mode = OperationsCargoDetail.Modality(operation.ModalityCode,
+            OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson)));
+        var fullLoad = OperationsCargoDetail.IsFull(mode);
+        var bases = Get(quote, "costLines").ValueKind == JsonValueKind.Array
+            ? Get(quote, "costLines").EnumerateArray().Select(x => Text(x,"chargeBasis")).ToHashSet(StringComparer.OrdinalIgnoreCase)
+            : new HashSet<string?>(StringComparer.OrdinalIgnoreCase);
+        var compareWeight = !fullLoad || bases.Overlaps(["PerKg","Per100Kg","PerTon","PerLb"]);
+        var compareVolume = !fullLoad || bases.Overlaps(["PerCbm","PerCft","PerChargeableCbm","PerChargeableCft"]);
+        var comparePackages = !fullLoad || bases.Contains("PerPackage");
+        var quoted = OperationsCargoCommercialEvidence.Quoted(cargo);
+        // Historical air snapshots already have immutable freight quantities. Use
+        // those only when every freight row has the same known weight basis.
+        if (mode == "AIR" && quoted.ChargeableKg is null && Get(quote,"costLines").ValueKind == JsonValueKind.Array)
         {
-            foreach (var (key, persisted, label) in new[] {
-                ("cargoLengthCm", "LengthCm", "Largo (cm)"),
-                ("cargoWidthCm", "WidthCm", "Ancho (cm)"),
-                ("cargoHeightCm", "HeightCm", "Alto (cm)") })
+            var weights = Get(quote,"costLines").EnumerateArray()
+                .Where(x => Text(x,"costDetailType") == "Freight")
+                .Select(x => (Number(x,"quantity"),Text(x,"chargeBasis")) switch {
+                    (decimal n,"PerKg") when n > 0 => (decimal?)n,
+                    (decimal n,"PerLb") when n > 0 => n * .45359237m,
+                    (decimal n,"Per100Kg") when n > 0 => n * 100m,
+                    (decimal n,"PerTon") when n > 0 => n * 1000m,
+                    _ => null
+                }).ToArray();
+            if (weights.Length > 0 && weights.All(x=>x.HasValue) &&
+                weights.Select(x=>Math.Round(x!.Value,4,MidpointRounding.AwayFromZero)).Distinct().Count() == 1)
+                quoted = quoted with { ChargeableKg = Math.Round(weights[0]!.Value,4,MidpointRounding.AwayFromZero) };
+        }
+        var detail = OperationsCargoDetail.Read(operation.CargoDetailJson);
+        if (detail is { Lines.Length: > 0 } && detail.Modality == mode)
+        {
+            // Partial line evidence is never filled by legacy aggregate or quote estimates.
+            OperationsCargoCommercialEvidence.Profile? actual = null;
+            OperationsCargoCommercialEvidence.DraftLine[]? draft = null;
+            var cargoStart = rows.Count;
+            try {
+                var equipment = OperationsCargoDetail.EquipmentFor(operation.Id,
+                    OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson)));
+                var ids = equipment.Select(x=>x.Id).ToHashSet();
+                actual = OperationsCargoCommercialEvidence.Actual(detail,ids,Number(cargo,"overweightThresholdKg"));
+                draft = OperationsCargoCommercialEvidence.ConsolidatedDraft(detail,ids);
+            }
+            catch (ArgumentException) { /* incompatible legacy equipment: show unconfirmed, never fabricate */ }
+            if (comparePackages) Add("packageCount", "Bultos", Quantity(quoted.Packages,"bultos"),Quantity(actual?.Packages,"bultos"));
+            if (compareWeight) Add("weightValue", "Peso bruto (kg)", Quantity(quoted.GrossKg,"kg"),Quantity(actual?.GrossKg,"kg"));
+            if (compareVolume) Add("volumeValue", "Volumen (CBM)", Quantity(quoted.VolumeCbm,"CBM"),Quantity(actual?.VolumeCbm,"CBM"));
+            if (!fullLoad)
             {
-                var before = CargoDimension(cargo, char.ToLowerInvariant(persisted[0]) + persisted[1..], persisted);
-                var after = Number(current, key);
-                if (after is > 0 && before is > 0)
-                    Add(key, label, Quantity(before, "cm"), Quantity(after, "cm"));
+                Add("cargoDimensions", "Dimensiones unitarias y cantidades",quoted.Dimensions,actual?.Dimensions);
+                Add("cargoStackability", "Estibabilidad por tamaño",quoted.Stackability,actual?.Stackability);
+                if (mode == "AIR")
+                    Add("cargoChargeableKg", "Peso cobrable (kg)",Quantity(quoted.ChargeableKg,"kg"),Quantity(actual?.ChargeableKg,"kg"));
+            }
+            if (fullLoad && Number(cargo,"overweightThresholdKg") is > 0)
+                Add("cargoOverweightUnits", "Equipos sobre límite cotizado",Quantity(quoted.OverweightUnits,"equipos"),
+                    Quantity(actual?.OverweightUnits,"equipos"));
+            // Attach one canonical projection to the first changed cargo row.
+            // Restrict size to fit the existing stream envelope; incomplete or
+            // excessive drafts still show discrepancies, never auto-distribute.
+            var firstCargoChange = rows.FindIndex(cargoStart,r=>r.Status=="CHANGED");
+            if (firstCargoChange >= 0 && draft is { Length: > 0 and <= 500 } && quoted.Dimensions is not null && quoted.Stackability is not null && quoted.GrossKg.HasValue && quoted.VolumeCbm.HasValue && quoted.Packages.HasValue)
+                rows[firstCargoChange] = rows[firstCargoChange] with { CargoDraft=draft };
+        }
+        else if (detail is not { Lines.Length: > 0 })
+        {
+            // Backward compatible legacy evidence for cases without detailed lines.
+            if (comparePackages) Add("packageCount", "Bultos", Quantity(Number(cargo, "packages"), "bultos"),
+                Quantity(Get(current, "packageCount").ValueKind != JsonValueKind.Undefined ? Number(current, "packageCount") : Number(current, "packages"), "bultos"));
+            if (compareWeight) Add("weightValue", "Peso (kg)", Quantity(Number(cargo, "weightKg"), "kg"),
+                Quantity(CurrentQuantity(current, "actualWeightValue", "actualWeightUnit", "actualWeightKg", "KG", "LB", 0.45359237m)
+                    ?? (Number(current, "quotedWeightKg").HasValue || operation.ApertureType == "AUTOMATIC"
+                        ? null : CurrentQuantity(current, "weightValue", "weightUnit", "weightKg", "KG", "LB", 0.45359237m)), "kg"));
+            if (compareVolume) Add("volumeValue", "Volumen (CBM)", Quantity(Number(cargo, "volumeCbm"), "CBM"),
+                Quantity(CurrentQuantity(current, "volumeValue", "volumeUnit", "volumeCbm", "CBM", "CFT", 0.028316846592m), "CBM"));
+            if (mode is "LCL" or "LTL" or "AIR")
+            {
+                foreach (var (key, persisted, label) in new[] {
+                    ("cargoLengthCm", "LengthCm", "Largo (cm)"),
+                    ("cargoWidthCm", "WidthCm", "Ancho (cm)"),
+                    ("cargoHeightCm", "HeightCm", "Alto (cm)") })
+                {
+                    var before = CargoDimension(cargo, char.ToLowerInvariant(persisted[0]) + persisted[1..], persisted);
+                    var after = Number(current, key);
+                    if (after is > 0 && before is > 0)
+                        Add(key, label, Quantity(before, "cm"), Quantity(after, "cm"));
+                }
             }
         }
         var deliveryBefore = SingleInlandAddress(quote, "deliveries", "delivery");
@@ -343,7 +420,8 @@ public static class OperationsQuoteComparison
             AddCatalog("warehouseId", "Bodega / WHS", quote, current, "warehouseId",
                 Text(quote, "warehouseName"), Text(current, "whsName"));
         // Legacy snapshots use null for unknown overweight; only compare explicit flags.
-        if (Flag(cargo, "overweight") is not null || Flag(current, "overweight") is not null)
+        if (!(detail is { Lines.Length: > 0 } && fullLoad && Number(cargo,"overweightThresholdKg") is > 0) &&
+            (Flag(cargo, "overweight") is not null || Flag(current, "overweight") is not null))
             Add("overweight", "Sobrepeso", Flag(cargo, "overweight"), Flag(current, "overweight"));
         // A new pickup is confirmed only when explicitly required or when the confirmed
         // operational Incoterm becomes EXW. Absent legacy information is not a change.
@@ -487,7 +565,7 @@ public static class OperationsQuoteComparison
     }
 
     public static bool RequiresFullRequotation(Result comparison, int changedCostThreshold = 6) =>
-        comparison.Differences.Any(x => x.Field is "shipmentType" or "transportType" or "incoterm" or "pol" or "poe" or "pod" or "pickupAddress" or "destinationAddress" or "equipment" or "warehouseId" or "cargoLengthCm" or "cargoWidthCm" or "cargoHeightCm" or "volumeValue") ||
+        comparison.Differences.Any(x => x.Field is "shipmentType" or "transportType" or "incoterm" or "pol" or "poe" or "pod" or "pickupAddress" or "destinationAddress" or "equipment" or "warehouseId" or "cargoLengthCm" or "cargoWidthCm" or "cargoHeightCm" or "cargoDimensions" or "cargoStackability" or "cargoChargeableKg" or "cargoOverweightUnits" or "volumeValue") ||
         comparison.Differences.Count(x => x.Field.StartsWith("cost:", StringComparison.Ordinal)) >= Math.Max(1, changedCostThreshold);
 
     public static string Severity(Result comparison, string? reviewStatus, int changedCostThreshold = 6) =>

@@ -1,5 +1,6 @@
 ## [1.22.0] - 2026-12-20
 
+- Fase 3: discrepancias por modalidad con evidencia de carga independiente, dimensiones y estibabilidad por unidad, y límites de peso cotizados.
 - Modelo de mercancías, cálculos, permisos, auditoría y migración aditiva.
 - Fase 2: confirmación persistida, invalidación al modificar líneas y proyección de permisos de edición/confirmación.
 
