@@ -43,7 +43,7 @@ public sealed class OperationsCargoDocumentSnapshotPostgresTests
         Assert.AreNotEqual(first.CargoFingerprint, second.CargoFingerprint);
         db.ChangeTracker.Clear();
         var records = await db.CargoDocumentSnapshots.AsNoTracking().Where(s => s.AnchorCaseId == created.Id).OrderBy(s => s.VersionNumber).ToArrayAsync();
-        Assert.AreEqual(2, records.Length);
+        Assert.HasCount(2, records);
         Assert.AreEqual(first.PayloadJson, records[0].PayloadJson);
         Assert.AreEqual(first.PayloadSha256, OperationsDocumentCargo.Hash(records[0].PayloadJson));
         await Assert.ThrowsExactlyAsync<PostgresException>(async () =>

@@ -27,7 +27,7 @@ public sealed class OperationsDocumentCargoTests
         Assert.AreEqual(5 * 1.25m * 0.45359237m, p.Totals.GrossKg);
         Assert.AreEqual(.5m, p.Totals.VolumeCbm);
         Assert.AreEqual(p.Shipments.Sum(s => s.Totals.ChargeableKg), p.Totals.ChargeableKg);
-        Assert.AreEqual(2, p.ByCountry.Length);
+        Assert.HasCount(2, p.ByCountry);
         Assert.HasCount(1, p.ByPackage);
         Assert.HasCount(1, p.ByCommodity);
         Assert.ThrowsExactly<ArgumentException>(() => OperationsDocumentCargo.Build("MANIFEST_MASTER", Schedule, null, [a,a]));
@@ -47,7 +47,7 @@ public sealed class OperationsDocumentCargoTests
         Assert.IsNull(p.Totals.ChargeableKg);
         Assert.IsEmpty(p.Shipments[0].Lines);
         Assert.AreEqual(100m, p.Shipments[0].EstimatedGrossKg);
-        Assert.IsTrue(p.Blockers.Length > 0);
+        Assert.IsNotEmpty(p.Blockers);
     }
 
     [TestMethod]

@@ -36,7 +36,7 @@ public static class OperationsCargoDetailEndpoints
             await using var tx = await db.Database.BeginTransactionAsync(ct);
             await OperationsStageChecklistGate.LockAsync(db,id,ct);
             var operation = await db.Cases.SingleAsync(x => x.Id == id,ct);
-            if (operation.Status is "CANCELLED" or "COMPLETED") return Results.Conflict();
+            if (operation.Status is "CANCELLED" or "COMPLETED" or "CLOSED") return Results.Conflict();
             var permissions = await Permissions(operation,http,db,access,ct);
             if (!permissions.CanEdit || input.Confirm && !permissions.CanConfirm) return Results.Forbid();
             if (operation.Version != input.ExpectedVersion) return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" });
@@ -153,7 +153,7 @@ public static class OperationsCargoDetailEndpoints
     private static async Task<CargoAccess> Permissions(OperationsCase operation,HttpContext http,OperationsDbContext db,OperationsCaseAccess access,CancellationToken ct)
     {
         var actor = OperationsCaseAccess.UserId(http.User);
-        if (!actor.HasValue || operation.Status is "CANCELLED" or "COMPLETED") return new(false,false,[]);
+        if (!actor.HasValue || operation.Status is "CANCELLED" or "COMPLETED" or "CLOSED") return new(false,false,[]);
         var leadership = OperationsCaseAccess.IsSystemAdministrator(http.User) || await access.IsCaseLeadershipAsync(operation.Id,http.User,ct);
         var edit = leadership;
         var confirm = leadership;
