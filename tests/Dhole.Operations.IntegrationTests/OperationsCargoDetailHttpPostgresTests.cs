@@ -125,7 +125,11 @@ public sealed class OperationsCargoDetailHttpPostgresTests
         var original = await Get(docPath + "?snapshotId=" + snapshotId);
         Assert.AreEqual(4L, original.GetProperty("cargo").GetProperty("totals").GetProperty("packages").GetInt64());
         Assert.AreEqual(2, await seed.CaseAuditEntries.CountAsync(a => a.CaseId == created.Id && a.ActionCode == "operations.cargo.detail.updated"));
-        Assert.IsTrue(await seed.OutboxMessages.AnyAsync(m => m.EventName == "operations.case.cargo.changed.v1" && m.PayloadJson.Contains(created.Id.ToString())));
+        var cargoEvents = await seed.OutboxMessages.Where(m => m.EventName == "operations.case.cargo.changed.v1").Select(m => m.PayloadJson).ToArrayAsync();
+        Assert.IsTrue(cargoEvents.Any(payload => {
+            using var evt = JsonDocument.Parse(payload);
+            return evt.RootElement.TryGetProperty("caseId", out var eventCase) && eventCase.GetGuid() == created.Id;
+        }));
         using var outsider = app.GetTestClient();
         outsider.DefaultRequestHeaders.Authorization = new("Bearer", Guid.NewGuid().ToString());
         outsider.DefaultRequestHeaders.Add("X-QA-No-Role", "true");

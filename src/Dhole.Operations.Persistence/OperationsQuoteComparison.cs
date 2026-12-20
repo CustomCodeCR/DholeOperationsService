@@ -377,8 +377,12 @@ public static class OperationsQuoteComparison
             // Backward compatible legacy evidence for cases without detailed lines.
             if (comparePackages) Add("packageCount", "Bultos", Quantity(Number(cargo, "packages"), "bultos"),
                 Quantity(Get(current, "packageCount").ValueKind != JsonValueKind.Undefined ? Number(current, "packageCount") : Number(current, "packages"), "bultos"));
-            if (compareWeight) Add("weightValue", "Peso (kg)", Quantity(Number(cargo, "weightKg"), "kg"),
-                Quantity(CurrentQuantity(current, "actualWeightValue", "actualWeightUnit", "actualWeightKg", "KG", "LB", 0.45359237m)
+            // Historic full-load cases recorded explicitly confirmed physical weights, often
+            // before the quote carried a structured overweight limit. Preserve that existing
+            // review path; never infer actual weight from a quote estimate.
+            var legacyActualWeight = CurrentQuantity(current, "actualWeightValue", "actualWeightUnit", "actualWeightKg", "KG", "LB", 0.45359237m);
+            if (compareWeight || legacyActualWeight.HasValue) Add("weightValue", "Peso (kg)", Quantity(Number(cargo, "weightKg"), "kg"),
+                Quantity(legacyActualWeight
                     ?? (Number(current, "quotedWeightKg").HasValue || operation.ApertureType == "AUTOMATIC"
                         ? null : CurrentQuantity(current, "weightValue", "weightUnit", "weightKg", "KG", "LB", 0.45359237m)), "kg"));
             if (compareVolume) Add("volumeValue", "Volumen (CBM)", Quantity(Number(cargo, "volumeCbm"), "CBM"),
