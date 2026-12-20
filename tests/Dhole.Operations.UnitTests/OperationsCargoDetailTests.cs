@@ -50,4 +50,17 @@ public sealed class OperationsCargoDetailTests
         Assert.IsNull(totals.NetKg);
         Assert.ThrowsExactly<ArgumentException>(()=>Validate(new("AIR",6000,[line with { Net=new(200,"KG") }]),new HashSet<Guid>()));
     }
+    [TestMethod]
+    public void ConfirmationRequiresCompleteLinesAndAllEquipment()
+    {
+        var a=Guid.NewGuid(); var b=Guid.NewGuid(); var ids=new HashSet<Guid>{a,b};
+        var line=NewLine(a) with { PackageTypeId=Guid.NewGuid(), Size=null,Stackable=null,Volume=new(10,"CBM",true) };
+        Assert.IsFalse(CanConfirm(new("FCL",6000,[line]),ids));
+        var second=line with { Id=Guid.NewGuid(),EquipmentId=b };
+        Assert.IsTrue(CanConfirm(new("FCL",6000,[line,second]),ids));
+        Assert.IsFalse(CanConfirm(new("FCL",6000,[line,second with { Net=null }]),ids));
+        var air=NewLine() with { PackageTypeId=Guid.NewGuid() };
+        Assert.IsTrue(CanConfirm(new("AIR",6000,[air]),new HashSet<Guid>()));
+        Assert.IsFalse(CanConfirm(new("AIR",6000,[air with { Stackable=null }]),new HashSet<Guid>()));
+    }
 }

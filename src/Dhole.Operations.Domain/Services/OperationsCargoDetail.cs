@@ -32,7 +32,7 @@ public static class OperationsCargoDetail
         public decimal? VolumeCft => VolumeCbm / 0.028316846592m;
     }
     public record Equipment(Guid Id, int Position, string? Number);
-    public record Detail(string Modality, decimal AirFactor, Line[] Lines);
+    public record Detail(string Modality, decimal AirFactor, Line[] Lines, DateTimeOffset? ConfirmedAtUtc = null, Guid? ConfirmedBy = null);
 
     public static string Modality(string modality, JsonObject opening) =>
         (opening["shipmentType"]?.ToString() ?? modality).ToUpperInvariant() switch
@@ -133,6 +133,17 @@ public static class OperationsCargoDetail
                     return false;
         }
         return true;
+    }
+
+    public static bool CanConfirm(Detail detail, IReadOnlySet<Guid> equipmentIds)
+    {
+        var calculated = Validate(detail,equipmentIds);
+        return calculated.Length > 0 &&
+            (!IsFull(detail.Modality) || equipmentIds.All(id => calculated.Any(row => row.Line.EquipmentId == id))) &&
+            calculated.All(row => row.Line.PackageTypeId.HasValue &&
+                !string.IsNullOrWhiteSpace(row.Line.CommercialDescription) &&
+                row.GrossKg.HasValue && row.NetKg.HasValue && row.VolumeCbm.HasValue &&
+                (IsFull(detail.Modality) || (row.Line.Size != null && row.Line.Stackable.HasValue)));
     }
 
     public static Detail? Read(string? json) => json is null ? null : JsonSerializer.Deserialize<Detail>(json);

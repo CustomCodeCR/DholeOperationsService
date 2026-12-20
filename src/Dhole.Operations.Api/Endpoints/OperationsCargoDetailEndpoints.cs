@@ -15,7 +15,9 @@ namespace Dhole.Operations.Api.Endpoints;
 
 public static class OperationsCargoDetailEndpoints
 {
-    public record Edit(long ExpectedVersion, Guid? TeamId, Line[] Lines);
+    public record Edit(long ExpectedVersion, Guid? TeamId, Line[] Lines, bool Confirm = false);
+    private record TeamChoice(Guid Id, string Name);
+    private record CargoAccess(bool CanEdit, bool CanConfirm, TeamChoice[] Teams);
 
     public static void MapOperationsCargoDetailEndpoints(this IEndpointRouteBuilder app)
     {
@@ -24,7 +26,7 @@ public static class OperationsCargoDetailEndpoints
         {
             if (!await access.CanReadDocumentAsync(id,http.User,ct)) return Results.NotFound();
             var operation = await db.Cases.AsNoTracking().SingleAsync(x => x.Id == id,ct);
-            return Results.Ok(Project(operation,config));
+            return Results.Ok(Project(operation,config,await Permissions(operation,http,db,access,ct)));
         });
         api.MapPut("/", async (Guid id, Edit input, HttpContext http, OperationsDbContext db, OperationsCaseAccess access,
             OperationsOpeningCatalogValidator catalog, IHttpClientFactory clients, IConfiguration config, CancellationToken ct) =>
@@ -35,23 +37,10 @@ public static class OperationsCargoDetailEndpoints
             await OperationsStageChecklistGate.LockAsync(db,id,ct);
             var operation = await db.Cases.SingleAsync(x => x.Id == id,ct);
             if (operation.Status is "CANCELLED" or "COMPLETED") return Results.Conflict();
-            var allowed = OperationsCaseAccess.IsSystemAdministrator(http.User) || await access.IsCaseLeadershipAsync(id,http.User,ct);
-            if (!allowed && OperationsCaseAccess.HasScope(http.User,"operations.cargo.edit"))
-                allowed = await access.CanWorkDocumentationAsync(id,http.User,ct);
-            if (!allowed && (OperationsCaseAccess.HasScope(http.User,"operations.origin.update") ||
-                OperationsCaseAccess.HasScope(http.User,"operations.aperture.update")))
-            {
-                var stages = await db.CaseStages.AsNoTracking().Where(s => s.CaseId == id &&
-                    (s.DepartmentCode == "APERTURAS" || s.DepartmentCode == "COORDINACION_ORIGEN") &&
-                    (s.Status == "READY" || s.Status == "IN_PROGRESS" || s.Status == "CHANGES_REQUIRED"))
-                    .ToArrayAsync(ct);
-                foreach (var stage in stages)
-                    if (await access.CanEditAssignedStageAsync(stage.Id,http.User,ct)) { allowed = true; break; }
-            }
-            if (!allowed) return Results.Forbid();
+            var permissions = await Permissions(operation,http,db,access,ct);
+            if (!permissions.CanEdit || input.Confirm && !permissions.CanConfirm) return Results.Forbid();
             if (operation.Version != input.ExpectedVersion) return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" });
-            var memberTeams = await db.TeamMembers.AsNoTracking().Where(m => m.UserId == actor.Value &&
-                m.Team.IsActive && m.Team.CompanyId == operation.CompanyId).Select(m => m.TeamId).Distinct().ToArrayAsync(ct);
+            var memberTeams = permissions.Teams.Select(t => t.Id).ToArray();
             if (input.TeamId.HasValue && !memberTeams.Contains(input.TeamId.Value)) return Results.Forbid();
             var teamId = input.TeamId ?? (memberTeams.Length == 1 ? memberTeams[0] : (Guid?)null);
             if (teamId is null && memberTeams.Length > 1)
@@ -108,8 +97,19 @@ public static class OperationsCargoDetailEndpoints
                 verified.Add(line);
             }
             next = next with { Lines = verified.ToArray() };
+            var unchanged = before != null && before.Modality == next.Modality &&
+                before.AirFactor == next.AirFactor && before.Lines.SequenceEqual(next.Lines);
+            if (unchanged && before != null)
+                next = next with { ConfirmedAtUtc = before.ConfirmedAtUtc, ConfirmedBy = before.ConfirmedBy };
+            if (input.Confirm)
+            {
+                if (!CanConfirm(next,equipment.Select(x => x.Id).ToHashSet()))
+                    return Results.BadRequest(new { code = "OPERATIONS_CARGO_INCOMPLETE" });
+                if (!next.ConfirmedAtUtc.HasValue)
+                    next = next with { ConfirmedAtUtc = DateTimeOffset.UtcNow, ConfirmedBy = actor.Value };
+            }
             var json = JsonSerializer.Serialize(next);
-            if (json == operation.CargoDetailJson) return Results.Ok(Project(operation,config));
+            if (json == operation.CargoDetailJson) return Results.Ok(Project(operation,config,permissions));
             operation.CargoDetailJson=json;
             operation.Version++;
             operation.UpdatedAtUtc=DateTimeOffset.UtcNow;
@@ -119,7 +119,7 @@ public static class OperationsCargoDetailEndpoints
                 JsonSerializer.Serialize(new { caseId=id,version=operation.Version })));
             try { await db.SaveChangesAsync(ct); await tx.CommitAsync(ct); }
             catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code="OPERATIONS_CASE_VERSION_CONFLICT" }); }
-            return Results.Ok(Project(operation,config));
+            return Results.Ok(Project(operation,config,permissions));
         });
 
         app.MapGet("/api/operations/cargo/cabys",async (string q, int? top, HttpContext http,IHttpClientFactory clients,CancellationToken ct) =>
@@ -150,7 +150,36 @@ public static class OperationsCargoDetailEndpoints
         return await clients.CreateClient("pricing-hbl-freight").SendAsync(request,ct);
     }
 
-    private static object Project(OperationsCase operation,IConfiguration config)
+    private static async Task<CargoAccess> Permissions(OperationsCase operation,HttpContext http,OperationsDbContext db,OperationsCaseAccess access,CancellationToken ct)
+    {
+        var actor = OperationsCaseAccess.UserId(http.User);
+        if (!actor.HasValue || operation.Status is "CANCELLED" or "COMPLETED") return new(false,false,[]);
+        var leadership = OperationsCaseAccess.IsSystemAdministrator(http.User) || await access.IsCaseLeadershipAsync(operation.Id,http.User,ct);
+        var edit = leadership;
+        var confirm = leadership;
+        if (!edit && OperationsCaseAccess.HasScope(http.User,"operations.cargo.edit"))
+            edit = await access.CanWorkDocumentationAsync(operation.Id,http.User,ct);
+        if (OperationsCaseAccess.HasScope(http.User,"operations.origin.update") ||
+            OperationsCaseAccess.HasScope(http.User,"operations.aperture.update"))
+        {
+            var stages = await db.CaseStages.AsNoTracking().Where(s => s.CaseId == operation.Id &&
+                (s.DepartmentCode == "APERTURAS" || s.DepartmentCode == "COORDINACION_ORIGEN") &&
+                (s.Status == "READY" || s.Status == "IN_PROGRESS" || s.Status == "CHANGES_REQUIRED")).ToArrayAsync(ct);
+            foreach (var stage in stages)
+            {
+                if (!await access.CanEditAssignedStageAsync(stage.Id,http.User,ct)) continue;
+                if (stage.DepartmentCode == "COORDINACION_ORIGEN" && OperationsCaseAccess.HasScope(http.User,"operations.origin.update"))
+                    edit = confirm = true;
+                if (stage.DepartmentCode == "APERTURAS" && OperationsCaseAccess.HasScope(http.User,"operations.aperture.update")) edit = true;
+            }
+        }
+        var teams = edit ? await db.TeamMembers.AsNoTracking().Where(m => m.UserId == actor.Value &&
+            m.Team.IsActive && m.Team.CompanyId == operation.CompanyId)
+            .Select(m => new TeamChoice(m.TeamId,m.Team.Name)).Distinct().ToArrayAsync(ct) : [];
+        return new(edit,confirm,teams);
+    }
+
+    private static object Project(OperationsCase operation,IConfiguration config,CargoAccess permissions)
     {
         var opening=OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
         var modality=Modality(operation.ModalityCode,opening);
@@ -158,7 +187,7 @@ public static class OperationsCargoDetailEndpoints
         var detail=Read(operation.CargoDetailJson) ?? new Detail(modality,AirFactor(config),[]);
         if (detail.Lines.Length==0) detail=detail with { Modality=modality };
         var rows=detail.Lines.Length==0 ? Array.Empty<CalculatedLine>() : Validate(detail,equipment.Select(x=>x.Id).ToHashSet());
-        return new { operation.Version, detail.Modality, detail.AirFactor, lines=rows,
+        return new { operation.Version, detail.Modality, detail.AirFactor, detail.ConfirmedAtUtc, detail.ConfirmedBy, permissions.CanEdit, permissions.CanConfirm, permissions.Teams, lines=rows,
             equipment=equipment.Select(e=>new { equipment=e, totals=Sum(rows.Where(r=>r.Line.EquipmentId==e.Id),detail.Modality,detail.AirFactor) }),
             totals=rows.Length==0 ? null : Sum(rows,detail.Modality,detail.AirFactor),
             legacyTotals=new { packageCount=opening["packageCount"], grossKg=opening["actualWeightKg"] ?? opening["weightKg"],

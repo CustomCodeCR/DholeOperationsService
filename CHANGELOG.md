@@ -1,6 +1,7 @@
 ## [1.22.0] - 2026-12-20
 
 - Modelo de mercancías, cálculos, permisos, auditoría y migración aditiva.
+- Fase 2: confirmación persistida, invalidación al modificar líneas y proyección de permisos de edición/confirmación.
 
 ## [1.21.4] - 2026-12-19
 
