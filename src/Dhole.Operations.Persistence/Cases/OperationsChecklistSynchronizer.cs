@@ -28,7 +28,7 @@ public static class OperationsChecklistSynchronizer
              OperationsGeneratedChecklistEvidence.Actions.Contains(a.ActionCode)))
             .OrderByDescending(a => a.OccurredAtUtc).ToArrayAsync(ct);
         System.Text.Json.Nodes.JsonObject opening;
-        try { opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson)); }
+        try { opening = OperationsCargoDetail.OperationalFacts(operation.Id,operation.OpeningDataJson,operation.CargoDetailJson); }
         catch (Exception ex) when (ex is JsonException or ArgumentException) { return; }
         var changed = false;
         // Bind pending team-owned work only to an actual, unambiguous stage for that owner.
