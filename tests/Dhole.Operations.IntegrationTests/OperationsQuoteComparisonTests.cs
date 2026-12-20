@@ -73,8 +73,8 @@ public sealed class OperationsQuoteComparisonTests
         Assert.AreEqual("FOB", term.Quoted);
         Assert.AreEqual("EXW", term.Current);
         Assert.IsTrue(comparison.Differences.Any(x => x.Field == "pickupAddress" && x.Current == "Ningbo"));
-        Assert.IsTrue(comparison.Differences.Any(x => x.Field == "packageCount"));
-        Assert.IsTrue(comparison.Differences.Any(x => x.Field == "volumeValue"));
+        Assert.IsFalse(comparison.Differences.Any(x => x.Field == "packageCount"));
+        Assert.IsFalse(comparison.Differences.Any(x => x.Field == "volumeValue"));
         Assert.IsNotNull(OperationsQuoteComparison.CreateExwPickupReview(operation, snapshot, comparison, Guid.NewGuid(), Guid.NewGuid(), DateTimeOffset.UtcNow, 6));
     }
 

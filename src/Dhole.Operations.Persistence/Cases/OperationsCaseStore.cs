@@ -76,6 +76,15 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             input.ActorUserId, DateTimeOffset.UtcNow, ct))
             throw new ArgumentException("GCF reference already used.");
         operation.OpeningDataJson = gcfData.ToJsonString();
+        if (input.InitialCargo is { } initialCargo && initialCargo.Detail.Lines.Length > 0)
+        {
+            var cargo = OperationsCargoDetail.BindInitial(initialCargo,operation.Id,operation.ModalityCode,gcfData);
+            operation.CargoDetailJson = JsonSerializer.Serialize(cargo);
+            OperationsAuditWriter.Case(db,operation.Id,null,input.ActorUserId,"operations.cargo.detail.updated",
+                null,new { detail=cargo, source="MANUAL_OPENING" });
+            Enqueue("operations.case.cargo.changed.v1",new {caseId=operation.Id,version=operation.Version});
+        }
+
         var openingStage = new OperationsCaseStage { CaseId = operation.Id, DepartmentCode = "APERTURAS" };
         if (input.SendDirectlyToOrigin)
         {

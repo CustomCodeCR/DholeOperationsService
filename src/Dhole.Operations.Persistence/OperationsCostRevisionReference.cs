@@ -223,6 +223,20 @@ public static class OperationsCostRevisionReference
                         if (commerciallyAccepted) { CopyNested("cargo", "overweight", "cargoLinesJson"); Copy("equipment"); }
                         break;
                     case "volumeValue": CopyNested("cargo", "volumeCbm"); break;
+                    case "cargoDimensions":
+                    case "cargoStackability":
+                    case "cargoLengthCm":
+                    case "cargoWidthCm":
+                    case "cargoHeightCm":
+                        CopyNested("cargo", "cargoLinesJson");
+                        break;
+                    case "cargoChargeableKg":
+                        CopyNested("cargo", "airChargeableWeightKg");
+                        break;
+                    case "cargoOverweightUnits":
+                        CopyNested("cargo", "overweightUnits", "overweightThresholdKg", "overweight");
+                        Copy("equipment");
+                        break;
                     case "carrierReference": CopyNested("providers", "carrierId", "carrierName", "carrierCode"); break;
                     case "agentReference": CopyNested("providers", "agentId", "agentName", "agentCode"); break;
                     default: reason = "Campo operativo no conciliable: " + field.Label; return false;

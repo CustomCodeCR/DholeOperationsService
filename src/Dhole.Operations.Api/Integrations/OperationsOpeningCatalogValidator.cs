@@ -289,6 +289,7 @@ public sealed class OperationsOpeningCatalogValidator(IHttpClientFactory factory
             "service" => new[] { "pricing-services" },
             "landEquipment" => new[] { "land-equipment-sizes" },
             "containerType" => new[] { "container-types" },
+            "packageType" => new[] { "cargo-package-types" },
             _ => Array.Empty<string>()
         };
         if (groups.Length == 0 || id == Guid.Empty) return new("OPERATIONS_ORIGIN_CATALOG_INVALID", 400, [field]);
@@ -331,7 +332,7 @@ public sealed class OperationsOpeningCatalogValidator(IHttpClientFactory factory
                         actualId == id && item.TryGetProperty("isActive", out var active) && active.ValueKind == JsonValueKind.True &&
                         Text(item, "value").Length > 0);
                     if (verified.ValueKind != JsonValueKind.Undefined && (field != "airConnectionAirport" || Matches(verified, new Selection("pol", field, id.ToString("D"), Text(verified, "code"), Text(verified, "value"), "APT"))))
-                        return new(null, 200, [], Text(verified, "value"), Text(verified, "code"));
+                        return new(null, 200, [], Text(verified, field == "packageType" ? "label" : "value"), Text(verified, "code"));
                 }
             }
             return new("OPERATIONS_ORIGIN_CATALOG_INVALID", 400, [field]);

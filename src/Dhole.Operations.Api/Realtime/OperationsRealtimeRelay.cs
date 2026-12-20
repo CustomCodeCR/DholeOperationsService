@@ -42,7 +42,7 @@ public sealed class OperationsRealtimeRelay(
                     company = await db.Cases.AsNoTracking().Where(c => c.Id == caseId)
                         .Select(c => (Guid?)c.CompanyId).SingleOrDefaultAsync(stoppingToken);
                     foreach (var subscription in subscriptions.ForCase(caseId))
-                        await DeliverAsync(subscription, eventId, true, stoppingToken);
+                        await DeliverAsync(subscription, eventId, true, stoppingToken, projection.Version, type.GetString());
                 }
                 else if (projection.TeamId is Guid teamId)
                 {
@@ -67,8 +67,8 @@ public sealed class OperationsRealtimeRelay(
                         var companies = await db.Teams.AsNoTracking().Select(t => t.CompanyId)
                             .Union(db.Cases.AsNoTracking().Select(c => c.CompanyId)).Distinct().ToArrayAsync(stoppingToken);
                         foreach (var tenant in companies)
-                            await hub.Clients.Group($"operations:dashboard:{tenant:N}").SendAsync("operationsDashboardChanged", cancellationToken: stoppingToken);
-                        await hub.Clients.Group("operations:dashboard:admin").SendAsync("operationsDashboardChanged", cancellationToken: stoppingToken);
+                            await hub.Clients.Group($"operations:dashboard:{tenant:N}").SendAsync("operationsDashboardChanged", new { eventId }, cancellationToken: stoppingToken);
+                        await hub.Clients.Group("operations:dashboard:admin").SendAsync("operationsDashboardChanged", new { eventId }, cancellationToken: stoppingToken);
                         return;
                     }
                     company = schedule.CompanyId;
@@ -77,9 +77,9 @@ public sealed class OperationsRealtimeRelay(
                 // Tenant comes from the persisted resource, not the producer payload.
                 if (!company.HasValue) return;
                 await hub.Clients.Group("operations:dashboard:admin")
-                    .SendAsync("operationsDashboardChanged", cancellationToken: stoppingToken);
+                    .SendAsync("operationsDashboardChanged", new { eventId }, cancellationToken: stoppingToken);
                 await hub.Clients.Group($"operations:dashboard:{company.Value:N}")
-                    .SendAsync("operationsDashboardChanged", cancellationToken: stoppingToken);
+                    .SendAsync("operationsDashboardChanged", new { eventId }, cancellationToken: stoppingToken);
             }
             catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
             { logger.LogWarning("Operations realtime invalidation failed ({ErrorType})", ex.GetType().Name); }
@@ -90,7 +90,7 @@ public sealed class OperationsRealtimeRelay(
     }
 
     private async Task DeliverAsync(OperationsRealtimeSubscriptions.Subscription subscription, Guid eventId,
-        bool notifyChange, CancellationToken ct)
+        bool notifyChange, CancellationToken ct, long? version = null, string? eventName = null)
     {
         try
         {
@@ -106,7 +106,7 @@ public sealed class OperationsRealtimeRelay(
             }
             if (notifyChange && subscriptions.IsCurrent(subscription))
                 await hub.Clients.Client(subscription.ConnectionId)
-                    .SendAsync("operationsChanged", new { eventId, eventName = "operations.changed", caseId = subscription.CaseId }, ct);
+                    .SendAsync("operationsChanged", new { eventId, eventName = "operations.changed", sourceEventName = eventName, caseId = subscription.CaseId, version }, ct);
         }
         catch (Exception error) when (!ct.IsCancellationRequested)
         {

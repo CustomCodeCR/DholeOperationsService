@@ -28,6 +28,21 @@ public sealed class OperationsRealtimeHardeningTests
     }
 
     [TestMethod]
+    public void CargoMutationAndReviewResolutionUseSameAuthorizedCaseProjection()
+    {
+        var id=Guid.NewGuid();
+        foreach (var name in new[]{"operations.case.cargo.changed.v1","operations.discrepancy.detected.v1","operations.case.updated.v1"})
+        {
+            var payload=JsonSerializer.Serialize(new { caseId=id,version=42 });
+            var result=OperationsRealtimeEnvelope.Parse(name,payload);
+            Assert.IsNotNull(result);
+            Assert.AreEqual(id,result.CaseId);
+            Assert.AreEqual(42L,result.Version);
+            Assert.AreEqual(result.Fingerprint,OperationsRealtimeEnvelope.Fingerprint(payload));
+        }
+    }
+
+    [TestMethod]
     public void DuplicateFingerprintAndQuarantineIdentityAreDeterministic()
     {
         var payload = JsonSerializer.Serialize(new { caseId = Guid.NewGuid(), version = 1, fingerprint = new string('A', 64) });
