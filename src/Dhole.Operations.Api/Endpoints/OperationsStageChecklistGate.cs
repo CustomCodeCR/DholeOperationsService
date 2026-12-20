@@ -41,7 +41,7 @@ internal static class OperationsStageChecklistGate
              t.CaseStageId == null && t.OwnerTeamId == stage.TeamId)).ToArrayAsync(ct);
         var pending = OperationsStageChecklistPolicy.Pending(rules, tasks, transitionRule);
         pending=pending.Concat(destinationChecks.Where(c=>!c.Complete).Select(c=>c.Code)).Distinct(StringComparer.Ordinal).ToArray();
-        var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
+        var opening = OperationsCargoDetail.OperationalFacts(operation.Id,operation.OpeningDataJson,operation.CargoDetailJson);
         if (stage.DepartmentCode == "COORDINACION_ORIGEN" && OperationsMaritimeChecklistPolicy.Applies(operation.ModalityCode, opening))
         {
             var fclDocuments = await db.Documents.AsNoTracking().Where(d => d.Status != "REMOVED" && d.CaseId == operation.Id && d.AccessClass == OperationsDocumentPolicy.Operational).ToArrayAsync(ct);

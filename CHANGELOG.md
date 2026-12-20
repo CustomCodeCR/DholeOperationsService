@@ -1,3 +1,7 @@
+## [1.22.2] - 2026-12-20
+
+- Persistir conjuntamente equipos físicos, mercancías y estado de Origen; conservar identidad y metadatos históricos, validar totales y reconciliar checklist con carga confirmada.
+
 ## [1.22.1] - 2026-12-20
 
 - Candidato de corrección: edición operativa inline y registros secundarios en borrador compartido; persistencia de mercancías coordinada y permisos por etapa. Validación integral pendiente.

@@ -34,7 +34,7 @@ public static class OperationsCaseWorkspaceEndpoints
 
     public sealed record UpdateOriginStatusRequest(long ExpectedVersion, string StatusCode);
     public sealed record ConfirmOriginWeightRequest(long ExpectedVersion, decimal Value, string Unit);
-    public sealed record UpdateOriginPlanningRequest(long ExpectedVersion, string? Etd, string? Eta, string? ConsolidationReference, string? ClientPoReference = null, string? InvoiceReference = null, string? ConsolidationId = null, int? ConsolidationNumber = null, string? BookingNumber = null, string? BookingConfirmedDate = null, string? ShippingOrderDate = null, Dictionary<string, JsonElement>? OriginDetails = null, Dictionary<string, OperationsOpeningCatalogValidator.OriginRouteSelection>? Route = null, string? Incoterm = null, decimal? ActualWeightValue = null, string? ActualWeightUnit = null, string? ShipmentType = null, string? TransportType = null, Guid? CarrierId = null, Guid? AgentId = null, string? Airline = null, string? ItineraryId = null, string? GcfMode = null, string? GcfValue = null, JsonElement? PickupLocations = null, Guid? PickupServiceId = null, Guid? OriginTeamId = null, Guid? OriginUserId = null, PlannedEquipment[]? Equipment = null, bool GeneralEdit = false, Guid? AssignmentStageId = null, Guid? AssignmentTeamId = null, Guid? AssignmentUserId = null, OperationsCargoDetailEndpoints.Edit? Cargo = null);
+    public sealed record UpdateOriginPlanningRequest(long ExpectedVersion, string? Etd, string? Eta, string? ConsolidationReference, string? ClientPoReference = null, string? InvoiceReference = null, string? ConsolidationId = null, int? ConsolidationNumber = null, string? BookingNumber = null, string? BookingConfirmedDate = null, string? ShippingOrderDate = null, Dictionary<string, JsonElement>? OriginDetails = null, Dictionary<string, OperationsOpeningCatalogValidator.OriginRouteSelection>? Route = null, string? Incoterm = null, decimal? ActualWeightValue = null, string? ActualWeightUnit = null, string? ShipmentType = null, string? TransportType = null, Guid? CarrierId = null, Guid? AgentId = null, string? Airline = null, string? ItineraryId = null, string? GcfMode = null, string? GcfValue = null, JsonElement? PickupLocations = null, Guid? PickupServiceId = null, Guid? OriginTeamId = null, Guid? OriginUserId = null, PlannedEquipment[]? Equipment = null, bool GeneralEdit = false, Guid? AssignmentStageId = null, Guid? AssignmentTeamId = null, Guid? AssignmentUserId = null, OperationsCargoDetailEndpoints.Edit? Cargo = null, UpdateOriginStatusRequest? Status = null);
     public sealed record PlannedEquipment(Guid EquipmentCatalogId, int Quantity);
 
     public static bool TryExwPickupLocations(JsonElement input, out JsonArray? points)
@@ -695,7 +695,7 @@ public static class OperationsCaseWorkspaceEndpoints
             if (actor is null || !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
             if (input.GeneralEdit)
             {
-                if (input.Cargo is not null) return Results.Forbid();
+                if (input.Cargo is not null || input.Status is not null) return Results.Forbid();
                 if (!await access.CanEditGeneralCaseAsync(id, http.User, ct)) return Results.Forbid();
                 if (input.Etd is not null || input.Eta is not null || input.ConsolidationReference is not null ||
                     input.ClientPoReference is not null || input.InvoiceReference is not null || input.ConsolidationId is not null ||
@@ -1195,7 +1195,17 @@ public static class OperationsCaseWorkspaceEndpoints
                     return Results.Conflict(new { code = "OPERATIONS_GCF_REFERENCE_CONFLICT" });
             }
             catch (ArgumentException) { return Results.BadRequest(new { code = "OPERATIONS_GCF_REFERENCE_INVALID" }); }
-            if (!OperationsCargoDetail.PreservesEquipment(OperationsCargoDetail.Read(operation.CargoDetailJson),previousData,data))
+            if (input.Cargo?.Equipment is not null)
+            {
+                if (input.Cargo.Stage != "COORDINACION_ORIGEN" || input.Equipment is not null ||
+                    input.OriginDetails?.ContainsKey("equipment") == true) return Results.BadRequest(new { code="OPERATIONS_ORIGIN_EQUIPMENT_INVALID" });
+                var equipmentFailure = await OperationsCargoDetailEndpoints.ApplyEquipmentAsync(operation,input.Cargo,data,
+                    catalog,http.Request.Headers.Authorization.ToString(),ct);
+                if (equipmentFailure is not null) return equipmentFailure;
+                OperationsAuditWriter.Case(db,id,stage.Id,actor.Value,"operations.origin.equipment-plan.updated",
+                    previousData["equipmentUnits"],data["equipmentUnits"]);
+            }
+            else if (!OperationsCargoDetail.PreservesEquipment(OperationsCargoDetail.Read(operation.CargoDetailJson),previousData,data))
                 return Results.Conflict(new { code = "OPERATIONS_CARGO_DETAIL_EQUIPMENT_REVIEW_REQUIRED" });
             var cargoChanged = false;
             if (input.Cargo is not null)
@@ -1207,8 +1217,14 @@ public static class OperationsCaseWorkspaceEndpoints
                 cargoChanged = outcome.Changed;
             }
             operation.OpeningDataJson = data.ToJsonString();
+            if (input.Status is not null)
+            {
+                if (!OperationsCaseAccess.HasScope(http.User,"dhole.operations.origin.edit-progress")) return Results.Forbid();
+                var outcome=await ApplyOriginStatusAsync(operation,stage,input.Status,actor.Value,db,ct);
+                if (outcome.Error is not null) return outcome.Error;
+            }
             if (newPickupReview is null && (classificationChanged || input.Route is { Count: > 0 } || input.Incoterm is not null ||
-                input.CarrierId.HasValue || input.AgentId.HasValue || input.Airline is not null || input.Equipment is not null ||
+                input.CarrierId.HasValue || input.AgentId.HasValue || input.Airline is not null || input.Equipment is not null || input.Cargo?.Equipment is not null ||
                 input.OriginDetails?.Keys.Any(k => k is "carrier" or "roadCarrier" or "airlineId") == true))
                 await OperationsCommercialReviewEndpoints.TryQueueRouteCommercialReviewAsync(operation, previousData.ToJsonString(),
                     previousModality, actor.Value, http, access, db, configuration, ct);
@@ -1330,41 +1346,12 @@ public static class OperationsCaseWorkspaceEndpoints
                 !await access.CanEditAssignedStageAsync(stage.Id, http.User, ct))
                 return Results.Forbid();
 
-            var status = input.StatusCode?.Trim().ToUpperInvariant();
-            var allowed = OperationsOriginStatusPolicy.Allowed(operation.ModalityCode, operation.OpeningDataJson);
-            if (status is null || !allowed.Contains(status, StringComparer.Ordinal))
-                return Results.BadRequest(new { code = "ORIGIN_STATUS_NOT_APPLICABLE" });
-            var progress = await db.OriginProgress.SingleOrDefaultAsync(x => x.CaseStageId == stage.Id, ct);
-            if (progress?.ActualDepartureAtUtc is not null)
-                return Results.Conflict(new { code = "ORIGIN_ALREADY_IN_TRANSIT" });
-            var currentVersion = progress?.Version ?? 0L;
-            if (currentVersion != input.ExpectedVersion)
-                return Results.Conflict(new { code = "ORIGIN_VERSION_CONFLICT", currentVersion });
-            if (progress is null)
-            {
-                progress = new OperationsOriginProgress { CaseStageId = stage.Id, Version = 0 };
-                db.OriginProgress.Add(progress);
-            }
-            var beforeStatus = progress.StatusCode;
-            if (beforeStatus == status)
-                return Results.Ok(new { progress.StatusCode, progress.Version });
-            progress.StatusCode = status;
-            progress.UpdatedAtUtc = DateTimeOffset.UtcNow;
-            progress.Version++;
-            if (stage.Status == "READY")
-            {
-                stage.Status = "IN_PROGRESS";
-                stage.StartedAtUtc ??= DateTimeOffset.UtcNow;
-                stage.Version++;
-            }
+            var outcome = await ApplyOriginStatusAsync(operation,stage,input,actor.Value,db,ct);
+            if (outcome.Error is not null) return outcome.Error;
+            var progress = outcome.Progress!;
+            if (!outcome.Changed) return Results.Ok(new { progress.StatusCode, progress.Version });
             operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
             operation.Version++;
-            OperationsAuditWriter.Case(db, id, stage.Id, actor.Value,
-                "operations.origin.status.changed", new { status = beforeStatus },
-                new { status, progress.Version });
-            db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.origin.status-changed.v1",
-                JsonSerializer.Serialize(new { caseId = id, stageId = stage.Id,
-                    statusCode = status, version = operation.Version })));
             try { await db.SaveChangesAsync(ct); }
             catch (DbUpdateConcurrencyException)
             {
@@ -1374,6 +1361,40 @@ public static class OperationsCaseWorkspaceEndpoints
         });
 
         return app;
+    }
+
+    internal static async Task<(OperationsOriginProgress? Progress,bool Changed,IResult? Error)> ApplyOriginStatusAsync(
+        OperationsCase operation, OperationsCaseStage stage, UpdateOriginStatusRequest input, Guid actor,
+        OperationsDbContext db, CancellationToken ct)
+    {
+        var status=input.StatusCode?.Trim().ToUpperInvariant();
+        var allowed=OperationsOriginStatusPolicy.Allowed(operation.ModalityCode,operation.OpeningDataJson);
+        if (status is null || !allowed.Contains(status,StringComparer.Ordinal))
+            return (null,false,Results.BadRequest(new {code="ORIGIN_STATUS_NOT_APPLICABLE"}));
+        var progress=await db.OriginProgress.SingleOrDefaultAsync(x=>x.CaseStageId==stage.Id,ct);
+        if (progress?.ActualDepartureAtUtc is not null)
+            return (null,false,Results.Conflict(new {code="ORIGIN_ALREADY_IN_TRANSIT"}));
+        var currentVersion=progress?.Version ?? 0L;
+        if (currentVersion!=input.ExpectedVersion)
+            return (null,false,Results.Conflict(new {code="ORIGIN_VERSION_CONFLICT",currentVersion}));
+        var before=progress?.StatusCode ?? "ORIGIN_COORDINATION";
+        if (progress is null)
+        {
+            progress=new OperationsOriginProgress {CaseStageId=stage.Id,Version=0};
+            if (before==status) return (progress,false,null);
+            db.OriginProgress.Add(progress);
+        }
+        if (before==status) return (progress,false,null);
+        progress.StatusCode=status;progress.UpdatedAtUtc=DateTimeOffset.UtcNow;progress.Version++;
+        if (stage.Status=="READY")
+        {
+            stage.Status="IN_PROGRESS";stage.StartedAtUtc ??=DateTimeOffset.UtcNow;stage.Version++;
+        }
+        OperationsAuditWriter.Case(db,operation.Id,stage.Id,actor,"operations.origin.status.changed",
+            new {status=before},new {status,progress.Version});
+        db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.origin.status-changed.v1",
+            JsonSerializer.Serialize(new {caseId=operation.Id,stageId=stage.Id,statusCode=status,version=operation.Version+1})));
+        return (progress,true,null);
     }
 
     // Case revision belongs to the caller; booking and document writes are atomic with status and outbox.

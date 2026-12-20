@@ -7,6 +7,7 @@ using Dhole.Operations.Domain.Models;
 using Dhole.Operations.Domain.Services;
 using Dhole.Operations.Persistence;
 using Dhole.Operations.Persistence.Audit;
+using Dhole.Operations.Persistence.Cases;
 using Dhole.Operations.Persistence.Messaging;
 using Microsoft.EntityFrameworkCore;
 using static Dhole.Operations.Domain.Services.OperationsCargoDetail;
@@ -15,7 +16,7 @@ namespace Dhole.Operations.Api.Endpoints;
 
 public static class OperationsCargoDetailEndpoints
 {
-    public record Edit(long ExpectedVersion, Guid? TeamId, Line[] Lines, bool Confirm = false, string? Stage = null);
+    public record Edit(long ExpectedVersion, Guid? TeamId, Line[] Lines, bool Confirm = false, string? Stage = null, EquipmentEdit[]? Equipment = null);
     private record TeamChoice(Guid Id, string Name);
     private record CargoAccess(bool CanEdit, bool CanConfirm, TeamChoice[] Teams);
 
@@ -43,7 +44,7 @@ public static class OperationsCargoDetailEndpoints
             var permissions = await Permissions(operation,http,db,access,ct);
             if (!permissions.CanEdit || input.Confirm && !permissions.CanConfirm) return Results.Forbid();
             if (operation.Version != input.ExpectedVersion) return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" });
-            if (input.Stage == "APERTURAS" || !await CanWriteStageAsync(operation,http,db,access,input.Stage,ct)) return Results.Forbid();
+            if (input.Equipment is not null || input.Stage == "APERTURAS" || !await CanWriteStageAsync(operation,http,db,access,input.Stage,ct)) return Results.Forbid();
             var (changed, failure) = await ApplyInTransactionAsync(operation,input,actor.Value,
                 OperationsCargoMeasurements.Parse(operation.OpeningDataJson),http,db,access,catalog,clients,config,ct);
             if (failure is not null) return failure;
@@ -52,7 +53,7 @@ public static class OperationsCargoDetailEndpoints
             operation.UpdatedAtUtc=DateTimeOffset.UtcNow;
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.cargo.changed.v1",
                 JsonSerializer.Serialize(new { caseId=id,version=operation.Version })));
-            try { await db.SaveChangesAsync(ct); await tx.CommitAsync(ct); }
+            try { await db.SaveChangesAsync(ct); await OperationsChecklistSynchronizer.ReconcileAsync(db,id,ct); await db.SaveChangesAsync(ct); await tx.CommitAsync(ct); }
             catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code="OPERATIONS_CASE_VERSION_CONFLICT" }); }
             return Results.Ok(Project(operation,config,permissions));
         });
@@ -103,7 +104,7 @@ public static class OperationsCargoDetailEndpoints
             next = next with { Lines = validation.Lines! };
             var unchanged = before != null && before.Modality == next.Modality &&
                 before.AirFactor == next.AirFactor && before.Lines.SequenceEqual(next.Lines);
-            if (unchanged && before != null)
+            if (unchanged && before != null && input.Equipment is null)
                 next = next with { ConfirmedAtUtc = before.ConfirmedAtUtc, ConfirmedBy = before.ConfirmedBy };
             if (input.Confirm)
             {
@@ -118,6 +119,64 @@ public static class OperationsCargoDetailEndpoints
             OperationsAuditWriter.Case(db,operation.Id,null,actor,"operations.cargo.detail.updated",
                 new { detail=before,teamId },new { detail=next,teamId });
             return (true,null);
+    }
+
+    internal static async Task<IResult?> ApplyEquipmentAsync(OperationsCase operation, Edit input, JsonObject opening,
+        OperationsOpeningCatalogValidator catalog, string authorization, CancellationToken ct)
+    {
+        var mode=Modality(operation.ModalityCode,opening);
+        var requested=input.Equipment!;
+        if (input.Lines is null) return Results.BadRequest(new {code="CARGO_INVALID"});
+        if (!IsFull(mode) || requested.Length is < 1 or > 100 ||
+            requested.Any(e=>e is null || e.Id==Guid.Empty) ||
+            requested.Select(e=>e.Id).Distinct().Count()!=requested.Length)
+            return Results.BadRequest(new {code="OPERATIONS_ORIGIN_EQUIPMENT_INVALID"});
+        var current=EquipmentFor(operation.Id,opening);
+        var oldUnits=opening["equipmentUnits"] as JsonArray;
+        var previous=current.ToDictionary(e=>e.Id);
+        var numbers=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var units=new JsonArray();
+        var plans=new JsonArray();
+        foreach (var e in requested)
+        {
+            previous.TryGetValue(e.Id,out var old);
+            if (new[]{e.Number,e.Seal,e.VehiclePlate}.Any(t=>t?.Length>100) ||
+                (!string.IsNullOrWhiteSpace(e.Number) && !numbers.Add(e.Number.Trim())) ||
+                (!string.IsNullOrWhiteSpace(e.LoadedDate) && !DateOnly.TryParseExact(e.LoadedDate,"yyyy-MM-dd",out _)))
+                return Results.BadRequest(new {code="OPERATIONS_ORIGIN_EQUIPMENT_INVALID"});
+            var row=old is not null && oldUnits is not null && old.Position<oldUnits.Count && oldUnits[old.Position] is JsonObject existing
+                ? (JsonObject)existing.DeepClone() : new JsonObject();
+            string? type=old?.Type, code=row["equipmentCatalogCode"]?.ToString();
+            if (old is null || old.CatalogId!=e.CatalogId)
+            {
+                if (e.CatalogId is not Guid catalogId || catalogId==Guid.Empty)
+                    return Results.BadRequest(new {code="OPERATIONS_ORIGIN_EQUIPMENT_INVALID"});
+                var verified=await catalog.ValidateOriginReferenceAsync(mode=="FTL"?"landEquipment":"containerType",catalogId,authorization,ct);
+                if (verified.ErrorCode is not null) return Results.Json(new {code=verified.ErrorCode,field="equipment"},statusCode:verified.StatusCode);
+                type=verified.Label;code=verified.Code;
+            }
+            // Preserve legacy catalogue code even when the historical unit has no explicit metadata.
+            var oldPlan=(opening["equipment"] as JsonArray ?? new JsonArray()).OfType<JsonObject>()
+                .FirstOrDefault(g=>g["equipmentCatalogId"]?.ToString()==e.CatalogId?.ToString() &&
+                    (e.CatalogId.HasValue || g["equipmentType"]?.ToString()==type));
+            code ??=oldPlan?["equipmentCatalogCode"]?.ToString();
+            row["equipmentId"]=e.Id.ToString("D");
+            row["equipmentCatalogId"]=e.CatalogId?.ToString("D");
+            row["equipmentType"]=type;row["equipmentCatalogCode"]=code;
+            row["containerNumber"]=e.Number?.Trim();row["sealNumber"]=e.Seal?.Trim();
+            row["equipmentLoadedDate"]=e.LoadedDate;row["vehiclePlate"]=e.VehiclePlate?.Trim();
+            row["dangerousGoods"]=e.Imo?.ToString().ToLowerInvariant();row["overweight"]=e.Overweight?.ToString().ToLowerInvariant();
+            units.Add(row);
+            // Keep the legacy operational equipment projection in physical order (and the quote snapshot untouched).
+            var last=plans.LastOrDefault() as JsonObject;
+            if (last is not null && last["equipmentCatalogId"]?.ToString()==e.CatalogId?.ToString() && last["equipmentType"]?.ToString()==type)
+                last["quantity"]=last["quantity"]!.GetValue<int>()+1;
+            else plans.Add(new JsonObject {["equipmentCatalogId"]=e.CatalogId?.ToString("D"),["equipmentCatalogCode"]=code,["equipmentType"]=type,["quantity"]=1});
+        }
+        opening["equipmentUnits"]=units;
+        opening["equipment"]=plans;
+        SetEquipmentConditions(opening,requested);
+        return null;
     }
 
     private static async Task<bool> CanWriteStageAsync(OperationsCase operation,HttpContext http,
@@ -177,9 +236,9 @@ public static class OperationsCargoDetailEndpoints
                             using var doc = JsonDocument.Parse(await response.Content.ReadAsStreamAsync(ct));
                             if (!doc.RootElement.TryGetProperty("cabys",out var items) || items.ValueKind != JsonValueKind.Array)
                                 return (null, Results.Json(new { code="CABYS_INVALID_CONTRACT" },statusCode:503));
-                            var match = items.EnumerateArray().FirstOrDefault(x => x.TryGetProperty("codigo",out var code) && code.ToString()==row.CabysCode);
+                            var match = items.EnumerateArray().FirstOrDefault(x => x.ValueKind == JsonValueKind.Object && x.TryGetProperty("codigo",out var code) && code.ToString()==row.CabysCode);
                             if (match.ValueKind == JsonValueKind.Undefined || !match.TryGetProperty("descripcion",out var description) ||
-                                string.IsNullOrWhiteSpace(description.GetString())) return (null, Results.BadRequest(new { code="CABYS_NOT_FOUND" }));
+                                description.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(description.GetString())) return (null, Results.BadRequest(new { code="CABYS_NOT_FOUND" }));
                             line = line with { CabysDescription=description.GetString() };
                         }
                         catch (Exception e) when (e is HttpRequestException or JsonException or TaskCanceledException)
