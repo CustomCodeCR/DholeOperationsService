@@ -68,9 +68,11 @@ public static class OperationsCargoDetailEndpoints
                     $"q={Uri.EscapeDataString(q.Trim())}&top={Math.Clamp(top ?? 20,1,50)}",ct);
                 if (!response.IsSuccessStatusCode) return Results.Json(new { code="CABYS_UNAVAILABLE" },statusCode:503);
                 using var doc=JsonDocument.Parse(await response.Content.ReadAsStreamAsync(ct));
-                return Results.Json(doc.RootElement.Clone());
+                if (!TryCabysRows(doc.RootElement,out var rows)) return Results.Json(new { code="CABYS_INVALID_CONTRACT" },statusCode:503);
+                return doc.RootElement.ValueKind == JsonValueKind.Object
+                    ? Results.Json(doc.RootElement.Clone()) : Results.Json(new { cabys=rows });
             }
-            catch (Exception e) when (e is HttpRequestException or JsonException or TaskCanceledException)
+            catch (Exception e) when (e is HttpRequestException or JsonException || (e is TaskCanceledException && !ct.IsCancellationRequested))
             { return Results.Json(new { code="CABYS_UNAVAILABLE" },statusCode:503); }
         }).RequireAuthorization();
     }
@@ -234,14 +236,13 @@ public static class OperationsCargoDetailEndpoints
                             using var response = await Cabys(clients,authorization,"codigo="+Uri.EscapeDataString(row.CabysCode),ct);
                             if (!response.IsSuccessStatusCode) return (null, Results.Json(new { code="CABYS_UNAVAILABLE" },statusCode:503));
                             using var doc = JsonDocument.Parse(await response.Content.ReadAsStreamAsync(ct));
-                            if (!doc.RootElement.TryGetProperty("cabys",out var items) || items.ValueKind != JsonValueKind.Array)
+                            if (!TryCabysRows(doc.RootElement,out var items))
                                 return (null, Results.Json(new { code="CABYS_INVALID_CONTRACT" },statusCode:503));
-                            var match = items.EnumerateArray().FirstOrDefault(x => x.ValueKind == JsonValueKind.Object && x.TryGetProperty("codigo",out var code) && code.ToString()==row.CabysCode);
-                            if (match.ValueKind == JsonValueKind.Undefined || !match.TryGetProperty("descripcion",out var description) ||
-                                description.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(description.GetString())) return (null, Results.BadRequest(new { code="CABYS_NOT_FOUND" }));
-                            line = line with { CabysDescription=description.GetString() };
+                            var match = items.FirstOrDefault(x => x.codigo == row.CabysCode);
+                            if (match is null) return (null, Results.BadRequest(new { code="CABYS_NOT_FOUND" }));
+                            line = line with { CabysDescription=match.descripcion };
                         }
-                        catch (Exception e) when (e is HttpRequestException or JsonException or TaskCanceledException)
+                        catch (Exception e) when (e is HttpRequestException or JsonException || (e is TaskCanceledException && !ct.IsCancellationRequested))
                         { return (null, Results.Json(new { code="CABYS_UNAVAILABLE" },statusCode:503)); }
                     }
                     if (string.IsNullOrWhiteSpace(line.CommercialDescription))
@@ -250,6 +251,36 @@ public static class OperationsCargoDetailEndpoints
                 verified.Add(line);
             }
             return (verified.ToArray(),null);
+    }
+
+    // Hacienda returns { cabys: [...] } for text search and a bare array for
+    // exact-code lookups. Pricing transparently returns both formats.
+    private sealed record CabysRow(string codigo,string descripcion);
+    private static bool TryCabysRows(JsonElement root,out CabysRow[] rows)
+    {
+        rows=[];
+        JsonElement array=root;
+        if (root.ValueKind == JsonValueKind.Object)
+        {
+            if (!root.TryGetProperty("cabys",out array)) return false;
+        }
+        if (array.ValueKind != JsonValueKind.Array) return false;
+        var parsed = new List<CabysRow>();
+        foreach (var item in array.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object ||
+                !item.TryGetProperty("codigo",out var code) ||
+                code.ValueKind is not (JsonValueKind.String or JsonValueKind.Number) ||
+                !item.TryGetProperty("descripcion",out var description) ||
+                description.ValueKind != JsonValueKind.String) return false;
+            var canonical=code.ToString();
+            var label=description.GetString()?.Trim();
+            if (canonical.Length != 13 || !canonical.All(c => c is >= '0' and <= '9') ||
+                string.IsNullOrWhiteSpace(label)) return false;
+            parsed.Add(new(canonical,label));
+        }
+        rows=parsed.ToArray();
+        return true;
     }
 
     internal static decimal AirFactor(IConfiguration config) =>

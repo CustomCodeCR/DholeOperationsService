@@ -1,3 +1,7 @@
+## [1.22.3] - 2026-12-20
+
+- Corregir HTTP 500 al interpretar respuesta CABYS por código (array), normalizar contrato y mantener validación de catálogos; peso neto opcional para confirmar.
+
 ## [1.22.2] - 2026-12-20
 
 - Persistir conjuntamente equipos físicos, mercancías y estado de Origen; conservar identidad y metadatos históricos, validar totales y reconciliar checklist con carga confirmada.
