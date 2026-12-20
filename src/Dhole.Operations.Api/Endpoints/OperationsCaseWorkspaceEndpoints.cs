@@ -30,11 +30,11 @@ public static class OperationsCaseWorkspaceEndpoints
         decimal ComplexityPoints,
         string? OriginCountryCode,
         string? DestinationCountryCode,
-        JsonElement? OpeningData = null);
+        JsonElement? OpeningData = null, OperationsCargoDetailEndpoints.Edit? Cargo = null);
 
     public sealed record UpdateOriginStatusRequest(long ExpectedVersion, string StatusCode);
     public sealed record ConfirmOriginWeightRequest(long ExpectedVersion, decimal Value, string Unit);
-    public sealed record UpdateOriginPlanningRequest(long ExpectedVersion, string? Etd, string? Eta, string? ConsolidationReference, string? ClientPoReference = null, string? InvoiceReference = null, string? ConsolidationId = null, int? ConsolidationNumber = null, string? BookingNumber = null, string? BookingConfirmedDate = null, string? ShippingOrderDate = null, Dictionary<string, JsonElement>? OriginDetails = null, Dictionary<string, OperationsOpeningCatalogValidator.OriginRouteSelection>? Route = null, string? Incoterm = null, decimal? ActualWeightValue = null, string? ActualWeightUnit = null, string? ShipmentType = null, string? TransportType = null, Guid? CarrierId = null, Guid? AgentId = null, string? Airline = null, string? ItineraryId = null, string? GcfMode = null, string? GcfValue = null, JsonElement? PickupLocations = null, Guid? PickupServiceId = null, Guid? OriginTeamId = null, Guid? OriginUserId = null, PlannedEquipment[]? Equipment = null, bool GeneralEdit = false, Guid? AssignmentStageId = null, Guid? AssignmentTeamId = null, Guid? AssignmentUserId = null);
+    public sealed record UpdateOriginPlanningRequest(long ExpectedVersion, string? Etd, string? Eta, string? ConsolidationReference, string? ClientPoReference = null, string? InvoiceReference = null, string? ConsolidationId = null, int? ConsolidationNumber = null, string? BookingNumber = null, string? BookingConfirmedDate = null, string? ShippingOrderDate = null, Dictionary<string, JsonElement>? OriginDetails = null, Dictionary<string, OperationsOpeningCatalogValidator.OriginRouteSelection>? Route = null, string? Incoterm = null, decimal? ActualWeightValue = null, string? ActualWeightUnit = null, string? ShipmentType = null, string? TransportType = null, Guid? CarrierId = null, Guid? AgentId = null, string? Airline = null, string? ItineraryId = null, string? GcfMode = null, string? GcfValue = null, JsonElement? PickupLocations = null, Guid? PickupServiceId = null, Guid? OriginTeamId = null, Guid? OriginUserId = null, PlannedEquipment[]? Equipment = null, bool GeneralEdit = false, Guid? AssignmentStageId = null, Guid? AssignmentTeamId = null, Guid? AssignmentUserId = null, OperationsCargoDetailEndpoints.Edit? Cargo = null);
     public sealed record PlannedEquipment(Guid EquipmentCatalogId, int Quantity);
 
     public static bool TryExwPickupLocations(JsonElement input, out JsonArray? points)
@@ -439,7 +439,7 @@ public static class OperationsCaseWorkspaceEndpoints
         // commercial snapshot, CRM executive and validated workflow are immutable here.
         api.MapPatch("/cases/{id:guid}", async (
             Guid id, UpdateCaseRequest request, HttpContext http,
-            OperationsCaseAccess access, OperationsDbContext db, OperationsCrmAccountResolver crm, OperationsOpeningCatalogValidator catalog, CancellationToken ct) =>
+            OperationsCaseAccess access, OperationsDbContext db, OperationsCrmAccountResolver crm, OperationsOpeningCatalogValidator catalog, IHttpClientFactory clients, IConfiguration configuration, CancellationToken ct) =>
         {
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null || !await CanEditApertureAsync(
@@ -554,6 +554,15 @@ public static class OperationsCaseWorkspaceEndpoints
             }
             catch (ArgumentException) { return Results.BadRequest(new { code = "OPERATIONS_GCF_REFERENCE_INVALID" }); }
             operation.OpeningDataJson = gcfData.ToJsonString();
+            var cargoChanged = false;
+            if (request.Cargo is not null)
+            {
+                if (request.Cargo.Stage != "APERTURAS" || request.Cargo.Confirm) return Results.Forbid();
+                var outcome = await OperationsCargoDetailEndpoints.ApplyInTransactionAsync(operation,request.Cargo,
+                    actor.Value,gcfData,http,db,access,catalog,clients,configuration,ct);
+                if (outcome.Error is not null) return outcome.Error;
+                cargoChanged = outcome.Changed;
+            }
             operation.Version++;
             operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
             OperationsAuditWriter.Case(db, id, null, actor.Value, "operations.case.updated",
@@ -562,6 +571,9 @@ public static class OperationsCaseWorkspaceEndpoints
                     operation.DestinationCountryCode, operation.OpeningDataJson, operation.Version });
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
                 JsonSerializer.Serialize(new { caseId = id, version = operation.Version })));
+            if (cargoChanged)
+                db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.cargo.changed.v1",
+                    JsonSerializer.Serialize(new { caseId = id, version = operation.Version })));
             try { await db.SaveChangesAsync(ct); await transaction.CommitAsync(ct); }
             catch (DbUpdateConcurrencyException)
             {
@@ -677,12 +689,13 @@ public static class OperationsCaseWorkspaceEndpoints
         // Operational dates and consolidation are controlled by the Origin stage.
         api.MapPost("/cases/{id:guid}/origin/planning", async (
             Guid id, UpdateOriginPlanningRequest input, HttpContext http,
-            OperationsCaseAccess access, OperationsDbContext db, IConfiguration configuration, OperationsCrmAccountResolver crm, OperationsOpeningCatalogValidator catalog, OperationsItineraryCatalog itineraryCatalog, IOperationsAssignmentEligibility eligibility, CancellationToken ct) =>
+            OperationsCaseAccess access, OperationsDbContext db, IConfiguration configuration, OperationsCrmAccountResolver crm, OperationsOpeningCatalogValidator catalog, OperationsItineraryCatalog itineraryCatalog, IOperationsAssignmentEligibility eligibility, IHttpClientFactory clients, CancellationToken ct) =>
         {
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null || !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
             if (input.GeneralEdit)
             {
+                if (input.Cargo is not null) return Results.Forbid();
                 if (!await access.CanEditGeneralCaseAsync(id, http.User, ct)) return Results.Forbid();
                 if (input.Etd is not null || input.Eta is not null || input.ConsolidationReference is not null ||
                     input.ClientPoReference is not null || input.InvoiceReference is not null || input.ConsolidationId is not null ||
@@ -1184,6 +1197,15 @@ public static class OperationsCaseWorkspaceEndpoints
             catch (ArgumentException) { return Results.BadRequest(new { code = "OPERATIONS_GCF_REFERENCE_INVALID" }); }
             if (!OperationsCargoDetail.PreservesEquipment(OperationsCargoDetail.Read(operation.CargoDetailJson),previousData,data))
                 return Results.Conflict(new { code = "OPERATIONS_CARGO_DETAIL_EQUIPMENT_REVIEW_REQUIRED" });
+            var cargoChanged = false;
+            if (input.Cargo is not null)
+            {
+                if (input.Cargo.Stage != "COORDINACION_ORIGEN") return Results.Forbid();
+                var outcome = await OperationsCargoDetailEndpoints.ApplyInTransactionAsync(operation,input.Cargo,
+                    actor.Value,data,http,db,access,catalog,clients,configuration,ct);
+                if (outcome.Error is not null) return outcome.Error;
+                cargoChanged = outcome.Changed;
+            }
             operation.OpeningDataJson = data.ToJsonString();
             if (newPickupReview is null && (classificationChanged || input.Route is { Count: > 0 } || input.Incoterm is not null ||
                 input.CarrierId.HasValue || input.AgentId.HasValue || input.Airline is not null || input.Equipment is not null ||
@@ -1258,6 +1280,9 @@ public static class OperationsCaseWorkspaceEndpoints
                 before.etd?.ToString(), data["etm"]?.ToString(), "Origen", ct);
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
                 JsonSerializer.Serialize(new { caseId = id, stageId = stage.Id, version = operation.Version })));
+            if (cargoChanged)
+                db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.cargo.changed.v1",
+                    JsonSerializer.Serialize(new { caseId = id, version = operation.Version })));
             try
             {
                 await db.SaveChangesAsync(ct);
