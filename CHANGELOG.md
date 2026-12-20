@@ -1,3 +1,7 @@
+## [1.22.1] - 2026-12-20
+
+- Candidato de corrección: edición operativa inline y registros secundarios en borrador compartido; persistencia de mercancías coordinada y permisos por etapa. Validación integral pendiente.
+
 ## [1.22.0] - 2026-12-20
 
 - Fase 4: contratos y agregaciones documentales, snapshots de preparación inmutables, autorización e historial con huella de cambios; emisión definitiva deshabilitada sin plantilla aprobada.

@@ -10,3 +10,7 @@ These rules apply to DholeWeb, DholeApiGateway, all Dhole microservices and ever
 6. **Required checks:** Configure `Dhole semantic version gate` as a required status check in GitHub branch protection for `develop` and `master`. A workflow alone does not enforce branch protection.
 
 A documentation-only repository is exempt from executable assembly metadata, not from release tracking.
+
+## Operations: operational edit standard
+
+Edit simple fields inline in the stage timeline. Use existing DhModal only for complex child collections; Apply changes updates a shared temporary draft, never writes to the backend. The stage has one Save changes and one Cancel; persist the parent and children together with version checks, transaction, audit and Outbox. Origin and Documentation alone may write cargo with stage authorization; Transit and Destination are read-only. Independent status, notes, checklist and file actions retain their own workflows.
