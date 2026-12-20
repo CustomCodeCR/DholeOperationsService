@@ -102,9 +102,9 @@ public sealed class OperationsCargoRealtimePostgresTests
         {
             await using (var setup = services.CreateAsyncScope())
             {
-                var context=setup.ServiceProvider.GetRequiredService<OperationsDbContext>();
-                await context.Database.MigrateAsync(ct);
-                caseId=(await new CreateManualCaseHandler(new OperationsCaseStore(context)).HandleAsync(
+                var seedContext=setup.ServiceProvider.GetRequiredService<OperationsDbContext>();
+                await seedContext.Database.MigrateAsync(ct);
+                caseId=(await new CreateManualCaseHandler(new OperationsCaseStore(seedContext)).HandleAsync(
                     new CreateManualCaseCommand(Guid.NewGuid(),Guid.NewGuid(),Guid.NewGuid(),"LCL",1,1m,actor),ct)).Id;
             }
             var builder=WebApplication.CreateBuilder();
