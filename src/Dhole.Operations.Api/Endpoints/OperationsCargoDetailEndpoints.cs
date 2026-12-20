@@ -53,50 +53,9 @@ public static class OperationsCargoDetailEndpoints
             var next = new Detail(modality,factor,input.Lines);
             try { Validate(next,equipment.Select(x => x.Id).ToHashSet()); }
             catch (ArgumentException e) { return Results.BadRequest(new { code = "CARGO_INVALID", message = e.Message }); }
-            var previous = before?.Lines.ToDictionary(x => x.Id) ?? new Dictionary<Guid,Line>();
-            var verified = new List<Line>();
-            var authorization = http.Request.Headers.Authorization.ToString();
-            foreach (var row in input.Lines)
-            {
-                previous.TryGetValue(row.Id,out var old);
-                var line = row with { CabysDescription = null, PackageCode = null, PackageName = null };
-                if (row.PackageTypeId is Guid package)
-                {
-                    if (old?.PackageTypeId == package)
-                        line = line with { PackageCode = old!.PackageCode, PackageName = old!.PackageName };
-                    else
-                    {
-                        var resolution = await catalog.ValidateOriginReferenceAsync("packageType",package,authorization,ct);
-                        if (resolution.ErrorCode is not null) return Results.Json(new { code=resolution.ErrorCode },statusCode:resolution.StatusCode);
-                        line = line with { PackageCode=resolution.Code, PackageName=resolution.Label };
-                    }
-                }
-                if (row.CabysCode is not null)
-                {
-                    if (old?.CabysCode == row.CabysCode) line = line with { CabysDescription = old!.CabysDescription };
-                    else
-                    {
-                        try
-                        {
-                            using var response = await Cabys(clients,authorization,"codigo="+Uri.EscapeDataString(row.CabysCode),ct);
-                            if (!response.IsSuccessStatusCode) return Results.Json(new { code="CABYS_UNAVAILABLE" },statusCode:503);
-                            using var doc = JsonDocument.Parse(await response.Content.ReadAsStreamAsync(ct));
-                            if (!doc.RootElement.TryGetProperty("cabys",out var items) || items.ValueKind != JsonValueKind.Array)
-                                return Results.Json(new { code="CABYS_INVALID_CONTRACT" },statusCode:503);
-                            var match = items.EnumerateArray().FirstOrDefault(x => x.TryGetProperty("codigo",out var code) && code.ToString()==row.CabysCode);
-                            if (match.ValueKind == JsonValueKind.Undefined || !match.TryGetProperty("descripcion",out var description) ||
-                                string.IsNullOrWhiteSpace(description.GetString())) return Results.BadRequest(new { code="CABYS_NOT_FOUND" });
-                            line = line with { CabysDescription=description.GetString() };
-                        }
-                        catch (Exception e) when (e is HttpRequestException or JsonException or TaskCanceledException)
-                        { return Results.Json(new { code="CABYS_UNAVAILABLE" },statusCode:503); }
-                    }
-                    if (string.IsNullOrWhiteSpace(line.CommercialDescription))
-                        line = line with { CommercialDescription=old?.CommercialDescription ?? line.CabysDescription };
-                }
-                verified.Add(line);
-            }
-            next = next with { Lines = verified.ToArray() };
+            var validation = await VerifyLinesAsync(input.Lines,before,catalog,clients,http.Request.Headers.Authorization.ToString(),ct);
+            if (validation.Error is not null) return validation.Error;
+            next = next with { Lines = validation.Lines! };
             var unchanged = before != null && before.Modality == next.Modality &&
                 before.AirFactor == next.AirFactor && before.Lines.SequenceEqual(next.Lines);
             if (unchanged && before != null)
@@ -139,7 +98,55 @@ public static class OperationsCargoDetailEndpoints
         }).RequireAuthorization();
     }
 
-    private static decimal AirFactor(IConfiguration config) =>
+    internal static async Task<(Line[]? Lines,IResult? Error)> VerifyLinesAsync(Line[] lines, Detail? before,
+        OperationsOpeningCatalogValidator catalog,IHttpClientFactory clients,string authorization,CancellationToken ct)
+    {
+            var previous = before?.Lines.ToDictionary(x => x.Id) ?? new Dictionary<Guid,Line>();
+            var verified = new List<Line>();
+            foreach (var row in lines)
+            {
+                previous.TryGetValue(row.Id,out var old);
+                var line = row with { CabysDescription = null, PackageCode = null, PackageName = null };
+                if (row.PackageTypeId is Guid package)
+                {
+                    if (old?.PackageTypeId == package)
+                        line = line with { PackageCode = old!.PackageCode, PackageName = old!.PackageName };
+                    else
+                    {
+                        var resolution = await catalog.ValidateOriginReferenceAsync("packageType",package,authorization,ct);
+                        if (resolution.ErrorCode is not null) return (null, Results.Json(new { code=resolution.ErrorCode },statusCode:resolution.StatusCode));
+                        line = line with { PackageCode=resolution.Code, PackageName=resolution.Label };
+                    }
+                }
+                if (row.CabysCode is not null)
+                {
+                    if (old?.CabysCode == row.CabysCode) line = line with { CabysDescription = old!.CabysDescription };
+                    else
+                    {
+                        try
+                        {
+                            using var response = await Cabys(clients,authorization,"codigo="+Uri.EscapeDataString(row.CabysCode),ct);
+                            if (!response.IsSuccessStatusCode) return (null, Results.Json(new { code="CABYS_UNAVAILABLE" },statusCode:503));
+                            using var doc = JsonDocument.Parse(await response.Content.ReadAsStreamAsync(ct));
+                            if (!doc.RootElement.TryGetProperty("cabys",out var items) || items.ValueKind != JsonValueKind.Array)
+                                return (null, Results.Json(new { code="CABYS_INVALID_CONTRACT" },statusCode:503));
+                            var match = items.EnumerateArray().FirstOrDefault(x => x.TryGetProperty("codigo",out var code) && code.ToString()==row.CabysCode);
+                            if (match.ValueKind == JsonValueKind.Undefined || !match.TryGetProperty("descripcion",out var description) ||
+                                string.IsNullOrWhiteSpace(description.GetString())) return (null, Results.BadRequest(new { code="CABYS_NOT_FOUND" }));
+                            line = line with { CabysDescription=description.GetString() };
+                        }
+                        catch (Exception e) when (e is HttpRequestException or JsonException or TaskCanceledException)
+                        { return (null, Results.Json(new { code="CABYS_UNAVAILABLE" },statusCode:503)); }
+                    }
+                    if (string.IsNullOrWhiteSpace(line.CommercialDescription))
+                        line = line with { CommercialDescription=old?.CommercialDescription ?? line.CabysDescription };
+                }
+                verified.Add(line);
+            }
+            return (verified.ToArray(),null);
+    }
+
+    internal static decimal AirFactor(IConfiguration config) =>
         decimal.TryParse(config["OperationsCargo:AirVolumetricFactor"],System.Globalization.NumberStyles.Number,
             System.Globalization.CultureInfo.InvariantCulture,out var factor) && factor > 0 && factor <= 1_000_000m ? factor : DefaultAirFactor;
 

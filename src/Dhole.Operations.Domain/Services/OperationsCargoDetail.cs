@@ -34,6 +34,26 @@ public static class OperationsCargoDetail
     public record Equipment(Guid Id, int Position, string? Number);
     public record Detail(string Modality, decimal AirFactor, Line[] Lines, DateTimeOffset? ConfirmedAtUtc = null, Guid? ConfirmedBy = null);
 
+    // Before an IDTRA exists, equipment IDs belong only to a draft. Map those IDs to
+    // the newly allocated case slots inside the creation transaction.
+    public record InitialInput(Guid[] EquipmentIds, Line[] Lines);
+    public record InitialDetail(Guid[] EquipmentIds, Detail Detail);
+    public static Detail BindInitial(InitialDetail initial, Guid caseId, string modality, JsonObject opening)
+    {
+        var mode = Modality(modality,opening);
+        var equipment = IsFull(mode) ? EquipmentFor(caseId,opening) : [];
+        if (initial.Detail.Modality != mode || initial.Detail.ConfirmedAtUtc.HasValue || initial.Detail.ConfirmedBy.HasValue ||
+            initial.EquipmentIds is null || initial.EquipmentIds.Length != equipment.Length ||
+            initial.EquipmentIds.Any(x=>x==Guid.Empty) || initial.EquipmentIds.Distinct().Count()!=equipment.Length)
+            throw new ArgumentException("Invalid initial cargo equipment mapping.");
+        Validate(initial.Detail,initial.EquipmentIds.ToHashSet());
+        var mapping=initial.EquipmentIds.Select((id,index)=>(DraftId:id,CaseEquipmentId:equipment[index].Id)).ToDictionary(x=>x.DraftId,x=>x.CaseEquipmentId);
+        var bound=initial.Detail with { Lines=initial.Detail.Lines.Select(line=>line.EquipmentId is Guid id
+            ? line with { EquipmentId=mapping[id] } : line).ToArray() };
+        Validate(bound,equipment.Select(e=>e.Id).ToHashSet());
+        return bound;
+    }
+
     public static string Modality(string modality, JsonObject opening) =>
         (opening["shipmentType"]?.ToString() ?? modality).ToUpperInvariant() switch
         { "AEREO" or "AÉREO" or "AIR" or "AIRCONSOL" => "AIR", var m => m };

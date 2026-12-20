@@ -17,7 +17,7 @@ public static class OperationsEndpoints
         Guid CompanyId, Guid AccountId, string ModalityCode,
         Guid? ExecutiveUserId = null, short Priority = 1, decimal ComplexityPoints = 1m,
         string? OriginCountryCode = null, string? DestinationCountryCode = null,
-        System.Text.Json.JsonElement? OpeningData = null, Guid? QuoteRateId = null);
+        System.Text.Json.JsonElement? OpeningData = null, Guid? QuoteRateId = null, OperationsCargoDetail.InitialInput? InitialCargo = null);
 
     public sealed record GcfSequenceRequest(int Year, long NextNumber, long ExpectedNextNumber, string Reason);
     public sealed record IdtraSequenceRequest(long NextNumber, long ExpectedNextNumber, string Reason);
@@ -108,19 +108,19 @@ public static class OperationsEndpoints
         // Resolves the current tenant on the server. The client never infers a
         // company from a user, a selected CRM account, or a hard-coded GUID.
         api.MapGet("/apertures/create-context", async (
-            HttpContext http, OperationsCaseAccess access, CancellationToken ct) =>
+            HttpContext http, OperationsCaseAccess access, IConfiguration configuration, CancellationToken ct) =>
         {
             if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.apertures.view-create-context")) return Results.Forbid();
             if (!OperationsCaseAccess.HasScope(http.User, "operations.case.create"))
                 return Results.Forbid();
             var company = await access.ResolveCompanyIdAsync(http.User, ct);
-            return Results.Ok(new { companyId = company });
+            return Results.Ok(new { companyId = company, airCargoFactor=OperationsCargoDetailEndpoints.AirFactor(configuration) });
         });
 
         api.MapPost("/cases", async (
             NewCaseRequest request, HttpContext http, CreateManualCaseHandler handler,
             OperationsCaseAccess access, OperationsCrmAccountResolver crm, OperationsOpeningCatalogValidator catalogValidator, AssignStageHandler originAssigner, OperationsDbContext db,
-            ILoggerFactory loggerFactory, CancellationToken ct) =>
+            ILoggerFactory loggerFactory, IHttpClientFactory clients, IConfiguration configuration, CancellationToken ct) =>
         {
             var actor = OperationsCaseAccess.UserId(http.User);
             var company = await access.ResolveCompanyIdAsync(http.User, ct);
@@ -165,12 +165,29 @@ public static class OperationsEndpoints
                 var catalogResult = await catalogValidator.ValidateAsync(openingData, http.Request.Headers.Authorization.ToString(), ct);
                 if (catalogResult.ErrorCode is not null)
                     return Results.Json(new { code = catalogResult.ErrorCode, missingFields = catalogResult.Fields }, statusCode: catalogResult.StatusCode);
+                OperationsCargoDetail.InitialDetail? initialCargo = null;
+                if (request.InitialCargo is { } initial)
+                {
+                    if (initial.Lines is null || initial.EquipmentIds is null)
+                        return Results.BadRequest(new {code="CARGO_INVALID"});
+                    if (initial.Lines.Length > 0)
+                    {
+                        var detail = new OperationsCargoDetail.Detail(OperationsCargoDetail.Modality(request.ModalityCode,opening),
+                            OperationsCargoDetailEndpoints.AirFactor(configuration),initial.Lines);
+                        // Check the entire mapping and all measurements before any IDTRA can be allocated.
+                        OperationsCargoDetail.BindInitial(new(initial.EquipmentIds,detail),Guid.Empty,request.ModalityCode,opening);
+                        var validated = await OperationsCargoDetailEndpoints.VerifyLinesAsync(initial.Lines,null,
+                            catalogValidator,clients,http.Request.Headers.Authorization.ToString(),ct);
+                        if (validated.Error is not null) return validated.Error;
+                        initialCargo=new(initial.EquipmentIds,detail with { Lines=validated.Lines! });
+                    }
+                }
                 var result = await handler.HandleAsync(
                     new CreateManualCaseCommand(request.CompanyId,
                         request.AccountId, crmAccount.ExecutiveUserId!.Value, request.ModalityCode,
                         request.Priority, request.ComplexityPoints, actor.Value,
                         request.OriginCountryCode, request.DestinationCountryCode,
-                        openingData, SendDirectlyToOrigin: true, QuoteRateId: request.QuoteRateId), ct);
+                        openingData, SendDirectlyToOrigin: true, QuoteRateId: request.QuoteRateId, InitialCargo: initialCargo), ct);
                 // The persisted pending Origin stage is recovered by the durable worker
                 // even if the immediate assignment fails. Never return failure after creation.
                 try

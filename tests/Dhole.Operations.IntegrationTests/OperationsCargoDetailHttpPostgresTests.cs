@@ -137,6 +137,40 @@ public sealed class OperationsCargoDetailHttpPostgresTests
         Assert.AreEqual(HttpStatusCode.NotFound, denied.StatusCode);
     }
 
+    [TestMethod]
+    [DataRow("FCL")]
+    [DataRow("FTL")]
+    [DataRow("LCL")]
+    [DataRow("LTL")]
+    [DataRow("AIR")]
+    public async Task InitialManualCargoIsSavedWithCaseAndAudit(string mode)
+    {
+        var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
+        if (string.IsNullOrWhiteSpace(connection)) Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
+        var options = new DbContextOptionsBuilder<OperationsDbContext>().UseNpgsql(connection).Options;
+        await using var db = new OperationsDbContext(options);
+        await db.Database.MigrateAsync();
+        var full = IsFull(mode);
+        Guid[] draftIds = full ? [Guid.NewGuid(),Guid.NewGuid()] : [];
+        var actor=Guid.NewGuid();
+        var line = new Line(Guid.NewGuid(),full ? draftIds[1] : null,Cabys,"Oficial","Comercial",Guid.NewGuid(),"BOX","Caja",
+            3,new(10,"KG"),new(8,"KG"),full ? new(2,"CBM") : null,full ? null : new(100,100,100,"CM"),full ? null : true);
+        var opening = full ? """{"equipment":[{"equipmentType":"40HC","quantity":2}]}""" : "{}";
+        var result = await new CreateManualCaseHandler(new OperationsCaseStore(db)).HandleAsync(
+            new CreateManualCaseCommand(Guid.NewGuid(),Guid.NewGuid(),Guid.NewGuid(),mode,1,2m,actor,
+                "CN","CR",opening,InitialCargo:new(draftIds,new(mode,6000,[line]))),CancellationToken.None);
+        var saved = await db.Cases.AsNoTracking().SingleAsync(c=>c.Id==result.Id);
+        var detail = Read(saved.CargoDetailJson)!;
+        Assert.AreEqual(line.Id,detail.Lines[0].Id);
+        var ids=EquipmentFor(saved.Id,OperationsCargoMeasurements.Parse(saved.OpeningDataJson));
+        Assert.AreEqual(full ? ids[1].Id : (Guid?)null,detail.Lines[0].EquipmentId);
+        Assert.AreEqual(30m,Sum(Validate(detail, ids.Select(x=>x.Id).ToHashSet()),mode,6000).GrossKg);
+        Assert.IsNull(detail.ConfirmedAtUtc);
+        Assert.AreEqual(1,await db.CaseAuditEntries.CountAsync(x=>x.CaseId==saved.Id && x.ActionCode=="operations.cargo.detail.updated"));
+        var events=await db.OutboxMessages.Where(x=>x.EventName=="operations.case.cargo.changed.v1").Select(x=>x.PayloadJson).ToListAsync();
+        Assert.IsTrue(events.Any(x=>JsonDocument.Parse(x).RootElement.GetProperty("caseId").GetGuid()==saved.Id));
+    }
+
     private sealed class TestAuth(IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger, UrlEncoder encoder)
         : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
     {

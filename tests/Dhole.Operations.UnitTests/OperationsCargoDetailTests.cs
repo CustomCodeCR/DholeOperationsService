@@ -63,4 +63,26 @@ public sealed class OperationsCargoDetailTests
         Assert.IsTrue(CanConfirm(new("AIR",6000,[air]),new HashSet<Guid>()));
         Assert.IsFalse(CanConfirm(new("AIR",6000,[air with { Stackable=null }]),new HashSet<Guid>()));
     }
+    [TestMethod]
+    [DataRow("FCL")]
+    [DataRow("FTL")]
+    [DataRow("LCL")]
+    [DataRow("LTL")]
+    [DataRow("AIR")]
+    public void InitialDraftBindsStableLineIdentity(string mode)
+    {
+        var full = IsFull(mode);
+        var caseId = Guid.NewGuid();
+        var opening = System.Text.Json.Nodes.JsonNode.Parse(full ? """{"equipment":[{"quantity":2,"equipmentType":"40HC"}]}""" : "{}")!.AsObject();
+        Guid[] draftIds = full ? [Guid.NewGuid(), Guid.NewGuid()] : [];
+        var line = NewLine(full ? draftIds[1] : null);
+        if (full) line = line with { Size=null,Stackable=null,Volume=new(3,"CBM") };
+        var input = new InitialDetail(draftIds,new(mode,6000,[line]));
+        var actual = BindInitial(input,caseId,mode,opening);
+        Assert.AreEqual(line.Id,actual.Lines[0].Id);
+        Assert.AreEqual(full ? EquipmentFor(caseId,opening)[1].Id : (Guid?)null,actual.Lines[0].EquipmentId);
+        Assert.IsNull(actual.ConfirmedAtUtc);
+        if (full) Assert.ThrowsExactly<ArgumentException>(()=>BindInitial(input with { EquipmentIds=[draftIds[0],draftIds[0]] },caseId,mode,opening));
+        Assert.ThrowsExactly<ArgumentException>(()=>BindInitial(input with { Detail=input.Detail with { ConfirmedAtUtc=DateTimeOffset.UtcNow }},caseId,mode,opening));
+    }
 }
