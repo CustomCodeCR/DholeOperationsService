@@ -125,10 +125,15 @@ public static class OperationsOriginDetails
             {
                 // Compatibility with older clients that send identifiers only.
                 for (var i = 0; i < Math.Min(nextUnits.Count, previousUnits.Count); i++)
-                    if (nextUnits[i] is JsonObject next && previousUnits[i] is JsonObject previous &&
-                        string.Equals(next["containerNumber"]?.ToString(), previous["containerNumber"]?.ToString(), StringComparison.OrdinalIgnoreCase))
-                        foreach (var field in new[] { "weightValue", "weightUnit", "volumeValue", "volumeUnit", "packageCount", "packageType", "cargoDescription" })
-                            if (!next.ContainsKey(field) && previous.ContainsKey(field)) next[field] = previous[field]?.DeepClone();
+                    if (nextUnits[i] is JsonObject next && previousUnits[i] is JsonObject previous)
+                    {
+                        if (previous.ContainsKey("equipmentId"))
+                            foreach (var field in new[] { "equipmentId", "equipmentCatalogId", "equipmentType", "equipmentCatalogCode", "dangerousGoods", "overweight" })
+                                if (!next.ContainsKey(field) && previous.ContainsKey(field)) next[field] = previous[field]?.DeepClone();
+                        if (string.Equals(next["containerNumber"]?.ToString(), previous["containerNumber"]?.ToString(), StringComparison.OrdinalIgnoreCase))
+                            foreach (var field in new[] { "weightValue", "weightUnit", "volumeValue", "volumeUnit", "packageCount", "packageType", "cargoDescription" })
+                                if (!next.ContainsKey(field) && previous.ContainsKey(field)) next[field] = previous[field]?.DeepClone();
+                    }
             }
             var canonical = Canonical(key);
             if (key is "whs" or "carrier" && !JsonNode.DeepEquals(details[canonical], normalized))

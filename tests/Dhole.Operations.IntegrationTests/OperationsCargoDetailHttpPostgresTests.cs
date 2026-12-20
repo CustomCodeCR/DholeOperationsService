@@ -180,6 +180,86 @@ public sealed class OperationsCargoDetailHttpPostgresTests
         Assert.IsTrue(events.Any(x=>JsonDocument.Parse(x).RootElement.GetProperty("caseId").GetGuid()==saved.Id));
     }
 
+    [TestMethod]
+    public async Task OriginPlanningPersistsReportedTotalsAndNewEquipmentAtomically()
+    {
+        var connection=Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
+        if (string.IsNullOrWhiteSpace(connection)) Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
+        var actor=Guid.NewGuid(); var catalogId=Guid.NewGuid();
+        var options=new DbContextOptionsBuilder<OperationsDbContext>().UseNpgsql(connection).Options;
+        await using var seed=new OperationsDbContext(options);
+        await seed.Database.MigrateAsync();
+        var created=await new CreateManualCaseHandler(new OperationsCaseStore(seed)).HandleAsync(
+            new CreateManualCaseCommand(Guid.NewGuid(),Guid.NewGuid(),Guid.NewGuid(),"FCL",1,2m,actor,"CN","CR"),CancellationToken.None);
+        var operation=await seed.Cases.SingleAsync(c=>c.Id==created.Id);
+        var opening=OperationsCargoMeasurements.Parse(operation.OpeningDataJson);
+        opening["shipmentType"]="FCL";opening["transportType"]="MARITIME";
+        opening["equipment"]=System.Text.Json.Nodes.JsonNode.Parse("""[{"equipmentType":"40HC","quantity":1}]""");
+        operation.OpeningDataJson=opening.ToJsonString();
+        operation.Status="ACTIVE";
+        var stage=await seed.CaseStages.SingleOrDefaultAsync(x=>x.CaseId==operation.Id && x.DepartmentCode=="COORDINACION_ORIGEN");
+        if (stage is null)
+        {
+            stage=new Dhole.Operations.Domain.Models.OperationsCaseStage {CaseId=operation.Id,DepartmentCode="COORDINACION_ORIGEN"};
+            seed.CaseStages.Add(stage);
+        }
+        stage.Status="READY";
+        await seed.SaveChangesAsync();
+
+        var builder=WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Configuration["Config:ApiBaseUrl"]="http://config.test";
+        builder.Services.AddDbContext<OperationsDbContext>(o=>o.UseNpgsql(connection));
+        builder.Services.AddScoped<OperationsCaseAccess>();
+        builder.Services.AddScoped<OperationsOpeningCatalogValidator>();
+        builder.Services.AddScoped<OperationsCrmAccountResolver>();
+        builder.Services.AddScoped<OperationsAssignedUserLabels>();
+        builder.Services.AddScoped<OperationsItineraryCatalog>();
+        builder.Services.AddSingleton<IOperationsAssignmentEligibility,TestEligibility>();
+        builder.Services.AddAuthentication("test").AddScheme<AuthenticationSchemeOptions,TestAuth>("test",_=>{});
+        builder.Services.AddAuthorization();
+        builder.Services.AddHttpClient("config-operations-opening").ConfigurePrimaryHttpMessageHandler(()=>new CatalogStub(catalogId,false));
+        builder.Services.AddHttpClient("pricing-hbl-freight",client=>client.BaseAddress=new Uri("http://pricing.test/"))
+            .ConfigurePrimaryHttpMessageHandler(()=>new CatalogStub(catalogId,true));
+        await using var app=builder.Build();
+        app.UseAuthentication();app.UseAuthorization();
+        app.MapOperationsCaseWorkspaceEndpoints();
+        app.MapOperationsCargoDetailEndpoints();
+        await app.StartAsync();
+        using var client=app.GetTestClient();
+        client.DefaultRequestHeaders.Authorization=new("Bearer",actor.ToString());
+        var path=$"/api/operations/cases/{operation.Id}/origin/planning";
+        var version=operation.Version;
+        var originalId=EquipmentFor(operation.Id,opening)[0].Id;
+        var line=new Line(Guid.NewGuid(),originalId,Cabys,"Descripción oficial","Líquido de frenos",catalogId,"PALLET","Pallet",558,
+            new(12503,"KG",true),new(10589,"KG",true),new(35,"CBM",true),null,null);
+        using var first=await client.PostAsJsonAsync(path,new {expectedVersion=version,cargo=new {expectedVersion=version,teamId=(Guid?)null,lines=new[]{line},confirm=false,stage="COORDINACION_ORIGEN"}});
+        Assert.AreEqual(HttpStatusCode.OK,first.StatusCode,await first.Content.ReadAsStringAsync());
+        version=(await first.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("version").GetInt64();
+        var newId=Guid.NewGuid();
+        var newLine=line with {Id=Guid.NewGuid(),EquipmentId=newId,Quantity=1,Gross=new(10,"KG",true),Net=null,Volume=new(1,"CBM",true)};
+        EquipmentEdit[] equipment=[new(originalId,catalogId,"FIRST","A","2026-01-01",null,true,false),
+            new(newId,catalogId,"SECOND","B","2026-01-01",null,false,true)];
+        using var second=await client.PostAsJsonAsync(path,new {expectedVersion=version,cargo=new {expectedVersion=version,teamId=(Guid?)null,lines=new[]{line,newLine},confirm=false,stage="COORDINACION_ORIGEN",equipment}});
+        Assert.AreEqual(HttpStatusCode.OK,second.StatusCode,await second.Content.ReadAsStringAsync());
+        await using var verify=new OperationsDbContext(options);
+        var saved=await verify.Cases.AsNoTracking().SingleAsync(x=>x.Id==operation.Id);
+        var real=EquipmentFor(saved.Id,OperationsCargoMeasurements.Parse(saved.OpeningDataJson));
+        CollectionAssert.AreEquivalent(new[]{originalId,newId},real.Select(e=>e.Id).ToArray());
+        Assert.IsTrue(real[0].Imo);Assert.IsFalse(real[0].Overweight);Assert.IsFalse(real[1].Imo);Assert.IsTrue(real[1].Overweight);
+        var detail=Read(saved.CargoDetailJson)!;
+        Assert.IsNull(detail.ConfirmedAtUtc);
+        Assert.HasCount(2,detail.Lines);
+        Assert.AreEqual(12503m,Validate(detail,real.Select(e=>e.Id).ToHashSet())[0].GrossKg);
+        using var conflict=await client.PostAsJsonAsync(path,new {expectedVersion=version,cargo=new {expectedVersion=version,lines=Array.Empty<Line>(),confirm=false,stage="COORDINACION_ORIGEN"}});
+        Assert.AreEqual(HttpStatusCode.Conflict,conflict.StatusCode);
+    }
+
+    private sealed class TestEligibility : IOperationsAssignmentEligibility
+    {
+        public Task<bool> IsEligibleAsync(Guid id,CancellationToken ct)=>Task.FromResult(true);
+    }
+
     private sealed class TestAuth(IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger, UrlEncoder encoder)
         : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
     {
