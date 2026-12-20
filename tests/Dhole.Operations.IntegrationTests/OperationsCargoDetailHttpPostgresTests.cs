@@ -185,7 +185,10 @@ public sealed class OperationsCargoDetailHttpPostgresTests
     {
         var connection=Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
         if (string.IsNullOrWhiteSpace(connection)) Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
-        var actor=Guid.NewGuid(); var catalogId=Guid.NewGuid();
+        var actor=Guid.NewGuid(); var catalogId=Guid.NewGuid(); var carrierId=Guid.NewGuid();
+        const string reportedCode="3611100000000";
+        const string reportedDescription="Llantas (neumáticos) de caucho, para automóviles";
+        var exactResponse="[{\"codigo\":\"3611100000000\",\"descripcion\":\"Llantas (neumáticos) de caucho, para automóviles\"}]";
         var options=new DbContextOptionsBuilder<OperationsDbContext>().UseNpgsql(connection).Options;
         await using var seed=new OperationsDbContext(options);
         await seed.Database.MigrateAsync();
@@ -197,6 +200,7 @@ public sealed class OperationsCargoDetailHttpPostgresTests
         opening["equipment"]=System.Text.Json.Nodes.JsonNode.Parse("""[{"equipmentType":"40HC","quantity":1}]""");
         operation.OpeningDataJson=opening.ToJsonString();
         operation.Status="ACTIVE";
+        operation.Version=12;
         var stage=await seed.CaseStages.SingleOrDefaultAsync(x=>x.CaseId==operation.Id && x.DepartmentCode=="COORDINACION_ORIGEN");
         if (stage is null)
         {
@@ -218,9 +222,9 @@ public sealed class OperationsCargoDetailHttpPostgresTests
         builder.Services.AddSingleton<IOperationsAssignmentEligibility,TestEligibility>();
         builder.Services.AddAuthentication("test").AddScheme<AuthenticationSchemeOptions,TestAuth>("test",_=>{});
         builder.Services.AddAuthorization();
-        builder.Services.AddHttpClient("config-operations-opening").ConfigurePrimaryHttpMessageHandler(()=>new CatalogStub(catalogId,false));
+        builder.Services.AddHttpClient("config-operations-opening").ConfigurePrimaryHttpMessageHandler(()=>new CatalogStub(catalogId,false,carrier:carrierId));
         builder.Services.AddHttpClient("pricing-hbl-freight",client=>client.BaseAddress=new Uri("http://pricing.test/"))
-            .ConfigurePrimaryHttpMessageHandler(()=>new CatalogStub(catalogId,true));
+            .ConfigurePrimaryHttpMessageHandler(()=>new CatalogStub(catalogId,true,exact:()=>exactResponse));
         await using var app=builder.Build();
         app.UseAuthentication();app.UseAuthorization();
         app.MapOperationsCaseWorkspaceEndpoints();
@@ -231,11 +235,23 @@ public sealed class OperationsCargoDetailHttpPostgresTests
         var path=$"/api/operations/cases/{operation.Id}/origin/planning";
         var version=operation.Version;
         var originalId=EquipmentFor(operation.Id,opening)[0].Id;
-        var line=new Line(Guid.NewGuid(),originalId,Cabys,"Descripción oficial","Líquido de frenos",catalogId,"PALLET","Pallet",558,
-            new(12503,"KG",true),new(10589,"KG",true),new(35,"CBM",true),null,null);
-        using var first=await client.PostAsJsonAsync(path,new {expectedVersion=version,cargo=new {expectedVersion=version,teamId=(Guid?)null,lines=new[]{line},confirm=false,stage="COORDINACION_ORIGEN"}});
+        var line=new Line(Guid.NewGuid(),originalId,reportedCode,"NO CONFIAR",reportedDescription,catalogId,"PALLET","Pallet",589,
+            new(15895,"KG",true),null,new(58,"CBM",true),null,null);
+        using var first=await client.PostAsJsonAsync(path,new {expectedVersion=version,carrierId,cargo=new {expectedVersion=version,teamId=(Guid?)null,lines=new[]{line},confirm=false,stage="COORDINACION_ORIGEN"}});
         Assert.AreEqual(HttpStatusCode.OK,first.StatusCode,await first.Content.ReadAsStringAsync());
         version=(await first.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("version").GetInt64();
+        // A malformed upstream response must return 503 and roll back both carrier and cargo.
+        exactResponse="null";
+        var changed=line with {Id=Guid.NewGuid()};
+        using var malformed=await client.PostAsJsonAsync(path,new {expectedVersion=version,carrierId,cargo=new {expectedVersion=version,lines=new[]{changed},confirm=false,stage="COORDINACION_ORIGEN"}});
+        Assert.AreEqual(HttpStatusCode.ServiceUnavailable,malformed.StatusCode,await malformed.Content.ReadAsStringAsync());
+        await using (var check=new OperationsDbContext(options))
+        {
+            var untouched=await check.Cases.AsNoTracking().SingleAsync(x=>x.Id==operation.Id);
+            Assert.AreEqual(version,untouched.Version);
+            Assert.AreEqual(line.Id,Read(untouched.CargoDetailJson)!.Lines.Single().Id);
+        }
+        exactResponse="[{\"codigo\":\"3611100000000\",\"descripcion\":\"Llantas (neumáticos) de caucho, para automóviles\"}]";
         var newId=Guid.NewGuid();
         var newLine=line with {Id=Guid.NewGuid(),EquipmentId=newId,Quantity=1,Gross=new(10,"KG",true),Net=null,Volume=new(1,"CBM",true)};
         EquipmentEdit[] equipment=[new(originalId,catalogId,"FIRST","A","2026-01-01",null,true,false),
@@ -250,7 +266,13 @@ public sealed class OperationsCargoDetailHttpPostgresTests
         var detail=Read(saved.CargoDetailJson)!;
         Assert.IsNull(detail.ConfirmedAtUtc);
         Assert.HasCount(2,detail.Lines);
-        Assert.AreEqual(12503m,Validate(detail,real.Select(e=>e.Id).ToHashSet())[0].GrossKg);
+        var result=Validate(detail,real.Select(e=>e.Id).ToHashSet())[0];
+        Assert.AreEqual(15895m,result.GrossKg);
+        Assert.AreEqual(58m,result.VolumeCbm);
+        Assert.AreEqual(589,result.Line.Quantity);
+        Assert.IsNull(result.NetKg);
+        Assert.AreEqual(reportedDescription,result.Line.CabysDescription);
+        Assert.AreEqual(carrierId.ToString("D"),OperationsCargoMeasurements.Parse(saved.OpeningDataJson)["carrierId"]?.ToString());
         using var conflict=await client.PostAsJsonAsync(path,new {expectedVersion=version,cargo=new {expectedVersion=version,lines=Array.Empty<Line>(),confirm=false,stage="COORDINACION_ORIGEN"}});
         Assert.AreEqual(HttpStatusCode.Conflict,conflict.StatusCode);
     }
@@ -273,11 +295,11 @@ public sealed class OperationsCargoDetailHttpPostgresTests
             return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(identity), Scheme.Name)));
         }
     }
-    private sealed class CatalogStub(Guid package, bool pricing) : HttpMessageHandler
+    private sealed class CatalogStub(Guid package, bool pricing, Func<string>? exact=null, Guid? carrier=null) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
             Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = pricing
-                ? JsonContent.Create(new { cabys = new[] { new { codigo = Cabys, descripcion = "Descripción oficial" } } })
-                : JsonContent.Create(new[] { new { id = package, isActive = true, value = "Caja", label = "Caja", code = "BOX" } }) });
+                ? (exact is not null && request.RequestUri!.Query.Contains("codigo=") ? new StringContent(exact(),System.Text.Encoding.UTF8,"application/json") : JsonContent.Create(new { cabys = new[] { new { codigo = Cabys, descripcion = "Descripción oficial" } } }))
+                : JsonContent.Create(new[] { new { id = package, isActive = true, value = "Caja", label = "Caja", code = "BOX" } }.Concat(carrier.HasValue ? new[] { new { id = carrier.Value, isActive = true, value = "Naviera QA", label = "Naviera QA", code = "CARRIER_QA" } } : [])) });
     }
 }

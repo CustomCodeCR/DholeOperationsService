@@ -232,7 +232,7 @@ public static class OperationsCargoDetail
             (!IsFull(detail.Modality) || equipmentIds.All(id => calculated.Any(row => row.Line.EquipmentId == id))) &&
             calculated.All(row => row.Line.PackageTypeId.HasValue &&
                 !string.IsNullOrWhiteSpace(row.Line.CommercialDescription) &&
-                row.GrossKg.HasValue && row.NetKg.HasValue && row.VolumeCbm.HasValue &&
+                row.GrossKg.HasValue && row.VolumeCbm.HasValue &&
                 (IsFull(detail.Modality) || (row.Line.Size != null && row.Line.Stackable.HasValue)));
     }
 
