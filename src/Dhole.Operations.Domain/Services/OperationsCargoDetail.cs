@@ -43,8 +43,8 @@ public static class OperationsCargoDetail
     // do not depend on a container number, which may not be known yet.
     public static Equipment[] EquipmentFor(Guid caseId, JsonObject opening)
     {
-        var count = OperationsOriginDetails.ExpectedEquipmentCount(opening) ?? 0;
         var units = opening["equipmentUnits"] as JsonArray;
+        var count = OperationsOriginDetails.ExpectedEquipmentCount(opening) ?? units?.Count ?? 0;
         return Enumerable.Range(0,count).Select(i => new Equipment(
             new Guid(SHA256.HashData(Encoding.UTF8.GetBytes($"{caseId:D}:cargo-equipment:{i}")).AsSpan(0,16)),
             i, units != null && i < units.Count ? (units[i] as JsonObject)?["containerNumber"]?.ToString() : null)).ToArray();

@@ -31,6 +31,8 @@ public static class OperationsCargoDetailEndpoints
         {
             var actor = OperationsCaseAccess.UserId(http.User);
             if (!actor.HasValue || !await access.CanReadDocumentAsync(id,http.User,ct)) return Results.NotFound();
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
+            await OperationsStageChecklistGate.LockAsync(db,id,ct);
             var operation = await db.Cases.SingleAsync(x => x.Id == id,ct);
             if (operation.Status is "CANCELLED" or "COMPLETED") return Results.Conflict();
             var allowed = OperationsCaseAccess.IsSystemAdministrator(http.User) || await access.IsCaseLeadershipAsync(id,http.User,ct);
@@ -48,8 +50,12 @@ public static class OperationsCargoDetailEndpoints
             }
             if (!allowed) return Results.Forbid();
             if (operation.Version != input.ExpectedVersion) return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" });
-            if (input.TeamId.HasValue && !await db.TeamMembers.AnyAsync(m => m.TeamId == input.TeamId && m.UserId == actor &&
-                m.Team.IsActive && m.Team.CompanyId == operation.CompanyId,ct)) return Results.Forbid();
+            var memberTeams = await db.TeamMembers.AsNoTracking().Where(m => m.UserId == actor.Value &&
+                m.Team.IsActive && m.Team.CompanyId == operation.CompanyId).Select(m => m.TeamId).Distinct().ToArrayAsync(ct);
+            if (input.TeamId.HasValue && !memberTeams.Contains(input.TeamId.Value)) return Results.Forbid();
+            var teamId = input.TeamId ?? (memberTeams.Length == 1 ? memberTeams[0] : (Guid?)null);
+            if (teamId is null && memberTeams.Length > 1)
+                return Results.BadRequest(new { code="OPERATIONS_CARGO_TEAM_REQUIRED" });
             var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
             var modality = Modality(operation.ModalityCode,opening);
             var equipment = EquipmentFor(id,opening);
@@ -108,10 +114,10 @@ public static class OperationsCargoDetailEndpoints
             operation.Version++;
             operation.UpdatedAtUtc=DateTimeOffset.UtcNow;
             OperationsAuditWriter.Case(db,id,null,actor.Value,"operations.cargo.detail.updated",
-                new { detail=before,teamId=input.TeamId },new { detail=next,teamId=input.TeamId });
+                new { detail=before,teamId },new { detail=next,teamId });
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.cargo.changed.v1",
                 JsonSerializer.Serialize(new { caseId=id,version=operation.Version })));
-            try { await db.SaveChangesAsync(ct); }
+            try { await db.SaveChangesAsync(ct); await tx.CommitAsync(ct); }
             catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code="OPERATIONS_CASE_VERSION_CONFLICT" }); }
             return Results.Ok(Project(operation,config));
         });
@@ -155,8 +161,9 @@ public static class OperationsCargoDetailEndpoints
         return new { operation.Version, detail.Modality, detail.AirFactor, lines=rows,
             equipment=equipment.Select(e=>new { equipment=e, totals=Sum(rows.Where(r=>r.Line.EquipmentId==e.Id),detail.Modality,detail.AirFactor) }),
             totals=rows.Length==0 ? null : Sum(rows,detail.Modality,detail.AirFactor),
-            legacyTotals=new { packageCount=opening["packageCount"], grossKg=opening["actualWeightKg"],
-                estimatedKg=opening["estimatedWeightKg"], volumeCbm=opening["volumeCbm"] },
+            legacyTotals=new { packageCount=opening["packageCount"], grossKg=opening["actualWeightKg"] ?? opening["weightKg"],
+                estimatedKg=opening["estimatedWeightKg"] ?? opening["quotedWeightKg"], volumeCbm=opening["volumeCbm"],
+                volumeValue=opening["volumeValue"], volumeUnit=opening["volumeUnit"], weightValue=opening["weightValue"], weightUnit=opening["weightUnit"] },
             totalsSource=rows.Length==0 ? "LEGACY" : "DETAIL" };
     }
 }
