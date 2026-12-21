@@ -1,3 +1,7 @@
+## [1.23.0] - 2026-12-21 (candidato)
+
+- Modificación atómica de cuenta y división CRM de expedientes, permisos separados, comprobación CRM, auditoría, revisión comercial y evento realtime.
+
 ## [1.22.3] - 2026-12-20
 
 - Corregir HTTP 500 al interpretar respuesta CABYS por código (array), normalizar contrato y mantener validación de catálogos; peso neto opcional para confirmar.

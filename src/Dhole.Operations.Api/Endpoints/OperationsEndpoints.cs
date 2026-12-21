@@ -151,6 +151,7 @@ public static class OperationsEndpoints
                         return Results.BadRequest(new { code = "OPERATIONS_CONSOLIDATION_CASE_NOT_ELIGIBLE" });
                 }
                 opening.Remove("itinerarySelectionId");
+                opening.Remove("customerChangeBaseline");
                 var divisionResult = await crm.ValidateDivisionAsync(request.AccountId, opening,
                     http.Request.Headers.Authorization.ToString(), null, ct);
                 if (divisionResult.ErrorCode is not null)
@@ -344,8 +345,9 @@ public static class OperationsEndpoints
                 var lookup = q.Trim();
                 var hasGuid = Guid.TryParse(lookup, out var guid);
                 var gcfMatches = Dhole.Operations.Persistence.Cases.OperationsGcfReadQuery.MatchingCaseIds(db, pattern);
+                var customerMatches = db.Cases.FromSqlInterpolated($"SELECT c.* FROM operations.operations_cases c WHERE (c.opening_data_json->>'clientName') ILIKE {pattern} OR (c.opening_data_json->>'crmDivisionName') ILIKE {pattern}").Select(c => c.Id);
                 query = query.Where(c =>
-                    gcfMatches.Contains(c.Id) ||
+                    gcfMatches.Contains(c.Id) || customerMatches.Contains(c.Id) ||
                     EF.Functions.ILike(c.Idtra, pattern, @"\") ||
                     EF.Functions.ILike(c.ModalityCode, pattern, @"\") ||
                     (hasGuid && (c.AccountId == guid || c.SourceQuoteId == guid)) ||
@@ -450,8 +452,11 @@ public static class OperationsEndpoints
                 .Select(c => new { c.Id, c.OpeningDataJson }).ToArrayAsync(ct);
             // Manual openings may carry the confirmed account display name without a QUO snapshot.
             foreach (var c in legacyRows)
-                if (!clientNames.TryGetValue(c.Id, out var saved) || string.IsNullOrWhiteSpace(saved))
-                    clientNames[c.Id] = OperationsCommercialSnapshotReader.ClientName(c.OpeningDataJson);
+            {
+                var currentName = OperationsCommercialSnapshotReader.ClientName(c.OpeningDataJson);
+                if (!string.IsNullOrWhiteSpace(currentName) || !clientNames.TryGetValue(c.Id, out var saved) || string.IsNullOrWhiteSpace(saved))
+                    clientNames[c.Id] = currentName;
+            }
             var gcfByCase = legacyRows.ToDictionary(c => c.Id, c =>
             {
                 var refs = gcfRows.Where(g => g.OwnerKey == "case:" + c.Id.ToString()).ToArray();
@@ -465,7 +470,12 @@ public static class OperationsEndpoints
                     matched = current;
                 return new { current, matched };
             });
-            return Results.Ok(new { page = currentPage, pageSize = size, total, items, clientNames, people, gcfByCase });
+            var divisionsByCase = legacyRows.ToDictionary(c => c.Id, c =>
+            {
+                var data = OperationsCargoMeasurements.Parse(c.OpeningDataJson);
+                return new { id = OperationsCustomerChangePolicy.Division(data), name = data["crmDivisionName"]?.ToString() };
+            });
+            return Results.Ok(new { page = currentPage, pageSize = size, total, items, clientNames, people, gcfByCase, divisionsByCase });
         });
 
         api.MapPost("/cases/{id:guid}/stages/{stageId:guid}/assign", async (

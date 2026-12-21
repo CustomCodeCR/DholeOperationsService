@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "1.22.3",
-  "ecosystemVersion": "7.22.5",
-  "releaseId": "DH-20261220-CARGO-PLANNING-7225",
+  "version": "1.23.0",
+  "ecosystemVersion": "7.23.0",
+  "releaseId": "DH-20261221-OPS-CUSTOMER-CHANGE-7230",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261220-CARGO-PLANNING-7225"
+  "businessReleaseId": "DH-20261221-OPS-CUSTOMER-CHANGE-7230"
 }
