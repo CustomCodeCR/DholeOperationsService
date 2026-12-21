@@ -54,6 +54,58 @@ public sealed class OperationsCrmAccountResolver(IHttpClientFactory factory, ICo
         }
         catch (JsonException) { return new(null, "CRM_INVALID_CONTRACT", 503); }
     }
+    public sealed record CustomerIdentity(Guid AccountId, string AccountName, Guid? DivisionId,
+        string? DivisionName, HashSet<Guid> ContactIds);
+    public sealed record CustomerResolution(CustomerIdentity? Identity, string? ErrorCode, int StatusCode);
+
+    public async Task<CustomerResolution> VerifyCustomerAsync(Guid accountId, Guid? divisionId,
+        string authorization, CancellationToken ct)
+    {
+        if (!Uri.TryCreate(configuration["Crm:ApiBaseUrl"], UriKind.Absolute, out var root) ||
+            root.Scheme is not ("http" or "https") || !string.IsNullOrEmpty(root.UserInfo))
+            return new(null, "CRM_NOT_CONFIGURED", 503);
+        if (!AuthenticationHeaderValue.TryParse(authorization, out var bearer) ||
+            !string.Equals(bearer.Scheme, "Bearer", StringComparison.OrdinalIgnoreCase))
+            return new(null, "AUTHORIZATION_REQUIRED", 401);
+        var path = $"api/crm/operations/customer-options/{accountId:D}" +
+            (divisionId.HasValue ? $"?divisionId={divisionId:D}" : "");
+        using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(new Uri(root.ToString().TrimEnd('/') + "/"), path));
+        request.Headers.Authorization = bearer;
+        try
+        {
+            using var response = await factory.CreateClient("crm-operations-contacts")
+                .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+            if (response.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized)
+                return new(null, "CRM_ACCESS_DENIED", (int)response.StatusCode);
+            if (response.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.NotFound)
+                return new(null, "CRM_CUSTOMER_SELECTION_INVALID", 400);
+            if (!response.IsSuccessStatusCode) return new(null, "CRM_UNAVAILABLE", 503);
+            using var doc = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
+            var node = doc.RootElement;
+            if (!node.TryGetProperty("accountId", out var account) || !account.TryGetGuid(out var verifiedAccount) ||
+                verifiedAccount != accountId || !node.TryGetProperty("accountName", out var name) ||
+                name.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(name.GetString()) ||
+                !node.TryGetProperty("divisionId", out var div) || !node.TryGetProperty("divisionName", out var divName) ||
+                !node.TryGetProperty("contactIds", out var contacts) || contacts.ValueKind != JsonValueKind.Array)
+                return new(null, "CRM_INVALID_CONTRACT", 503);
+            Guid? verifiedDivision = div.ValueKind == JsonValueKind.Null ? null : div.GetGuid();
+            string? divisionLabel = divName.ValueKind == JsonValueKind.Null ? null : divName.GetString();
+            if (verifiedDivision != divisionId || (divisionId.HasValue && string.IsNullOrWhiteSpace(divisionLabel)))
+                return new(null, "CRM_INVALID_CONTRACT", 503);
+            var ids = new HashSet<Guid>();
+            foreach (var item in contacts.EnumerateArray())
+            {
+                if (!item.TryGetGuid(out var id) || id == Guid.Empty) return new(null, "CRM_INVALID_CONTRACT", 503);
+                ids.Add(id);
+            }
+            return new(new(accountId, name.GetString()!, verifiedDivision, divisionLabel, ids), null, 200);
+        }
+        catch (HttpRequestException) { return new(null, "CRM_UNAVAILABLE", 503); }
+        catch (TaskCanceledException) when (!ct.IsCancellationRequested) { return new(null, "CRM_TIMEOUT", 503); }
+        catch (Exception error) when (error is JsonException or InvalidOperationException or FormatException)
+        { return new(null, "CRM_INVALID_CONTRACT", 503); }
+    }
+
     public sealed record DivisionResolution(string? ErrorCode, int StatusCode);
 
     // The role-filtered CRM endpoint must explicitly attest its role; an older
@@ -190,7 +242,8 @@ public sealed class OperationsCrmAccountResolver(IHttpClientFactory factory, ICo
             foreach (var row in divisions.EnumerateArray())
                 if (row.TryGetProperty("id", out var candidate) && candidate.ValueKind == JsonValueKind.String &&
                     candidate.TryGetGuid(out var parsed) && parsed == division &&
-                    row.TryGetProperty("name", out var name) && name.ValueKind == JsonValueKind.String)
+                    row.TryGetProperty("name", out var name) && name.ValueKind == JsonValueKind.String &&
+                    (trustedActor.HasValue || !row.TryGetProperty("isActive", out var state) || state.ValueKind == JsonValueKind.True))
                     divisionName = name.GetString();
             if (string.IsNullOrWhiteSpace(divisionName)) return new("CRM_DIVISION_NOT_IN_ACCOUNT", 400);
             var allowed = new HashSet<Guid>();

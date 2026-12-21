@@ -295,6 +295,28 @@ public static class OperationsQuoteComparison
             rows.Add(new(key, label, quotedLabel, actualLabel, "CHANGED", identity,
                 CatalogChange: new(quotedId.Value, actualId.Value)));
         }
+        // Compare canonical CRM IDs after an administrative reassignment.
+        // Older accepted quotes do not carry a CRM division: keep the original
+        // operational identity as an explicitly labelled comparison baseline.
+        var baseline = Get(current, "customerChangeBaseline");
+        if (baseline.ValueKind == JsonValueKind.Object)
+        {
+            void AddCustomer(string field, string label, Guid? previousId, Guid? currentId, string? previousName, string? currentName)
+            {
+                if (previousId == currentId) return;
+                var oldLabel = previousName ?? previousId?.ToString("D") ?? "Sin división";
+                var newLabel = currentName ?? currentId?.ToString("D") ?? "Sin división";
+                if (oldLabel == newLabel) newLabel += " (identificador diferente)";
+                var fingerprint = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{previousId:D}:{currentId:D}")));
+                rows.Add(new(field, label, oldLabel, newLabel, "CHANGED", fingerprint));
+            }
+            AddCustomer("crmAccountId", "Cuenta CRM", CatalogId(quote, "crmAccountId") ?? CatalogId(baseline, "accountId"),
+                operation.AccountId, Text(quote, "clientName") ?? Text(baseline, "accountName"), Text(current, "clientName"));
+            var quoteDivision = CatalogId(quote, "crmDivisionId");
+            AddCustomer("crmDivisionId", quoteDivision.HasValue ? "División CRM" : "División CRM (referencia operativa anterior)",
+                quoteDivision ?? CatalogId(baseline, "divisionId"), CatalogId(current, "crmDivisionId"),
+                Text(quote, "crmDivisionName") ?? Text(baseline, "divisionName"), Text(current, "crmDivisionName"));
+        }
         Add("shipmentType", "Tipo de embarque", Text(quote, "shipmentMode")?.ToUpperInvariant(), Text(current, "shipmentType")?.ToUpperInvariant() ?? operation.ModalityCode.ToUpperInvariant());
         Add("transportType", "Transporte", OperationsOriginTransport.Normalize(Text(quote, "transportType"), Text(quote, "shipmentMode")), OperationsOriginTransport.Normalize(Text(current, "transportType"), operation.ModalityCode));
         var quoteIncoterm = Text(quote, "incoterm");
@@ -576,7 +598,7 @@ public static class OperationsQuoteComparison
     }
 
     public static bool RequiresFullRequotation(Result comparison, int changedCostThreshold = 6) =>
-        comparison.Differences.Any(x => x.Field is "shipmentType" or "transportType" or "incoterm" or "pol" or "poe" or "pod" or "pickupAddress" or "destinationAddress" or "equipment" or "warehouseId" or "cargoLengthCm" or "cargoWidthCm" or "cargoHeightCm" or "cargoDimensions" or "cargoStackability" or "cargoChargeableKg" or "cargoOverweightUnits" or "volumeValue") ||
+        comparison.Differences.Any(x => x.Field is "crmAccountId" or "crmDivisionId" or "shipmentType" or "transportType" or "incoterm" or "pol" or "poe" or "pod" or "pickupAddress" or "destinationAddress" or "equipment" or "warehouseId" or "cargoLengthCm" or "cargoWidthCm" or "cargoHeightCm" or "cargoDimensions" or "cargoStackability" or "cargoChargeableKg" or "cargoOverweightUnits" or "volumeValue") ||
         comparison.Differences.Count(x => x.Field.StartsWith("cost:", StringComparison.Ordinal)) >= Math.Max(1, changedCostThreshold);
 
     public static string Severity(Result comparison, string? reviewStatus, int changedCostThreshold = 6) =>

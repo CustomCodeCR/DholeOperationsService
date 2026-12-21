@@ -862,6 +862,45 @@ public static class OperationsCommercialReviewEndpoints
                 version = operation.Version + 1 })));
     }
 
+    // Reuse the same durable quote-discrepancy queue and identity. Do not edit
+    // an accepted quotation or replace an existing open request.
+    internal static async Task QueueCustomerChangeReviewAsync(OperationsCase operation, Guid actor,
+        string reason, HttpContext http, OperationsDbContext db, IConfiguration configuration, CancellationToken ct)
+    {
+        if (operation.SourceQuoteId is null) return;
+        var key = "operations-quote-discrepancy:" + operation.Id.ToString("N");
+        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0));", ct);
+        var snapshot = await OperationsCostRevisionReference.LoadAsync(db, operation.Id, ct);
+        if (snapshot is null)
+        {
+            // Legacy quote reference remains intact; no fictional snapshot or pricing request.
+            OperationsAuditWriter.Case(db, operation.Id, null, actor,
+                "operations.pricing-review.customer-reference-unavailable", null, new { operation.SourceQuoteId });
+            return;
+        }
+        OperationsQuoteComparison.Result comparison;
+        try { comparison = await CompareAuthorizedAsync(operation, snapshot, http, db, ct); }
+        catch (global::Grpc.Core.RpcException) when (!ct.IsCancellationRequested)
+        { comparison = OperationsQuoteComparison.Compare(operation, snapshot); }
+        var changes = comparison.Differences.ToArray();
+        if (!changes.Any(x => x.Field is "crmAccountId" or "crmDivisionId")) return;
+        if (await db.QuoteDiscrepancyReviews.AnyAsync(x => x.CaseId == operation.Id &&
+            (x.Fingerprint == comparison.Fingerprint || (x.CommercialRevision == snapshot.CommercialRevision &&
+                (x.Status == "PENDING_PRICING" || x.Status == "REVIEWING"))), ct))
+            return; // Existing comparison UI exposes the new differences for amendment.
+        var review = new OperationsQuoteDiscrepancyReview
+        {
+            CaseId = operation.Id, QuoteId = snapshot.QuoteId, AcceptedOptionId = snapshot.AcceptedOptionId,
+            CommercialRevision = snapshot.CommercialRevision, Fingerprint = comparison.Fingerprint,
+            DifferencesJson = JsonSerializer.Serialize(changes), Reason = "Cambio de cliente/división: " + reason,
+            RequestedBy = actor
+        };
+        db.QuoteDiscrepancyReviews.Add(review);
+        db.OutboxMessages.Add(OperationsOutboxFactory.CreateQuoteDiscrepancyReview(operation, review, snapshot));
+        db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.discrepancy.detected.v1",
+            JsonSerializer.Serialize(new { caseId = operation.Id, version = operation.Version, reviewRequestId = review.Id, severity = "RED" })));
+    }
+
     public static bool MatchesModificationQuote(Guid expectedRateId, Guid? linkedRateId, Guid? acceptedRateId) =>
         expectedRateId != Guid.Empty && linkedRateId == expectedRateId && acceptedRateId == expectedRateId;
 
