@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "1.23.1",
-  "ecosystemVersion": "7.24.1",
-  "releaseId": "DH-20261221-OPS-PROGRESSIVE-SAVE-7241",
+  "version": "1.23.2",
+  "ecosystemVersion": "7.24.2",
+  "releaseId": "DH-20261221-OPS-ITINERARY-PERMISSIONS-7242",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261221-OPS-PROGRESSIVE-SAVE-7241"
+  "businessReleaseId": "DH-20261221-OPS-ITINERARY-PERMISSIONS-7242"
 }

@@ -12,22 +12,8 @@ namespace Dhole.Operations.Api.Endpoints;
 
 public static class OperationsConsolidationItineraryEndpoints
 {
-    private const string ReadScope="operations.consolidation-itinerary.read";
-    private const string ManageScope="operations.consolidation-itinerary.manage";
     public sealed record SaveSchedule(string Name,string Modality,string Origin,string Destination,DateOnly? Cutoff,DateOnly? Etd,long? ExpectedVersion,string? CargoCutoffAt=null,string? DocumentCutoffAt=null);
     public sealed record LinkCase(string Idtra);
-    private static bool CanRead(HttpContext http) => OperationsCaseAccess.HasScope(http.User,ReadScope) &&
-        OperationsCaseAccess.HasScope(http.User,"operations.case.read") && OperationsCaseAccess.UserId(http.User).HasValue;
-    private static async Task<bool> CanManage(HttpContext http, OperationsDbContext db, Guid company, CancellationToken ct)
-    {
-        if (!CanRead(http) || !OperationsCaseAccess.HasScope(http.User,ManageScope)) return false;
-        if (OperationsCaseAccess.IsSystemAdministrator(http.User)) return true;
-        if (OperationsCaseAccess.HasGlobalCaseAccess(http.User))
-            return await new OperationsCaseAccess(db).ResolveCompanyIdAsync(http.User, ct) == company;
-        var actor=OperationsCaseAccess.UserId(http.User);
-        return await db.TeamMembers.AnyAsync(m=>m.UserId==actor && m.Team.IsActive &&
-            m.Team.CompanyId==company && m.RoleCode=="OPERATIONS_HEAD",ct);
-    }
     private static bool Valid(SaveSchedule input) =>
         !string.IsNullOrWhiteSpace(input.Name) && input.Name.Length<=200 &&
         input.Modality is "LCL" or "LTL" or "FCL" or "FTL" or "AIR" &&
@@ -47,8 +33,7 @@ public static class OperationsConsolidationItineraryEndpoints
         api.MapGet("/",async (int? page,int? pageSize,string? search,string? modality,HttpContext http,
             OperationsCaseAccess access,OperationsDbContext db,CancellationToken ct) =>
         {
-            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.consolidation-itineraries.view")) return Results.Forbid();
-            if (!CanRead(http)) return Results.Forbid();
+            if (!ConsolidationItineraryAccess.HasAction(http.User, ConsolidationItineraryAccess.View)) return Results.Forbid();
             if (page is <1 or >100000 || pageSize is <1 or >100 || search?.Length>200) return Results.BadRequest();
             var admin=OperationsCaseAccess.IsSystemAdministrator(http.User);
             var company=await access.ResolveCompanyIdAsync(http.User,ct);
@@ -70,19 +55,28 @@ public static class OperationsConsolidationItineraryEndpoints
             var current=page??1; var size=pageSize??25;
             var total=await query.CountAsync(ct);
             var items=await query.OrderByDescending(s=>s.Etd).ThenBy(s=>s.Id).Skip((current-1)*size).Take(size)
-                .Select(s=>new {s.Id,s.Name,s.Modality,s.Origin,s.Destination,s.Cutoff,s.Etd,s.Version,s.Source,s.CargoCutoffAt,s.DocumentCutoffAt,
+                .Select(s=>new {s.Id,s.CompanyId,s.Name,s.Modality,s.Origin,s.Destination,s.Cutoff,s.Etd,s.Version,s.Source,s.CargoCutoffAt,s.DocumentCutoffAt,
                     gcfMaster=db.GcfReferences.Where(g=>g.OwnerKey=="schedule:"+s.Id.ToString() && g.RetiredAtUtc==null)
                         .Select(g=>g.Code).FirstOrDefault()}).ToArrayAsync(ct);
-            var canManage=company.HasValue && await CanManage(http,db,company.Value,ct);
+            var policy = company.HasValue ? await ConsolidationItineraryAccess.LoadAsync(http.User, db, company.Value, ct) : null;
+            var capabilities = items.Select(s => new {s.Id,s.Name,s.Modality,s.Origin,s.Destination,s.Cutoff,s.Etd,s.Version,s.Source,s.CargoCutoffAt,s.DocumentCutoffAt,s.gcfMaster,
+                canEdit = s.Source == "PRICING" ? policy?.CanManagePricing == true &&
+                    OperationsCaseAccess.HasScope(http.User, "dhole.pricing.own-lcl-schedules.edit") :
+                    s.CompanyId.HasValue && policy?.Allows(ConsolidationItineraryAccess.Edit, s.CompanyId.Value, s.Modality, s.Origin, s.Destination) == true,
+                canLink = s.Source == "OPERATIONS" && s.CompanyId.HasValue &&
+                    policy?.Allows(ConsolidationItineraryAccess.Link, s.CompanyId.Value, s.Modality, s.Origin, s.Destination) == true
+            });
             http.Response.Headers.CacheControl="private, no-store";
-            return Results.Ok(new {items,total,page=current,pageSize=size,canManage});
+            return Results.Ok(new {items=capabilities,total,page=current,pageSize=size,canManage=policy?.CanManagePricing == true,canCreate=policy?.CanCreate == true,canViewCases=ConsolidationItineraryAccess.HasAction(http.User, ConsolidationItineraryAccess.ViewCases)});
         });
         api.MapPost("/",async (SaveSchedule input,HttpContext http,OperationsCaseAccess access,OperationsDbContext db,CancellationToken ct)=>
         {
-            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.consolidation-itineraries.create")) return Results.Forbid();
+            if (!ConsolidationItineraryAccess.HasAction(http.User, ConsolidationItineraryAccess.Create)) return Results.Forbid();
             var company=await access.ResolveCompanyIdAsync(http.User,ct);
-            if (!company.HasValue || !await CanManage(http,db,company.Value,ct)) return Results.Forbid();
+            if (!company.HasValue) return Results.Forbid();
             if (!Valid(input)) return Results.BadRequest(new {code="OPERATIONS_CONSOLIDATION_SCHEDULE_INVALID"});
+            var policy = await ConsolidationItineraryAccess.LoadAsync(http.User, db, company.Value, ct);
+            if (!policy.Allows(ConsolidationItineraryAccess.Create, company.Value, input.Modality, input.Origin, input.Destination)) return Results.Forbid();
             var row=new OperationsConsolidationSchedule {Id=Guid.NewGuid(),CompanyId=company,Name=input.Name.Trim(),
                 Modality=input.Modality,Origin=input.Origin.Trim(),Destination=input.Destination.Trim(),Cutoff=input.Cutoff,Etd=input.Etd,CargoCutoffAt=string.IsNullOrEmpty(input.CargoCutoffAt)?null:input.CargoCutoffAt,DocumentCutoffAt=string.IsNullOrEmpty(input.DocumentCutoffAt)?null:input.DocumentCutoffAt};
             await using var tx=await db.Database.BeginTransactionAsync(ct);
@@ -98,11 +92,13 @@ public static class OperationsConsolidationItineraryEndpoints
         });
         api.MapPut("/{id:guid}",async (Guid id,SaveSchedule input,HttpContext http,OperationsDbContext db,CancellationToken ct)=>
         {
-            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.consolidation-itineraries.edit")) return Results.Forbid();
-            if (!CanRead(http) || !OperationsCaseAccess.HasScope(http.User,ManageScope)) return Results.Forbid();
+            if (!ConsolidationItineraryAccess.HasAction(http.User, ConsolidationItineraryAccess.Edit)) return Results.Forbid();
             var row=await db.ConsolidationSchedules.SingleOrDefaultAsync(s=>s.Id==id && s.Source=="OPERATIONS" && s.Active,ct);
-            if (row is null || !row.CompanyId.HasValue || !await CanManage(http,db,row.CompanyId.Value,ct)) return Results.NotFound();
+            if (row is null || !row.CompanyId.HasValue) return Results.NotFound();
+            var policy = await ConsolidationItineraryAccess.LoadAsync(http.User, db, row.CompanyId.Value, ct);
+            if (!policy.Allows(ConsolidationItineraryAccess.Edit, row.CompanyId.Value, row.Modality, row.Origin, row.Destination)) return Results.NotFound();
             if (!Valid(input) || input.Modality!=row.Modality) return Results.BadRequest(new {code="OPERATIONS_CONSOLIDATION_SCHEDULE_INVALID"});
+            if (!policy.Allows(ConsolidationItineraryAccess.Edit, row.CompanyId.Value, input.Modality, input.Origin, input.Destination)) return Results.Forbid();
             if (input.ExpectedVersion!=row.Version) return Results.Conflict(new {code="OPERATIONS_CONSOLIDATION_SCHEDULE_VERSION_CONFLICT"});
             await using var tx=await db.Database.BeginTransactionAsync(ct);
             var before=new {row.Name,row.Origin,row.Destination,row.Cutoff,row.Etd,row.Version,row.CargoCutoffAt,row.DocumentCutoffAt};
@@ -123,18 +119,31 @@ public static class OperationsConsolidationItineraryEndpoints
         });
         api.MapPost("/{id:guid}/cases",async (Guid id,LinkCase input,HttpContext http,OperationsCaseAccess access,OperationsDbContext db,CancellationToken ct)=>
         {
-            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.consolidation-itineraries.link-case")) return Results.Forbid();
-            if (!CanRead(http) || !OperationsCaseAccess.HasScope(http.User,ManageScope)) return Results.Forbid();
+            if (!ConsolidationItineraryAccess.HasAction(http.User, ConsolidationItineraryAccess.Link)) return Results.Forbid();
             var company=await access.ResolveCompanyIdAsync(http.User,ct);
-            if (!company.HasValue || !await CanManage(http,db,company.Value,ct)) return Results.Forbid();
+            if (!company.HasValue) return Results.Forbid();
             var schedule=await db.ConsolidationSchedules.AsNoTracking().SingleOrDefaultAsync(s=>s.Id==id && s.Active &&
                 (s.Source=="PRICING" || s.CompanyId==company),ct);
             if (schedule is null) return Results.NotFound();
+            var policy = await ConsolidationItineraryAccess.LoadAsync(http.User, db, company.Value, ct);
+            if (schedule.Source == "PRICING" ? !policy.CanManagePricing :
+                !policy.Allows(ConsolidationItineraryAccess.Link, company.Value, schedule.Modality, schedule.Origin, schedule.Destination)) return Results.Forbid();
             var code=input.Idtra?.Trim().ToUpperInvariant();
             if (string.IsNullOrWhiteSpace(code) || code.Length>32) return Results.BadRequest();
             await using var tx=await db.Database.BeginTransactionAsync(ct);
             var operation=await access.FilterVisibleCases(db.Cases,http.User,company).SingleOrDefaultAsync(c=>c.CompanyId==company && c.Idtra==code,ct);
             if (operation is null) return Results.NotFound();
+            if (!policy.HasGlobalResourceAccess)
+            {
+                // Linking writes the case; visibility alone (e.g. a supporting team) is not editing authority.
+                var originStages = await db.CaseStages.AsNoTracking().Where(s => s.CaseId == operation.Id &&
+                    s.DepartmentCode == "COORDINACION_ORIGEN" && (s.Status == "READY" || s.Status == "IN_PROGRESS"))
+                    .Select(s => s.Id).ToArrayAsync(ct);
+                var mayEditCase = false;
+                foreach (var stageId in originStages)
+                    if (await access.CanEditAssignedStageAsync(stageId, http.User, ct)) { mayEditCase = true; break; }
+                if (!mayEditCase) return Results.Forbid();
+            }
             if (operation.ModalityCode!=schedule.Modality || operation.Status is "COMPLETED" or "CANCELLED")
                 return Results.Conflict(new {code="OPERATIONS_CONSOLIDATION_CASE_NOT_ELIGIBLE"});
             var data=OperationsCargoMeasurements.Parse(operation.OpeningDataJson);
@@ -162,8 +171,7 @@ public static class OperationsConsolidationItineraryEndpoints
         api.MapGet("/{id:guid}/cases",async (Guid id,int? page,int? pageSize,string? countryCode,HttpContext http,
             OperationsCaseAccess access,OperationsDbContext db,CancellationToken ct)=>
         {
-            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.consolidation-itineraries.view-cases")) return Results.Forbid();
-            if (!CanRead(http)) return Results.Forbid();
+            if (!ConsolidationItineraryAccess.HasAction(http.User, ConsolidationItineraryAccess.ViewCases)) return Results.Forbid();
             if (id==Guid.Empty || page is <1 or >100000 || pageSize is <1 or >100) return Results.BadRequest();
             var company=await access.ResolveCompanyIdAsync(http.User,ct);
             var admin=OperationsCaseAccess.IsSystemAdministrator(http.User);

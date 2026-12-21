@@ -1,0 +1,61 @@
+using System.Security.Claims;
+using Dhole.Operations.Api.Security;
+using Dhole.Operations.Domain.Services;
+
+namespace Dhole.Operations.UnitTests;
+
+[TestClass]
+public sealed class ConsolidationItineraryAccessTests
+{
+    private static ClaimsPrincipal Actor(params string[] scopes) => new(new ClaimsIdentity(
+        new[] { new Claim(ClaimTypes.NameIdentifier, Guid.NewGuid().ToString()) }
+            .Concat(scopes.Select(scope => new Claim("scope", scope))), "test"));
+
+    [TestMethod]
+    public void GranularCreateDoesNotRequireLegacyManageOrHead()
+    {
+        var company = Guid.NewGuid();
+        var p = new ConsolidationItineraryAccess(Actor("operations.case.read", ConsolidationItineraryAccess.Create), company, false,
+            [OperationsOriginRouting.LclAirTeam]);
+        Assert.IsTrue(p.CanCreate);
+        Assert.IsTrue(p.Allows(ConsolidationItineraryAccess.Create, company, "LCL", "Shanghai, China", "Limón, Costa Rica"));
+        Assert.IsTrue(p.Allows(ConsolidationItineraryAccess.Create, company, "AIR", "Shanghai, China", "San José, Costa Rica"));
+        Assert.IsFalse(p.Allows(ConsolidationItineraryAccess.Create, company, "FCL", "Shanghai, China", "Limón, Costa Rica"));
+        Assert.IsFalse(p.Allows(ConsolidationItineraryAccess.Create, Guid.NewGuid(), "LCL", "Shanghai, China", "Limón, Costa Rica"));
+        Assert.IsFalse(p.Allows(ConsolidationItineraryAccess.Create, company, "LCL", "Unknown", "Unknown"));
+        Assert.IsFalse(p.Allows(ConsolidationItineraryAccess.Edit, company, "LCL", "Shanghai, China", "Limón, Costa Rica"));
+        Assert.IsFalse(p.Allows(ConsolidationItineraryAccess.Link, company, "LCL", "Shanghai, China", "Limón, Costa Rica"));
+    }
+
+    [TestMethod]
+    public void EditAndLinkAreIndependentAndLeadershipNeverGrantsMissingAction()
+    {
+        var company = Guid.NewGuid();
+        var p = new ConsolidationItineraryAccess(Actor("operations.case.read", ConsolidationItineraryAccess.Edit), company, true, []);
+        Assert.IsTrue(p.Allows(ConsolidationItineraryAccess.Edit, company, "FCL", "CN", "CR"));
+        Assert.IsFalse(p.CanCreate);
+        Assert.IsFalse(p.Allows(ConsolidationItineraryAccess.Link, company, "FCL", "CN", "CR"));
+        Assert.IsFalse(p.Allows(ConsolidationItineraryAccess.Edit, Guid.NewGuid(), "FCL", "CN", "CR"));
+    }
+
+    [TestMethod]
+    public void RegionalRoadDoesNotGrantPanamaAndNoMembershipDeniesWrites()
+    {
+        var company = Guid.NewGuid();
+        var principal = Actor("operations.case.read", ConsolidationItineraryAccess.Edit);
+        var p = new ConsolidationItineraryAccess(principal, company, false, [OperationsOriginRouting.CentralAmericaTeam]);
+        Assert.IsTrue(p.Allows(ConsolidationItineraryAccess.Edit, company, "LTL", "GT", "CR"));
+        Assert.IsFalse(p.Allows(ConsolidationItineraryAccess.Edit, company, "LTL", "PA", "CR"));
+        Assert.IsFalse(new ConsolidationItineraryAccess(principal, company, false, []).Allows(ConsolidationItineraryAccess.Edit, company, "LTL", "GT", "CR"));
+    }
+
+    [TestMethod]
+    public void LegacyBundleAloneDoesNotRestoreRevokedGranularAction()
+    {
+        var company = Guid.NewGuid();
+        var p = new ConsolidationItineraryAccess(Actor("operations.case.read", "operations.consolidation-itinerary.manage"), company, true, []);
+        Assert.IsFalse(p.CanCreate);
+        Assert.IsFalse(p.Allows(ConsolidationItineraryAccess.Edit, company, "LCL", "CN", "CR"));
+        Assert.IsFalse(p.Allows(ConsolidationItineraryAccess.Link, company, "LCL", "CN", "CR"));
+    }
+}
