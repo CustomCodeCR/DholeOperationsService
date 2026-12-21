@@ -151,7 +151,8 @@ internal static class OperationsTransitTrackingEndpoints
                 if (c.Version != input.ExpectedCaseVersion) return Conflict();
                 var now = DateTimeOffset.UtcNow;
                 if (input.RequestId == Guid.Empty || data.Observations.Length >= 1000 ||
-                    !OperationsTransitTrackingPolicy.Valid(panama ? "ROAD" : Mode(c), input.Status, input.Kind, input.Location, input.Detail, input.Reference, input.OccurredAt, input.NextUpdateAt, now))
+                    !OperationsTransitTrackingPolicy.Valid(panama ? "ROAD" : Mode(c), input.Status, input.Kind, input.Location, input.Detail, input.Reference, input.OccurredAt, input.NextUpdateAt, now,
+                        input.LegacyEta.HasValue || input.Status != (data.Observations.LastOrDefault()?.Status ?? "IN_TRANSIT")))
                     return Results.BadRequest(new { code = "OPERATIONS_TRANSIT_TRACKING_INVALID" });
                 var hasLegs = await db.ItineraryLegs.AnyAsync(x => x.CaseId == id && x.Status != "CANCELLED", ct);
                 if (input.LegacyEta.HasValue && hasLegs) return Conflict("OPERATIONS_TRANSIT_USE_LEG_ESTIMATES");

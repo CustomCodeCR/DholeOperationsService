@@ -146,6 +146,9 @@ public sealed class OperationsTransitTrackingPolicyTests
         var now = DateTimeOffset.UtcNow;
         Assert.IsTrue(OperationsTransitTrackingPolicy.Valid("ROAD","AT_BORDER","BORDER","Peñas Blancas","Cruce registrado",null,now,null,now));
         Assert.IsFalse(OperationsTransitTrackingPolicy.Valid("AIR","AT_BORDER","BORDER","Peñas Blancas","Cruce registrado",null,now,null,now));
-        Assert.IsFalse(OperationsTransitTrackingPolicy.Valid("ROAD","IN_TRANSIT","TRACKING","Lugar","",null,now,null,now));
+        Assert.IsTrue(OperationsTransitTrackingPolicy.Valid("ROAD","IN_TRANSIT","TRACKING","Lugar","",null,now,null,now));
+        Assert.IsTrue(OperationsTransitTrackingPolicy.Valid("ROAD","IN_TRANSIT","TRACKING","","Observación",null,now,null,now));
+        Assert.IsTrue(OperationsTransitTrackingPolicy.Valid("AIR","IN_TRANSIT","TRACKING","","",null,now,null,now,independentChange:true));
+        Assert.IsFalse(OperationsTransitTrackingPolicy.Valid("ROAD","AT_BORDER","BORDER","Lugar","",null,now,null,now));
     }
 }
