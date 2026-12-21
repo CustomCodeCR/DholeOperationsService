@@ -488,6 +488,8 @@ public static class OperationsCaseWorkspaceEndpoints
                     var submitted = (System.Text.Json.Nodes.JsonObject)incoming.DeepClone();
                     var previous = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
                     OperationsCargoMeasurements.PreserveOriginFields(incoming, previous);
+                    // Administrative identity is owned by the dedicated customer change command.
+                    OperationsCustomerChangePolicy.PreserveIdentity(incoming, previous);
                     var openingTransport = OperationsOriginTransport.Normalize(incoming["transportType"]?.ToString(), incoming["shipmentType"]?.ToString() ?? modality);
                     var verifiedCountries = new Dictionary<string, string>(StringComparer.Ordinal);
                     foreach (var field in new[] { "pol", "poe", "pod" })

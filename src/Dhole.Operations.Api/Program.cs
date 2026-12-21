@@ -214,6 +214,7 @@ app.MapOperationsEndpoints();
 app.MapOperationsCargoDetailEndpoints();
 app.MapOperationsDocumentEndpoints();
 app.MapOperationsCaseWorkspaceEndpoints();
+app.MapOperationsCustomerChangeEndpoints();
 app.MapOperationsApertureCompletenessEndpoints();
 app.MapOperationsManualOpeningDraftEndpoints();
 app.MapOperationsCommercialReviewEndpoints();
