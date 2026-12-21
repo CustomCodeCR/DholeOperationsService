@@ -1,5 +1,6 @@
 ## [1.23.1] - 2026-12-21 (candidato)
 
+- Guardado de Aperturas separado de aprobación; actualización parcial de Destino común y perfil por tramo; seguimiento ordinario de Tránsito sin exigir evidencia ajena al avance. 
 - Validar dependencias de volumen y valor cuando cambian, no recalcular equipos ni revalidar transportista terrestre al editar participantes ajenos a esos datos.
 
 ## [1.23.0] - 2026-12-21 (candidato)

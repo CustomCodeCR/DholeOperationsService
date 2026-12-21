@@ -30,7 +30,7 @@ public static class OperationsCaseWorkspaceEndpoints
         decimal ComplexityPoints,
         string? OriginCountryCode,
         string? DestinationCountryCode,
-        JsonElement? OpeningData = null, OperationsCargoDetailEndpoints.Edit? Cargo = null);
+        JsonElement? OpeningData = null, OperationsCargoDetailEndpoints.Edit? Cargo = null, bool OpeningDataPartial = false);
 
     public sealed record UpdateOriginStatusRequest(long ExpectedVersion, string StatusCode);
     public sealed record ConfirmOriginWeightRequest(long ExpectedVersion, decimal Value, string Unit);
@@ -484,9 +484,11 @@ public static class OperationsCaseWorkspaceEndpoints
                     return Results.BadRequest(new { code = "OPERATIONS_OPENING_DATA_INVALID" });
                 try
                 {
-                    var incoming = OperationsCargoMeasurements.Parse(request.OpeningData.Value.GetRawText());
-                    var submitted = (System.Text.Json.Nodes.JsonObject)incoming.DeepClone();
+                    var submitted = OperationsCargoMeasurements.Parse(request.OpeningData.Value.GetRawText());
                     var previous = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
+                    var incoming = request.OpeningDataPartial ? (JsonObject)previous.DeepClone() : (JsonObject)submitted.DeepClone();
+                    if (request.OpeningDataPartial)
+                        foreach (var (field,value) in submitted) incoming[field]=value?.DeepClone();
                     OperationsCargoMeasurements.PreserveOriginFields(incoming, previous);
                     // Administrative identity is owned by the dedicated customer change command.
                     OperationsCustomerChangePolicy.PreserveIdentity(incoming, previous);
@@ -523,7 +525,9 @@ public static class OperationsCaseWorkspaceEndpoints
                         if (!await OperationsItinerarySelection.ApplyAsync(db, incoming, itinerarySelection.ToString(), modality, operation.CompanyId, ct))
                             return Results.BadRequest(new { code = "OPERATIONS_CONSOLIDATION_CASE_NOT_ELIGIBLE" });
                     }
-                    else if (await OperationsItinerarySelection.ResolveAsync(db, previous, modality, operation.CompanyId, ct) is { } schedule)
+                    else if ((!request.OpeningDataPartial || before.ModalityCode != modality || submitted.ContainsKey("consolidationId") ||
+                        submitted.ContainsKey("sharedItineraryId") || submitted.ContainsKey("transportType") || submitted.ContainsKey("shipmentType")) &&
+                        await OperationsItinerarySelection.ResolveAsync(db, previous, modality, operation.CompanyId, ct) is { } schedule)
                         OperationsConsolidationSchedulePolicy.Link(incoming, schedule);
                     incoming.Remove("itinerarySelectionId");
                     var participantResult = await crm.ValidateOpeningParticipantsAsync(submitted, incoming, previous, http.Request.Headers.Authorization.ToString(), ct);
@@ -535,11 +539,15 @@ public static class OperationsCaseWorkspaceEndpoints
                             return Results.BadRequest(new { code = "OPERATIONS_OPENING_DATA_INVALID" });
                         incoming["clientPoReference"] = reference?.DeepClone();
                     }
-                    OperationsCargoMeasurements.NormalizeOpening(incoming, allowUnspecifiedVolume: true);
-                    var divisionResult = await crm.ValidateDivisionAsync(operation.AccountId, incoming,
-                        http.Request.Headers.Authorization.ToString(), actor, ct);
-                    if (divisionResult.ErrorCode is not null)
-                        return Results.Json(new { code = divisionResult.ErrorCode }, statusCode: divisionResult.StatusCode);
+                    OperationsCargoMeasurements.NormalizeOpening(incoming, allowUnspecifiedVolume: true,
+                        changedFields: request.OpeningDataPartial ? submitted.Select(x=>x.Key).ToHashSet(StringComparer.Ordinal) : null);
+                    if (!request.OpeningDataPartial)
+                    {
+                        var divisionResult = await crm.ValidateDivisionAsync(operation.AccountId, incoming,
+                            http.Request.Headers.Authorization.ToString(), actor, ct);
+                        if (divisionResult.ErrorCode is not null)
+                            return Results.Json(new { code = divisionResult.ErrorCode }, statusCode: divisionResult.StatusCode);
+                    }
                     if (!OperationsCargoDetail.PreservesEquipment(OperationsCargoDetail.Read(operation.CargoDetailJson),
                         OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(before.OpeningDataJson)),incoming))
                         return Results.Conflict(new { code = "OPERATIONS_CARGO_DETAIL_EQUIPMENT_REVIEW_REQUIRED" });
@@ -1178,7 +1186,10 @@ public static class OperationsCaseWorkspaceEndpoints
                     oldDetails, OperationsOriginDetails.ProjectDetails(data));
             }
             // Keep the linked calendar authoritative even if a stale client edits its ETD or cutoff.
-            if (await OperationsItinerarySelection.ResolveAsync(db, data, operation.ModalityCode, operation.CompanyId, ct) is { } shared)
+            if ((classificationChanged || input.ItineraryId is not null || input.Etd is not null || input.Eta is not null ||
+                input.ConsolidationId is not null || input.ConsolidationReference is not null || input.ConsolidationNumber.HasValue ||
+                input.OriginDetails?.Keys.Any(key=>key is "consolidationType" or "consolidationCutoffDate" or "cargoCutoffAt" or "cutoffSiAt") == true) &&
+                await OperationsItinerarySelection.ResolveAsync(db, data, operation.ModalityCode, operation.CompanyId, ct) is { } shared)
             {
                 if (data["consolidationType"]?.ToString() == "EXTERNAL")
                     return Results.BadRequest(new { code = "OPERATIONS_CONSOLIDATION_ITINERARY_SELECTION_REQUIRED" });
@@ -1192,8 +1203,9 @@ public static class OperationsCaseWorkspaceEndpoints
                         return Results.BadRequest(new { code = "OPERATIONS_GCF_REFERENCE_INVALID" });
                     data["gcf"] = input.GcfValue;
                 }
-                if ((!input.GeneralEdit || classificationChanged || previousOrigin != operation.OriginCountryCode ||
-                    previousDestination != operation.DestinationCountryCode || input.GcfMode is not null) &&
+                if ((classificationChanged || previousOrigin != operation.OriginCountryCode ||
+                    previousDestination != operation.DestinationCountryCode || input.GcfMode is not null || input.ItineraryId is not null ||
+                    input.ConsolidationId is not null || input.ConsolidationReference is not null || input.ConsolidationNumber.HasValue) &&
                     !await OperationsGcfStore.SyncCaseAsync(db, operation, data, input.GcfMode, previousGcf, actor.Value, DateTimeOffset.UtcNow, ct))
                     return Results.Conflict(new { code = "OPERATIONS_GCF_REFERENCE_CONFLICT" });
             }
@@ -1292,7 +1304,8 @@ public static class OperationsCaseWorkspaceEndpoints
                 OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.origin.booking.updated", previousBooking,
                     new { number = data["bookingNumber"], confirmedDate = data["bookingConfirmedDate"], shippingOrderDate = data["shippingOrderDate"] });
             }
-            if (!input.GeneralEdit) await TryAdvanceBookingAsync(operation, actor.Value, db, false, ct);
+            if (!input.GeneralEdit && (bookingChanged || input.OriginDetails?.Keys.Any(key=>key is "bookingNumber" or "bookingConfirmedDate" or "terminalDeliveredAt") == true))
+                await TryAdvanceBookingAsync(operation, actor.Value, db, false, ct);
             OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.origin.planning.updated",
                 before, new { etd, eta, consolidation, po = data["clientPoReference"], invoice = data["invoiceReference"] });
             await OperationsOutboxFactory.QueueScheduleChangeAsync(db, operation, "ETD",
