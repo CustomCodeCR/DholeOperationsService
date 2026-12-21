@@ -1147,7 +1147,8 @@ public static class OperationsCaseWorkspaceEndpoints
                     !System.Text.Json.Nodes.JsonNode.DeepEquals(oldDetails["roadCarrier"], data["roadCarrierId"]) &&
                     !input.OriginDetails.ContainsKey("roadCapacityConfirmed"))
                     data["roadCapacityConfirmed"] = null;
-                if ((profile.Code is "FTL" or "LTL") && data["roadCarrierId"] is not null)
+                if ((profile.Code is "FTL" or "LTL") && data["roadCarrierId"] is not null &&
+                    (input.OriginDetails.ContainsKey("roadCarrier") || classificationChanged || input.Route is { Count: > 0 }))
                 {
                     if (!Guid.TryParse(data["roadCarrierId"]?.ToString(), out var supplierId) ||
                         !Guid.TryParse(data["polCatalogId"]?.ToString(), out var from) ||
