@@ -255,4 +255,16 @@ public sealed class OperationsDestinationCommonPolicyTests
         Assert.IsFalse(checks.Any(c => c.Code is "DES-06" or "DES-07" or "DES-08"));
         Assert.AreEqual("WAITING_ARRIVAL", stage.Status);
     }
+    [TestMethod]
+    public void ProgressiveDestinationChecksOnlyChangedFactsAndTheirDependencies()
+    {
+        var scope=Scope(Guid.NewGuid(),Guid.NewGuid());
+        var fields=new Dictionary<string,string> { ["WAREHOUSE"]="historical-reference", ["PLANNED_PICKUP"]="2026-12-11",["PLANNED_DELIVERY"]="2026-12-12" };
+        var baseline=new Policy.Progress(fields,[],Now,false);
+        var changes=new Dictionary<string,string>(fields) { ["DELIVERY_NOTES"]="Avance parcial" };
+        Assert.IsTrue(Policy.ValidInput(scope,changes,[],Now,baseline));
+        Assert.IsFalse(Policy.ValidInput(scope,changes,[],Now));
+        changes["PLANNED_DELIVERY"]="2026-12-09";
+        Assert.IsFalse(Policy.ValidInput(scope,changes,[],Now,baseline));
+    }
 }

@@ -164,4 +164,12 @@ public sealed class OperationsCargoMeasurementsTests
         Assert.AreEqual("", data["clientPoReference"]!.GetValue<string>());
         Assert.AreEqual("", data["invoiceReference"]!.GetValue<string>());
     }
+    [TestMethod]
+    public void ProgressiveOpeningPreservesUnrelatedLegacyMeasurement()
+    {
+        var data=OperationsCargoMeasurements.Parse("""{"volumeValue":5,"cargoDescription":"Carga"}""");
+        OperationsCargoMeasurements.NormalizeOpening(data,true,new HashSet<string>{"cargoDescription"});
+        Assert.AreEqual("5",data["volumeValue"]!.ToString());
+        Assert.ThrowsExactly<ArgumentException>(()=>OperationsCargoMeasurements.NormalizeOpening(data,true,new HashSet<string>{"volumeValue"}));
+    }
 }

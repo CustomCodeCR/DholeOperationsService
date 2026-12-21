@@ -19,7 +19,7 @@ namespace Dhole.Operations.Api.Endpoints;
 public static class OperationsDestinationCommonEndpoints
 {
     public sealed record SaveRequest(long ExpectedCaseVersion,long ExpectedStageVersion,
-        Dictionary<string,string> Fields,Policy.Unit[] Units,bool Validate,bool SavePartialOnValidationFailure=false);
+        Dictionary<string,string> Fields,Policy.Unit[]? Units,bool Validate,bool SavePartialOnValidationFailure=false,bool Partial=false);
     private static bool Has(HttpContext http,string scope)=>OperationsCaseAccess.HasScope(http.User,scope);
     private static bool Open(OperationsCase operation)=>operation.Status is "ACTIVE" or "OPEN" or "APERTURA_VALIDADA";
     private static bool Permitted(HttpContext http,string country,bool write,string department)
@@ -192,9 +192,25 @@ public static class OperationsDestinationCommonEndpoints
                 var scope=Policy.Scopes(operation,stage,data.Legs,data.Services,data.Stages).SingleOrDefault(s=>s.Key==scopeKey);
                 if(scope is null || scope.LegId.HasValue && data.Legs.Any(l=>l.Id==scope.LegId&&l.DestinationExecutionJson!=null)) return Results.Forbid();
                 var now=DateTimeOffset.UtcNow;
-                if(!Policy.ValidInput(scope,input.Fields,input.Units,now))
+                var saved=Policy.Read(stage.DestinationCommonJson);
+                var previous=saved.GetValueOrDefault(scopeKey)??Policy.Empty();
+                if(input.Fields is null || input.Fields.Values.Any(value=>value is null || value.Length>2000) || (!input.Partial && input.Units is null) || (input.Partial && input.Validate))
                     return Results.BadRequest(new {code="OPERATIONS_DESTINATION_DATA_INVALID"});
-                var fields=input.Fields.Where(x=>!string.IsNullOrWhiteSpace(x.Value)).ToDictionary(x=>x.Key,x=>x.Value.Trim(),StringComparer.Ordinal);
+                var fields=input.Partial ? new Dictionary<string,string>(previous.Fields,StringComparer.Ordinal) : new Dictionary<string,string>(StringComparer.Ordinal);
+                foreach(var (key,value) in input.Fields)
+                {
+                    if(string.IsNullOrWhiteSpace(value)) fields.Remove(key);
+                    else fields[key]=value.Trim();
+                }
+                var units=input.Units??previous.Units;
+                var suppliedFields=input.Fields.Keys.ToHashSet(StringComparer.Ordinal);
+                if(suppliedFields.Any(key=>!Policy.Fields(scope).Any(field=>field.Code==key)) ||
+                    !Policy.ValidInput(scope,fields,units,now,input.Partial?previous:null))
+                    return Results.BadRequest(new {code="OPERATIONS_DESTINATION_DATA_INVALID"});
+                bool FieldChanged(string key)=>!input.Partial || previous.Fields.GetValueOrDefault(key)!=fields.GetValueOrDefault(key);
+                bool UnitChanged(Policy.Unit unit)=>!input.Partial || !previous.Units.Contains(unit);
+                if(input.Partial && !suppliedFields.Any(FieldChanged) && units.SequenceEqual(previous.Units))
+                    return Results.Ok(new {caseId=id,caseVersion=operation.Version,stageVersion=stage.Version,validated=previous.Validated,pending=Array.Empty<object>()});
                 var options=new Dictionary<string,OperationsDestinationCatalog.Option[]>();
                 async Task<bool> CatalogValid(string kind,string value)
                 {
@@ -207,7 +223,7 @@ public static class OperationsDestinationCommonEndpoints
                     return rows.Any(x=>string.Equals(x.Value,value,StringComparison.OrdinalIgnoreCase));
                 }
                 var allowedCosts=await CostOptions(db,id,http,ct);
-                foreach(var field in Policy.Fields(scope).Where(f=>fields.ContainsKey(f.Code)))
+                foreach(var field in Policy.Fields(scope).Where(f=>fields.ContainsKey(f.Code)&&FieldChanged(f.Code)))
                 {
                     var value=fields[field.Code];
                     if((field.Kind is "location" or "warehouse" or "customs" or "carrier" or "agent" or "currency") && !await CatalogValid(field.Kind,value))
@@ -221,7 +237,7 @@ public static class OperationsDestinationCommonEndpoints
                     if(field.Kind=="cost" && !(await CostOptions(db,id,http,ct)).Any(x=>string.Equals(x.Value,value,StringComparison.OrdinalIgnoreCase)))
                         return Results.Conflict(new {code="OPERATIONS_DESTINATION_COST_UNVERIFIED",field=field.Code});
                 }
-                foreach(var unit in input.Units)
+                foreach(var unit in units.Where(UnitChanged))
                 {
                     if(unit.ReturnLocationId.HasValue && !await CatalogValid("location",unit.ReturnLocationId.Value.ToString("D")))
                         return Results.Conflict(new {code="OPERATIONS_DESTINATION_RETURN_LOCATION_UNVERIFIED"});
@@ -229,10 +245,10 @@ public static class OperationsDestinationCommonEndpoints
                         unit.ConditionDocumentId.HasValue && !data.Documents.Any(d=>d.Id==unit.ConditionDocumentId&&Policy.DocumentMatches(scope,"FREE_DAYS_CONDITION",d)))
                         return Results.Conflict(new {code="OPERATIONS_DESTINATION_DOCUMENT_UNVERIFIED"});
                 }
-                var saved=Policy.Read(stage.DestinationCommonJson);
-                var previous=saved.GetValueOrDefault(scopeKey)??Policy.Empty();
-                var labels=new Dictionary<string,string>(StringComparer.Ordinal);
-                foreach(var field in Policy.Fields(scope).Where(f=>fields.ContainsKey(f.Code)))
+                var labels=input.Partial && previous.Labels is not null ? new Dictionary<string,string>(previous.Labels,StringComparer.Ordinal) : new Dictionary<string,string>(StringComparer.Ordinal);
+                foreach(var key in suppliedFields.Where(FieldChanged)) labels.Remove(key);
+                foreach(var old in previous.Units.Where(old=>!units.Contains(old))) labels.Remove("unit:"+old.Number+":location");
+                foreach(var field in Policy.Fields(scope).Where(f=>fields.ContainsKey(f.Code)&&FieldChanged(f.Code)))
                 {
                     var value=fields[field.Code];
                     var label=options.GetValueOrDefault(field.Kind)?.FirstOrDefault(o=>string.Equals(o.Value,value,StringComparison.OrdinalIgnoreCase))?.Label;
@@ -246,13 +262,13 @@ public static class OperationsDestinationCommonEndpoints
                     }
                     if(!string.IsNullOrWhiteSpace(label)) labels[field.Code]=label;
                 }
-                foreach(var unit in input.Units.Where(u=>u.ReturnLocationId.HasValue))
+                foreach(var unit in units.Where(u=>u.ReturnLocationId.HasValue&&UnitChanged(u)))
                 {
                     var label=options.GetValueOrDefault("location")?.FirstOrDefault(o=>string.Equals(o.Value,unit.ReturnLocationId!.Value.ToString("D"),StringComparison.OrdinalIgnoreCase))?.Label;
                     if(!string.IsNullOrWhiteSpace(label)) labels["unit:"+unit.Number+":location"]=label;
                 }
-                var progress=new Policy.Progress(fields,input.Units,now,input.Validate,labels,previous.Tax);
-                if(previous.Tax is not null && !Policy.TaxMatches(progress))
+                var progress=new Policy.Progress(fields,units,now,input.Validate,labels,previous.Tax);
+                if(previous.Tax is not null && (!input.Partial || suppliedFields.Any(key=>key.StartsWith("REG_TAX_",StringComparison.Ordinal)&&FieldChanged(key))) && !Policy.TaxMatches(progress))
                     return Results.Conflict(new {code="OPERATIONS_REGIONAL_TAX_ALREADY_CONFIRMED"});
                 var checks=Policy.Evaluate(scope,progress,data.Documents,data.Stages,data.Tasks,now);
                 var pending=checks.Where(c=>!c.Complete).ToArray();
@@ -272,8 +288,9 @@ public static class OperationsDestinationCommonEndpoints
                 if(StartReadyStage(stage,now))
                     OperationsAuditWriter.Case(db,id,stageId,actor.Value,"operations.destination.started",null,new {scopeKey});
                 stage.Version++; operation.Version++; operation.UpdatedAtUtc=now;
-                OperationsAuditWriter.Case(db,id,stageId,actor.Value,progress.Validated?"operations.destination.common.validated":"operations.destination.common.saved",null,
-                    new {scopeKey,stage.Version,operationVersion=operation.Version,fieldCodes=fields.Keys,unitNumbers=input.Units.Select(u=>u.Number)});
+                OperationsAuditWriter.Case(db,id,stageId,actor.Value,progress.Validated?"operations.destination.common.validated":"operations.destination.common.saved",
+                    new {scopeKey,fields=previous.Fields,units=previous.Units,validated=previous.Validated},
+                    new {scopeKey,stage.Version,operationVersion=operation.Version,fields,units,validated=progress.Validated});
                 db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",JsonSerializer.Serialize(new {caseId=id,stageId,version=operation.Version})));
                 await db.SaveChangesAsync(ct);
                 await OperationsChecklistSynchronizer.ReconcileAsync(db,id,ct);

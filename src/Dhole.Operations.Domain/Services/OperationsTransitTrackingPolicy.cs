@@ -82,14 +82,15 @@ public static class OperationsTransitTrackingPolicy
         review is not null && review.Fingerprint == OriginFingerprint(opening);
 
     public static bool Valid(string mode, string status, string kind, string? location, string? detail, string? reference,
-        DateTimeOffset occurred, DateTimeOffset? next, DateTimeOffset now) =>
+        DateTimeOffset occurred, DateTimeOffset? next, DateTimeOffset now, bool independentChange = false) =>
         (status is "IN_TRANSIT" or "DELAYED" or "CUSTOMS_HOLD" || status == "AT_BORDER" && mode == "ROAD" ||
          status == "TRANSSHIPMENT" && mode == "MARITIME" || status == "CONNECTION" && mode is ("AIR" or "MULTIMODAL")) &&
         (kind is "TRACKING" or "INCIDENT" or "DELAY" or "DELAY_NOTICE" || kind == "BORDER" && mode == "ROAD" ||
          kind == "VEHICLE_CHANGE" && mode == "ROAD" || kind == "TRANSSHIPMENT" && mode == "MARITIME" ||
          kind == "CONNECTION" && mode is ("AIR" or "MARITIME" or "MULTIMODAL")) &&
-        (mode == "MARITIME" && kind == "TRACKING"
-            ? location?.Trim().Length is >= 0 and <= 250 && detail?.Trim().Length is >= 0 and <= 4000
+        (kind == "TRACKING"
+            ? location?.Trim().Length is >= 0 and <= 250 && detail?.Trim().Length is >= 0 and <= 4000 &&
+              (mode == "MARITIME" || !string.IsNullOrWhiteSpace(location) || !string.IsNullOrWhiteSpace(detail) || !string.IsNullOrWhiteSpace(reference) || next.HasValue || independentChange)
             : location?.Trim().Length is >= 1 and <= 250 && detail?.Trim().Length is >= 1 and <= 4000) &&
         (reference is null || reference.Length <= 250) && occurred != default && occurred <= now &&
         (!next.HasValue || next.Value >= occurred);

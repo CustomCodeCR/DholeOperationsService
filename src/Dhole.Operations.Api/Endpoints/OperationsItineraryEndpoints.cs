@@ -43,7 +43,7 @@ public static class OperationsItineraryEndpoints
         catch (JsonException) { return []; }
     }
 
-    private static Dictionary<string,string> CurrentDraft(string? json, Guid? profileId, int? version)
+    internal static Dictionary<string,string> CurrentDraft(string? json, Guid? profileId, int? version)
     {
         if (string.IsNullOrWhiteSpace(json) || profileId is null || version is null) return [];
         try

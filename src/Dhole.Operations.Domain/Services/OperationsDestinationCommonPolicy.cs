@@ -512,13 +512,16 @@ public static class OperationsDestinationCommonPolicy
         "PA_EXPORT_CUSTOMS_PROOF" => scope.Country=="PA" && d.OwnerStageId==scope.StageId && d.DocumentTypeCode is "CUSTOMS_DECLARATION" or "CUSTOMS_RELEASE",
         _ => false
     });
-    public static bool ValidInput(Scope scope, Dictionary<string,string>? fields, Unit[]? units, DateTimeOffset now)
+    public static bool ValidInput(Scope scope, Dictionary<string,string>? fields, Unit[]? units, DateTimeOffset now, Progress? baseline = null)
     {
         if (fields is null || units is null || fields.Count > (scope.Country is "PA" or "CR" || RegionalCountry(scope.Country) ? 120 : 40) || units.Length > 100) return false;
         var definitions = Fields(scope).ToDictionary(f=>f.Code,StringComparer.Ordinal);
         var today = LocalDate(now,scope.Country);
+        bool Changed(string code) => baseline is null ||
+            !string.Equals(fields.GetValueOrDefault(code),baseline.Fields.GetValueOrDefault(code),StringComparison.Ordinal);
         foreach (var (key,value) in fields)
         {
+            if (!Changed(key)) continue;
             if (!definitions.TryGetValue(key,out var field) || value is null || value.Length > 2000) return false;
             if (string.IsNullOrWhiteSpace(value)) continue;
             if (field.Kind == "date" && (Date(value) is not { } date || (key.StartsWith("ACTUAL_",StringComparison.Ordinal) || key is "DISCHARGE_DATE" or "CUSTOMS_RELEASE_DATE" or "CUSTOMS_SUBMISSION_DATE" or "EXPORT_LOCAL_DATE" or "EXPORT_HANDOFF_DATE" or "PA_CONNECTION_DATE") && date > today)) return false;
@@ -556,11 +559,12 @@ public static class OperationsDestinationCommonPolicy
         foreach (var (first,last) in new[] {("ACTUAL_PICKUP","ACTUAL_DELIVERY"),("CUSTOMS_SUBMISSION_DATE","CUSTOMS_RELEASE_DATE"),
             ("ACTUAL_WAREHOUSE_ENTRY","ACTUAL_DECONSOLIDATION"),("DISCHARGE_DATE","ACTUAL_WAREHOUSE_ENTRY"),
             ("ACTUAL_WAREHOUSE_ENTRY","REG_WAREHOUSE_EXIT"),("PLANNED_PICKUP","PLANNED_DELIVERY"),("EXPORT_LOCAL_DATE","EXPORT_HANDOFF_DATE"),("PA_ZLC_ENTRY","PA_ZLC_EXIT"),("PA_TI_REQUEST","PA_TI_APPROVAL"),("PA_TI_APPROVAL","PA_TI_EXECUTION"),("PA_DMC_REGISTER","PA_DMC_APPROVAL"),("PA_EXPORT_ACTUAL","EXPORT_HANDOFF_DATE"),("PA_EXIT_REEXPORT_DATE","PA_EXIT_REEXPORT_DELIVERY_DATE")})
-            if (Date(Get(first)) is { } start && Date(Get(last)) is { } end && end < start) return false;
-        if (Instant(Get("REG_BORDER_ENTRY")) is { } entry && Instant(Get("REG_BORDER_EXIT")) is { } exit && exit<entry) return false;
-        if (RegionalCountry(scope.Country) && int.TryParse(Get("REG_RECEIVED_QUANTITY"), NumberStyles.None, CultureInfo.InvariantCulture, out var received) &&
+            if ((Changed(first) || Changed(last)) && Date(Get(first)) is { } start && Date(Get(last)) is { } end && end < start) return false;
+        if ((Changed("REG_BORDER_ENTRY") || Changed("REG_BORDER_EXIT")) && Instant(Get("REG_BORDER_ENTRY")) is { } entry && Instant(Get("REG_BORDER_EXIT")) is { } exit && exit<entry) return false;
+        if (RegionalCountry(scope.Country) && (Changed("REG_RECEIVED_QUANTITY") || Changed("REG_WITHDRAWN_QUANTITY")) && int.TryParse(Get("REG_RECEIVED_QUANTITY"), NumberStyles.None, CultureInfo.InvariantCulture, out var received) &&
             int.TryParse(Get("REG_WITHDRAWN_QUANTITY"), NumberStyles.None, CultureInfo.InvariantCulture, out var withdrawn) && withdrawn>received) return false;
-        if (!scope.Equipment && units.Length != 0 || units.Any(u => u is null || string.IsNullOrWhiteSpace(u.Number) || u.Number.Length > 50 ||
+        if ((!scope.Equipment && units.Length != 0 && (baseline is null || !units.SequenceEqual(baseline.Units))) ||
+            units.Where(u=>baseline is null || !baseline.Units.Contains(u)).Any(u => u is null || string.IsNullOrWhiteSpace(u.Number) || u.Number.Length > 50 ||
             !scope.EquipmentNumbers.Contains(u.Number,StringComparer.OrdinalIgnoreCase) ||
             (u.Counting is not null && u.Counting is not ("CALENDAR_INCLUSIVE" or "CALENDAR_EXCLUSIVE")) ||
             u.Start > today || u.ActualReturn > today || u.ActualReturn < u.Start ||

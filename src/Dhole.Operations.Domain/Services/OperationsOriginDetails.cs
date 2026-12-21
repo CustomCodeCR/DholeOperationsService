@@ -145,11 +145,12 @@ public static class OperationsOriginDetails
         }
         foreach (var pair in new[] { ("volumeValue", "volumeUnit"), ("cargoValue", "cargoValueCurrency") })
         {
-            if (details[pair.Item1] is not null && details[pair.Item2] is null)
+            if ((patch.ContainsKey(pair.Item1) || patch.ContainsKey(pair.Item2)) &&
+                details[pair.Item1] is not null && details[pair.Item2] is null)
             { invalidField = pair.Item2; return false; }
         }
         if (patch.ContainsKey("volumeValue") || patch.ContainsKey("volumeUnit")) NormalizeSharedVolume(details);
-        if (profile.Code is "FCL" or "FTL" && details["equipmentUnits"] is JsonArray equipment)
+        if ((profile.Code is "FCL" or "FTL") && patch.ContainsKey("equipment") && details["equipmentUnits"] is JsonArray equipment)
         {
             var weight = EquipmentTotal(equipment, "weightValue", "weightUnit", "KG", "LB", 0.45359237m);
             var volume = EquipmentTotal(equipment, "volumeValue", "volumeUnit", "CBM", "CFT", 0.028316846592m);

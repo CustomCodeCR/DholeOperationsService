@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "1.23.0",
-  "ecosystemVersion": "7.23.0",
-  "releaseId": "DH-20261221-OPS-CUSTOMER-CHANGE-7230",
+  "version": "1.23.1",
+  "ecosystemVersion": "7.24.1",
+  "releaseId": "DH-20261221-OPS-PROGRESSIVE-SAVE-7241",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261221-OPS-CUSTOMER-CHANGE-7230"
+  "businessReleaseId": "DH-20261221-OPS-PROGRESSIVE-SAVE-7241"
 }

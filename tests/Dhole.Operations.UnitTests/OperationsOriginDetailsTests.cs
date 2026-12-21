@@ -223,4 +223,24 @@ public sealed class OperationsOriginDetailsTests
         Assert.IsTrue(OperationsOriginDetails.HasCargoCutoff(opening));
         Assert.IsFalse(OperationsOriginDetails.TryApply(opening, profile, Patch("""{"cargoCutoffAt":"2026-12-20"}"""), out _));
     }
+    [TestMethod]
+    public void ProgressivePartyPatchPreservesIncompleteHistoricalMeasurementsAndEquipment()
+    {
+        const string first = "11111111-1111-4111-8111-111111111111";
+        const string second = "22222222-2222-4222-8222-222222222222";
+        var opening = OperationsCargoMeasurements.Parse("""{"incoterm":"EXW","volumeValue":12,"cargoValue":100,"actualWeightValue":99,"equipmentUnits":[{"weightValue":"5","weightUnit":"KG"}]}""");
+        var profile = OperationsOriginProfile.Resolve("FCL", "SEA", false, false);
+        Assert.IsTrue(OperationsOriginDetails.TryApply(opening, profile, Patch($$"""{"shippers":["{{first}}","{{second}}"]}"""), out _));
+        Assert.AreEqual("12", opening["volumeValue"]!.ToString());
+        Assert.IsNull(opening["volumeUnit"]);
+        Assert.AreEqual("99", opening["actualWeightValue"]!.ToString());
+        Assert.AreEqual(2, opening["shippers"]!.AsArray().Count);
+        Assert.IsTrue(OperationsOriginDetails.TryApply(opening, profile, Patch($$"""{"shippers":["{{second}}"]}"""), out _));
+        Assert.AreEqual(second, opening["shippers"]![0]!.ToString());
+        Assert.IsTrue(OperationsOriginDetails.TryApply(opening, profile, Patch("""{"shippers":[]}"""), out _));
+        Assert.IsNull(opening["shippers"]);
+        Assert.IsFalse(OperationsOriginDetails.TryApply(opening, profile, Patch("""{"volumeValue":13}"""), out var invalid));
+        Assert.AreEqual("volumeUnit", invalid);
+        Assert.AreEqual("12", opening["volumeValue"]!.ToString());
+    }
 }
