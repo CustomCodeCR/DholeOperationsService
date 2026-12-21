@@ -53,6 +53,12 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
             .SelectMany(c => c.Value.Split([',', ';'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
             .Any(role => role is "Jefe Operaciones" or "Jefe de Operaciones" or "Supervisor Operaciones" or "Supervisor Operativo"));
 
+    public static bool CanChangeCustomer(ClaimsPrincipal user) =>
+        UserId(user).HasValue && HasScope(user, "operations.case.change-customer") &&
+        (IsSystemAdministrator(user) || user.Claims.Where(c => c.Type is ClaimTypes.Role or "role" or "roles")
+            .SelectMany(c => c.Value.Split([',', ';'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+            .Any(role => role is "Jefe Operaciones" or "Jefe de Operaciones" or "Supervisor Operaciones" or "Supervisor Operativo"));
+
     public static bool IsPricingActor(ClaimsPrincipal user) =>
         user.Identity?.IsAuthenticated == true &&
         (IsSystemAdministrator(user) || user.IsInRole("Pricing") ||
