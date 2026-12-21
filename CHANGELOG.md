@@ -1,3 +1,8 @@
+## [1.23.0] - 2026-12-21
+
+- Fundación de modificación de cliente: validación CRM, control de versión, reglas financieras y comerciales, autorización y pruebas. Sin escritura ni integración activa.
+- Candidato incompleto; no integrar hasta completar y verificar el flujo.
+
 ## [1.22.3] - 2026-12-20
 
 - Corregir HTTP 500 al interpretar respuesta CABYS por código (array), normalizar contrato y mantener validación de catálogos; peso neto opcional para confirmar.
