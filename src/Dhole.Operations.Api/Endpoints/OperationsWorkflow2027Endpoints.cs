@@ -21,7 +21,7 @@ public static class OperationsWorkflow2027Endpoints
     public sealed record DestinationRequest(long ExpectedCaseVersion, long ExpectedLegVersion, Guid ProfileId, int ProfileVersion,
         Dictionary<string, string> Fields, string Evidence);
     public sealed record DestinationDraftRequest(long ExpectedCaseVersion, long ExpectedLegVersion, Guid ProfileId, int ProfileVersion,
-        Dictionary<string, string> Fields);
+        Dictionary<string, string> Fields, bool Partial = false);
     public sealed record DocumentationRequest(long ExpectedCaseVersion, long ExpectedStageVersion, string Evidence);
 
     private static bool Enabled(IConfiguration config) => config.GetValue<bool>("OperationsWorkflow2027:Enabled") &&
@@ -250,16 +250,19 @@ public static class OperationsWorkflow2027Endpoints
                     profile.ProfileId != input.ProfileId || profile.Version != input.ProfileVersion ||
                     !OperationsWorkflow2027Policy.ValidDraftFields(profile.Fields, input.Fields))
                     return Results.Conflict(new { code = "OPERATIONS_DESTINATION_PROFILE_UNVERIFIED" });
+                var previous = OperationsItineraryEndpoints.CurrentDraft(leg.DestinationDraftJson, input.ProfileId, input.ProfileVersion);
+                var fields = input.Partial ? new Dictionary<string,string>(previous,StringComparer.Ordinal) : new Dictionary<string,string>(StringComparer.Ordinal);
+                foreach(var (field,value) in input.Fields) fields[field]=value.Trim();
                 var next = JsonSerializer.Serialize(new { input.ProfileId, input.ProfileVersion,
-                    fields = input.Fields.OrderBy(x => x.Key, StringComparer.Ordinal).ToDictionary(x => x.Key, x => x.Value.Trim()) });
+                    fields = fields.OrderBy(x => x.Key, StringComparer.Ordinal).ToDictionary(x => x.Key, x => x.Value) });
                 if (leg.DestinationDraftJson != null &&
                     System.Text.Json.Nodes.JsonNode.DeepEquals(System.Text.Json.Nodes.JsonNode.Parse(leg.DestinationDraftJson),
                         System.Text.Json.Nodes.JsonNode.Parse(next)))
                     return Results.Ok(new { caseId = id, caseVersion = operation.Version, legVersion = leg.Version, changed = false });
                 leg.DestinationDraftJson = next;
                 leg.Version++;
-                OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.destination.draft.updated", null,
-                    new { legId, input.ProfileId, input.ProfileVersion, leg.Version, fieldCodes = input.Fields.Keys.ToArray() });
+                OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.destination.draft.updated", new { legId, fields=previous },
+                    new { legId, input.ProfileId, input.ProfileVersion, leg.Version, fields });
                 await Changed(db, operation, ct);
                 await tx.CommitAsync(ct);
                 return Results.Ok(new { caseId = id, caseVersion = operation.Version, legVersion = leg.Version, changed = true });

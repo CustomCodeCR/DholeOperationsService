@@ -32,21 +32,29 @@ public static class OperationsCargoMeasurements
         data[normalizedKey] = value * factor;
     }
 
-    public static void NormalizeOpening(JsonObject data, bool allowUnspecifiedVolume = false)
+    public static void NormalizeOpening(JsonObject data, bool allowUnspecifiedVolume = false, IReadOnlySet<string>? changedFields = null)
     {
-        Normalize(data, "estimatedWeightValue", "estimatedWeightUnit", "estimatedWeightKg",
+        bool Changed(string value,string unit,string normalized) => changedFields is null ||
+            changedFields.Contains(value) || changedFields.Contains(unit) || changedFields.Contains(normalized);
+        if (changedFields is not null)
+            foreach (var (value,normalized) in new[] { ("estimatedWeightValue","estimatedWeightKg"),("volumeValue","volumeCbm"),("lengthValue","lengthCm"),("widthValue","widthCm"),("heightValue","heightCm") })
+                if (changedFields.Contains(value) && string.IsNullOrWhiteSpace(Text(data[value]))) data[normalized]=null;
+        if (Changed("estimatedWeightValue","estimatedWeightUnit","estimatedWeightKg"))
+            Normalize(data, "estimatedWeightValue", "estimatedWeightUnit", "estimatedWeightKg",
             new Dictionary<string, decimal> { ["KG"] = 1, ["LB"] = 0.45359237m });
         // Existing Pricing openings used zero as the sentinel for an unknown volume.
         // Keep manual creation strict and never treat negative or malformed values as missing.
-        if (allowUnspecifiedVolume && decimal.TryParse(Text(data["volumeValue"]), NumberStyles.Float,
+        if (Changed("volumeValue","volumeUnit","volumeCbm") && allowUnspecifiedVolume && decimal.TryParse(Text(data["volumeValue"]), NumberStyles.Float,
                 CultureInfo.InvariantCulture, out var volume) && volume == 0m)
         {
             data["volumeValue"] = null;
             data["volumeCbm"] = null;
         }
-        Normalize(data, "volumeValue", "volumeUnit", "volumeCbm",
+        if (Changed("volumeValue","volumeUnit","volumeCbm"))
+            Normalize(data, "volumeValue", "volumeUnit", "volumeCbm",
             new Dictionary<string, decimal> { ["CBM"] = 1, ["CFT"] = 0.028316846592m });
         foreach (var axis in new[] { "length", "width", "height" })
+            if (Changed(axis + "Value",axis + "Unit",axis + "Cm"))
             Normalize(data, axis + "Value", axis + "Unit", axis + "Cm",
                 new Dictionary<string, decimal> { ["CM"] = 1, ["M"] = 100, ["IN"] = 2.54m });
     }
