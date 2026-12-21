@@ -36,7 +36,7 @@ public sealed class ConsolidationItineraryHttpPostgresTests
         var team = new OperationsTeam { CompanyId = company, DepartmentCode = "COORDINACION_ORIGEN", Name = OperationsOriginRouting.LclAirTeam };
         var member = new OperationsTeamMember { UserId = actor, TeamId = team.Id, Team = team, RoleCode = OperationsTeamResponsibility.Operator };
         var operation = new OperationsCase { CompanyId = company, AccountId = Guid.NewGuid(), ExecutiveUserId = actor,
-            Idtra = "QA" + Guid.NewGuid().ToString("N")[..24], SeriesCode = "IDTRA", ModalityCode = "LCL",
+            Idtra = "QA" + Guid.NewGuid().ToString("N")[..24].ToUpperInvariant(), SeriesCode = "IDTRA", ModalityCode = "LCL",
             OriginCountryCode = "CN", DestinationCountryCode = "CR", Status = "ACTIVE", CreatedBy = actor };
         var stage = new OperationsCaseStage { Case = operation, CaseId = operation.Id, TeamId = team.Id,
             DepartmentCode = "COORDINACION_ORIGEN", Status = "IN_PROGRESS" };
