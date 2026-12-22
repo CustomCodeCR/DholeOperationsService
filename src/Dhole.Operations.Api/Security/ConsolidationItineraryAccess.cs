@@ -5,8 +5,8 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Dhole.Operations.Api.Security;
 
-/// <summary>Action grants are independent of the company and route ownership boundary.</summary>
-internal sealed class ConsolidationItineraryAccess(ClaimsPrincipal user, Guid company, bool global, IReadOnlyCollection<string> teams)
+/// <summary>Edit is company-wide; other actions retain the route/team boundary.</summary>
+internal sealed class ConsolidationItineraryAccess(ClaimsPrincipal user, Guid company, bool global, IReadOnlyCollection<string> teams, bool sameCompany = true)
 {
     internal const string View = "dhole.operations.consolidation-itineraries.view";
     internal const string Create = "dhole.operations.consolidation-itineraries.create";
@@ -16,8 +16,8 @@ internal sealed class ConsolidationItineraryAccess(ClaimsPrincipal user, Guid co
 
     internal static bool HasAction(ClaimsPrincipal user, string action) =>
         OperationsCaseAccess.UserId(user).HasValue &&
-        OperationsCaseAccess.HasScope(user, "operations.case.read") &&
-        OperationsCaseAccess.HasScope(user, action);
+        OperationsCaseAccess.HasScope(user, action) &&
+        (action is not (Link or ViewCases) || OperationsCaseAccess.HasScope(user, "operations.case.read"));
 
     internal static async Task<ConsolidationItineraryAccess> LoadAsync(
         ClaimsPrincipal user, OperationsDbContext db, Guid company, CancellationToken ct)
@@ -32,18 +32,21 @@ internal sealed class ConsolidationItineraryAccess(ClaimsPrincipal user, Guid co
             memberships.Any(m => m.RoleCode == OperationsTeamResponsibility.OperationsHead));
         var teams = memberships.Where(m => m.DepartmentCode == "COORDINACION_ORIGEN" &&
             !OperationsOriginRouting.IsRetiredTeam(m.DepartmentCode, m.Name)).Select(m => m.Name).ToArray();
-        return new(user, company, global, teams);
+        return new(user, company, global, teams, sameCompany);
     }
 
     internal bool CanCreate => HasAction(user, Create) && (global || teams.Any(IsRouteOwner));
     internal bool HasGlobalResourceAccess => global;
-    // The caller must additionally establish a company relationship for a shared Pricing calendar.
+    // Pricing calendars are shared global resources. This grant edits only their date contract.
+    internal bool AllowsPricingEdit(Guid? ownerCompany) => sameCompany && HasAction(user, Edit) &&
+        (!ownerCompany.HasValue || ownerCompany == company || OperationsCaseAccess.IsSystemAdministrator(user));
+
     internal bool AllowsPricing(string action, string? origin, string? destination) =>
         Allows(action, company, "LCL", origin, destination);
 
     internal bool Allows(string action, Guid companyId, string modality, string? origin, string? destination) =>
-        (companyId == company || OperationsCaseAccess.IsSystemAdministrator(user)) && HasAction(user, action) &&
-        (global || (Owner(modality, origin, destination) is string owner && teams.Contains(owner, StringComparer.OrdinalIgnoreCase)));
+        sameCompany && (companyId == company || OperationsCaseAccess.IsSystemAdministrator(user)) && HasAction(user, action) &&
+        (action == Edit || global || (Owner(modality, origin, destination) is string owner && teams.Contains(owner, StringComparer.OrdinalIgnoreCase)));
 
     private static string? Owner(string modality, string? origin, string? destination) =>
         OperationsOriginRouting.TeamName2027(modality,
