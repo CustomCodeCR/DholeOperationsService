@@ -68,6 +68,7 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
         // Exact same framework mappings and message entities as DholeConfigService.
         m.HasDefaultSchema("operations");
         base.OnModelCreating(m);
+        Relational.OperationsRelationalReadMapping.Configure(m);
         m.ApplyConfiguration(new OutboxMessageConfiguration());
         m.ApplyConfiguration(new InboxMessageConfiguration());
         // Config inbox does not retain payloads. Operations needs payload for

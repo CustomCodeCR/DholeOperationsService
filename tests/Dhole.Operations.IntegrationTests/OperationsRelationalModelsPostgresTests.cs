@@ -1,0 +1,55 @@
+using Dhole.Operations.Persistence;
+using Dhole.Operations.Persistence.Relational;
+using Microsoft.EntityFrameworkCore;
+
+namespace Dhole.Operations.IntegrationTests;
+
+[TestClass]
+public sealed class OperationsRelationalModelsPostgresTests
+{
+    [TestMethod]
+    public async Task EveryShadowModelIsQueryableAndReadOnly()
+    {
+        var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
+        if (string.IsNullOrWhiteSpace(connection)) Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
+        await using var db = new OperationsDbContext(new DbContextOptionsBuilder<OperationsDbContext>().UseNpgsql(connection).Options);
+        await db.Database.MigrateAsync();
+        var models = db.Model.GetEntityTypes().Where(e => e.ClrType.Namespace == typeof(RelationalCaseCargoDetails).Namespace).ToArray();
+        Assert.AreEqual(34, models.Length);
+        Assert.IsTrue(models.All(e => e.FindPrimaryKey() is null && e.GetViewSchema() == "operations" && e.GetTableName() is null));
+        await db.Set<RelationalCaseCargoDetails>().Take(1).ToListAsync();
+        await db.Set<RelationalCaseCargoLines>().Take(1).ToListAsync();
+        await db.Set<RelationalStageDestinationHeaders>().Take(1).ToListAsync();
+        await db.Set<RelationalStageDestinationScopes>().Take(1).ToListAsync();
+        await db.Set<RelationalStageDestinationUnits>().Take(1).ToListAsync();
+        await db.Set<RelationalStageDestinationTaxes>().Take(1).ToListAsync();
+        await db.Set<RelationalStageDestinationLabels>().Take(1).ToListAsync();
+        await db.Set<RelationalLegDestinationDetails>().Take(1).ToListAsync();
+        await db.Set<RelationalLegDestinationFields>().Take(1).ToListAsync();
+        await db.Set<RelationalCaseEquipmentWeightHeaders>().Take(1).ToListAsync();
+        await db.Set<RelationalCaseEquipmentUnitWeights>().Take(1).ToListAsync();
+        await db.Set<RelationalHouseBillDraftDetails>().Take(1).ToListAsync();
+        await db.Set<RelationalRoadDraftDetails>().Take(1).ToListAsync();
+        await db.Set<RelationalRoadDraftCargoLines>().Take(1).ToListAsync();
+        await db.Set<RelationalRoadDraftReview>().Take(1).ToListAsync();
+        await db.Set<RelationalRoadDraftOcrSources>().Take(1).ToListAsync();
+        await db.Set<RelationalManualDraftDetails>().Take(1).ToListAsync();
+        await db.Set<RelationalStageTransitDetails>().Take(1).ToListAsync();
+        await db.Set<RelationalStageTransitObservations>().Take(1).ToListAsync();
+        await db.Set<RelationalStageTransitOriginReview>().Take(1).ToListAsync();
+        await db.Set<RelationalCaseOpeningDetails>().Take(1).ToListAsync();
+        await db.Set<RelationalCaseOpeningRoutes>().Take(1).ToListAsync();
+        await db.Set<RelationalCaseOpeningParties>().Take(1).ToListAsync();
+        await db.Set<RelationalCaseOpeningInvoiceReferences>().Take(1).ToListAsync();
+        await db.Set<RelationalCaseOpeningEquipment>().Take(1).ToListAsync();
+        await db.Set<RelationalCaseOpeningPoints>().Take(1).ToListAsync();
+        await db.Set<RelationalReviewRelationalHeaders>().Take(1).ToListAsync();
+        await db.Set<RelationalReviewRelationalRows>().Take(1).ToListAsync();
+        await db.Set<RelationalReviewRelationalCost>().Take(1).ToListAsync();
+        await db.Set<RelationalReviewRelationalCatalog>().Take(1).ToListAsync();
+        await db.Set<RelationalReviewRelationalConfirmedCosts>().Take(1).ToListAsync();
+        await db.Set<RelationalReviewRelationalCargo>().Take(1).ToListAsync();
+        await db.Set<RelationalReviewRelationalEquipment>().Take(1).ToListAsync();
+        await db.Set<RelationalReviewRelationalWeights>().Take(1).ToListAsync();
+    }
+}
