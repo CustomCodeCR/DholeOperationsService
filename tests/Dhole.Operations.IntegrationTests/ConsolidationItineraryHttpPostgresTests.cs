@@ -141,7 +141,7 @@ public sealed class ConsolidationItineraryHttpPostgresTests
         client.DefaultRequestHeaders.Remove("X-Impersonator");
         Grant(write);
         // Explicitly owned calendars need no linked IDTRA, team or route membership.
-        var owned = new OperationsConsolidationSchedule { Id = Guid.NewGuid(), CompanyId = company, Source = "PRICING",
+        var owned = new OperationsConsolidationSchedule { Id = Guid.NewGuid(), CompanyId = company, Source = "OPERATIONS",
             Name = name + " company-owned", Modality = "LCL", Origin = "Miami, United States", Destination = pricing.Destination };
         db.ConsolidationSchedules.Add(owned);
         await db.SaveChangesAsync();
@@ -150,12 +150,12 @@ public sealed class ConsolidationItineraryHttpPostgresTests
         Grant(ConsolidationItineraryAccess.View + " " + ConsolidationItineraryAccess.Edit);
         var ownedList = await client.GetFromJsonAsync<JsonElement>(path + "/?search=" + Uri.EscapeDataString(owned.Name));
         Assert.IsTrue(ownedList.GetProperty("items").EnumerateArray().Single().GetProperty("canEdit").GetBoolean());
-        using var ownedEdit = await client.PatchAsJsonAsync(path + "/" + owned.Id + "/dates", dates);
+        using var ownedEdit = await client.PutAsJsonAsync(path + "/" + owned.Id, Draft(owned.Name + " edited", version: 1));
         Assert.AreEqual(HttpStatusCode.OK, ownedEdit.StatusCode);
         client.DefaultRequestHeaders.Remove("X-Company");
         client.DefaultRequestHeaders.Add("X-Company", Guid.NewGuid().ToString());
-        using var foreignOwnedEdit = await client.PatchAsJsonAsync(path + "/" + owned.Id + "/dates", dates);
-        Assert.AreEqual(HttpStatusCode.Forbidden, foreignOwnedEdit.StatusCode);
+        using var foreignOwnedEdit = await client.PutAsJsonAsync(path + "/" + owned.Id, Draft(owned.Name, version: 2));
+        Assert.AreEqual(HttpStatusCode.NotFound, foreignOwnedEdit.StatusCode);
         using var foreignManualEdit = await client.PutAsJsonAsync(path + "/" + id, Draft(name, version: version + 1));
         Assert.AreEqual(HttpStatusCode.NotFound, foreignManualEdit.StatusCode);
         client.DefaultRequestHeaders.Remove("X-Company");
@@ -181,7 +181,7 @@ public sealed class ConsolidationItineraryHttpPostgresTests
         Assert.IsTrue(sharedList.GetProperty("items").EnumerateArray().Single().GetProperty("canEdit").GetBoolean());
         using var crossCompanyEdit = await client.PatchAsJsonAsync(path + "/" + pricing.Id + "/dates", dates);
         Assert.AreEqual(HttpStatusCode.OK, crossCompanyEdit.StatusCode);
-        Assert.AreEqual(6, pricingHandler.Calls);
+        Assert.AreEqual(5, pricingHandler.Calls);
         Grant(read);
         using var noScope = await client.PatchAsJsonAsync(path + "/" + pricing.Id + "/dates", dates);
         Assert.AreEqual(HttpStatusCode.Forbidden, noScope.StatusCode);
