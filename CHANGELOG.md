@@ -2,6 +2,8 @@
 
 - Preparación de persistencia relacional de mercancías: esquema aditivo, proyección transaccional deshabilitada por defecto, backfill manual y conciliación exacta; JSONB permanece como fuente de verdad. CI, restauración histórica y coordinación pendientes.
 
+- Incremento Aperturas/Origen: proyección tipada de encabezado, rutas, participantes, facturas, equipos y puntos; preserva representaciones históricas y marca fragmentos pendientes de normalizar. No activar ni promover.
+
 ## [1.25.0] - 2026-12-22 (candidato)
 
 - Ampliación documental coordinada: contacto Shipper, formatos protegidos sin visor y comentarios por archivo y versión. CI y staging pendientes.
