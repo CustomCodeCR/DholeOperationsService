@@ -1,4 +1,4 @@
-name: Staging opening residual diagnosis (rollback only)
+name: Verify staging relational migration live (read only)
 on:
   push:
     branches: [diagnostics/operations-opening-residual-7273]
@@ -8,12 +8,12 @@ concurrency:
   group: dhole-operations-staging
   cancel-in-progress: false
 jobs:
-  profile:
+  verify:
     if: github.repository == 'CustomCodeCR/DholeOperationsService' && github.ref == 'refs/heads/diagnostics/operations-opening-residual-7273'
     runs-on: dhole-staging
     timeout-minutes: 3
     steps:
-      - name: Aggregate residual fields without retaining any writes
+      - name: Validate committed projections and effective runtime flags
         shell: bash
         run: |
           set -euo pipefail
@@ -21,15 +21,51 @@ jobs:
           exec 9>"$HOME/.local/state/dhole-deploy-locks/host-infrastructure.lock"
           flock -s -w 30 9
           mapfile -t pg < <(docker ps -q --filter label=com.docker.compose.project=dhole-staging-infra --filter label=com.docker.compose.service=postgres)
-          [[ ${#pg[@]} == 1 ]]
+          mapfile -t api < <(docker ps -q --filter label=com.docker.compose.project=dhole-staging --filter label=com.docker.compose.service=operations-api)
+          mapfile -t workers < <(docker ps -q --filter label=com.docker.compose.project=dhole-staging --filter label=com.docker.compose.service=operations-workers)
+          [[ ${#pg[@]} == 1 && ${#api[@]} == 1 && ${#workers[@]} == 1 ]]
+          for flag in Cargo Opening Transit Destination Itinerary RoadDraft ManualDraft HouseBill Review; do
+            docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "${api[0]}" | grep -Fxq "OperationsRelational__${flag}ReadEnabled=true"
+            echo "Effective relational read flag: $flag=true"
+          done
+          ip="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "${api[0]}")"
+          curl -fsS --max-time 5 "http://$ip:8080/ready" >/dev/null
+          echo "Staging Operations API readiness verified"
           log="$(mktemp)"
           trap 'rm -f "$log"' EXIT
           docker exec -i "${pg[0]}" sh -c 'exec psql -X -w -qAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d dhole_operations' 2>"$log" <<'SQL'
-          BEGIN READ ONLY;
-          SELECT k,jsonb_typeof(v),count(*) FROM operations.operations_cases c
-          CROSS JOIN LATERAL jsonb_each(CASE WHEN jsonb_typeof(c.opening_data_json)='object' THEN c.opening_data_json ELSE '{}'::jsonb END) AS e(k,v)
-          WHERE k ~ '^[A-Za-z][A-Za-z0-9]{1,63}$' AND jsonb_typeof(v)='boolean'
-          AND left(encode(sha256(convert_to(k,'UTF8')),'hex'),12) IN ('4a6085d59bbf','f585ae71c146')
-          GROUP BY k,jsonb_typeof(v);
+          BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+          SELECT 'cargo',dual_write FROM operations.cargo_relational_settings WHERE singleton;
+          SELECT 'cargo',state,count(*) FROM operations.cargo_relational_reconciliation GROUP BY state ORDER BY state;
+          SELECT 'opening',dual_write FROM operations.opening_relational_settings WHERE singleton;
+          SELECT 'opening',state,count(*) FROM operations.opening_relational_reconciliation GROUP BY state ORDER BY state;
+          SELECT 'transit',dual_write FROM operations.transit_relational_settings WHERE singleton;
+          SELECT 'transit',state,count(*) FROM operations.transit_relational_reconciliation GROUP BY state ORDER BY state;
+          SELECT 'destination',dual_write FROM operations.destination_relational_settings WHERE singleton;
+          SELECT 'destination',state,count(*) FROM operations.destination_relational_reconciliation GROUP BY state ORDER BY state;
+          SELECT 'leg_destination',dual_write FROM operations.leg_destination_relational_settings WHERE singleton;
+          SELECT 'leg_destination',state,count(*) FROM operations.leg_destination_relational_reconciliation GROUP BY state ORDER BY state;
+          SELECT 'equipment_weights',dual_write FROM operations.equipment_weights_relational_settings WHERE singleton;
+          SELECT 'equipment_weights',state,count(*) FROM operations.equipment_weights_relational_reconciliation GROUP BY state ORDER BY state;
+          SELECT 'house_bill',dual_write FROM operations.house_bill_relational_settings WHERE singleton;
+          SELECT 'house_bill',state,count(*) FROM operations.house_bill_relational_reconciliation GROUP BY state ORDER BY state;
+          SELECT 'road_draft',dual_write FROM operations.road_draft_relational_settings WHERE singleton;
+          SELECT 'road_draft',state,count(*) FROM operations.road_draft_relational_reconciliation GROUP BY state ORDER BY state;
+          SELECT 'manual_draft',dual_write FROM operations.manual_draft_relational_settings WHERE singleton;
+          SELECT 'manual_draft',state,count(*) FROM operations.manual_draft_relational_reconciliation GROUP BY state ORDER BY state;
+          SELECT 'review',dual_write FROM operations.review_relational_settings WHERE singleton;
+          SELECT 'review',state,count(*) FROM operations.review_relational_reconciliation GROUP BY state ORDER BY state;
+          DO $$ BEGIN
+           IF (SELECT dual_write FROM operations.cargo_relational_settings WHERE singleton) IS DISTINCT FROM true OR EXISTS(SELECT 1 FROM operations.cargo_relational_reconciliation WHERE state IS NULL OR state NOT IN ('matched','absent')) THEN RAISE EXCEPTION 'failed cargo'; END IF;
+           IF (SELECT dual_write FROM operations.opening_relational_settings WHERE singleton) IS DISTINCT FROM true OR EXISTS(SELECT 1 FROM operations.opening_relational_reconciliation WHERE state IS NULL OR state NOT IN ('matched','absent')) THEN RAISE EXCEPTION 'failed opening'; END IF;
+           IF (SELECT dual_write FROM operations.transit_relational_settings WHERE singleton) IS DISTINCT FROM true OR EXISTS(SELECT 1 FROM operations.transit_relational_reconciliation WHERE state IS NULL OR state NOT IN ('matched','absent')) THEN RAISE EXCEPTION 'failed transit'; END IF;
+           IF (SELECT dual_write FROM operations.destination_relational_settings WHERE singleton) IS DISTINCT FROM true OR EXISTS(SELECT 1 FROM operations.destination_relational_reconciliation WHERE state IS NULL OR state NOT IN ('matched','absent')) THEN RAISE EXCEPTION 'failed destination'; END IF;
+           IF (SELECT dual_write FROM operations.leg_destination_relational_settings WHERE singleton) IS DISTINCT FROM true OR EXISTS(SELECT 1 FROM operations.leg_destination_relational_reconciliation WHERE state IS NULL OR state NOT IN ('matched','absent')) THEN RAISE EXCEPTION 'failed leg_destination'; END IF;
+           IF (SELECT dual_write FROM operations.equipment_weights_relational_settings WHERE singleton) IS DISTINCT FROM true OR EXISTS(SELECT 1 FROM operations.equipment_weights_relational_reconciliation WHERE state IS NULL OR state NOT IN ('matched','absent')) THEN RAISE EXCEPTION 'failed equipment_weights'; END IF;
+           IF (SELECT dual_write FROM operations.house_bill_relational_settings WHERE singleton) IS DISTINCT FROM true OR EXISTS(SELECT 1 FROM operations.house_bill_relational_reconciliation WHERE state IS NULL OR state NOT IN ('matched','absent')) THEN RAISE EXCEPTION 'failed house_bill'; END IF;
+           IF (SELECT dual_write FROM operations.road_draft_relational_settings WHERE singleton) IS DISTINCT FROM true OR EXISTS(SELECT 1 FROM operations.road_draft_relational_reconciliation WHERE state IS NULL OR state NOT IN ('matched','absent')) THEN RAISE EXCEPTION 'failed road_draft'; END IF;
+           IF (SELECT dual_write FROM operations.manual_draft_relational_settings WHERE singleton) IS DISTINCT FROM true OR EXISTS(SELECT 1 FROM operations.manual_draft_relational_reconciliation WHERE state IS NULL OR state NOT IN ('matched','absent')) THEN RAISE EXCEPTION 'failed manual_draft'; END IF;
+           IF (SELECT dual_write FROM operations.review_relational_settings WHERE singleton) IS DISTINCT FROM true OR EXISTS(SELECT 1 FROM operations.review_relational_reconciliation WHERE state IS NULL OR state NOT IN ('matched','absent')) THEN RAISE EXCEPTION 'failed review'; END IF;
+          END $$;
           ROLLBACK;
           SQL
