@@ -116,6 +116,10 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         using var original = JsonDocument.Parse(await db.AcceptedQuoteSnapshots.Where(x => x.CaseId == created.Id)
             .Select(x => x.SnapshotJson).SingleAsync(ct));
         Assert.AreEqual("AirConsol", original.RootElement.GetProperty("shipmentMode").GetString());
+        var snapshot = await db.AcceptedQuoteSnapshots.SingleAsync(x => x.CaseId == created.Id, ct);
+        var comparison = OperationsQuoteComparison.Compare(operation, snapshot);
+        Assert.AreEqual("MATCH", comparison.Rows.Single(r => r.Field == "shipmentType").Status);
+        Assert.AreEqual("MATCH", comparison.Rows.Single(r => r.Field == "transportType").Status);
     }
 
     private sealed class ExactAirRouteCountries(Guid pol, Guid poe) : IOperationsRouteCountryResolver
