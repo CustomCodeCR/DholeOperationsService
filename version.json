@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "1.24.3",
-  "ecosystemVersion": "7.25.4",
-  "releaseId": "DH-20261222-OPERATIONS-GLOBAL-CASE-NAVIGATION-7254",
+  "version": "1.24.4",
+  "ecosystemVersion": "7.25.5",
+  "releaseId": "DH-20261222-QUO-IDTRA-CONSISTENCY-7255",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261222-OPERATIONS-GLOBAL-CASE-NAVIGATION-7254"
+  "businessReleaseId": "DH-20261222-QUO-IDTRA-CONSISTENCY-7255"
 }
