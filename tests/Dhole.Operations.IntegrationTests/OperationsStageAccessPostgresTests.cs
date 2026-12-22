@@ -58,6 +58,24 @@ public sealed class OperationsStageAccessPostgresTests
         CollectionAssert.AreEquivalent(new[] { assigned.Id, unassigned.Id },
             await access.AccessibleCaseIdsAsync(ids, user, ct));
         Assert.IsTrue(await access.CanReadAsync(unassigned.Id, user, ct));
+        // The same signed read-only reader must be able to load each of the four
+        // mandatory navigation projections without grants derived from team membership.
+        foreach (var endpointScope in new[] { "dhole.operations.cases.view-detail",
+                     "dhole.operations.cases.view-tabs", "dhole.operations.cases.view-tabs-v2",
+                     "dhole.operations.cases.view-workspace" })
+        {
+            Assert.IsTrue(await access.CanReadCaseNavigationAsync(unassigned.Id, user, endpointScope, ct));
+            Assert.IsTrue(await access.CanReadCaseNavigationAsync(assigned.Id, user, endpointScope, ct));
+            Assert.IsFalse(await access.CanReadCaseNavigationAsync(foreign.Id, user, endpointScope, ct));
+            Assert.IsFalse(await access.CanReadCaseNavigationAsync(assigned.Id,
+                User(actor, company, "operations.case.read"), endpointScope, ct));
+            Assert.IsFalse(await access.CanReadCaseNavigationAsync(assigned.Id,
+                User(actor, company, "operations.case.read-all"), endpointScope, ct));
+        }
+        foreach (var unrelatedScope in new[] { "dhole.operations.costs.view", "dhole.operations.documents.view",
+                     "dhole.operations.origin.edit-progress" })
+            Assert.IsFalse(await access.CanReadCaseNavigationAsync(assigned.Id, user, unrelatedScope, ct));
+
         Assert.IsFalse(await access.CanReadAsync(foreign.Id, user, ct));
         Assert.IsFalse(await access.FilterVisibleCases(query, user, null).AnyAsync(ct));
         Assert.IsFalse(await access.FilterVisibleCases(query, User(actor, company, "operations.case.read"), company).AnyAsync(ct));

@@ -85,8 +85,7 @@ public static class OperationsCaseWorkspaceEndpoints
             Guid id, HttpContext http, OperationsCaseAccess access,
             OperationsDbContext db, IConfiguration configuration, CancellationToken ct) =>
         {
-            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.cases.view-tabs")) return Results.Forbid();
-            if (!await access.CanReadDocumentAsync(id, http.User, ct)) return Results.Forbid();
+            if (!await access.CanReadCaseNavigationAsync(id, http.User, "dhole.operations.cases.view-tabs", ct)) return Results.Forbid();
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null) return Results.Forbid();
             if (!await access.CanReadAsync(id, http.User, ct))
@@ -155,8 +154,7 @@ public static class OperationsCaseWorkspaceEndpoints
             Guid id, HttpContext http, OperationsCaseAccess access,
             OperationsDbContext db, CancellationToken ct) =>
         {
-            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.cases.view-tabs-v2")) return Results.Forbid();
-            if (!await access.CanReadDocumentAsync(id, http.User, ct)) return Results.Forbid();
+            if (!await access.CanReadCaseNavigationAsync(id, http.User, "dhole.operations.cases.view-tabs-v2", ct)) return Results.Forbid();
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null) return Results.Forbid();
 
@@ -283,8 +281,7 @@ public static class OperationsCaseWorkspaceEndpoints
             Guid id, HttpContext http, OperationsCaseAccess access,
             OperationsDbContext db, Dhole.Operations.Api.Integrations.OperationsAssignedUserLabels labels, CancellationToken ct) =>
         {
-            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.cases.view-workspace")) return Results.Forbid();
-            if (!await access.CanReadDocumentAsync(id, http.User, ct)) return Results.Forbid();
+            if (!await access.CanReadCaseNavigationAsync(id, http.User, "dhole.operations.cases.view-workspace", ct)) return Results.Forbid();
             var documentOnly = !await access.CanReadAsync(id, http.User, ct);
             var stages = await db.CaseStages.AsNoTracking()
                 .Where(s => s.CaseId == id && (!documentOnly || s.DepartmentCode == "DOCUMENTACION")).Select(s => new
