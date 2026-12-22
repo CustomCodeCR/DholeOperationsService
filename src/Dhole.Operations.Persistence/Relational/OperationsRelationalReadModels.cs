@@ -9,6 +9,7 @@ internal static partial class OperationsRelationalReadMapping
         ConfigureDraft(model);
         ConfigureTransit(model);
         ConfigureOpening(model);
+        ConfigureLegacyOrigin(model);
         ConfigureReview(model);
     }
 }

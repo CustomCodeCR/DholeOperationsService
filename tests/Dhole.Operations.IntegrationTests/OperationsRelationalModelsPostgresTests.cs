@@ -15,8 +15,11 @@ public sealed class OperationsRelationalModelsPostgresTests
         await using var db = new OperationsDbContext(new DbContextOptionsBuilder<OperationsDbContext>().UseNpgsql(connection).Options);
         await db.Database.MigrateAsync();
         var models = db.Model.GetEntityTypes().Where(e => e.ClrType.Namespace == typeof(RelationalCaseCargoDetails).Namespace).ToArray();
-        Assert.HasCount(34, models);
+        Assert.HasCount(37, models);
         Assert.IsTrue(models.All(e => e.FindPrimaryKey() is null && e.GetViewSchema() == "operations" && e.GetTableName() is null));
+        await db.Set<RelationalCaseLegacyOriginDetails>().Take(1).ToListAsync();
+        await db.Set<RelationalCaseLegacyOriginEquipment>().Take(1).ToListAsync();
+        await db.Set<RelationalCaseLegacyOriginShippers>().Take(1).ToListAsync();
         await db.Set<RelationalCaseCargoDetails>().Take(1).ToListAsync();
         await db.Set<RelationalCaseCargoLines>().Take(1).ToListAsync();
         await db.Set<RelationalStageDestinationHeaders>().Take(1).ToListAsync();
