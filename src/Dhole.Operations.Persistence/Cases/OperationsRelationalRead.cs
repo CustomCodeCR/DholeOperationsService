@@ -124,7 +124,7 @@ public static class OperationsRelationalRead
             JOIN operations.house_bill_relational_reconciliation r ON r.case_id=p.case_id
             WHERE s.case_id={caseId} AND s.version={version} AND r.state='matched'
               AND p.payload=s.payload_json AND s.payload_json=CAST({source} AS jsonb)
-            """, ct);
+            """, ct, allowExistingReadTransaction: true);
 
     public static Task<Result> RoadDraftAsync(OperationsDbContext db, Guid caseId, long version,
         string? source, bool enabled, CancellationToken ct) =>
@@ -189,17 +189,29 @@ public static class OperationsRelationalRead
     // PostgreSQL marks a transaction aborted after a missing view/privilege error.
     // The original loaded snapshot is always the fail-safe response.
     private static async Task<Result> ReadMatchedAsync(OperationsDbContext db, string? source, bool enabled,
-        FormattableString query, CancellationToken ct)
+        FormattableString query, CancellationToken ct, bool allowExistingReadTransaction = false)
     {
         if (!enabled || source is null) return new(source, false, enabled ? "absent" : "disabled");
-        if (db.Database.CurrentTransaction is not null) return new(source, false, "transaction-legacy");
+        var tx = db.Database.CurrentTransaction;
+        if (tx is not null && (!allowExistingReadTransaction || !tx.SupportsSavepoints))
+            return new(source, false, "transaction-legacy");
+        // HBL already uses a repeatable-read transaction. A savepoint contains optional
+        // projection failures without losing its established document/freight snapshot.
+        var savepoint = "relational_read_" + Guid.NewGuid().ToString("N");
+        if (tx is not null) await tx.CreateSavepointAsync(savepoint, ct);
         try
         {
             var payload = await db.Database.SqlQuery<string>(query).SingleOrDefaultAsync(ct);
+            if (tx is not null) await tx.ReleaseSavepointAsync(savepoint, ct);
             return payload is null ? new(source, false, "not-matched") : new(payload, true, "matched");
         }
         catch (DbException) when (!ct.IsCancellationRequested)
         {
+            if (tx is not null)
+            {
+                await tx.RollbackToSavepointAsync(savepoint, ct);
+                await tx.ReleaseSavepointAsync(savepoint, ct);
+            }
             return new(source, false, "unavailable");
         }
     }

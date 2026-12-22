@@ -48,7 +48,8 @@ internal static class OperationsStagingMigrator
             "202612220955_OperationsRelationalReviewShadow",
             "202612220956_OperationsRelationalCargoAuthority",
             "202612220957_OperationsRelationalLegacyOrigin",
-            "202612221000_OperationsRelationalManualDraftForm"
+            "202612221000_OperationsRelationalManualDraftForm",
+            "202612221001_OperationsRelationalOpeningExtensions"
         ];
         var known = db.Database.GetMigrations().ToArray();
         var applied = (await db.Database.GetAppliedMigrationsAsync()).ToArray();

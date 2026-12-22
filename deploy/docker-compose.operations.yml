@@ -23,6 +23,8 @@ services:
       OperationsRelational__DestinationReadEnabled: ${OPERATIONS_RELATIONAL_DESTINATION_READ:-false}
       OperationsRelational__ItineraryReadEnabled: ${OPERATIONS_RELATIONAL_ITINERARY_READ:-false}
       OperationsRelational__RoadDraftReadEnabled: ${OPERATIONS_RELATIONAL_ROAD_DRAFT_READ:-false}
+      OperationsRelational__HouseBillReadEnabled: ${OPERATIONS_RELATIONAL_HOUSE_BILL_READ:-false}
+      OperationsRelational__ReviewReadEnabled: ${OPERATIONS_RELATIONAL_REVIEW_READ:-false}
       OperationsRelational__ManualDraftReadEnabled: ${OPERATIONS_RELATIONAL_MANUAL_DRAFT_READ:-false}
       OperationsDocuments__Enabled: ${OPERATIONS_DOCUMENTS_ENABLED:-false}
       OperationsDocuments__StorageBaseUrl: ${STORAGE_HTTP_URL:-http://storage-api:5207}

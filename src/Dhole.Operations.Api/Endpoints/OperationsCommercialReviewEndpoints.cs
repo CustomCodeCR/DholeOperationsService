@@ -1,3 +1,4 @@
+using Dhole.Operations.Persistence.Cases;
 using System.Data;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -230,10 +231,14 @@ public static class OperationsCommercialReviewEndpoints
             var fullComparison = await CompareAuthorizedAsync(operation, snapshot, http, db, ct);
             var costComparison = OperationsQuoteComparison.CostsOnly(fullComparison, snapshot);
             var comparison = costOnly == true ? costComparison : fullComparison;
-            var history = await db.QuoteDiscrepancyReviews.AsNoTracking().Where(x => x.CaseId == caseId)
-                .OrderByDescending(x => x.RequestedAtUtc).Take(50)
-                .Select(x => new { x.Id, x.Fingerprint, x.Status, x.Reason, x.RequestedAtUtc, x.ResolvedAtUtc,
-                    x.DecisionReason, x.CommercialRevision, x.DifferencesJson, x.ReconciledRevision }).ToArrayAsync(ct);
+            var historyRows = await db.QuoteDiscrepancyReviews.AsNoTracking().Where(x => x.CaseId == caseId)
+                .OrderByDescending(x => x.RequestedAtUtc).Take(50).ToArrayAsync(ct);
+            var relationalReview = OperationsRelationalRead.Enabled(configuration,"Review");
+            if (relationalReview)
+                foreach (var row in historyRows)
+                    row.DifferencesJson = (await OperationsRelationalRead.ReviewAsync(db,caseId,row.Id,row.LatestPricingVersion,row.DifferencesJson,true,ct)).Payload ?? row.DifferencesJson;
+            var history = historyRows.Select(x => new { x.Id, x.Fingerprint, x.Status, x.Reason, x.RequestedAtUtc, x.ResolvedAtUtc,
+                    x.DecisionReason, x.CommercialRevision, x.DifferencesJson, x.ReconciledRevision }).ToArray();
             // The historical payload may contain operational cost amounts. A case-read
             // grant alone does not confer the independent commercial-cost permission.
             if (!OperationsCaseAccess.HasScope(http.User, "operations.cost.read"))
@@ -246,8 +251,9 @@ public static class OperationsCommercialReviewEndpoints
                 .Where(x => x.CaseId == caseId && x.CommercialRevision == snapshot.CommercialRevision &&
                     (x.Status == "PENDING_PRICING" || x.Status == "REVIEWING"))
                 .OrderByDescending(x => x.RequestedAtUtc)
-                .Select(x => new { x.Id, x.Status, x.RequestedAtUtc, x.CommercialRevision, x.Fingerprint, x.DifferencesJson })
                 .FirstOrDefaultAsync(ct);
+            if (relationalReview && openRequest is not null)
+                openRequest.DifferencesJson = (await OperationsRelationalRead.ReviewAsync(db,caseId,openRequest.Id,openRequest.LatestPricingVersion,openRequest.DifferencesJson,true,ct)).Payload ?? openRequest.DifferencesJson;
             var openCostOnly = openRequest is not null && OperationsQuoteComparison.IsCostOnlyDifferences(openRequest.DifferencesJson);
             var openReview = openRequest is null ? null : new { openRequest.Id, openRequest.Status, openRequest.RequestedAtUtc,
                 openRequest.CommercialRevision, costOnly = openCostOnly,
