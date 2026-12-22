@@ -10,8 +10,8 @@ public sealed class OperationsDocumentCatalogTests
     public void OfficialCatalogHasAllRowsAndPreservesExistingCodes()
     {
         var official = OperationsDocumentCatalog.Entries.Where(e => !e.Legacy).ToArray();
-        Assert.HasCount(70, official);
-        Assert.AreEqual(61, official.Count(e => e.Versioned));
+        Assert.HasCount(71, official);
+        Assert.AreEqual(62, official.Count(e => e.Versioned));
         Assert.AreEqual(9, official.Count(e => !e.Versioned));
         Assert.AreEqual(11, official.Count(e => e.GeneratedBySystem));
         Assert.AreEqual(OperationsDocumentCatalog.Entries.Length, OperationsDocumentCatalog.Entries.Select(e => e.Code).Distinct().Count());
@@ -21,6 +21,10 @@ public sealed class OperationsDocumentCatalogTests
         Assert.IsTrue(OperationsDocumentCatalog.Find("GENERATED_PRE_ALERT")!.Legacy);
         Assert.IsTrue(OperationsDocumentCatalog.IsVersioned("COMMERCIAL_INVOICE"));
         Assert.IsTrue(OperationsDocumentCatalog.IsVersioned("IMAGES"));
+        Assert.AreEqual("Información contacto Shipper", OperationsDocumentCatalog.Find("SHIPPER_CONTACT_INFORMATION")!.Label);
+        Assert.IsTrue(OperationsDocumentCatalog.IsVersioned("SHIPPER_CONTACT_INFORMATION"));
+        Assert.IsTrue(OperationsDocumentCatalog.RequiresExplicitVersion("SHIPPER_CONTACT_INFORMATION"));
+        Assert.IsTrue(OperationsDocumentPolicy.SupportsMime("application/octet-stream"));
         Assert.IsTrue(OperationsDocumentCatalog.RequiresExplicitVersion("IMAGES"));
         Assert.IsTrue(OperationsDocumentCatalog.RequiresExplicitVersion("COMMERCIAL_INVOICE"));
         Assert.IsFalse(OperationsDocumentCatalog.IsVersioned("PACKING_LIST"));

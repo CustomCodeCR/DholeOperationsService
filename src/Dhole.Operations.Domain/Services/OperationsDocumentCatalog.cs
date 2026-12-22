@@ -71,6 +71,7 @@ public static class OperationsDocumentCatalog
         new("PA_TRANSFER_PROOF", "Comprobante de traspaso", "Panamá", true, false, "GENERAL", false),
         new("PA_SETTLEMENT_SUPPORT", "Soporte de liquidacion", "Panamá", true, false, "GENERAL", false),
         new("PA_EXTRA_COST_AUTHORIZATION", "Soporte de autorizacion de cargos extraordinarios", "Panamá", false, false, "GENERAL", false),
+        new("SHIPPER_CONTACT_INFORMATION", "Información contacto Shipper", "Operativa general", true, false, "GENERAL", false),
         new("IMAGES", "Imágenes", "Otros", true, false, "GENERAL", false),
         new("OTHER", "Otro documentos", "Otros", false, false, "GENERAL", false),
         new("DRAFT_CERTIFICATE_OF_ORIGIN", "Draft Certificado de origen", "Comerciales", false, false, "GENERAL", false),
@@ -113,7 +114,7 @@ public static class OperationsDocumentCatalog
     public static OperationsDocumentType? Find(string? code) =>
         code is not null && ByCode.TryGetValue(code, out var type) ? type : null;
 
-    public static bool RequiresExplicitVersion(string? code) => code is "IMAGES" or "COMMERCIAL_INVOICE";
+    public static bool RequiresExplicitVersion(string? code) => code is "IMAGES" or "COMMERCIAL_INVOICE" or "SHIPPER_CONTACT_INFORMATION";
     public static bool IsVersioned(string? code) => Find(code)?.Versioned == true;
     public static bool IsMaster(string? code) => Find(code)?.Classification == "MASTER";
     public static bool IsChild(string? code) => Find(code)?.Classification == "CHILD";
