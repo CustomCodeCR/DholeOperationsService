@@ -15,7 +15,7 @@ public sealed class OperationsRelationalModelsPostgresTests
         await using var db = new OperationsDbContext(new DbContextOptionsBuilder<OperationsDbContext>().UseNpgsql(connection).Options);
         await db.Database.MigrateAsync();
         var models = db.Model.GetEntityTypes().Where(e => e.ClrType.Namespace == typeof(RelationalCaseCargoDetails).Namespace).ToArray();
-        Assert.HasCount(46, models);
+        Assert.HasCount(52, models);
         Assert.IsTrue(models.All(e => e.FindPrimaryKey() is null && e.GetViewSchema() == "operations" && e.GetTableName() is null));
         await db.Set<RelationalCaseLegacyOriginDetails>().Take(1).ToListAsync();
         await db.Set<RelationalCaseLegacyOriginEquipment>().Take(1).ToListAsync();
@@ -49,6 +49,12 @@ public sealed class OperationsRelationalModelsPostgresTests
         await db.Set<RelationalStageTransitDetails>().Take(1).ToListAsync();
         await db.Set<RelationalStageTransitObservations>().Take(1).ToListAsync();
         await db.Set<RelationalStageTransitOriginReview>().Take(1).ToListAsync();
+        await db.Set<RelationalCaseOpeningExtensions>().Take(1).ToListAsync();
+        await db.Set<RelationalCaseOpeningEquipmentExtensions>().Take(1).ToListAsync();
+        await db.Set<RelationalCaseOpeningEquipmentConditions>().Take(1).ToListAsync();
+        await db.Set<RelationalCaseOpeningServices>().Take(1).ToListAsync();
+        await db.Set<RelationalCaseOpeningReferences>().Take(1).ToListAsync();
+        await db.Set<RelationalCaseOpeningSupportDocuments>().Take(1).ToListAsync();
         await db.Set<RelationalCaseOpeningDetails>().Take(1).ToListAsync();
         await db.Set<RelationalCaseOpeningRoutes>().Take(1).ToListAsync();
         await db.Set<RelationalCaseOpeningParties>().Take(1).ToListAsync();

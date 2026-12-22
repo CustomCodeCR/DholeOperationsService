@@ -10,6 +10,7 @@ internal static partial class OperationsRelationalReadMapping
         ConfigureManualForm(model);
         ConfigureTransit(model);
         ConfigureOpening(model);
+        ConfigureOpeningExtensions(model);
         ConfigureLegacyOrigin(model);
         ConfigureReview(model);
     }

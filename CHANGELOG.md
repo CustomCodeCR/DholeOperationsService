@@ -1,3 +1,7 @@
+## [1.26.3] - 2026-12-22 (candidato exclusivo staging)
+
+- Normaliza los campos históricos de Aperturas observados en 109 expedientes de staging: servicios y selecciones ordenadas, referencias compartidas, campos de cuenta y cronograma, documentos de soporte y condiciones unitarias de equipo. Conserva tipos, presencia, orden y duplicados; las formas no reconocidas siguen bloqueando conciliación. JSONB y fuentes operativas intactas.
+
 ## [1.26.2] - 2026-12-22 (staging exclusivamente)
 
 - Migración directa con conexiones adicionales permitidas sin terminarlas; pg_dump y hashes comparten snapshot exportado, y la transacción comprueba ese respaldo bajo bloqueos de escrituras antes de migrar. Si la fuente cambia, se detiene sin alterar los JSONB.

@@ -34,6 +34,12 @@ SHADOW_TABLES = [
     "operations_case_legacy_origin_equipment",
     "operations_case_legacy_origin_shippers",
     "operations_case_opening_details",
+    "operations_case_opening_extensions",
+    "operations_case_opening_equipment_extensions",
+    "operations_case_opening_equipment_conditions",
+    "operations_case_opening_services",
+    "operations_case_opening_references",
+    "operations_case_opening_support_documents",
     "operations_case_opening_equipment",
     "operations_case_opening_invoice_references",
     "operations_case_opening_parties",
@@ -80,7 +86,7 @@ SHADOW_TABLES = [
     "transit_relational_settings"
 ]
 AREAS = {area: ("review" if area == "commercial_review" else area) for area in evidence.VIEWS}
-MIGRATIONS = ["202612220950_OperationsRelationalCargoShadow","202612220951_OperationsRelationalOpeningShadow","202612220952_OperationsRelationalTransitShadow","202612220953_OperationsRelationalDestinationShadow","202612220954_OperationsRelationalDraftShadow","202612220955_OperationsRelationalReviewShadow","202612220956_OperationsRelationalCargoAuthority","202612220957_OperationsRelationalLegacyOrigin","202612221000_OperationsRelationalManualDraftForm"]
+MIGRATIONS = ["202612220950_OperationsRelationalCargoShadow","202612220951_OperationsRelationalOpeningShadow","202612220952_OperationsRelationalTransitShadow","202612220953_OperationsRelationalDestinationShadow","202612220954_OperationsRelationalDraftShadow","202612220955_OperationsRelationalReviewShadow","202612220956_OperationsRelationalCargoAuthority","202612220957_OperationsRelationalLegacyOrigin","202612221000_OperationsRelationalManualDraftForm","202612221001_OperationsRelationalOpeningExtensions"]
 READ_FLAGS = ("Cargo", "Opening", "Transit", "Destination", "Itinerary", "RoadDraft", "ManualDraft")
 IDENTITY_SQL = """SELECT system_identifier::text || '|' ||
   (SELECT oid::text FROM pg_database WHERE datname=current_database()) || '|' ||
