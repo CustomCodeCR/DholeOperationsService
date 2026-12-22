@@ -51,7 +51,7 @@ jobs:
           identity=e.query(s.IDENTITY_SQL).split('|')
           assert len(identity)==3 and all(x.isdecimal() for x in identity) and identity[2]==os.environ['EXPECTED_POSTGRES_MAJOR']
           names=e.query(e.TABLES).splitlines()
-          Path('/tmp/backfill.sql').write_text(s.transaction_sql(names))
+          Path('/tmp/backfill.sql').write_text(s.transaction_sql(names,e.digest(names)))
           files=Path('src/Dhole.Operations.Persistence/Migrations').glob('OperationsRelational*.cs')
           migrations=[]
           for path in files:
@@ -74,6 +74,16 @@ jobs:
           UPDATE operations.operations_cases SET opening_data_json='{"future":{"x":1}}';
           SQL
           if psql -X -v ON_ERROR_STOP=1 -f /tmp/backfill.sql; then exit 1; fi
+          python3 - <<'PY'
+          from pathlib import Path
+          import sys
+          sys.path.insert(0,'scripts')
+          import operations_relational_staging as s
+          import operations_relational_evidence as e
+          names=sorted(set(e.query(e.TABLES).splitlines())-set(s.SHADOW_TABLES))
+          Path('/tmp/fresh.sql').write_text(s.transaction_sql(names,e.digest(names)))
+          PY
+          if psql -X -v ON_ERROR_STOP=1 -f /tmp/fresh.sql; then exit 1; fi
           test "$(psql -X -qAt -c 'SELECT dual_write FROM operations.cargo_relational_settings')" = f
           test "$(psql -X -qAt -c 'SELECT dual_write FROM operations.opening_relational_settings')" = f
           test "$(psql -X -qAt -c "SELECT opening_data_json->'future'->>'x' FROM operations.operations_cases")" = 1

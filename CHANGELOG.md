@@ -1,3 +1,7 @@
+## [1.26.2] - 2026-12-22 (staging exclusivamente)
+
+- Migración directa con conexiones adicionales permitidas sin terminarlas; pg_dump y hashes comparten snapshot exportado, y la transacción comprueba ese respaldo bajo bloqueos de escrituras antes de migrar. Si la fuente cambia, se detiene sin alterar los JSONB.
+
 ## [1.26.1] - 2026-12-22 (staging exclusivamente)
 
 - Compatibilidad directa con PostgreSQL 16 y 17 (DholeSystem staging declara 17); verifica versión real, identidad y respaldo antes de EF. Pruebas en ambas versiones. No cambia PostgreSQL, Dynamics ni producción.

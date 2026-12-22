@@ -8,7 +8,6 @@ import re
 import signal
 import subprocess
 import sys
-import time
 from datetime import datetime, timezone
 
 import operations_relational_evidence as evidence
@@ -89,7 +88,7 @@ IDENTITY_SQL = """SELECT system_identifier::text || '|' ||
 # PostgreSQL catalog/hash proof stays private. All emitted evidence is aggregate.
 PGOPTIONS = "-c timezone=UTC -c DateStyle=ISO,YMD -c extra_float_digits=3 -c row_security=off"
 
-def transaction_sql(tables):
+def transaction_sql(tables, expected=None):
     qualified = ["operations." + evidence.identifier(t) for t in tables]
     if not qualified or not all(t in tables for t, _ in evidence.SOURCE_CARDINALITY.values()):
         raise RuntimeError("Required original tables missing.")
@@ -101,6 +100,20 @@ def transaction_sql(tables):
     def hashes(target):
         return [f"INSERT INTO {target} SELECT '{t}', sha256(convert_to(to_jsonb(x)::text,'UTF8')) FROM operations.{evidence.identifier(t)} x;" for t in tables]
     statements += hashes("original_hashes")
+    if expected is not None:
+        if set(expected)!=set(tables):
+            raise RuntimeError("Backup source table identities changed.")
+        for table in tables:
+            meta=expected[table]
+            count=meta["count"]
+            digest=meta["sha256"]
+            if not isinstance(count,int) or count<0 or not re.fullmatch(r"[0-9a-f]{64}",digest):
+                raise RuntimeError("Invalid baseline digest.")
+            statements.append(f"""DO $gate$ BEGIN
+              IF (SELECT count(*) FROM original_hashes WHERE table_name='{table}') <> {count}
+              OR (SELECT encode(sha256(decode(COALESCE(string_agg(encode(row_hash,'hex'),'' ORDER BY row_hash),''),'hex')),'hex') FROM original_hashes WHERE table_name='{table}') <> '{digest}'
+              THEN RAISE EXCEPTION 'Source no longer matches backup: {table}'; END IF;
+            END $gate$;""")
     for area, function in AREAS.items():
         statements.append(f"""DO $batch$ DECLARE cursor_id uuid; ids uuid[];
         BEGIN LOOP
@@ -190,8 +203,8 @@ def main():
     def originals(log):
         return sorted(set(query(evidence.TABLES,log).splitlines())-sh)
     def sessions(log):
-        if query("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND backend_type='client backend'",log)!="0":
-            raise RuntimeError("Other sessions remain on staging Operations database; stop rather than race.")
+        count=query("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND backend_type='client backend'",log)
+        print("Other staging client connections (not terminated): "+count,flush=True)
     os.umask(0o077)
     parent = Path.home()/".local/state/dhole-operations-backups"
     parent.mkdir(parents=True,exist_ok=True,mode=0o700)
@@ -223,22 +236,36 @@ def main():
         try:
             stopped = True
             cmd(["docker","stop","-t","30",*old],stdout=log,stderr=log)
-            for _ in range(10):
-                if query("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND backend_type='client backend'",log)=="0":
-                    break
-                time.sleep(1)
             sessions(log)
             tables=originals(log)
             if not all(t in tables for t,_ in evidence.SOURCE_CARDINALITY.values()):
                 raise RuntimeError("Incomplete source schema.")
-            expected=evidence.digest(tables,psql=psql,stderr=log)
-            save(root/"baseline.json",{"format":1,"tables":expected})
             archive=root/"operations.dump"
-            with archive.open("xb") as f:
-                cmd(docker+["pg_dump","-w","-Fc","-U",user,"-d",database],
-                    stdout=f,stderr=log,text=False)
-                f.flush()
-                os.fsync(f.fileno())
+            # A single exported read-only MVCC snapshot is shared by the source
+            # evidence and pg_dump. Existing client sessions need not disconnect.
+            proc=subprocess.Popen(psql,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=log,text=True,bufsize=1)
+            try:
+                proc.stdin.write("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;\nSELECT pg_export_snapshot();\n")
+                proc.stdin.flush()
+                snapshot=proc.stdout.readline().strip()
+                if not re.fullmatch(r"[0-9A-Fa-f-]+",snapshot):
+                    raise RuntimeError("Could not export staging backup snapshot.")
+                expected=evidence.digest(tables,psql=psql,snapshot=snapshot,stderr=log)
+                save(root/"baseline.json",{"format":1,"tables":expected})
+                with archive.open("xb") as f:
+                    cmd(docker+["pg_dump","-w","-Fc","--snapshot="+snapshot,"-U",user,"-d",database],
+                        stdout=f,stderr=log,text=False)
+                    f.flush()
+                    os.fsync(f.fileno())
+                proc.stdin.write("ROLLBACK;\n")
+                proc.stdin.close()
+                if proc.wait()!=0:
+                    raise RuntimeError("Backup snapshot session failed.")
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+                proc.stdout.close()
             if archive.stat().st_size==0:
                 raise RuntimeError("Empty backup.")
             checksum=archive_hash(archive)
@@ -266,7 +293,7 @@ def main():
             if query(IDENTITY_SQL,log).split("|")!=identity or originals(log)!=tables or evidence.digest(tables,psql=psql,stderr=log)!=expected:
                 raise RuntimeError("Source rows changed during additive migration.")
             print("Additive EF migration verified; starting direct transactional backfill.",flush=True)
-            result=subprocess.run(psql,input=transaction_sql(tables),stdout=subprocess.PIPE,stderr=log,text=True)
+            result=subprocess.run(psql,input=transaction_sql(tables,expected),stdout=subprocess.PIPE,stderr=log,text=True)
             # Only known aggregate query lines are allowed into the workflow logs.
             for line in result.stdout.splitlines():
                 if re.fullmatch(r"[a-z_]+\|[a-z_]+\|[0-9]+",line):
@@ -274,8 +301,10 @@ def main():
             if result.returncode:
                 raise RuntimeError("Backfill or reconciliation failed; transaction rolled back.")
             sessions(log)
-            if evidence.digest(tables,psql=psql,stderr=log)!=expected:
-                raise RuntimeError("Source digest differs after backfill.")
+            # All original rows were compared to the exported backup snapshot and
+            # rechecked within the locked transaction before dual-write activation.
+            # Additional clients may make legitimate writes after COMMIT; do not
+            # confuse those with migration data loss or overwrite them.
             save(root/"migration-proof.json",{"source_digest_matches":True,"all_projections_matched_or_absent":True,"identity":identity,"migrations":MIGRATIONS,
                  "original_tables":len(tables),"original_rows":sum(x["count"] for x in expected.values())})
             print(json.dumps({"source_and_projection_gate_passed":True,"original_tables":len(tables),
