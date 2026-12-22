@@ -10,6 +10,8 @@
 
 - Incremento borradores editables: HBL, documentos terrestres, líneas y revisión OCR, metadata del borrador manual con residual explícito. Mantiene evidencia original e identidades.
 
+- Piloto de lectura EF Core de mercancías con flag deshabilitado, comparación exacta y retorno a fuente legada ante discrepancia. Adaptador preparatorio de Aperturas.
+
 ## [1.25.0] - 2026-12-22 (candidato)
 
 - Ampliación documental coordinada: contacto Shipper, formatos protegidos sin visor y comentarios por archivo y versión. CI y staging pendientes.

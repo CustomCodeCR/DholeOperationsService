@@ -30,6 +30,12 @@ public static class OperationsCargoDetailEndpoints
             var permissions = await Permissions(operation,http,db,access,ct,stage);
             if (!await CanWriteStageAsync(operation,http,db,access,stage,ct))
                 permissions = permissions with { CanEdit = false, CanConfirm = false, Teams = [] };
+            if (bool.TryParse(config["OperationsRelational:CargoReadEnabled"], out var readEnabled) && readEnabled)
+            {
+                var read = await OperationsRelationalRead.CargoAsync(db,id,operation.Version,operation.CargoDetailJson,true,ct);
+                // This object was loaded AsNoTracking; commands and source remain unchanged.
+                operation.CargoDetailJson = read.Payload;
+            }
             return Results.Ok(Project(operation,config,permissions));
         });
         api.MapPut("/", async (Guid id, Edit input, HttpContext http, OperationsDbContext db, OperationsCaseAccess access,
