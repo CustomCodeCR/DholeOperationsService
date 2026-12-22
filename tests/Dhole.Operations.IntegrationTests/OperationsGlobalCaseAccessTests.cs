@@ -74,12 +74,23 @@ public sealed class OperationsGlobalCaseAccessTests
             Assert.IsFalse(await access.CanReadAsync(foreign.Id, principal, ct));
             Assert.IsEmpty(await OperationsCollaborationEndpoints.Permissions(foreign.Id,new DefaultHttpContext { User = principal },access,db,ct));
             Assert.IsFalse(await access.CanWorkDocumentationAsync(foreign.Id, principal, ct));
-            Assert.IsFalse(await access.CanReadAsync(records[0].Case.Id, User(role, company, false), ct));
+            var readOnlyLeadership = User(role, company, false);
+            Assert.IsTrue(await access.CanReadAsync(records[0].Case.Id, readOnlyLeadership, ct));
+            Assert.IsFalse(await access.IsCaseLeadershipAsync(records[0].Case.Id, readOnlyLeadership, ct));
+            Assert.IsFalse(await access.CanEditGeneralCaseAsync(records[0].Case.Id, readOnlyLeadership, ct));
+            Assert.IsFalse(await access.CanManageCaseTeamsAsync(records[0].Case.Id, readOnlyLeadership, ct));
+            Assert.IsFalse(await access.CanReadAsync(foreign.Id, readOnlyLeadership, ct));
         }
         foreach (var role in new[] { "Operativo", "Supervisor Origen", "Pricing" })
         {
             var user = User(role, company);
-            Assert.IsFalse(await access.CanReadAsync(records[0].Case.Id, user, ct));
+            // Explicit read-all applies to every role; edit-all still needs signed leadership.
+            Assert.IsTrue(await access.CanReadAsync(records[0].Case.Id, user, ct));
+            Assert.IsFalse(await access.CanReadAsync(foreign.Id, user, ct));
+            Assert.IsFalse(await access.IsCaseLeadershipAsync(records[0].Case.Id, user, ct));
+            Assert.IsFalse(await access.CanEditGeneralCaseAsync(records[0].Case.Id, user, ct));
+            Assert.IsFalse(await access.CanManageCaseTeamsAsync(records[0].Case.Id, user, ct));
+            Assert.IsFalse(await access.CanWorkDocumentationAsync(records[0].Case.Id, user, ct));
             Assert.IsFalse(await access.CanEditAssignedStageAsync(records[0].Stage.Id, user, ct));
         }
         await tx.RollbackAsync(ct);

@@ -98,10 +98,11 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
             if (company is null) return query.Where(c => false);
             query = query.Where(c => c.CompanyId == company.Value);
         }
-        if (!admin && HasGlobalCaseAccess(user))
+        if (!admin && (HasScope(user, "operations.case.read-all") || HasGlobalCaseAccess(user)))
         {
             // Team/department parameters are optional search filters, not ACLs.
-            // Company filtering above remains mandatory for this non-admin role.
+            // An explicit global read grant does not confer operational leadership or write access.
+            // Company filtering above remains mandatory for every non-admin reader.
             if (teamId is null && department is null) return query;
             return query.Where(c =>
                 c.Stages.Any(s => (!teamId.HasValue || s.TeamId == teamId) &&

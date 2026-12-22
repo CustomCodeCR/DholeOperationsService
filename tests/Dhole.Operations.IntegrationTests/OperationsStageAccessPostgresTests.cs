@@ -20,6 +20,58 @@ public sealed class OperationsStageAccessPostgresTests
             new Claim("scope", scopes)
         }, "integration-test"));
 
+
+    [TestMethod]
+    public async Task ExplicitGlobalCaseReadDoesNotRequireTeamOrGrantWrites()
+    {
+        var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
+        if (string.IsNullOrWhiteSpace(connection)) Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
+        await using var db = new OperationsDbContext(new DbContextOptionsBuilder<OperationsDbContext>().UseNpgsql(connection!).Options);
+        await db.Database.MigrateAsync();
+        await using var tx = await db.Database.BeginTransactionAsync();
+        var actor = Guid.NewGuid();
+        var company = Guid.NewGuid();
+        var foreignCompany = Guid.NewGuid();
+        OperationsCase MakeCase(Guid owner, string modality) => new()
+        {
+            CompanyId = owner, AccountId = Guid.NewGuid(), ExecutiveUserId = Guid.NewGuid(),
+            Idtra = "IDTRA" + Guid.NewGuid().ToString("N")[..24], SeriesCode = "IDTRA",
+            ModalityCode = modality, Status = "APERTURA_VALIDADA", CreatedBy = Guid.NewGuid()
+        };
+        var assigned = MakeCase(company, "FCL");
+        var unassigned = MakeCase(company, "LCL");
+        var foreign = MakeCase(foreignCompany, "FCL");
+        var team = new OperationsTeam { CompanyId = company, DepartmentCode = "APERTURAS", Name = "Read-" + Guid.NewGuid() };
+        var stage = new OperationsCaseStage { Case = assigned, CaseId = assigned.Id, TeamId = team.Id,
+            DepartmentCode = "APERTURAS", Status = "READY" };
+        db.AddRange(assigned, unassigned, foreign, team, stage);
+        await db.SaveChangesAsync();
+        var access = new OperationsCaseAccess(db);
+        var ct = CancellationToken.None;
+        var user = User(actor, company, "operations.case.read operations.case.read-all");
+        var ids = new[] { assigned.Id, unassigned.Id, foreign.Id };
+        var query = db.Cases.Where(c => ids.Contains(c.Id));
+        CollectionAssert.AreEquivalent(new[] { assigned.Id, unassigned.Id },
+            await access.FilterVisibleCases(query, user, company).Select(c => c.Id).ToArrayAsync(ct));
+        CollectionAssert.AreEqual(new[] { assigned.Id },
+            await access.FilterVisibleCases(query, user, company, teamId: team.Id, department: "APERTURAS").Select(c => c.Id).ToArrayAsync(ct));
+        CollectionAssert.AreEquivalent(new[] { assigned.Id, unassigned.Id },
+            await access.AccessibleCaseIdsAsync(ids, user, ct));
+        Assert.IsTrue(await access.CanReadAsync(unassigned.Id, user, ct));
+        Assert.IsFalse(await access.CanReadAsync(foreign.Id, user, ct));
+        Assert.IsFalse(await access.FilterVisibleCases(query, user, null).AnyAsync(ct));
+        Assert.IsFalse(await access.FilterVisibleCases(query, User(actor, company, "operations.case.read"), company).AnyAsync(ct));
+        Assert.IsFalse(await access.FilterVisibleCases(query, User(actor, company, "operations.case.read-all"), company).AnyAsync(ct));
+        Assert.IsFalse(await access.IsCaseLeadershipAsync(assigned.Id, user, ct));
+        Assert.IsFalse(await access.CanEditGeneralCaseAsync(assigned.Id, user, ct));
+        Assert.IsFalse(await access.CanEditGeneralCaseAsync(assigned.Id,
+            User(actor, company, "operations.case.read operations.case.read-all operations.case.update"), ct));
+        Assert.IsFalse(await access.CanEditAssignedStageAsync(stage.Id, user, ct));
+        Assert.IsFalse(await access.CanConfirmOriginDepartureAsync(stage.Id, user, ct));
+        Assert.IsFalse(OperationsCaseAccess.CanCancelCase(user));
+        await tx.RollbackAsync();
+    }
+
     [TestMethod]
     public async Task AutomaticOpeningChecklistRequiresTheCurrentAssignedReviewer()
     {
