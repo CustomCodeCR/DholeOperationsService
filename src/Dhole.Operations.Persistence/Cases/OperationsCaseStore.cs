@@ -606,14 +606,14 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             isImo = OptionalBoolean(cargo, "isImo") ?? OptionalBoolean(accepted, "isImo"),
             imoClass = StringProperty(cargo, "imoClass"),
             unNumber = StringProperty(cargo, "unNumber"),
-            stackable = input.ModalityCode.Trim().ToUpperInvariant() is "LCL" or "LTL" or "AIR" or "AIRCONSOL" ? QuoteStackability(cargo) : null,
+            stackable = execution.Shipment is "LCL" or "LTL" or "AIR" ? QuoteStackability(cargo) : null,
             overweight = OptionalBoolean(cargo, "overweight") ?? OptionalBoolean(accepted, "overweight"),
             overweightNotes = StringProperty(cargo, "overweightNotes"),
-            consolidationId = input.ModalityCode.Trim().ToUpperInvariant() == "LCL"
+            consolidationId = execution.Shipment == "LCL"
                 ? StringProperty(accepted, "consolidationId") : "",
-            consolidationNumber = input.ModalityCode.Trim().ToUpperInvariant() == "LCL"
+            consolidationNumber = execution.Shipment == "LCL"
                 ? OptionalDecimalProperty(accepted, "consolidationNumber") : null,
-            consolidationReference = input.ModalityCode.Trim().ToUpperInvariant() is "LCL" or "LTL"
+            consolidationReference = execution.Shipment is "LCL" or "LTL"
                 ? StringProperty(accepted, "consolidationReference") : "",
             warehouseId = StringProperty(accepted, "warehouseId"),
             carrierRoute = StringProperty(accepted, "carrierRoute"),
@@ -661,7 +661,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             SequenceNumber = next, Idtra = historicalNumber.HasValue ? historicalIdtra : $"IDTRA{next}",
             AccountId = input.AccountId, ExecutiveUserId = input.ExecutiveUserId,
             SourceQuoteId = input.QuoteId, SourceQuoteOptionId = input.AcceptedOptionId,
-            ApertureType = "AUTOMATIC", ModalityCode = execution.Shipment,
+            ApertureType = "AUTOMATIC", ModalityCode = OperationsOriginTransport.Modality(execution.Transport, execution.Shipment),
             OriginCountryCode = originCountry,
             DestinationCountryCode = destinationCountry,
             Status = "PENDING_VALIDATION", Priority = 3, ComplexityPoints = 1m,
