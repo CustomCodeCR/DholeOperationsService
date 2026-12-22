@@ -49,7 +49,7 @@ SHADOWS = """SELECT EXISTS(SELECT 1 FROM information_schema.tables
 def environment():
     env = dict(os.environ)
     # Keep all sessions read-only and use a canonical representation for timestamps.
-    env["PGOPTIONS"] = env.get("PGOPTIONS", "") + " -c default_transaction_read_only=on -c timezone=UTC -c DateStyle=ISO,YMD -c extra_float_digits=3"
+    env["PGOPTIONS"] = env.get("PGOPTIONS", "") + " -c default_transaction_read_only=on -c timezone=UTC -c DateStyle=ISO,YMD -c extra_float_digits=3 -c row_security=off"
     return env
 
 def query(sql):
