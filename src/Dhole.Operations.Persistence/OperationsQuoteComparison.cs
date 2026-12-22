@@ -317,7 +317,9 @@ public static class OperationsQuoteComparison
                 quoteDivision ?? CatalogId(baseline, "divisionId"), CatalogId(current, "crmDivisionId"),
                 Text(quote, "crmDivisionName") ?? Text(baseline, "divisionName"), Text(current, "crmDivisionName"));
         }
-        Add("shipmentType", "Tipo de embarque", Text(quote, "shipmentMode")?.ToUpperInvariant(), Text(current, "shipmentType")?.ToUpperInvariant() ?? operation.ModalityCode.ToUpperInvariant());
+        Add("shipmentType", "Tipo de embarque",
+            OperationsOriginTransport.ComparableShipment(Text(quote, "shipmentMode"), Text(quote, "transportType")),
+            OperationsOriginTransport.ComparableShipment(Text(current, "shipmentType") ?? operation.ModalityCode, Text(current, "transportType")));
         Add("transportType", "Transporte", OperationsOriginTransport.Normalize(Text(quote, "transportType"), Text(quote, "shipmentMode")), OperationsOriginTransport.Normalize(Text(current, "transportType"), operation.ModalityCode));
         var quoteIncoterm = Text(quote, "incoterm");
         var actualIncoterm = Text(current, "incoterm");

@@ -67,6 +67,69 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
     }
 
     [TestMethod]
+    public async Task AirAcceptedFromMiamiUsesAirExecutionAndVerifiedUsOriginPoolWithoutAnOperator()
+    {
+        await using var db = Db();
+        await db.Database.MigrateAsync();
+        var ct = CancellationToken.None;
+        var input = Quote(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+            Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), []);
+        var pol = Guid.NewGuid(); var poe = Guid.NewGuid();
+        var payload = System.Text.Json.Nodes.JsonNode.Parse(input.CommercialSnapshotJson)!.AsObject();
+        payload["shipmentMode"] = "AirConsol";
+        payload["incoterm"] = "EXW";
+        payload["equipment"] = new System.Text.Json.Nodes.JsonArray();
+        payload["route"] = JsonSerializer.SerializeToNode(new { polId = pol, polName = "Miami (MIA)",
+            poeId = poe, poeName = "San José (SJO)" });
+        input = input with { ModalityCode = "AirConsol", CommercialSnapshotJson = payload.ToJsonString() };
+        var team = new Dhole.Operations.Domain.Models.OperationsTeam {
+            CompanyId = input.CompanyId, DepartmentCode = "COORDINACION_ORIGEN",
+            Name = "Origen · Estados Unidos"
+        };
+        db.Teams.Add(team);
+        await db.SaveChangesAsync(ct);
+        var store = new OperationsCaseStore(db, routeCountries: new ExactAirRouteCountries(pol, poe));
+        var created = await store.CreateAcceptedQuoteAsync(input, ct);
+        var operation = await db.Cases.SingleAsync(x => x.Id == created.Id, ct);
+        using var opening = JsonDocument.Parse(operation.OpeningDataJson);
+        Assert.AreEqual("AIR", operation.ModalityCode);
+        Assert.AreEqual("AIR", opening.RootElement.GetProperty("transportType").GetString());
+        Assert.AreEqual("AIR", opening.RootElement.GetProperty("shipmentType").GetString());
+        Assert.AreEqual("US", operation.OriginCountryCode);
+        Assert.AreEqual("CR", operation.DestinationCountryCode);
+        Assert.IsTrue(opening.RootElement.GetProperty("requiresPickup").GetBoolean());
+        // Origin stage becomes available after the existing aperture validation gate.
+        var stage = new Dhole.Operations.Domain.Models.OperationsCaseStage {
+            CaseId = created.Id, DepartmentCode = "COORDINACION_ORIGEN", Status = "PENDING"
+        };
+        db.CaseStages.Add(stage);
+        await db.SaveChangesAsync(ct);
+        await store.AssignStageAsync(new AssignStageCommand(created.Id, stage.Id, input.ActorUserId), ct);
+        await db.Entry(stage).ReloadAsync(ct);
+        Assert.AreEqual(team.Id, stage.TeamId);
+        Assert.IsTrue(await db.CaseTasks.AnyAsync(t => t.CaseStageId == stage.Id && t.RuleCode == "ORIGIN_DEPARTURE", ct));
+        Assert.IsFalse(await db.CaseTasks.AnyAsync(t => t.CaseStageId == stage.Id && t.RuleCode == "ORIGIN_BOOKING", ct));
+        var count = await db.CaseTasks.CountAsync(t => t.CaseStageId == stage.Id, ct);
+        var retry = await store.CreateAcceptedQuoteAsync(input, ct);
+        Assert.AreEqual(created.Id, retry.Id);
+        Assert.AreEqual(count, await db.CaseTasks.CountAsync(t => t.CaseStageId == stage.Id, ct));
+        using var original = JsonDocument.Parse(await db.AcceptedQuoteSnapshots.Where(x => x.CaseId == created.Id)
+            .Select(x => x.SnapshotJson).SingleAsync(ct));
+        Assert.AreEqual("AirConsol", original.RootElement.GetProperty("shipmentMode").GetString());
+        var snapshot = await db.AcceptedQuoteSnapshots.SingleAsync(x => x.CaseId == created.Id, ct);
+        var comparison = OperationsQuoteComparison.Compare(operation, snapshot);
+        Assert.AreEqual("MATCH", comparison.Rows.Single(r => r.Field == "shipmentType").Status);
+        Assert.AreEqual("MATCH", comparison.Rows.Single(r => r.Field == "transportType").Status);
+    }
+
+    private sealed class ExactAirRouteCountries(Guid pol, Guid poe) : IOperationsRouteCountryResolver
+    {
+        public Task<string?> ResolveAsync(Guid locationId, string role, CancellationToken ct) =>
+            Task.FromResult<string?>(locationId == pol && role == "pol" ? "US" :
+                locationId == poe && role == "poe" ? "CR" : null);
+    }
+
+    [TestMethod]
     public async Task ExactlyOneIdtraForRepeatedEventAndSameParentQuote()
     {
         var company=Guid.NewGuid(); var quoteId=Guid.NewGuid();var option=Guid.NewGuid();

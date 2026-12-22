@@ -555,6 +555,10 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             return new AcceptedQuoteCaseCreatedResult(previous.Id, previous.Idtra, true);
         }
 
+        // Derive execution classification only from the immutable accepted quote.
+        // Do not change existing cases during replay or manual quote linking.
+        var execution = OperationsOriginTransport.AcceptedExecution(
+            StringProperty(accepted, "transportType"), input.ModalityCode);
         long next;
         if (historicalNumber.HasValue)
         {
@@ -568,8 +572,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         var route = ObjectProperty(accepted, "route");
         var originCountry = OperationsOriginRouting.Country(StringProperty(route, "originCountryCode"), StringProperty(route, "polName"));
         var destinationCountry = OperationsOriginRouting.Country(StringProperty(route, "destinationCountryCode"), StringProperty(route, "podName"));
-        if (input.ModalityCode.Trim().ToUpperInvariant() is ("FTL" or "LTL"))
-            (originCountry, destinationCountry) = await ResolveAcceptedRoadCountriesAsync(route, originCountry, destinationCountry, ct);
+        (originCountry, destinationCountry) = await ResolveAcceptedRouteCountriesAsync(route, originCountry, destinationCountry, ct);
         var cargo = ObjectProperty(accepted, "cargo");
         var providers = ObjectProperty(accepted, "providers");
         var description = CargoDescription(cargo);
@@ -587,7 +590,10 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             commercialRevision = input.CommercialRevision,
             commercialCostReconciliationRequired = rejectedCosts.Length > 0,
             commercialCostReconciliationCount = rejectedCosts.Length,
-            shipmentType = input.ModalityCode.ToUpperInvariant(),
+            transportType = execution.Transport,
+            shipmentType = execution.Shipment,
+            quotedShipmentMode = input.ModalityCode,
+            operationDirection = StringProperty(accepted, "operationType").Trim().ToUpperInvariant(),
             incoterm = StringProperty(accepted, "incoterm"),
             incotermName = StringProperty(accepted, "incotermName"),
             provenance = StringProperty(accepted, "operationType"),
@@ -600,14 +606,14 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             isImo = OptionalBoolean(cargo, "isImo") ?? OptionalBoolean(accepted, "isImo"),
             imoClass = StringProperty(cargo, "imoClass"),
             unNumber = StringProperty(cargo, "unNumber"),
-            stackable = input.ModalityCode.Trim().ToUpperInvariant() is "LCL" or "LTL" or "AIR" or "AIRCONSOL" ? QuoteStackability(cargo) : null,
+            stackable = execution.Shipment is "LCL" or "LTL" or "AIR" ? QuoteStackability(cargo) : null,
             overweight = OptionalBoolean(cargo, "overweight") ?? OptionalBoolean(accepted, "overweight"),
             overweightNotes = StringProperty(cargo, "overweightNotes"),
-            consolidationId = input.ModalityCode.Trim().ToUpperInvariant() == "LCL"
+            consolidationId = execution.Shipment == "LCL"
                 ? StringProperty(accepted, "consolidationId") : "",
-            consolidationNumber = input.ModalityCode.Trim().ToUpperInvariant() == "LCL"
+            consolidationNumber = execution.Shipment == "LCL"
                 ? OptionalDecimalProperty(accepted, "consolidationNumber") : null,
-            consolidationReference = input.ModalityCode.Trim().ToUpperInvariant() is "LCL" or "LTL"
+            consolidationReference = execution.Shipment is "LCL" or "LTL"
                 ? StringProperty(accepted, "consolidationReference") : "",
             warehouseId = StringProperty(accepted, "warehouseId"),
             carrierRoute = StringProperty(accepted, "carrierRoute"),
@@ -655,7 +661,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             SequenceNumber = next, Idtra = historicalNumber.HasValue ? historicalIdtra : $"IDTRA{next}",
             AccountId = input.AccountId, ExecutiveUserId = input.ExecutiveUserId,
             SourceQuoteId = input.QuoteId, SourceQuoteOptionId = input.AcceptedOptionId,
-            ApertureType = "AUTOMATIC", ModalityCode = input.ModalityCode.Trim().ToUpperInvariant(),
+            ApertureType = "AUTOMATIC", ModalityCode = OperationsOriginTransport.Modality(execution.Transport, execution.Shipment),
             OriginCountryCode = originCountry,
             DestinationCountryCode = destinationCountry,
             Status = "PENDING_VALIDATION", Priority = 3, ComplexityPoints = 1m,
@@ -917,7 +923,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
 
     // Only resolve missing countries from exact accepted snapshot catalog IDs.
     // Never rewrite an already persisted country or treat a city label as evidence.
-    private async Task<(string? Origin, string? Destination)> ResolveAcceptedRoadCountriesAsync(
+    private async Task<(string? Origin, string? Destination)> ResolveAcceptedRouteCountriesAsync(
         JsonElement route, string? origin, string? destination, CancellationToken ct)
     {
         if (routeCountries is null) return (origin, destination);
@@ -928,8 +934,8 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             var podId = GuidProperty(route, "podId");
             if (podId != Guid.Empty)
                 destination = await routeCountries.ResolveAsync(podId, "pod", ct);
-            // Direct land quotes can omit an optional POD. The explicitly persisted
-            // POE is then the final route location, never a fallback for a present POD.
+            // An accepted route without POD uses its persisted final POE (including IATA).
+            // Never substitute POE for a present but unresolved POD.
             else if (string.IsNullOrWhiteSpace(StringProperty(route, "podName")) &&
                      string.IsNullOrWhiteSpace(StringProperty(route, "podCode")))
                 destination = await routeCountries.ResolveAsync(GuidProperty(route, "poeId"), "poe", ct);
@@ -993,8 +999,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                 var route = ObjectProperty(snapshot.RootElement, "route");
                 origin ??= OperationsOriginRouting.Country(StringProperty(route, "originCountryCode"), StringProperty(route, "polName"));
                 destination ??= OperationsOriginRouting.Country(StringProperty(route, "destinationCountryCode"), StringProperty(route, "podName"));
-                if (operation.ModalityCode is ("FTL" or "LTL"))
-                    (origin, destination) = await ResolveAcceptedRoadCountriesAsync(route, origin, destination, ct);
+                (origin, destination) = await ResolveAcceptedRouteCountriesAsync(route, origin, destination, ct);
             }
         }
         var terrestrialOrigin = isOrigin && operation.ModalityCode is ("FTL" or "LTL");

@@ -5,6 +5,21 @@ namespace Dhole.Operations.UnitTests;
 public sealed class OperationsOriginTransportTests
 {
     [TestMethod]
+    public void AcceptedQuoteClassificationKeepsAirSeparateFromMaritimeConsolidation()
+    {
+        Assert.AreEqual(("AIR", "AIR"), OperationsOriginTransport.AcceptedExecution(null, "Air"));
+        Assert.AreEqual(("AIR", "AIR"), OperationsOriginTransport.AcceptedExecution(null, "AirConsol"));
+        Assert.AreEqual(("AIR", "AIR"), OperationsOriginTransport.AcceptedExecution("Air", "LCL"));
+        Assert.AreEqual(("MARITIME", "LCL"), OperationsOriginTransport.AcceptedExecution("Sea", "LCL"));
+        Assert.AreEqual(("MARITIME", "FCL"), OperationsOriginTransport.AcceptedExecution(null, "Fcl"));
+        Assert.AreEqual(("ROAD", "FTL"), OperationsOriginTransport.AcceptedExecution(null, "Ftl"));
+        Assert.AreEqual(("ROAD", "LTL"), OperationsOriginTransport.AcceptedExecution(null, "Ltl"));
+        Assert.AreEqual(("MULTIMODAL", "LCL"), OperationsOriginTransport.AcceptedExecution("Multimodal", "Lcl"));
+        Assert.ThrowsExactly<InvalidOperationException>(() => OperationsOriginTransport.AcceptedExecution("Sea", "Air"));
+        Assert.ThrowsExactly<InvalidOperationException>(() => OperationsOriginTransport.AcceptedExecution("unknown", "LCL"));
+    }
+
+    [TestMethod]
     public void CarrierAndPodRespectOriginModality()
     {
         Assert.IsTrue(OperationsOriginTransport.UsesMaritimeCarrier("MARITIME", "FCL", null));
