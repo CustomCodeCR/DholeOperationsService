@@ -172,6 +172,24 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
             user, company).AnyAsync(ct);
     }
 
+    /// <summary>
+    /// Core case navigation is part of an explicit global read grant. This is not
+    /// a general scope alias: department, finance, documents and writes retain
+    /// their own checks. Every path still verifies the company/resource ACL.
+    /// </summary>
+    public async Task<bool> CanReadCaseNavigationAsync(Guid caseId, ClaimsPrincipal user,
+        string endpointScope, CancellationToken ct)
+    {
+        if (endpointScope is not ("dhole.operations.cases.view-detail" or
+            "dhole.operations.cases.view-tabs" or "dhole.operations.cases.view-tabs-v2" or
+            "dhole.operations.cases.view-workspace")) return false;
+        if (HasScope(user, endpointScope))
+            return await CanReadDocumentAsync(caseId, user, ct);
+        return HasScope(user, "operations.case.read") &&
+            HasScope(user, "operations.case.read-all") &&
+            await CanReadAsync(caseId, user, ct);
+    }
+
     /// <summary>General case edits require an explicit write grant and real operational responsibility.
     /// Supporting-team visibility alone does not authorize changing a case or its departments.</summary>
     public async Task<bool> CanEditGeneralCaseAsync(Guid caseId, ClaimsPrincipal user, CancellationToken ct)
