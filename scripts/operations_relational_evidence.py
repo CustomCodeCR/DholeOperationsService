@@ -23,6 +23,18 @@ VIEWS = {
     "manual_draft": "manual_draft_relational_reconciliation",
     "commercial_review": "review_relational_reconciliation",
 }
+SOURCE_CARDINALITY = {
+    "cargo": ("operations_cases", 1),
+    "opening": ("operations_cases", 1),
+    "transit": ("operations_case_stages", 1),
+    "destination": ("operations_case_stages", 1),
+    "leg_destination": ("operations_itinerary_legs", 2),
+    "equipment_weights": ("operations_case_equipment_lines", 1),
+    "house_bill": ("operations_house_bill_drafts", 1),
+    "road_draft": ("operations_road_document_drafts", 1),
+    "manual_draft": ("operations_manual_opening_drafts", 1),
+    "commercial_review": ("operations_quote_discrepancy_reviews", 1),
+}
 IDENT = re.compile(r"[a-z][a-z0-9_]*\Z")
 PSQL = ["psql", "-X", "-w", "-qAt", "-v", "ON_ERROR_STOP=1"]
 GUARD = """SELECT CASE WHEN current_database() ~ '^operations_clone_[a-z0-9_]+
@@ -140,9 +152,13 @@ def main():
     actual = digest(sorted(set(expected) - missing))
     changed = sorted(name for name in expected if expected[name] != actual.get(name))
     states = reconciliation()
-    ready = not changed and validate_states(states)
+    cardinality_errors = sorted(
+        area for area, (table, multiplier) in SOURCE_CARDINALITY.items()
+        if table not in expected or sum(states[area].values()) != multiplier * expected[table]["count"]
+    )
+    ready = not changed and not cardinality_errors and validate_states(states)
     print(json.dumps({"compared_tables": len(actual), "changed_or_missing_tables": changed,
-                      "states": states, "source_and_projection_gate_passed": ready}, indent=2, sort_keys=True))
+                      "states": states, "cardinality_errors": cardinality_errors, "source_and_projection_gate_passed": ready}, indent=2, sort_keys=True))
     return 0 if ready else 2
 
 if __name__ == "__main__":

@@ -12,6 +12,8 @@
 
 - Piloto de lectura EF Core de mercancías con flag deshabilitado, comparación exacta y retorno a fuente legada ante discrepancia. Adaptador preparatorio de Aperturas.
 
+- Proyección tipada de evidencia de discrepancias comerciales; 34 modelos EF de consulta, lectura tipada de mercancías con paridad exacta, y gate de integridad de copia restaurada. Sin activación.
+
 ## [1.25.0] - 2026-12-22 (candidato)
 
 - Ampliación documental coordinada: contacto Shipper, formatos protegidos sin visor y comentarios por archivo y versión. CI y staging pendientes.
