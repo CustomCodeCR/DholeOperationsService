@@ -7,6 +7,7 @@ internal static partial class OperationsRelationalReadMapping
         ConfigureCargo(model);
         ConfigureDestination(model);
         ConfigureDraft(model);
+        ConfigureManualForm(model);
         ConfigureTransit(model);
         ConfigureOpening(model);
         ConfigureLegacyOrigin(model);
