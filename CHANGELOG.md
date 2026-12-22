@@ -1,3 +1,7 @@
+## [1.26.1] - 2026-12-22 (staging exclusivamente)
+
+- Compatibilidad directa con PostgreSQL 16 y 17 (DholeSystem staging declara 17); verifica versión real, identidad y respaldo antes de EF. Pruebas en ambas versiones. No cambia PostgreSQL, Dynamics ni producción.
+
 ## [1.26.0] - 2026-12-22 (piloto, no promover)
 
 - Preparación de persistencia relacional de mercancías: esquema aditivo, proyección transaccional deshabilitada por defecto, backfill manual y conciliación exacta; JSONB permanece como fuente de verdad. CI, restauración histórica y coordinación pendientes.

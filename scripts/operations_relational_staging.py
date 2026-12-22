@@ -181,8 +181,9 @@ def main():
     def query(sql, log=None):
         return cmd(psql+["-c",sql],stderr=log).stdout.strip()
     identity = query(IDENTITY_SQL).split("|")
-    if len(identity)!=3 or not all(x.isdecimal() for x in identity) or identity[2]!="16":
-        raise RuntimeError("Expected staging PostgreSQL 16.")
+    if len(identity)!=3 or not all(x.isdecimal() for x in identity) or identity[2] not in ("16","17"):
+        raise RuntimeError("Expected staging PostgreSQL 16 or 17.")
+    print("Verified staging PostgreSQL major: "+identity[2],flush=True)
     if query("SELECT current_database()") != database:
         raise RuntimeError("Database disagrees with staging configuration.")
     sh = set(SHADOW_TABLES)
@@ -258,6 +259,7 @@ def main():
             cmd(compose+["run","--rm","--no-deps","--pull","never","-e","OPERATIONS_MIGRATION_TARGET=dhole-staging",
                          "-e","OPERATIONS_MIGRATION_SYSTEM_ID="+identity[0],
                          "-e","OPERATIONS_MIGRATION_DATABASE_OID="+identity[1],
+                         "-e","OPERATIONS_MIGRATION_POSTGRES_MAJOR="+identity[2],
                          "-e","OPERATIONS_MIGRATION_DATABASE="+database,
                          "operations-api","--operations-staging-migrate-only"],stdout=log,stderr=log)
             sessions(log)
@@ -292,6 +294,9 @@ if __name__=="__main__":
     signal.signal(signal.SIGTERM, interrupted)
     try:
         sys.exit(main())
-    except (OSError,ValueError,KeyError,RuntimeError,subprocess.CalledProcessError) as exc:
+    except RuntimeError as exc:
+        print("Staging relational migration stopped: "+str(exc),file=sys.stderr)
+        sys.exit(1)
+    except (OSError,ValueError,KeyError,subprocess.CalledProcessError) as exc:
         print("Staging relational migration stopped: "+type(exc).__name__+". Inspect aggregate output and private log.",file=sys.stderr)
         sys.exit(1)
