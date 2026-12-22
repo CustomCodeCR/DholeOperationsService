@@ -113,6 +113,6 @@ public sealed class OperationsTransitionChecklist(IHttpClientFactory factory, IC
             : new("PENDING", "PRICING_REVIEW", "ACCEPTED_QUOTE_REQUIRED_OR_UNRESOLVED");
         // Other fields are explicitly UNVERIFIED until their source contracts
         // from F2/F3 exist. No guessed completion from an opening label.
-        return Evaluate(rules, new Context(dimensions, services), facts, DateTimeOffset.UtcNow);
+        return Evaluate(rules, new Context(dimensions, services), facts, DateTimeOffset.UtcNow, db.BlockOperationalTransferForCommercialReview);
     }
 }

@@ -6,6 +6,9 @@ namespace Dhole.Operations.Persistence;
 /// <summary>Uses accepted commercial evidence and the reconciled revision, never an unverified QUO identifier.</summary>
 public static class OperationsTransitCommercialGate
 {
+    public static async Task<bool> CanTransferAsync(OperationsDbContext db, OperationsCase operation, CancellationToken ct) =>
+        !db.BlockOperationalTransferForCommercialReview || await IsReadyAsync(db, operation, ct);
+
     public static async Task<bool> IsReadyAsync(OperationsDbContext db, OperationsCase operation, CancellationToken ct)
     {
         if (operation.SourceQuoteId is null || operation.SourceQuoteOptionId is null) return false;

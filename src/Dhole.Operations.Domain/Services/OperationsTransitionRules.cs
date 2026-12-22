@@ -39,7 +39,7 @@ public static class OperationsTransitionRules
         r.Criteria.Select(x => x.Code).Distinct(StringComparer.Ordinal).Count() == r.Criteria.Length;
 
     public static Evaluation Evaluate(IEnumerable<Rule> rules, Context context,
-        IReadOnlyDictionary<string, Fact> facts, DateTimeOffset now)
+        IReadOnlyDictionary<string, Fact> facts, DateTimeOffset now, bool blockCommercialReview = true)
     {
         var candidates = rules.ToArray();
         if (candidates.Any(r => r is null || !IsValid(r))) return Empty("INVALID_CONFIGURATION");
@@ -61,7 +61,8 @@ public static class OperationsTransitionRules
                 return new Check(c.Code, c.Requirement, "NOT_APPLICABLE", "CONFIG", "NOT_APPLICABLE", false);
             var fact = facts.TryGetValue(c.Code, out var observed) && observed.State is "CONFIRMED" or "PENDING" or "UNVERIFIED"
                 ? observed : new Fact("UNVERIFIED", "UNAVAILABLE", "SOURCE_NOT_IMPLEMENTED");
-            var blocks = fact.State != "CONFIRMED" && c.Requirement is "REQUIRED" or "BLOCKING";
+            var blocks = fact.State != "CONFIRMED" && (c.Requirement is "REQUIRED" or "BLOCKING") &&
+                (blockCommercialReview || c.Code != "PRICING_RESOLVED");
             return new Check(c.Code, c.Requirement, fact.State, fact.Source, fact.Reason, blocks);
         }).ToArray();
         var allowed = !checks.Any(c => c.Blocks);

@@ -175,7 +175,9 @@ public static class OperationsPreparationEndpoints
                 .Where(x => x.CaseStageId == stage.Id)
                 .Select(x => new { x.StatusCode, x.ActualDepartureAtUtc, x.DepartureSource,
                     x.EvidenceStorageFileId, x.Version }).SingleOrDefaultAsync(ct);
-            return Results.Ok(new { caseId = id, stage, progress });
+            return Results.Ok(new { caseId = id, stage, progress,
+                canConfirmDeparture = progress?.ActualDepartureAtUtc is null && await access.CanConfirmOriginDepartureAsync(stage.Id, http.User, ct),
+                commercialBlockingEnabled = db.BlockOperationalTransferForCommercialReview });
         });
 
         api.MapPost("/cases/{id:guid}/origin/departure-confirmations", async (Guid id,
@@ -184,7 +186,7 @@ public static class OperationsPreparationEndpoints
         {
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null || !OperationsCaseAccess.HasScope(http.User, "operations.origin.departure.confirm") ||
-                !await CanModifyOriginAsync(id, actor.Value, http, access, db, ct))
+                !await access.CanReadAsync(id, http.User, ct))
                 return Results.Forbid();
             if (input.EventId == Guid.Empty)
                 return Results.BadRequest(new { code = "DEPARTURE_INVALID" });
@@ -214,9 +216,7 @@ public static class OperationsPreparationEndpoints
                 return Results.BadRequest(new { code = "DEPARTURE_EVIDENCE_REQUIRED" });
             // When the new workflow is enabled, departure evidence and transfer
             // are separate commands. No legacy shortcut may complete the stage.
-            if (checklist.EnforcementEnabled &&
-                (stage.Status is not ("READY" or "IN_PROGRESS") ||
-                 !await access.CanEditAssignedStageAsync(stage.Id, http.User, ct))) return Results.Forbid();
+            if (!await access.CanConfirmOriginDepartureAsync(stage.Id, http.User, ct)) return Results.Forbid();
             if (!dateOnly && (checklist.EnforcementEnabled || fcl) &&
                 !await db.Documents.AsNoTracking().AnyAsync(d => d.Status != "REMOVED" && d.CaseId == id && d.OwnerStageId == stage.Id &&
                     d.AccessClass == OperationsDocumentPolicy.Operational && d.Status != "ANNULLED" &&

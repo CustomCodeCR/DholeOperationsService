@@ -3,6 +3,7 @@ using Dhole.Operations.Domain.Models;
 using Dhole.Operations.Persistence;
 using Dhole.Operations.Persistence.Cases;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 
 namespace Dhole.Operations.IntegrationTests;
 
@@ -16,13 +17,14 @@ public sealed class OperationsOriginTransferPostgresTests
             => Task.FromResult<OperationsAssignmentRecipient?>(new("operator@example.test"));
     }
 
-    private static OperationsDbContext Db()
+    private static OperationsDbContext Db(bool blockCommercial = true)
     {
         var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
         if (string.IsNullOrWhiteSpace(connection))
             Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
         return new OperationsDbContext(new DbContextOptionsBuilder<OperationsDbContext>()
-            .UseNpgsql(connection).Options);
+            .UseNpgsql(connection).Options, new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        { ["Operations:CommercialReconciliation:BlockOperationalTransfer"] = blockCommercial.ToString() }).Build());
     }
 
     [TestMethod]
@@ -100,9 +102,11 @@ public sealed class OperationsOriginTransferPostgresTests
     }
 
     [TestMethod]
-    [DataRow(false)]
-    [DataRow(true)]
-    public async Task FclDepartureWithOrdinaryDepartmentMembersRecoversAndAssignsTransitOnce(bool missingDocumentation)
+    [DataRow(false, true)]
+    [DataRow(true, true)]
+    [DataRow(false, false)]
+    [DataRow(true, false)]
+    public async Task FclDepartureWithOrdinaryDepartmentMembersRecoversAndAssignsTransitOnce(bool missingDocumentation, bool reconcileQuote)
     {
         await using var db = Db();
         await db.Database.MigrateAsync();
@@ -141,12 +145,14 @@ public sealed class OperationsOriginTransferPostgresTests
             await repair.SaveChangesAsync(); await tx.CommitAsync();
         }
         // Departure and prealert are not sufficient to hand off a manual case.
-        await using (var blocked = Db())
+        await using (var blocked = Db(blockCommercial: reconcileQuote))
         {
             Assert.AreEqual("IN_PROGRESS", await blocked.CaseStages.Where(x => x.Id == origin.Id).Select(x => x.Status).SingleAsync());
             Assert.IsFalse(await blocked.CaseStages.AnyAsync(x => x.CaseId == created.Id && x.DepartmentCode == "TRANSITO"));
             var linked = await blocked.Cases.SingleAsync(x => x.Id == created.Id);
             Assert.IsFalse(await OperationsTransitCommercialGate.IsReadyAsync(blocked, linked, CancellationToken.None));
+            if (reconcileQuote)
+            {
             var quoteId = Guid.NewGuid(); var optionId = Guid.NewGuid();
             linked.SourceQuoteId = quoteId; linked.SourceQuoteOptionId = optionId;
             blocked.CaseQuoteLinks.Add(new OperationsCaseQuoteLink { CaseId = linked.Id, QuoteId = quoteId,
@@ -156,6 +162,8 @@ public sealed class OperationsOriginTransferPostgresTests
                 AcceptedAtUtc = DateTimeOffset.UtcNow, SnapshotJson = """{"shipmentMode":"FCL","transportType":"MARITIME","incoterm":"FOB","route":{"polName":"Qingdao","poeName":"Balboa","podName":"San Jose"},"cargo":{"packages":1,"weightKg":100,"volumeCbm":1},"equipment":[{"equipmentCode":"40HC","quantity":1}]}""" });
             await blocked.SaveChangesAsync();
             Assert.IsTrue(await OperationsTransitCommercialGate.IsReadyAsync(blocked, linked, CancellationToken.None));
+            }
+            Assert.IsTrue(await OperationsTransitCommercialGate.CanTransferAsync(blocked, linked, CancellationToken.None));
             await using var tx = await blocked.Database.BeginTransactionAsync();
             await OperationsChecklistSynchronizer.ReconcileAsync(blocked, created.Id, CancellationToken.None);
             await blocked.SaveChangesAsync(); await tx.CommitAsync();
