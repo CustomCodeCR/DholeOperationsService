@@ -1,3 +1,7 @@
+## [1.24.2] - 2026-12-22 (candidato)
+
+- Permiso explícito read-all para consultar todos los trámites de la empresa sin membresía operativa; conserva autorización de escritura y añade regresión PostgreSQL.
+
 ## [1.24.1] - 2026-12-22 (candidato)
 
 - Permiso específico para confirmar salida y zarpe, validación por responsabilidad operativa y empresa; bloqueo de QUO temporalmente configurable con recuperación idempotente. CI y staging pendientes.
