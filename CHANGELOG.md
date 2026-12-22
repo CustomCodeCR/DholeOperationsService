@@ -6,6 +6,8 @@
 
 - Incremento Tránsito: observaciones, revisión de Origen y llegada/ETA legadas en tablas tipadas por etapa, conciliación exacta y cuarentena; pruebas de carrera entre backfill y escritor, y consistencia de representación numérica de Aperturas. Sin activación.
 
+- Incremento Destino, itinerarios y pesos: proyecciones por alcance y por tramo, campos comunes, unidades, impuestos, perfil configurable y pesos ordenados; proyección deshabilitada, backfill explícito y conciliación. Sin activación.
+
 ## [1.25.0] - 2026-12-22 (candidato)
 
 - Ampliación documental coordinada: contacto Shipper, formatos protegidos sin visor y comentarios por archivo y versión. CI y staging pendientes.
