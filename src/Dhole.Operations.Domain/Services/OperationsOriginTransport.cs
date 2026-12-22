@@ -17,6 +17,32 @@ public static class OperationsOriginTransport
             }
         };
 
+    /// <summary>Convert the accepted commercial mode to the supported execution profile.
+    /// AirConsol is a Pricing alias, not an independent maritime consolidation.
+    /// An explicit Air + LCL combination also uses the air execution profile.
+    /// Do not silently reinterpret contradictory or unsupported explicit transport.</summary>
+    public static (string Transport, string Shipment) AcceptedExecution(string? explicitTransport, string? quotedMode)
+    {
+        var mode = quotedMode?.Trim().ToUpperInvariant() ?? "";
+        var explicitCode = string.IsNullOrWhiteSpace(explicitTransport) ? null : Normalize(explicitTransport, null);
+        if (explicitCode == "") throw new InvalidOperationException("Unsupported explicit accepted quote transport.");
+        var transport = explicitCode ?? Normalize(null, mode);
+        if (transport == "AIR" && mode is ("AIR" or "AIRCONSOL" or "LCL"))
+            return ("AIR", "AIR");
+        if (transport == "MULTIMODAL" && mode == "MULTIMODAL")
+            return (transport, mode); // legacy mode; itinerary remains authoritative
+        if (!IsValid(transport, mode))
+            throw new InvalidOperationException("Accepted quote transport and shipment do not match a supported execution profile.");
+        return (transport, mode);
+    }
+
+    public static string? ComparableShipment(string? shipment, string? transport)
+    {
+        var code = shipment?.Trim().ToUpperInvariant();
+        return Normalize(transport, code) == "AIR" && code is ("AIR" or "AIRCONSOL" or "LCL")
+            ? "AIR" : code;
+    }
+
     public static bool IsValid(string transport, string shipment) => transport switch
     {
         "MARITIME" => shipment is "FCL" or "LCL",

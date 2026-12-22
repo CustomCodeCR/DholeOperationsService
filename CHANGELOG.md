@@ -1,3 +1,8 @@
+## [1.24.5] - 2026-12-22 (candidato)
+
+- Normaliza la modalidad aérea al perfil operativo AIR, persiste transporte explícito, resuelve países de todas las modalidades por identidad de catálogo y mantiene el snapshot comercial inmutable.
+- Regresión PostgreSQL de apertura aérea EXW, pool USA sin operativo y checklist; diagnóstico SQL exclusivamente de lectura. No promover hasta CI y staging.
+
 ## [1.24.4] - 2026-12-22 (hotfix de alcance reducido)
 
 - Diagnóstico SQL de solo lectura, sin modificar expedientes.
