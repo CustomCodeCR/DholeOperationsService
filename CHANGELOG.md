@@ -8,6 +8,8 @@
 
 - Incremento Destino, itinerarios y pesos: proyecciones por alcance y por tramo, campos comunes, unidades, impuestos, perfil configurable y pesos ordenados; proyección deshabilitada, backfill explícito y conciliación. Sin activación.
 
+- Incremento borradores editables: HBL, documentos terrestres, líneas y revisión OCR, metadata del borrador manual con residual explícito. Mantiene evidencia original e identidades.
+
 ## [1.25.0] - 2026-12-22 (candidato)
 
 - Ampliación documental coordinada: contacto Shipper, formatos protegidos sin visor y comentarios por archivo y versión. CI y staging pendientes.
