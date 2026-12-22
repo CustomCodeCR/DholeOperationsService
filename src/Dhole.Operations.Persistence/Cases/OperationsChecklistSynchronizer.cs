@@ -395,8 +395,8 @@ public static class OperationsChecklistSynchronizer
                         // No direct non-maritime branch may fall through to the Transit pool.
                         continue;
                     }
-                    // Origin remains active until an accepted, reconciled QUO is available.
-                    if (!await OperationsTransitCommercialGate.IsReadyAsync(db, operation, ct)) continue;
+                    // Commercial evidence stays pending when the temporary transfer gate is disabled.
+                    if (!await OperationsTransitCommercialGate.CanTransferAsync(db, operation, ct)) continue;
                     var transit = await db.CaseStages.SingleOrDefaultAsync(x => x.CaseId == caseId && x.DepartmentCode == "TRANSITO", ct);
                     var transitAssigned = transit is not null && await db.StageAssignments.AnyAsync(x => x.CaseStageId == transit.Id && x.ReleasedAtUtc == null, ct);
                     if (transit is null || transit.Status is ("PENDING" or "READY" or "IN_PROGRESS"))

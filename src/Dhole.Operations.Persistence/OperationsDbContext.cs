@@ -4,11 +4,15 @@ using CustomCodeFramework.Messaging.Inbox;
 using CustomCodeFramework.Postgres.EntityFramework.DbContexts;
 using CustomCodeFramework.Postgres.EntityFramework.Configurations;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 
 namespace Dhole.Operations.Persistence;
 
-public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> options) : AppDbContextBase(options)
+public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> options, IConfiguration? configuration = null) : AppDbContextBase(options)
 {
+    // Read on each evaluation so reloadable configuration can restore the gate. Missing/invalid configuration fails closed.
+    public bool BlockOperationalTransferForCommercialReview =>
+        !bool.TryParse(configuration?["Operations:CommercialReconciliation:BlockOperationalTransfer"], out var block) || block;
     public DbSet<OutboxMessage> OutboxMessages => Set<OutboxMessage>();
     public DbSet<InboxMessage> InboxMessages => Set<InboxMessage>();
     public DbSet<OperationsConsolidationSchedule> ConsolidationSchedules => Set<OperationsConsolidationSchedule>();
