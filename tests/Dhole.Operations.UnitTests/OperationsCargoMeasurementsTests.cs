@@ -172,4 +172,15 @@ public sealed class OperationsCargoMeasurementsTests
         Assert.AreEqual("5",data["volumeValue"]!.ToString());
         Assert.ThrowsExactly<ArgumentException>(()=>OperationsCargoMeasurements.NormalizeOpening(data,true,new HashSet<string>{"volumeValue"}));
     }
+    [TestMethod]
+    public void InvoiceReferencesPreserveManualNumbersAndLeadingZerosWithoutDuplicates()
+    {
+        var data = OperationsCargoMeasurements.Parse("{\"invoiceReference\":\"MANUAL-1\"}");
+        OperationsCargoMeasurements.AddInvoiceReference(data, " 000123-A ");
+        OperationsCargoMeasurements.AddInvoiceReference(data, "000123-A");
+        OperationsCargoMeasurements.AddInvoiceReference(data, "000124-B");
+        Assert.AreEqual("MANUAL-1", data["invoiceReference"]!.ToString());
+        CollectionAssert.AreEqual(new[] { "MANUAL-1", "000123-A", "000124-B" },
+            data["invoiceReferences"]!.AsArray().Select(n => n!.ToString()).ToArray());
+    }
 }

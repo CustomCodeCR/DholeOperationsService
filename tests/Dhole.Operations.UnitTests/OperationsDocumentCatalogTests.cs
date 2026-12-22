@@ -10,16 +10,19 @@ public sealed class OperationsDocumentCatalogTests
     public void OfficialCatalogHasAllRowsAndPreservesExistingCodes()
     {
         var official = OperationsDocumentCatalog.Entries.Where(e => !e.Legacy).ToArray();
-        Assert.HasCount(69, official);
-        Assert.AreEqual(59, official.Count(e => e.Versioned));
-        Assert.AreEqual(10, official.Count(e => !e.Versioned));
+        Assert.HasCount(70, official);
+        Assert.AreEqual(61, official.Count(e => e.Versioned));
+        Assert.AreEqual(9, official.Count(e => !e.Versioned));
         Assert.AreEqual(11, official.Count(e => e.GeneratedBySystem));
         Assert.AreEqual(OperationsDocumentCatalog.Entries.Length, OperationsDocumentCatalog.Entries.Select(e => e.Code).Distinct().Count());
         Assert.AreEqual("Booking (Interno)", OperationsDocumentCatalog.Find("BOOKING")!.Label);
         Assert.AreEqual("Sea Waybill/Original BL(Naviera)", OperationsDocumentCatalog.Find("SEA_WAYBILL")!.Label);
         Assert.AreEqual("Original MAWB (Aerolinea)", OperationsDocumentCatalog.Find("EXTERNAL_ORIGINAL_MAWB")!.Label);
         Assert.IsTrue(OperationsDocumentCatalog.Find("GENERATED_PRE_ALERT")!.Legacy);
-        Assert.IsFalse(OperationsDocumentCatalog.IsVersioned("COMMERCIAL_INVOICE"));
+        Assert.IsTrue(OperationsDocumentCatalog.IsVersioned("COMMERCIAL_INVOICE"));
+        Assert.IsTrue(OperationsDocumentCatalog.IsVersioned("IMAGES"));
+        Assert.IsTrue(OperationsDocumentCatalog.RequiresExplicitVersion("IMAGES"));
+        Assert.IsTrue(OperationsDocumentCatalog.RequiresExplicitVersion("COMMERCIAL_INVOICE"));
         Assert.IsFalse(OperationsDocumentCatalog.IsVersioned("PACKING_LIST"));
         Assert.IsTrue(OperationsDocumentCatalog.IsVersioned("BOOKING"));
     }
