@@ -50,6 +50,20 @@ public sealed class ConsolidationItineraryAccessTests
     }
 
     [TestMethod]
+    public void PricingCalendarUsesOperationalScopeAndRouteWithoutLeadership()
+    {
+        var company = Guid.NewGuid();
+        var user = Actor("operations.case.read", ConsolidationItineraryAccess.Edit, ConsolidationItineraryAccess.Link);
+        var policy = new ConsolidationItineraryAccess(user, company, false, [OperationsOriginRouting.LclAirTeam]);
+        Assert.IsTrue(policy.AllowsPricing(ConsolidationItineraryAccess.Edit, "Shanghai, China", "Limón, Costa Rica"));
+        Assert.IsTrue(policy.AllowsPricing(ConsolidationItineraryAccess.Link, "Shanghai, China", "Limón, Costa Rica"));
+        Assert.IsFalse(policy.AllowsPricing(ConsolidationItineraryAccess.Create, "Shanghai, China", "Limón, Costa Rica"));
+        Assert.IsFalse(policy.AllowsPricing(ConsolidationItineraryAccess.Edit, "Miami, United States", "Limón, Costa Rica"));
+        Assert.IsFalse(new ConsolidationItineraryAccess(user, company, false, []).AllowsPricing(
+            ConsolidationItineraryAccess.Edit, "Shanghai, China", "Limón, Costa Rica"));
+    }
+
+    [TestMethod]
     public void LegacyBundleAloneDoesNotRestoreRevokedGranularAction()
     {
         var company = Guid.NewGuid();

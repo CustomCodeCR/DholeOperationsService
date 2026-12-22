@@ -13,6 +13,7 @@ services:
       Grpc__Clients__Config__Address: ${CONFIG_GRPC_URL:-http://config-api:8081}
       Crm__ApiBaseUrl: ${CRM_HTTP_URL:-http://crm-api:8080}
       Pricing__ApiBaseUrl: ${PRICING_HTTP_URL:-http://pricing-api:8080}
+      Pricing__OperationsScheduleKey: ${DHOLE_OPERATIONS_PRICING_SCHEDULE_KEY:-}
       PricingDynamicsBinding__InternalServiceKey: ${DHOLE_PRICING_OPERATIONS_BINDING_KEY:-}
       OperationsItinerary__Enabled: ${OPERATIONS_ITINERARY_ENABLED:-false}
       OperationsWorkflow2027__Enabled: ${OPERATIONS_WORKFLOW_2027_ENABLED:-false}

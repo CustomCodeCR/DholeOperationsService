@@ -105,6 +105,7 @@ jobs:
           done
           mkdir -p "$RUNNER_TEMP/dhole-env"
           python3 .dhole-system/deploy/provision-operations-crm-acceptance-key.py /opt/dhole/.env
+          python3 .dhole-system/deploy/provision-operations-pricing-schedule-key.py production
           bash .dhole-system/deploy/prepare-environments.sh /opt/dhole/.env "$RUNNER_TEMP/dhole-env"
           echo "DHOLE_ENV_FILE=$RUNNER_TEMP/dhole-env/.env.production" >> "$GITHUB_ENV"
       - name: Ensure Operations PostgreSQL database (idempotent)
