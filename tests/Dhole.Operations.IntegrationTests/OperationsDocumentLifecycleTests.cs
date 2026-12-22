@@ -8,6 +8,8 @@ using Dhole.Operations.Api.Integrations;
 using Dhole.Operations.Api.Security;
 using Dhole.Operations.Application.Cases;
 using Dhole.Operations.Domain.Services;
+using Dhole.Operations.Domain.Models;
+using System.Text.Json.Nodes;
 using Dhole.Operations.Persistence;
 using Dhole.Operations.Persistence.Cases;
 using Microsoft.AspNetCore.Authentication;
@@ -140,6 +142,43 @@ public sealed class OperationsDocumentLifecycleTests
         Assert.HasCount(10, images);
         Assert.IsTrue(images.All(d => d.GetProperty("versions").GetArrayLength() == 1 &&
             d.GetProperty("versions")[0].GetProperty("versionNumber").GetInt32() == 1));
+        // Opening attachments can be detached; commercial snapshot IDs cannot.
+        seed.ChangeTracker.Clear();
+        var openingCase = await seed.Cases.SingleAsync(c => c.Id == created.Id);
+        var openingFile = Guid.NewGuid();
+        var quoteFile = Guid.NewGuid();
+        var recoveredQuoteFile = Guid.NewGuid();
+        var quoteId = Guid.NewGuid();
+        openingCase.SourceQuoteId = quoteId;
+        var persisted = OperationsCargoMeasurements.Parse(openingCase.OpeningDataJson);
+        persisted["supportDocuments"] = new JsonArray(
+            new JsonObject { ["storageId"] = openingFile.ToString(), ["fileName"] = "opening.pdf" },
+            new JsonObject { ["storageId"] = quoteFile.ToString(), ["fileName"] = "quote.pdf" },
+            new JsonObject { ["storageId"] = recoveredQuoteFile.ToString(), ["fileName"] = "recovered.pdf" });
+        openingCase.OpeningDataJson = persisted.ToJsonString();
+        seed.AcceptedQuoteSnapshots.Add(new OperationsAcceptedQuoteSnapshot
+        {
+            CaseId = openingCase.Id, QuoteId = quoteId, EventId = Guid.NewGuid(),
+            AcceptedOptionId = Guid.NewGuid(), CommercialRevision = 1, AcceptedAtUtc = DateTimeOffset.UtcNow,
+            SnapshotJson = JsonSerializer.Serialize(new { documentStorageIds = new[] { quoteFile } }),
+            RecoveredDocumentStorageIds = [recoveredQuoteFile]
+        });
+        await seed.SaveChangesAsync();
+        using var listed = await client.GetAsync(path);
+        Assert.AreEqual(HttpStatusCode.OK, listed.StatusCode);
+        var listedJson = await listed.Content.ReadFromJsonAsync<JsonElement>();
+        CollectionAssert.AreEqual(new[] { openingFile }, listedJson.GetProperty("removableOpeningStorageIds").EnumerateArray().Select(x => x.GetGuid()).ToArray());
+        foreach (var protectedId in new[] { quoteFile, recoveredQuoteFile })
+        {
+            using var denied = await client.PostAsJsonAsync($"{path}/{protectedId}/review", new { expectedVersion = openingCase.Version, decision = "REMOVED", reason = "QA" });
+            Assert.AreEqual(HttpStatusCode.Forbidden, denied.StatusCode);
+        }
+        using var detached = await client.PostAsJsonAsync($"{path}/{openingFile}/review", new { expectedVersion = openingCase.Version, decision = "REMOVED", reason = "QA" });
+        Assert.AreEqual(HttpStatusCode.OK, detached.StatusCode, await detached.Content.ReadAsStringAsync());
+        var savedOpening = OperationsCargoMeasurements.Parse((await seed.Cases.AsNoTracking().SingleAsync(c => c.Id == created.Id)).OpeningDataJson);
+        CollectionAssert.AreEquivalent(new[] { quoteFile.ToString(), recoveredQuoteFile.ToString() },
+            savedOpening["supportDocuments"]!.AsArray().Select(x => x!["storageId"]!.ToString()).ToArray());
+
     }
 
     private sealed class TestAuth(IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger, UrlEncoder encoder)
