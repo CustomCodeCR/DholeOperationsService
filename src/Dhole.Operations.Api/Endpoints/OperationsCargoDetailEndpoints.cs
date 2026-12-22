@@ -123,7 +123,14 @@ public static class OperationsCargoDetailEndpoints
             }
             var json = JsonSerializer.Serialize(next);
             if (json == operation.CargoDetailJson) return (false,null);
-            operation.CargoDetailJson=json;
+            if (bool.TryParse(config["OperationsRelational:CargoRelationalFirstWriteEnabled"],out var relationalFirst) && relationalFirst)
+            {
+                var projected = await OperationsRelationalCargoWrite.PrepareAsync(db,operation.Id,operation.Version,operation.CargoDetailJson,json,ct);
+                if (projected is null)
+                    return (false,Results.Conflict(new { code = "OPERATIONS_RELATIONAL_CARGO_NOT_RECONCILED" }));
+                operation.CargoDetailJson = projected;
+            }
+            else operation.CargoDetailJson=json;
             OperationsAuditWriter.Case(db,operation.Id,null,actor,"operations.cargo.detail.updated",
                 new { detail=before,teamId },new { detail=next,teamId });
             return (true,null);
