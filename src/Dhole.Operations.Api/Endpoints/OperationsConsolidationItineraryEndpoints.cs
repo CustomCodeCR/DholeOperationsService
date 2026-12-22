@@ -19,18 +19,19 @@ public static class OperationsConsolidationItineraryEndpoints
     [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
     public sealed record ChangeDates(long ExpectedVersion, DateOnly? Cutoff, DateOnly? Etd);
     
-    // Pricing calendars are global. Only an existing eligible company relationship can
-    // authorize editing, and an association with another company makes the calendar read-only.
-    private static async Task<bool> PricingCompanyAllowsEditAsync(OperationsDbContext db, OperationsCaseAccess access,
-        HttpContext http, Guid company, Guid id, CancellationToken ct)
+    // Pricing calendars are global. Require evidence of the company's relationship,
+    // not the caller's visibility of an individual case. The route/team and action
+    // grants are evaluated separately for both the list and the mutation endpoint.
+    // A calendar shared with another company (or without a company relationship)
+    // remains read-only until a dedicated ownership model is available.
+    private static async Task<bool> PricingCompanyAllowsEditAsync(OperationsDbContext db,
+        Guid company, Guid id, CancellationToken ct)
     {
         var associated = db.Cases.AsNoTracking().ForConsolidation(id);
         if (await associated.AnyAsync(c => c.CompanyId != company, ct)) return false;
         var ownIdentity = JsonSerializer.Serialize(new { consolidationId = id });
-        return await access.FilterVisibleCases(associated, http.User, company)
-            .AnyAsync(c => EF.Functions.JsonContains(c.OpeningDataJson, ownIdentity) &&
-                c.CompanyId == company && c.ModalityCode == "LCL" &&
-                c.Status != "COMPLETED" && c.Status != "CANCELLED", ct);
+        return await associated.AnyAsync(c => EF.Functions.JsonContains(c.OpeningDataJson, ownIdentity) &&
+            c.CompanyId == company && c.ModalityCode == "LCL" && c.Status != "CANCELLED", ct);
     }
     private static bool Valid(SaveSchedule input) =>
         !string.IsNullOrWhiteSpace(input.Name) && input.Name.Length<=200 &&
@@ -82,7 +83,7 @@ public static class OperationsConsolidationItineraryEndpoints
             if (company.HasValue && policy is not null)
                 foreach (var row in items.Where(s => s.Source == "PRICING" &&
                     policy.AllowsPricing(ConsolidationItineraryAccess.Edit, s.Origin, s.Destination)))
-                    if (await PricingCompanyAllowsEditAsync(db, access, http, company.Value, row.Id, ct))
+                    if (await PricingCompanyAllowsEditAsync(db, company.Value, row.Id, ct))
                         pricingEditable.Add(row.Id);
             var capabilities = items.Select(s => new {s.Id,s.Name,s.Modality,s.Origin,s.Destination,s.Cutoff,s.Etd,s.Version,s.Source,s.CargoCutoffAt,s.DocumentCutoffAt,s.gcfMaster,
                 canEdit = s.Source == "PRICING" ? pricingEditable.Contains(s.Id) :
@@ -153,7 +154,7 @@ public static class OperationsConsolidationItineraryEndpoints
             if (row is null) return Results.NotFound();
             var policy = await ConsolidationItineraryAccess.LoadAsync(http.User, db, company.Value, ct);
             if (!policy.AllowsPricing(ConsolidationItineraryAccess.Edit, row.Origin, row.Destination) ||
-                !await PricingCompanyAllowsEditAsync(db, access, http, company.Value, id, ct))
+                !await PricingCompanyAllowsEditAsync(db, company.Value, id, ct))
                 return Results.Forbid();
             if (input.ExpectedVersion < 1 || !input.Etd.HasValue ||
                 !OperationsConsolidationSchedulePolicy.ValidDates(input.Cutoff, input.Etd))

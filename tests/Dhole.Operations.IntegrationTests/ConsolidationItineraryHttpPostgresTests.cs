@@ -109,6 +109,26 @@ public sealed class ConsolidationItineraryHttpPostgresTests
         Assert.AreEqual(1, pricingHandler.Calls);
         using var maritimeLink = await client.PostAsJsonAsync(path + "/" + pricing.Id + "/cases", new { idtra = operation.Idtra });
         Assert.AreEqual(HttpStatusCode.OK, maritimeLink.StatusCode, await maritimeLink.Content.ReadAsStringAsync());
+        // A calendar must stay editable by its route team after the linked IDTRA
+        // moves to Transit and its Origin assignment is released. No case visibility
+        // or edit permission is required for the calendar's estimate-only mutation.
+        await db.Entry(operation).ReloadAsync();
+        await db.Entry(assignment).ReloadAsync();
+        await db.Entry(stage).ReloadAsync();
+        assignment.ReleasedAtUtc = DateTimeOffset.UtcNow;
+        stage.Status = "COMPLETED";
+        operation.CreatedBy = foreign;
+        pricing.Etd = new DateOnly(2020, 1, 3);
+        pricing.Cutoff = new DateOnly(2020, 1, 1);
+        await db.SaveChangesAsync();
+        var historical = await client.GetFromJsonAsync<JsonElement>(path + "/?search=" + Uri.EscapeDataString(pricing.Name));
+        Assert.IsTrue(historical.GetProperty("items").EnumerateArray().Single().GetProperty("canEdit").GetBoolean());
+        using var historicalEdit = await client.PatchAsJsonAsync(path + "/" + pricing.Id + "/dates",
+            new { expectedVersion = 1, cutoff = "2020-01-01", etd = "2020-01-04" });
+        Assert.AreEqual(HttpStatusCode.OK, historicalEdit.StatusCode);
+        Assert.AreEqual(2, pricingHandler.Calls);
+        var linkedAfterRelease = await client.GetFromJsonAsync<JsonElement>(path + "/" + pricing.Id + "/cases");
+        Assert.AreEqual(0, linkedAfterRelease.GetProperty("total").GetInt32());
         var unrelated = new OperationsConsolidationSchedule { Id = Guid.NewGuid(), Source = "PRICING",
             Name = name + " unrelated", Modality = "LCL", Origin = pricing.Origin, Destination = pricing.Destination };
         db.ConsolidationSchedules.Add(unrelated);
@@ -123,7 +143,7 @@ public sealed class ConsolidationItineraryHttpPostgresTests
         await db.SaveChangesAsync();
         using var crossCompanyEdit = await client.PatchAsJsonAsync(path + "/" + pricing.Id + "/dates", dates);
         Assert.AreEqual(HttpStatusCode.Forbidden, crossCompanyEdit.StatusCode);
-        Assert.AreEqual(1, pricingHandler.Calls);
+        Assert.AreEqual(2, pricingHandler.Calls);
         Grant(read);
         using var noScope = await client.PatchAsJsonAsync(path + "/" + pricing.Id + "/dates", dates);
         Assert.AreEqual(HttpStatusCode.Forbidden, noScope.StatusCode);

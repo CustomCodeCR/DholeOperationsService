@@ -64,6 +64,19 @@ public sealed class ConsolidationItineraryAccessTests
     }
 
     [TestMethod]
+    public void CalendarEditUsesOnlyItsOwnActionAndRouteMembership()
+    {
+        var company = Guid.NewGuid();
+        var p = new ConsolidationItineraryAccess(Actor(ConsolidationItineraryAccess.View,
+            ConsolidationItineraryAccess.Edit, ConsolidationItineraryAccess.ViewCases,
+            ConsolidationItineraryAccess.Link), company, false, [OperationsOriginRouting.LclAirTeam]);
+        Assert.IsTrue(p.AllowsPricing(ConsolidationItineraryAccess.Edit, "CN", "CR"));
+        Assert.IsFalse(p.AllowsPricing(ConsolidationItineraryAccess.Edit, "PA", "CR"));
+        Assert.IsFalse(p.AllowsPricing(ConsolidationItineraryAccess.ViewCases, "CN", "CR"));
+        Assert.IsFalse(p.AllowsPricing(ConsolidationItineraryAccess.Link, "CN", "CR"));
+    }
+
+    [TestMethod]
     public void LegacyBundleAloneDoesNotRestoreRevokedGranularAction()
     {
         var company = Guid.NewGuid();

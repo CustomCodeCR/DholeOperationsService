@@ -1,3 +1,8 @@
+## [1.23.5] - 2026-12-21 (candidato)
+
+- Separar edición de fechas del calendario Pricing de la asignación y etapa del trámite asociado. Mantener límites por empresa, equipo, alcance, concurrencia, auditoría y Outbox.
+- Regresión HTTP PostgreSQL para itinerario histórico tras liberar asignación y para límites de empresa. CI y evidencia autenticada pendientes.
+
 ## [1.23.4] - 2026-12-21 (candidato)
 
 - Validar la credencial exclusiva de itinerarios procedente del entorno canónico antes del despliegue, sin cambios de permisos de usuario ni contrato funcional.

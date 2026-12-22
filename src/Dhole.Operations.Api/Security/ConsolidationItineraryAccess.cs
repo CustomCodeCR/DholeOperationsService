@@ -16,8 +16,8 @@ internal sealed class ConsolidationItineraryAccess(ClaimsPrincipal user, Guid co
 
     internal static bool HasAction(ClaimsPrincipal user, string action) =>
         OperationsCaseAccess.UserId(user).HasValue &&
-        OperationsCaseAccess.HasScope(user, "operations.case.read") &&
-        OperationsCaseAccess.HasScope(user, action);
+        OperationsCaseAccess.HasScope(user, action) &&
+        (action is not (Link or ViewCases) || OperationsCaseAccess.HasScope(user, "operations.case.read"));
 
     internal static async Task<ConsolidationItineraryAccess> LoadAsync(
         ClaimsPrincipal user, OperationsDbContext db, Guid company, CancellationToken ct)
