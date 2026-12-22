@@ -129,6 +129,17 @@ public sealed class ConsolidationItineraryHttpPostgresTests
         Assert.AreEqual(2, pricingHandler.Calls);
         var linkedAfterRelease = await client.GetFromJsonAsync<JsonElement>(path + "/" + pricing.Id + "/cases");
         Assert.AreEqual(0, linkedAfterRelease.GetProperty("total").GetInt32());
+        // Impersonation uses the target's subject and grants, never its administrator's grants.
+        Grant(ConsolidationItineraryAccess.View + " " + ConsolidationItineraryAccess.Edit);
+        client.DefaultRequestHeaders.Add("X-Impersonator", foreign.ToString());
+        var impersonated = await client.GetFromJsonAsync<JsonElement>(path + "/?search=" + Uri.EscapeDataString(pricing.Name));
+        Assert.IsTrue(impersonated.GetProperty("items").EnumerateArray().Single().GetProperty("canEdit").GetBoolean());
+        using var impersonatedEdit = await client.PatchAsJsonAsync(path + "/" + pricing.Id + "/dates", dates);
+        Assert.AreEqual(HttpStatusCode.OK, impersonatedEdit.StatusCode);
+        using var invisibleCases = await client.GetAsync(path + "/" + pricing.Id + "/cases");
+        Assert.AreEqual(HttpStatusCode.Forbidden, invisibleCases.StatusCode);
+        client.DefaultRequestHeaders.Remove("X-Impersonator");
+        Grant(write);
         var unrelated = new OperationsConsolidationSchedule { Id = Guid.NewGuid(), Source = "PRICING",
             Name = name + " unrelated", Modality = "LCL", Origin = pricing.Origin, Destination = pricing.Destination };
         db.ConsolidationSchedules.Add(unrelated);
@@ -143,7 +154,7 @@ public sealed class ConsolidationItineraryHttpPostgresTests
         await db.SaveChangesAsync();
         using var crossCompanyEdit = await client.PatchAsJsonAsync(path + "/" + pricing.Id + "/dates", dates);
         Assert.AreEqual(HttpStatusCode.Forbidden, crossCompanyEdit.StatusCode);
-        Assert.AreEqual(2, pricingHandler.Calls);
+        Assert.AreEqual(3, pricingHandler.Calls);
         Grant(read);
         using var noScope = await client.PatchAsJsonAsync(path + "/" + pricing.Id + "/dates", dates);
         Assert.AreEqual(HttpStatusCode.Forbidden, noScope.StatusCode);
@@ -189,8 +200,14 @@ public sealed class ConsolidationItineraryHttpPostgresTests
         {
             if (!Guid.TryParse(Request.Headers["X-Actor"], out var actor) || !Guid.TryParse(Request.Headers["X-Company"], out var company))
                 return Task.FromResult(AuthenticateResult.Fail("Missing test actor"));
-            var claims = new[] { new Claim("sub", actor.ToString()), new Claim("company_id", company.ToString()),
+            var claims = new List<Claim> { new Claim("sub", actor.ToString()), new Claim("company_id", company.ToString()),
                 new Claim("scope", Request.Headers["X-Scopes"].ToString()), new Claim("role", "Operativo") };
+            if (Guid.TryParse(Request.Headers["X-Impersonator"], out var impersonator))
+            {
+                claims.Add(new Claim("impersonation", "true"));
+                claims.Add(new Claim("impersonator_user_id", impersonator.ToString()));
+                claims.Add(new Claim("impersonated_user_id", actor.ToString()));
+            }
             return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(new ClaimsIdentity(claims, Scheme.Name)), Scheme.Name)));
         }
     }
