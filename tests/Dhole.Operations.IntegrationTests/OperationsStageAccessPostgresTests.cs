@@ -93,6 +93,11 @@ public sealed class OperationsStageAccessPostgresTests
         var access = new OperationsCaseAccess(db);
         var user = User(actor, company);
         Assert.IsTrue(await access.CanEditAssignedStageAsync(origin.Id, user, CancellationToken.None));
+        const string departureScopes = "operations.case.read operations.origin.departure.confirm";
+        Assert.IsTrue(await access.CanConfirmOriginDepartureAsync(origin.Id, User(actor, company, departureScopes), CancellationToken.None));
+        Assert.IsFalse(await access.CanConfirmOriginDepartureAsync(origin.Id, user, CancellationToken.None));
+        Assert.IsFalse(await access.CanConfirmOriginDepartureAsync(origin.Id, User(actor, Guid.NewGuid(), departureScopes), CancellationToken.None));
+        Assert.IsFalse(await access.CanConfirmOriginDepartureAsync(transit.Id, User(actor, company, departureScopes), CancellationToken.None));
         var context = new DefaultHttpContext { User = User(actor, company, "operations.case.read operations.internal-note.read operations.internal-note.create dhole.operations.collaboration.create-note") };
         var permissions = await OperationsCollaborationEndpoints.Permissions(operation.Id, context, access, db, CancellationToken.None);
         Assert.IsTrue(permissions.Single(t => t.Id == originTeam.Id).CanCreateNote, "Assigned operator can post an internal note.");
@@ -146,6 +151,7 @@ public sealed class OperationsStageAccessPostgresTests
         Assert.IsFalse(await access.CanEditAssignedStageAsync(origin.Id, user, CancellationToken.None),
             "Revoked membership must defeat the stale origin assignment.");
 
+        Assert.IsFalse(await access.CanConfirmOriginDepartureAsync(origin.Id, User(actor, company, departureScopes), CancellationToken.None));
         await tx.RollbackAsync();
     }
     [TestMethod]

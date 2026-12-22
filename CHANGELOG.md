@@ -1,3 +1,7 @@
+## [1.24.1] - 2026-12-22 (candidato)
+
+- Permiso específico para confirmar salida y zarpe, validación por responsabilidad operativa y empresa; bloqueo de QUO temporalmente configurable con recuperación idempotente. CI y staging pendientes.
+
 ## [1.24.0] - 2026-12-22 (candidato, no promover)
 
 - Candidato parcial: referencias de factura conservadas, registro explícito de versiones de imágenes y facturas, eliminación lógica de referencias de Aperturas con exclusión de QUO.

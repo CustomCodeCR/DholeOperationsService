@@ -289,6 +289,26 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
     /// <summary>Checks the current stage/team and membership in one SQL query.
     /// An old assignment alone never grants edit access. Callers must separately
     /// enforce the action scope and permitted workflow status.</summary>
+    public async Task<bool> CanConfirmOriginDepartureAsync(Guid stageId, ClaimsPrincipal user, CancellationToken ct)
+    {
+        var actor = UserId(user);
+        if (actor is null || !HasScope(user, "operations.origin.departure.confirm")) return false;
+        if (await CanEditAssignedStageAsync(stageId, user, ct))
+            return await db.CaseStages.AsNoTracking().AnyAsync(s => s.Id == stageId &&
+                s.DepartmentCode == "COORDINACION_ORIGEN" && (s.Status == "READY" || s.Status == "IN_PROGRESS"), ct);
+        // Only explicit, active company-wide leadership memberships qualify. This grants
+        // departure confirmation, not general edits or cross-company access.
+        var company = await ResolveCompanyIdAsync(user, ct);
+        if (company is null) return false;
+        var visible = FilterVisibleCases(db.Cases.AsNoTracking(), user, company, department: "COORDINACION_ORIGEN");
+        return await db.CaseStages.AsNoTracking().AnyAsync(s => s.Id == stageId &&
+            s.DepartmentCode == "COORDINACION_ORIGEN" && (s.Status == "READY" || s.Status == "IN_PROGRESS") &&
+            visible.Any(c => c.Id == s.CaseId && c.Status != "COMPLETED" && c.Status != "CANCELLED") &&
+            db.TeamMembers.Any(m => m.UserId == actor.Value && m.Team.IsActive && m.Team.CompanyId == company.Value &&
+                (m.RoleCode == OperationsTeamResponsibility.OperationsHead || m.RoleCode == OperationsTeamResponsibility.LogisticsManager ||
+                 (m.RoleCode == OperationsTeamResponsibility.OriginSupervisor && m.Team.DepartmentCode == "COORDINACION_ORIGEN"))), ct);
+    }
+
     public async Task<bool> CanEditAssignedStageAsync(Guid stageId, ClaimsPrincipal user, CancellationToken ct)
     {
         var actor = UserId(user);
