@@ -1,3 +1,7 @@
+## [1.24.3] - 2026-12-22 (candidato parcial, no promover)
+
+- Añadir diagnóstico SQL de solo lectura para verificar vigencia, reservas y relación QUO de los IDTRA reportados; sin cambios a expedientes.
+
 ## [1.24.2] - 2026-12-22 (candidato)
 
 - Permiso explícito read-all para consultar todos los trámites de la empresa sin membresía operativa; conserva autorización de escritura y añade regresión PostgreSQL.
