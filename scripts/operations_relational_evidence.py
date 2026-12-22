@@ -37,7 +37,8 @@ SOURCE_CARDINALITY = {
 }
 IDENT = re.compile(r"[a-z][a-z0-9_]*\Z")
 PSQL = ["psql", "-X", "-w", "-qAt", "-v", "ON_ERROR_STOP=1"]
-GUARD = """SELECT CASE WHEN current_database() ~ '^operations_clone_[a-z0-9_]+
+GUARD = """SELECT CASE WHEN current_database() ~ '^operations_clone_[a-z0-9_]+$'
+ AND current_setting('transaction_read_only')='on' THEN 'safe' ELSE 'refuse' END;"""
 TABLES = """SELECT c.relname FROM pg_catalog.pg_class c
  JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
  WHERE n.nspname='operations' AND c.relkind IN ('r','p') ORDER BY c.relname;"""
