@@ -1,3 +1,8 @@
+## [1.23.4] - 2026-12-21 (candidato)
+
+- Validar la credencial exclusiva de itinerarios procedente del entorno canónico antes del despliegue, sin cambios de permisos de usuario ni contrato funcional.
+- CI y staging pendientes.
+
 ## [1.23.3] - 2026-12-21 (candidato)
 
 - Itinerarios: autorización por acción, ruta, empresa y relación con expediente; contrato de fechas interno, rechazo de calendarios compartidos entre empresas, auditoría y concurrencia.
