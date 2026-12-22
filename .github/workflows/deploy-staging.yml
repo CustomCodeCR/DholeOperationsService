@@ -120,6 +120,27 @@ jobs:
           [[ -n "${DHOLE_DEPLOY_LEASE_PID:-}" && -f "${DHOLE_DEPLOY_LEASE_READY:-/nonexistent}" ]] && kill -0 "$DHOLE_DEPLOY_LEASE_PID" 2>/dev/null && [[ "$(awk '{print $22}' "/proc/$DHOLE_DEPLOY_LEASE_PID/stat" 2>/dev/null)" == "$DHOLE_DEPLOY_LEASE_START" ]] || { echo "::error::Deployment lease lost; refusing host changes"; exit 1; }
           set -euo pipefail
           docker compose --env-file "$DHOLE_ENV_FILE" -f "$COMPOSE_BASE" -f "$COMPOSE_OPERATIONS" -p "$COMPOSE_PROJECT" config -q
+          set -euo pipefail
+          docker compose --env-file "$DHOLE_ENV_FILE" -f "$COMPOSE_BASE" -f "$COMPOSE_OPERATIONS" -p "$COMPOSE_PROJECT" config --format json | python3 -c '
+          import json, os, re, sys
+          expected = os.environ.get("DHOLE_OPERATIONS_PRICING_SCHEDULE_KEY", "")
+          if not re.fullmatch("[0-9a-f]{64}", expected):
+              raise SystemExit("::error::Missing or invalid dedicated itinerary credential")
+          services = json.load(sys.stdin).get("services", {})
+          for name, service in services.items():
+              env = service.get("environment") or {}
+              if isinstance(env, list):
+                  env = dict(item.split("=", 1) for item in env if "=" in item)
+              if "DHOLE_OPERATIONS_PRICING_SCHEDULE_KEY" in env:
+                  raise SystemExit("::error::Itinerary credential leaked into shared environment")
+              if name not in ("pricing-api", "operations-api") and expected in env.values():
+                  raise SystemExit("::error::Itinerary credential exposed to unrelated service")
+              if name == "operations-api" and env.get("Pricing__OperationsScheduleKey") != expected:
+                  raise SystemExit("::error::Effective itinerary credential does not match canonical environment")
+          if "operations-api" not in services:
+              raise SystemExit("::error::Required service missing")
+          print("Dedicated itinerary credential mapping verified (value hidden).")
+          '
       - name: Download exact image (attempt 1)
         id: download_primary
         uses: actions/download-artifact@v4
