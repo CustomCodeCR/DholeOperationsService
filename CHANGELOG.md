@@ -1,3 +1,7 @@
+## [1.24.5] - 2026-12-22 (candidato)
+
+- Regresión de apertura aérea, resolución de países y asignación de equipo sin operativo; no promover hasta CI y staging.
+
 ## [1.24.4] - 2026-12-22 (hotfix de alcance reducido)
 
 - Diagnóstico SQL de solo lectura, sin modificar expedientes.
