@@ -1,0 +1,70 @@
+name: Operations consistent backup and isolated restore
+on:
+  pull_request:
+    branches: [develop]
+    paths:
+      - 'scripts/operations_relational_backup_restore.py'
+      - 'scripts/operations_relational_evidence.py'
+      - '.github/workflows/relational-backup-restore.yml'
+permissions:
+  contents: read
+jobs:
+  synthetic-backup:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: synthetic
+          POSTGRES_PASSWORD: synthetic
+          POSTGRES_DB: operations_backup_ci
+        ports:
+          - 54321:5432
+        options: >-
+          --health-cmd "pg_isready -U synthetic -d operations_backup_ci"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 54321
+      PGUSER: synthetic
+      PGPASSWORD: synthetic
+      PGDATABASE: operations_backup_ci
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify private backup and restore from one exported source snapshot
+        run: |
+          set -euo pipefail
+          test -x /usr/lib/postgresql/16/bin/initdb
+          psql -X -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE SCHEMA operations;
+          CREATE TABLE operations.operations_cases(id uuid PRIMARY KEY, idtra text UNIQUE, opening_data_json jsonb);
+          INSERT INTO operations.operations_cases VALUES('00000000-0000-0000-0000-000000000001','IDTRA999.123','{"x":1,"items":[1,1,2]}');
+          CREATE TABLE operations.operations_documents(id uuid PRIMARY KEY, case_id uuid NOT NULL REFERENCES operations.operations_cases(id), payload jsonb);
+          INSERT INTO operations.operations_documents VALUES('00000000-0000-0000-0000-000000000002','00000000-0000-0000-0000-000000000001','{"v":1}');
+          CREATE TABLE operations.operations_case_stages(id integer PRIMARY KEY);
+          CREATE TABLE operations.operations_itinerary_legs(id integer PRIMARY KEY);
+          CREATE TABLE operations.operations_case_equipment_lines(id integer PRIMARY KEY);
+          CREATE TABLE operations.operations_house_bill_drafts(id integer PRIMARY KEY);
+          CREATE TABLE operations.operations_road_document_drafts(id integer PRIMARY KEY);
+          CREATE TABLE operations.operations_manual_opening_drafts(id integer PRIMARY KEY);
+          CREATE TABLE operations.operations_quote_discrepancy_reviews(id integer PRIMARY KEY);
+          SQL
+          work="$(mktemp -d /tmp/operations-ci.XXXXXXXX)/restore"
+          python3 scripts/operations_relational_backup_restore.py --work-dir "$work" --acknowledge-dedicated-backup-host
+          test "$(stat -c %a "$work")" = 700
+          test "$(stat -c %a "$work/baseline.json")" = 600
+          test "$(stat -c %a "$work/operations.dump")" = 600
+          python3 - "$work" <<'PY'
+          import hashlib,json,sys
+          from pathlib import Path
+          root=Path(sys.argv[1])
+          proof=json.loads((root/'restore-proof.json').read_text())
+          baseline=json.loads((root/'baseline.json').read_text())
+          assert proof['source_snapshot_matches_restore'] and proof['original_rows']==2
+          assert proof['constraints']>=3 and proof['acl_owner_parity_verified'] is False
+          assert hashlib.sha256((root/'operations.dump').read_bytes()).hexdigest()==proof['archive_sha256']
+          assert baseline['tables']['operations_cases']['count']==1
+          PY
+          if python3 scripts/operations_relational_backup_restore.py --work-dir "$work" --acknowledge-dedicated-backup-host; then exit 1; fi
+          psql -X -v ON_ERROR_STOP=1 -c "SELECT count(*) FROM operations.operations_cases" | grep -q 1

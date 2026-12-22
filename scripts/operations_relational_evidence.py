@@ -71,10 +71,14 @@ def identifier(name):
         raise ValueError("Unexpected table identifier.")
     return '"' + name + '"'
 
-def digest(tables):
+def digest(tables, *, env=None, snapshot=None, psql=None, stderr=None):
     # One repeatable-read snapshot for all source rows. Streaming sorted row hashes
     # avoids buffering records or aggregating entire tables in PostgreSQL.
     statements = ["BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;"]
+    if snapshot is not None:
+        if not re.fullmatch(r"[0-9A-Fa-f-]+", snapshot):
+            raise ValueError("Invalid exported snapshot identifier.")
+        statements.append("SET TRANSACTION SNAPSHOT '" + snapshot + "';")
     for table in tables:
         name = identifier(table)
         statements += [
@@ -87,8 +91,8 @@ def digest(tables):
     current = None
     h = None
     count = 0
-    proc = subprocess.Popen(PSQL, env=environment(), stdin=subprocess.PIPE,
-                            stdout=subprocess.PIPE, text=True)
+    proc = subprocess.Popen(psql or PSQL, env=env or environment(), stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, stderr=stderr, text=True)
     try:
         proc.stdin.write("\n".join(statements))
         proc.stdin.close()
@@ -139,7 +143,8 @@ def main():
         if query(SHADOWS) != "f" or not names or "operations_cases" not in names:
             raise RuntimeError("Capture baseline on the restored pre-migration schema only.")
         report = {"format": 1, "tables": digest(names)}
-        with args.baseline.open("x", encoding="utf-8") as f:
+        fd = os.open(args.baseline, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(report, f, indent=2, sort_keys=True)
         print(json.dumps({"baseline_tables": len(names)}))
         return 0
