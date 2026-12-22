@@ -4,6 +4,7 @@ using System.Security.Claims;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using Dhole.Operations.Api.Endpoints;
+using Dhole.Operations.Api.Integrations;
 using Dhole.Operations.Api.Security;
 using Dhole.Operations.Domain.Models;
 using Dhole.Operations.Domain.Services;
@@ -49,6 +50,11 @@ public sealed class ConsolidationItineraryHttpPostgresTests
         builder.WebHost.UseTestServer();
         builder.Services.AddDbContext<OperationsDbContext>(o => o.UseNpgsql(connection!));
         builder.Services.AddScoped<OperationsCaseAccess>();
+        builder.Configuration["Pricing:OperationsScheduleKey"] = new string('q', 64);
+        var pricingHandler = new PricingHandler();
+        builder.Services.AddHttpClient("pricing-operations-schedules", c => c.BaseAddress = new Uri("http://pricing.test/"))
+            .ConfigurePrimaryHttpMessageHandler(() => pricingHandler);
+        builder.Services.AddScoped<PricingScheduleClient>();
         builder.Services.AddAuthentication("test").AddScheme<AuthenticationSchemeOptions, TestAuth>("test", _ => {});
         builder.Services.AddAuthorization();
         await using var app = builder.Build();
@@ -87,7 +93,40 @@ public sealed class ConsolidationItineraryHttpPostgresTests
         Assert.AreEqual(HttpStatusCode.OK, linked.StatusCode, await linked.Content.ReadAsStringAsync());
         var cases = await client.GetFromJsonAsync<JsonElement>(path + "/" + id + "/cases");
         Assert.AreEqual(1, cases.GetProperty("total").GetInt32());
+        // A Pricing-owned calendar is edited only through the restricted machine contract.
+        var pricing = new OperationsConsolidationSchedule { Id = Guid.NewGuid(), Source = "PRICING",
+            Name = name + " maritime", Modality = "LCL", Origin = "Shanghai, China",
+            Destination = "Limón, Costa Rica", Version = 1 };
+        db.ConsolidationSchedules.Add(pricing);
+        await db.Entry(operation).ReloadAsync();
+        operation.OpeningDataJson = JsonSerializer.Serialize(new { consolidationId = pricing.Id });
+        await db.SaveChangesAsync();
+        var maritime = await client.GetFromJsonAsync<JsonElement>(path + "/?search=" + Uri.EscapeDataString(pricing.Name));
+        Assert.IsTrue(maritime.GetProperty("items").EnumerateArray().Single().GetProperty("canEdit").GetBoolean());
+        var dates = new { expectedVersion = 1, cutoff = "2027-01-01", etd = "2027-01-03" };
+        using var maritimeEdit = await client.PatchAsJsonAsync(path + "/" + pricing.Id + "/dates", dates);
+        Assert.AreEqual(HttpStatusCode.OK, maritimeEdit.StatusCode, await maritimeEdit.Content.ReadAsStringAsync());
+        Assert.AreEqual(1, pricingHandler.Calls);
+        using var maritimeLink = await client.PostAsJsonAsync(path + "/" + pricing.Id + "/cases", new { idtra = operation.Idtra });
+        Assert.AreEqual(HttpStatusCode.OK, maritimeLink.StatusCode, await maritimeLink.Content.ReadAsStringAsync());
+        var unrelated = new OperationsConsolidationSchedule { Id = Guid.NewGuid(), Source = "PRICING",
+            Name = name + " unrelated", Modality = "LCL", Origin = pricing.Origin, Destination = pricing.Destination };
+        db.ConsolidationSchedules.Add(unrelated);
+        await db.SaveChangesAsync();
+        using var unrelatedEdit = await client.PatchAsJsonAsync(path + "/" + unrelated.Id + "/dates", dates);
+        Assert.AreEqual(HttpStatusCode.Forbidden, unrelatedEdit.StatusCode);
+        var foreignCase = new OperationsCase { CompanyId = Guid.NewGuid(), AccountId = Guid.NewGuid(),
+            ExecutiveUserId = foreign, Idtra = "QA" + Guid.NewGuid().ToString("N")[..24].ToUpperInvariant(),
+            SeriesCode = "IDTRA", ModalityCode = "LCL", Status = "ACTIVE", CreatedBy = foreign,
+            OpeningDataJson = JsonSerializer.Serialize(new { consolidationId = pricing.Id }) };
+        db.Cases.Add(foreignCase);
+        await db.SaveChangesAsync();
+        using var crossCompanyEdit = await client.PatchAsJsonAsync(path + "/" + pricing.Id + "/dates", dates);
+        Assert.AreEqual(HttpStatusCode.Forbidden, crossCompanyEdit.StatusCode);
+        Assert.AreEqual(1, pricingHandler.Calls);
         Grant(read);
+        using var noScope = await client.PatchAsJsonAsync(path + "/" + pricing.Id + "/dates", dates);
+        Assert.AreEqual(HttpStatusCode.Forbidden, noScope.StatusCode);
         using var denied = await client.PutAsJsonAsync(path + "/" + id, Draft(name, version: version + 1));
         Assert.AreEqual(HttpStatusCode.Forbidden, denied.StatusCode);
         using var deniedCases = await client.GetAsync(path + "/" + id + "/cases");
@@ -103,6 +142,24 @@ public sealed class ConsolidationItineraryHttpPostgresTests
         await db.SaveChangesAsync();
         using var removed = await client.PostAsJsonAsync(path + "/", Draft(name));
         Assert.AreEqual(HttpStatusCode.Forbidden, removed.StatusCode);
+    }
+
+    private sealed class PricingHandler : HttpMessageHandler
+    {
+        public int Calls { get; private set; }
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Calls++;
+            Assert.AreEqual(HttpMethod.Patch, request.Method);
+            Assert.IsNull(request.Headers.Authorization);
+            Assert.AreEqual(new string('q', 64), request.Headers.GetValues("X-Dhole-Operations-Schedule-Key").Single());
+            var id = Guid.Parse(request.RequestUri!.Segments[^2].TrimEnd('/'));
+            var input = await request.Content!.ReadFromJsonAsync<JsonElement>(cancellationToken: ct);
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new {
+                id, version = input.GetProperty("expectedVersion").GetInt64() + 1,
+                cutoff = input.GetProperty("cutoff").GetString(), etd = input.GetProperty("etd").GetString()
+            }) };
+        }
     }
 
     private sealed class TestAuth(IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger, UrlEncoder encoder)
