@@ -37,7 +37,9 @@ internal sealed class ConsolidationItineraryAccess(ClaimsPrincipal user, Guid co
 
     internal bool CanCreate => HasAction(user, Create) && (global || teams.Any(IsRouteOwner));
     internal bool HasGlobalResourceAccess => global;
-    internal bool CanManagePricing => global && OperationsCaseAccess.HasScope(user, "operations.consolidation-itinerary.manage");
+    // The caller must additionally establish a company relationship for a shared Pricing calendar.
+    internal bool AllowsPricing(string action, string? origin, string? destination) =>
+        Allows(action, company, "LCL", origin, destination);
 
     internal bool Allows(string action, Guid companyId, string modality, string? origin, string? destination) =>
         (companyId == company || OperationsCaseAccess.IsSystemAdministrator(user)) && HasAction(user, action) &&
