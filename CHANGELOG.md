@@ -1,3 +1,7 @@
+## [1.24.3] - 2026-12-22 (candidato)
+
+- Consulta global de resumen: read + read-all autorizan exclusivamente detalle, workspace y pestañas; mantiene ACL de empresa y scopes separados para costos, documentación, edición y acciones. CI, staging y validación autenticada pendientes.
+
 ## [1.24.2] - 2026-12-22 (candidato)
 
 - Permiso explícito read-all para consultar todos los trámites de la empresa sin membresía operativa; conserva autorización de escritura y añade regresión PostgreSQL.
