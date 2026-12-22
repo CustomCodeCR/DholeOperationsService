@@ -1,0 +1,5 @@
+# Feature-gated module reads
+
+Candidate only. Opening edit-context/origin profile, transit tracking, destination common, authorized itinerary destinations, road draft/reference and current manual draft GETs can use relational reconstruction through EF SQL queries. Flags are independently false by default and invalid values fail closed. The original ACL and authorized loaded version are prerequisites. Every SQL query compares row identity, owner identity where applicable, version, exact original JSONB, and reconciliation matched. Manual drafts additionally check company and creator. No partial/blocked/stale projection is served. No new scope, DTO, write or event behavior.
+
+Existing transaction-bound document rendering deliberately retains legacy reads: PostgreSQL query failures abort a transaction. The adapter avoids optional queries inside an existing transaction, and the HBL, commercial review and weight read helpers are preparatory, not wired to an API. All API mutation paths still use the legacy authoritative data. No destructive migration or new deployment gate.

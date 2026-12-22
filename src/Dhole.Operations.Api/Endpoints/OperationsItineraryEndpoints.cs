@@ -148,11 +148,16 @@ public static class OperationsItineraryEndpoints
                 }).Cast<object>().ToArray();
             // No full itinerary, other-country location, provider, price or task
             // data is included in the country-specific projection.
-            var destinations = legs.Where(x => x.DestinationStageId.HasValue && (x.DestinationKind is "FINAL" or "ENTRY_TRANSFER") &&
+            var visibleDestinations = legs.Where(x => x.DestinationStageId.HasValue && (x.DestinationKind is "FINAL" or "ENTRY_TRANSFER") &&
                 OperationsItineraryPolicy.CanReadDestination(x.ToCountryCode, Has(http, "operations.destination.read"),
                     CountryGrant(http, x.ToCountryCode), false, authorized.Contains(x.DestinationStageId.Value)) &&
-                stages.Any(s => s.Id == x.DestinationStageId && s.DepartmentCode == OperationsItineraryPolicy.DestinationDepartment(x.ToCountryCode)))
-                .Select(x => new { legId = x.Id, x.Sequence, countryCode = x.ToCountryCode, locationId = x.ToLocationId,
+                stages.Any(s => s.Id == x.DestinationStageId && s.DepartmentCode == OperationsItineraryPolicy.DestinationDepartment(x.ToCountryCode))).ToArray();
+            foreach (var leg in visibleDestinations)
+            {
+                leg.DestinationDraftJson = (await OperationsRelationalRead.LegDestinationAsync(db,id,leg.Id,leg.Version,false,leg.DestinationDraftJson,OperationsRelationalRead.Enabled(config,"Itinerary"),ct)).Payload;
+                leg.DestinationExecutionJson = (await OperationsRelationalRead.LegDestinationAsync(db,id,leg.Id,leg.Version,true,leg.DestinationExecutionJson,OperationsRelationalRead.Enabled(config,"Itinerary"),ct)).Payload;
+            }
+            var destinations = visibleDestinations.Select(x => new { legId = x.Id, x.Sequence, countryCode = x.ToCountryCode, locationId = x.ToLocationId,
                     locationLabel = x.ToLabel, kind = x.DestinationKind, stageId = x.DestinationStageId,
                     stageStatus = stages.Single(s => s.Id == x.DestinationStageId).Status, x.Status, x.Version,
                     x.EstimatedArrivalAtUtc, x.ActualArrivalAtUtc, x.TransportCode, x.DestinationDraftJson, destinationCompleted = x.DestinationExecutionJson != null, completedFields = CompletedFields(x.DestinationExecutionJson) }).ToArray();

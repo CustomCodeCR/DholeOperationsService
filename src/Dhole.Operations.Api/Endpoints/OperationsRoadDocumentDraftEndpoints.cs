@@ -205,6 +205,8 @@ public static class OperationsRoadDocumentDraftEndpoints
             var operation = await db.Cases.AsNoTracking().SingleOrDefaultAsync(c => c.Id == id, ct);
             if (operation is null || !Supported(operation.ModalityCode, operation.OpeningDataJson)) return Results.NotFound();
             var saved = await db.RoadDocumentDrafts.AsNoTracking().SingleOrDefaultAsync(d => d.CaseId == id, ct);
+            if (saved is not null)
+                saved.PayloadJson = (await OperationsRelationalRead.RoadDraftAsync(db,id,saved.Version,saved.PayloadJson,OperationsRelationalRead.Enabled(config,"RoadDraft"),ct)).Payload ?? saved.PayloadJson;
             var cargo = await ReadCargo(id, operation, ReadDraft(saved), db, ct);
             http.Response.Headers.CacheControl = "private, no-store";
             return Results.Ok(new { caseId = id, caseVersion = operation.Version,
@@ -224,6 +226,8 @@ public static class OperationsRoadDocumentDraftEndpoints
             if (!await OperationsRoadDocumentAccess.CanReadAsync(id, http.User, access, db, ct)) return Results.Forbid();
             var stage = await OperationsRoadDocumentAccess.EditOwnerAsync(id, http.User, access, db, ct);
             var saved = await db.RoadDocumentDrafts.AsNoTracking().SingleOrDefaultAsync(d => d.CaseId == id, ct);
+            if (saved is not null)
+                saved.PayloadJson = (await OperationsRelationalRead.RoadDraftAsync(db,id,saved.Version,saved.PayloadJson,OperationsRelationalRead.Enabled(config,"RoadDraft"),ct)).Payload ?? saved.PayloadJson;
             http.Response.Headers.CacheControl = "private, no-store";
             return Results.Ok(await Projection(id, operation, saved, stage is not null && OperationsCaseAccess.HasScope(http.User, "dhole.operations.road-documents.edit-draft"), http, db, ct));
         });

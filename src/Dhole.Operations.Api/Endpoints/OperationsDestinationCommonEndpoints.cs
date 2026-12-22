@@ -81,7 +81,7 @@ public static class OperationsDestinationCommonEndpoints
     public static IEndpointRouteBuilder MapOperationsDestinationCommonEndpoints(this IEndpointRouteBuilder app)
     {
         var api=app.MapGroup("/api/operations/cases/{id:guid}/destination/common").RequireAuthorization();
-        api.MapGet("",async (Guid id,HttpContext http,OperationsCaseAccess access,OperationsDbContext db,CancellationToken ct)=>
+        api.MapGet("",async (Guid id,HttpContext http,OperationsCaseAccess access,OperationsDbContext db,IConfiguration config,CancellationToken ct)=>
         {
             if(!await access.CanReadAsync(id,http.User,ct)) return Results.Forbid();
             var operation=await db.Cases.AsNoTracking().SingleOrDefaultAsync(c=>c.Id==id,ct);
@@ -93,7 +93,8 @@ public static class OperationsDestinationCommonEndpoints
                 if(!await CanRead(operation,stage,http,access,db,ct)) continue;
                 var scopes=Policy.Scopes(operation,stage,data.Legs,data.Services,data.Stages);
                 if(scopes.Length==0) continue;
-                var progress=Policy.Read(stage.DestinationCommonJson);
+                var read=await OperationsRelationalRead.DestinationAsync(db,id,stage.Id,stage.Version,stage.DestinationCommonJson,OperationsRelationalRead.Enabled(config,"Destination"),ct);
+                var progress=Policy.Read(read.Payload);
                 var canEdit=await CanEdit(operation,stage,http,access,ct);
                 foreach(var scope in scopes)
                 {
