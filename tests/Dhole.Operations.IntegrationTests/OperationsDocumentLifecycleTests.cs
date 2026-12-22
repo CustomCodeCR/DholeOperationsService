@@ -15,6 +15,7 @@ using Dhole.Operations.Persistence.Cases;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -122,7 +123,23 @@ public sealed class OperationsDocumentLifecycleTests
         var unlimited = (await Get()).EnumerateArray().Where(d => d.GetProperty("documentTypeCode").GetString() == "COMMERCIAL_INVOICE").ToArray();
         Assert.HasCount(5, unlimited);
         Assert.AreEqual(5, unlimited.Select(d => d.GetProperty("id").GetGuid()).Distinct().Count());
-        var one = unlimited[0];
+        seed.ChangeTracker.Clear();
+        var correctionCase = await seed.Cases.SingleAsync(c => c.Id == created.Id);
+        var correctionData = OperationsCargoMeasurements.Parse(correctionCase.OpeningDataJson);
+        var correctionHttp = new DefaultHttpContext
+        {
+            User = new ClaimsPrincipal(new ClaimsIdentity([new Claim("sub", actor.ToString()), new Claim("role", "SuperAdmin")], "test"))
+        };
+        Assert.IsTrue(OperationsCargoMeasurements.CorrectInvoiceReference(correctionData, "0002-A", "0002-B"));
+        Assert.IsNull(await OperationsDocumentEndpoints.CorrectInvoiceReferenceAsync(seed, created.Id, owner.Id, actor,
+            correctionHttp, "0002-A", "0002-B", CancellationToken.None));
+        correctionCase.OpeningDataJson = correctionData.ToJsonString();
+        await seed.SaveChangesAsync();
+        var correctedDocuments = (await Get()).EnumerateArray().Where(d => d.GetProperty("documentTypeCode").GetString() == "COMMERCIAL_INVOICE").ToArray();
+        Assert.AreEqual(1, correctedDocuments.Count(d => d.GetProperty("documentNumber").GetString() == "0002-B"));
+        Assert.AreEqual(0, correctedDocuments.Count(d => d.GetProperty("documentNumber").GetString() == "0002-A"));
+        Assert.AreEqual(1, correctedDocuments.Count(d => d.GetProperty("documentNumber").GetString() == "0001-A"));
+        var one = correctedDocuments[0];
         using var deleteOne = await client.PostAsJsonAsync($"{path}/{one.GetProperty("id").GetGuid()}/review", new {
             expectedVersion = one.GetProperty("version").GetInt64(), decision = "REMOVED", reason = "QA"
         });

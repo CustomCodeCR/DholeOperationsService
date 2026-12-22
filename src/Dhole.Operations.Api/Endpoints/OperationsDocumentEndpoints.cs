@@ -112,6 +112,11 @@ public static class OperationsDocumentEndpoints
         catch (Exception ex) when (ex is JsonException or InvalidOperationException) { return null; }
     }
 
+    private static Task<Guid[]> ActorDocumentTeamsAsync(OperationsDbContext db, Guid caseId, Guid actor, CancellationToken ct) =>
+        db.TeamMembers.AsNoTracking().Where(m => m.UserId == actor && m.Team.IsActive &&
+            db.Cases.Any(c => c.Id == caseId && c.CompanyId == m.Team.CompanyId))
+            .Select(m => m.TeamId).Distinct().ToArrayAsync(ct);
+
     internal static async Task<string?> CorrectInvoiceReferenceAsync(OperationsDbContext db, Guid caseId, Guid stageId,
         Guid actor, HttpContext http, string previous, string replacement, CancellationToken ct)
     {
@@ -123,6 +128,9 @@ public static class OperationsDocumentEndpoints
         if (visible.Length > 0 && !OperationsCaseAccess.HasScope(http.User, "operations.document.manage") &&
             !OperationsCaseAccess.HasScope(http.User, "operations.document.upload")) return "OPERATIONS_DOCUMENT_NUMBER_FORBIDDEN";
         var ids = visible.Select(d => d.Id).ToArray();
+        var idtra = await db.Cases.Where(c => c.Id == caseId).Select(c => c.Idtra).SingleAsync(ct);
+        var teamId = await db.CaseStages.Where(s => s.Id == stageId && s.CaseId == caseId).Select(s => s.TeamId).SingleAsync(ct);
+        var actorTeamIds = await ActorDocumentTeamsAsync(db, caseId, actor, ct);
         foreach (var doc in await db.Documents.Include(d => d.Versions).Where(d => ids.Contains(d.Id)).ToArrayAsync(ct))
         {
             var current = OperationsDocumentCatalog.CurrentVersion(doc);
@@ -131,12 +139,12 @@ public static class OperationsDocumentEndpoints
             doc.Version++;
             OperationsAuditWriter.Case(db, caseId, stageId, actor, "operations.document.reference.updated",
                 new { documentNumber = previous }, new { documentId = doc.Id, versionId = current.Id, documentNumber = replacement, doc.Version,
-                    actorName = ActorName(http), correlationId = http.TraceIdentifier });
+                    actorName = ActorName(http), idtra, teamId, actorTeamIds, impersonatorId = http.User.FindFirst("impersonator_id")?.Value, correlationId = http.TraceIdentifier });
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.document.reviewed.v1",
                 JsonSerializer.Serialize(new { caseId, documentId = doc.Id, versionId = current.Id, version = doc.Version })));
         }
         OperationsAuditWriter.Case(db, caseId, stageId, actor, "operations.invoice.reference.corrected",
-            new { number = previous }, new { number = replacement, documentIds = ids, actorName = ActorName(http), correlationId = http.TraceIdentifier });
+            new { number = previous }, new { number = replacement, reference = previous, documentIds = ids, idtra, teamId, actorTeamIds, actorName = ActorName(http), impersonatorId = http.User.FindFirst("impersonator_id")?.Value, correlationId = http.TraceIdentifier });
         return null;
     }
 
@@ -223,7 +231,7 @@ public static class OperationsDocumentEndpoints
         operation.OpeningDataJson = opening.ToJsonString();
         operation.Version++; operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
         OperationsAuditWriter.Case(db, id, null, actor, "operations.document.opening.removed", new { removed },
-            new { documentId = storageId, operation.Idtra, reason = input.Reason.Trim(), actorName = ActorName(http),
+            new { documentId = storageId, operation.Idtra, reason = input.Reason.Trim(), actorName = ActorName(http), actorTeamIds = await ActorDocumentTeamsAsync(db, id, actor, ct),
                 impersonatorId = http.User.FindFirst("impersonator_id")?.Value, correlationId = http.TraceIdentifier });
         db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
             JsonSerializer.Serialize(new { caseId = id, version = operation.Version })));
@@ -697,7 +705,7 @@ public static class OperationsDocumentEndpoints
             operation.Version++;
             operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
             OperationsAuditWriter.Case(db, id, visible.OwnerStageId, actor.Value, decision == "REMOVED" ? "operations.document.removed" : "operations.document.reviewed", before,
-                new { documentId, versionId = current.Id, decision, reason = input.Reason.Trim(), doc.Version, actorName = ActorName(http), operation.Idtra, doc.DocumentTypeCode, doc.DocumentNumber, current.FileName, current.VersionNumber, doc.DocumentDepartmentCode, impersonatorId = http.User.FindFirst("impersonator_id")?.Value, correlationId = http.TraceIdentifier });
+                new { documentId, versionId = current.Id, decision, reason = input.Reason.Trim(), doc.Version, actorName = ActorName(http), operation.Idtra, doc.DocumentTypeCode, doc.DocumentNumber, current.FileName, current.VersionNumber, doc.DocumentDepartmentCode, actorTeamIds = await ActorDocumentTeamsAsync(db, id, actor.Value, ct), impersonatorId = http.User.FindFirst("impersonator_id")?.Value, correlationId = http.TraceIdentifier });
             // Only IDs/versions in realtime; no names, bytes or review reasons.
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1", JsonSerializer.Serialize(new { caseId = id, version = operation.Version })));
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.document.reviewed.v1",
@@ -740,7 +748,9 @@ public static class OperationsDocumentEndpoints
             doc.Version++; operation.Version++; operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
             OperationsAuditWriter.Case(db, id, doc.OwnerStageId, actor.Value, "operations.document.version.removed", before,
                 new { documentId, versionId, currentVersionId = doc.CurrentVersionId, doc.Status, doc.Version,
-                    reason = input.Reason.Trim(), actorName = ActorName(http) });
+                    reason = input.Reason.Trim(), actorName = ActorName(http), operation.Idtra, doc.DocumentTypeCode, doc.DocumentNumber,
+                    target.FileName, target.VersionNumber, doc.DocumentDepartmentCode, actorTeamIds = await ActorDocumentTeamsAsync(db, id, actor.Value, ct),
+                    impersonatorId = http.User.FindFirst("impersonator_id")?.Value, correlationId = http.TraceIdentifier });
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.document.reviewed.v1",
                 JsonSerializer.Serialize(new { caseId = id, documentId, versionId, version = doc.Version })));
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
