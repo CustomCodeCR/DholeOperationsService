@@ -1,0 +1,74 @@
+name: Operations direct staging migration transaction
+on:
+  pull_request:
+    branches: [develop]
+    paths:
+      - 'scripts/operations_relational_staging.py'
+      - 'tests/relational-staging/**'
+      - 'src/Dhole.Operations.Persistence/Migrations/OperationsRelational*.cs'
+      - '.github/workflows/relational-staging-transaction.yml'
+permissions:
+  contents: read
+jobs:
+  transaction:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: pilot
+          POSTGRES_PASSWORD: pilot
+          POSTGRES_DB: staging_transaction_ci
+        ports:
+          - 54321:5432
+        options: >-
+          --health-cmd "pg_isready -U pilot -d staging_transaction_ci"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      PGHOST: localhost
+      PGPORT: 54321
+      PGUSER: pilot
+      PGPASSWORD: pilot
+      PGDATABASE: staging_transaction_ci
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply all additive EF SQL on synthetic originals
+        run: |
+          set -euo pipefail
+          psql -X -v ON_ERROR_STOP=1 -f tests/relational-staging/setup.sql
+          python3 - <<'PY'
+          from pathlib import Path
+          import sys
+          sys.path.insert(0,'scripts')
+          import operations_relational_staging as s
+          import operations_relational_evidence as e
+          names=e.query(e.TABLES).splitlines()
+          Path('/tmp/backfill.sql').write_text(s.transaction_sql(names))
+          files=Path('src/Dhole.Operations.Persistence/Migrations').glob('OperationsRelational*.cs')
+          migrations=[]
+          for path in files:
+              source=path.read_text()
+              migration=source.split('[Migration("',1)[1].split('"',1)[0]
+              migrations.append((migration,source.split('migrationBuilder.Sql("""',1)[1].split('""");',1)[0]))
+          assert [x[0] for x in sorted(migrations)]==s.MIGRATIONS
+          Path('/tmp/all.sql').write_text('\n'.join(x[1] for x in sorted(migrations)))
+          PY
+          psql -X -v ON_ERROR_STOP=1 -1 -f /tmp/all.sql
+          psql -X -v ON_ERROR_STOP=1 -f /tmp/backfill.sql
+          psql -X -v ON_ERROR_STOP=1 -f /tmp/backfill.sql
+          psql -X -v ON_ERROR_STOP=1 -c "SELECT dual_write FROM operations.opening_relational_settings" | grep -q t
+      - name: Unknown shape rolls back all backfills and flag activation
+        run: |
+          set -euo pipefail
+          psql -X -v ON_ERROR_STOP=1 <<'SQL'
+          UPDATE operations.opening_relational_settings SET dual_write=false;
+          UPDATE operations.cargo_relational_settings SET dual_write=false;
+          UPDATE operations.operations_cases SET opening_data_json='{"future":{"x":1}}';
+          SQL
+          if psql -X -v ON_ERROR_STOP=1 -f /tmp/backfill.sql; then exit 1; fi
+          test "$(psql -X -qAt -c 'SELECT dual_write FROM operations.cargo_relational_settings')" = f
+          test "$(psql -X -qAt -c 'SELECT dual_write FROM operations.opening_relational_settings')" = f
+          test "$(psql -X -qAt -c "SELECT opening_data_json->'future'->>'x' FROM operations.operations_cases")" = 1
+          test "$(psql -X -qAt -c 'SELECT count(*) FROM operations.operations_documents')" = 1
+          if GITHUB_REF=refs/heads/master python3 scripts/operations_relational_staging.py; then exit 1; fi
