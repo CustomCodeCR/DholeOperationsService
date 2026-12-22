@@ -1,4 +1,6 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
+using Dhole.Operations.Api.Integrations;
 using Dhole.Operations.Api.Security;
 using Dhole.Operations.Domain.Models;
 using Dhole.Operations.Domain.Services;
@@ -14,6 +16,22 @@ public static class OperationsConsolidationItineraryEndpoints
 {
     public sealed record SaveSchedule(string Name,string Modality,string Origin,string Destination,DateOnly? Cutoff,DateOnly? Etd,long? ExpectedVersion,string? CargoCutoffAt=null,string? DocumentCutoffAt=null);
     public sealed record LinkCase(string Idtra);
+    [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+    public sealed record ChangeDates(long ExpectedVersion, DateOnly? Cutoff, DateOnly? Etd);
+    
+    // Pricing calendars are global. Only an existing eligible company relationship can
+    // authorize editing, and an association with another company makes the calendar read-only.
+    private static async Task<bool> PricingCompanyAllowsEditAsync(OperationsDbContext db, OperationsCaseAccess access,
+        HttpContext http, Guid company, Guid id, CancellationToken ct)
+    {
+        var associated = db.Cases.AsNoTracking().ForConsolidation(id);
+        if (await associated.AnyAsync(c => c.CompanyId != company, ct)) return false;
+        var ownIdentity = JsonSerializer.Serialize(new { consolidationId = id });
+        return await access.FilterVisibleCases(associated, http.User, company)
+            .AnyAsync(c => EF.Functions.JsonContains(c.OpeningDataJson, ownIdentity) &&
+                c.CompanyId == company && c.ModalityCode == "LCL" &&
+                c.Status != "COMPLETED" && c.Status != "CANCELLED", ct);
+    }
     private static bool Valid(SaveSchedule input) =>
         !string.IsNullOrWhiteSpace(input.Name) && input.Name.Length<=200 &&
         input.Modality is "LCL" or "LTL" or "FCL" or "FTL" or "AIR" &&
@@ -59,15 +77,22 @@ public static class OperationsConsolidationItineraryEndpoints
                     gcfMaster=db.GcfReferences.Where(g=>g.OwnerKey=="schedule:"+s.Id.ToString() && g.RetiredAtUtc==null)
                         .Select(g=>g.Code).FirstOrDefault()}).ToArrayAsync(ct);
             var policy = company.HasValue ? await ConsolidationItineraryAccess.LoadAsync(http.User, db, company.Value, ct) : null;
+            // Evaluate resource grants on the server; the frontend must never infer access from source.
+            var pricingEditable = new HashSet<Guid>();
+            if (company.HasValue && policy is not null)
+                foreach (var row in items.Where(s => s.Source == "PRICING" &&
+                    policy.AllowsPricing(ConsolidationItineraryAccess.Edit, s.Origin, s.Destination)))
+                    if (await PricingCompanyAllowsEditAsync(db, access, http, company.Value, row.Id, ct))
+                        pricingEditable.Add(row.Id);
             var capabilities = items.Select(s => new {s.Id,s.Name,s.Modality,s.Origin,s.Destination,s.Cutoff,s.Etd,s.Version,s.Source,s.CargoCutoffAt,s.DocumentCutoffAt,s.gcfMaster,
-                canEdit = s.Source == "PRICING" ? policy?.CanManagePricing == true &&
-                    OperationsCaseAccess.HasScope(http.User, "dhole.pricing.own-lcl-schedules.edit") :
+                canEdit = s.Source == "PRICING" ? pricingEditable.Contains(s.Id) :
                     s.CompanyId.HasValue && policy?.Allows(ConsolidationItineraryAccess.Edit, s.CompanyId.Value, s.Modality, s.Origin, s.Destination) == true,
-                canLink = s.Source == "OPERATIONS" && s.CompanyId.HasValue &&
-                    policy?.Allows(ConsolidationItineraryAccess.Link, s.CompanyId.Value, s.Modality, s.Origin, s.Destination) == true
+                canLink = s.Source == "PRICING"
+                    ? policy?.AllowsPricing(ConsolidationItineraryAccess.Link, s.Origin, s.Destination) == true
+                    : s.CompanyId.HasValue && policy?.Allows(ConsolidationItineraryAccess.Link, s.CompanyId.Value, s.Modality, s.Origin, s.Destination) == true
             });
             http.Response.Headers.CacheControl="private, no-store";
-            return Results.Ok(new {items=capabilities,total,page=current,pageSize=size,canManage=policy?.CanManagePricing == true,canCreate=policy?.CanCreate == true,canViewCases=ConsolidationItineraryAccess.HasAction(http.User, ConsolidationItineraryAccess.ViewCases)});
+            return Results.Ok(new {items=capabilities,total,page=current,pageSize=size,canManage=ConsolidationItineraryAccess.HasAction(http.User, ConsolidationItineraryAccess.Edit),canCreate=policy?.CanCreate == true,canViewCases=ConsolidationItineraryAccess.HasAction(http.User, ConsolidationItineraryAccess.ViewCases)});
         });
         api.MapPost("/",async (SaveSchedule input,HttpContext http,OperationsCaseAccess access,OperationsDbContext db,CancellationToken ct)=>
         {
@@ -117,6 +142,43 @@ public static class OperationsConsolidationItineraryEndpoints
             await tx.CommitAsync(ct);
             return Results.Ok(new {row.Id,row.Version});
         });
+        api.MapPatch("/{id:guid}/dates", async (Guid id, ChangeDates input, HttpContext http,
+            OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
+        {
+            if (!ConsolidationItineraryAccess.HasAction(http.User, ConsolidationItineraryAccess.Edit)) return Results.Forbid();
+            var company = await access.ResolveCompanyIdAsync(http.User, ct);
+            if (!company.HasValue) return Results.Forbid();
+            var row = await db.ConsolidationSchedules.AsNoTracking().SingleOrDefaultAsync(
+                s => s.Id == id && s.Source == "PRICING" && s.Active, ct);
+            if (row is null) return Results.NotFound();
+            var policy = await ConsolidationItineraryAccess.LoadAsync(http.User, db, company.Value, ct);
+            if (!policy.AllowsPricing(ConsolidationItineraryAccess.Edit, row.Origin, row.Destination) ||
+                !await PricingCompanyAllowsEditAsync(db, access, http, company.Value, id, ct))
+                return Results.Forbid();
+            if (input.ExpectedVersion < 1 || !input.Etd.HasValue ||
+                !OperationsConsolidationSchedulePolicy.ValidDates(input.Cutoff, input.Etd))
+                return Results.BadRequest(new { code = "OPERATIONS_CONSOLIDATION_SCHEDULE_INVALID" });
+            // The signed operational authorization applies to this exact resource revision.
+            if (input.ExpectedVersion != row.Version)
+                return Results.Conflict(new { code = "OPERATIONS_CONSOLIDATION_SCHEDULE_VERSION_CONFLICT" });
+            var client = http.RequestServices.GetRequiredService<PricingScheduleClient>();
+            var actor = OperationsCaseAccess.UserId(http.User)!.Value;
+            OperationsAuditWriter.Entity(db, "OperationsConsolidationSchedule", id, actor,
+                "operations.consolidation-itinerary.pricing-dates.requested",
+                new { row.Cutoff, row.Etd, row.Version }, new { companyId = company, input.Cutoff, input.Etd, input.ExpectedVersion });
+            await db.SaveChangesAsync(ct);
+            var result = await client.UpdateAsync(id, input.ExpectedVersion, input.Cutoff, input.Etd, ct);
+            if (result.StatusCode == 409)
+                return Results.Conflict(new { code = "OPERATIONS_CONSOLIDATION_SCHEDULE_VERSION_CONFLICT" });
+            if (result.StatusCode != 200 || result.Schedule is null)
+                return Results.Json(new { code = "OPERATIONS_PRICING_SCHEDULE_UNAVAILABLE" }, statusCode: 503);
+            OperationsAuditWriter.Entity(db, "OperationsConsolidationSchedule", id, actor,
+                "operations.consolidation-itinerary.pricing-dates.updated",
+                new { row.Cutoff, row.Etd, row.Version }, result.Schedule);
+            await db.SaveChangesAsync(ct);
+            // Pricing's transactional Outbox remains the only source for projection and SignalR updates.
+            return Results.Ok(result.Schedule);
+        });
         api.MapPost("/{id:guid}/cases",async (Guid id,LinkCase input,HttpContext http,OperationsCaseAccess access,OperationsDbContext db,CancellationToken ct)=>
         {
             if (!ConsolidationItineraryAccess.HasAction(http.User, ConsolidationItineraryAccess.Link)) return Results.Forbid();
@@ -126,8 +188,9 @@ public static class OperationsConsolidationItineraryEndpoints
                 (s.Source=="PRICING" || s.CompanyId==company),ct);
             if (schedule is null) return Results.NotFound();
             var policy = await ConsolidationItineraryAccess.LoadAsync(http.User, db, company.Value, ct);
-            if (schedule.Source == "PRICING" ? !policy.CanManagePricing :
-                !policy.Allows(ConsolidationItineraryAccess.Link, company.Value, schedule.Modality, schedule.Origin, schedule.Destination)) return Results.Forbid();
+            if (schedule.Source == "PRICING"
+                ? !policy.AllowsPricing(ConsolidationItineraryAccess.Link, schedule.Origin, schedule.Destination)
+                : !policy.Allows(ConsolidationItineraryAccess.Link, company.Value, schedule.Modality, schedule.Origin, schedule.Destination)) return Results.Forbid();
             var code=input.Idtra?.Trim().ToUpperInvariant();
             if (string.IsNullOrWhiteSpace(code) || code.Length>32) return Results.BadRequest();
             await using var tx=await db.Database.BeginTransactionAsync(ct);
