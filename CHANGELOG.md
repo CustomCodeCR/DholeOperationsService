@@ -1,7 +1,7 @@
 ## [1.23.5] - 2026-12-21 (candidato)
 
-- Separar edición de fechas del calendario Pricing de la asignación y etapa del trámite asociado. Mantener límites por empresa, equipo, alcance, concurrencia, auditoría y Outbox.
-- Regresión HTTP PostgreSQL para itinerario histórico tras liberar asignación y para límites de empresa. CI y evidencia autenticada pendientes.
+- Edición autónoma por scope: itinerarios Operations de la propia empresa y fechas del calendario global Pricing, sin dependencia de rol, equipo, IDTRA, etapa o ETD. Crear/vincular/ver expedientes conserva sus controles. Concurrencia, auditoría y Outbox sin cambios.
+- Regresiones HTTP PostgreSQL para calendario global sin IDTRA, compartido, histórico y límites empresariales de itinerarios propios. CI y evidencia autenticada pendientes.
 
 ## [1.23.4] - 2026-12-21 (candidato)
 

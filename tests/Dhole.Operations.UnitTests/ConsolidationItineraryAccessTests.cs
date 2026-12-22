@@ -39,18 +39,21 @@ public sealed class ConsolidationItineraryAccessTests
     }
 
     [TestMethod]
-    public void RegionalRoadDoesNotGrantPanamaAndNoMembershipDeniesWrites()
+    public void EditIsCompanyWideButCreateAndLinkStillRequireTheirOwnGrants()
     {
         var company = Guid.NewGuid();
         var principal = Actor("operations.case.read", ConsolidationItineraryAccess.Edit);
         var p = new ConsolidationItineraryAccess(principal, company, false, [OperationsOriginRouting.CentralAmericaTeam]);
         Assert.IsTrue(p.Allows(ConsolidationItineraryAccess.Edit, company, "LTL", "GT", "CR"));
-        Assert.IsFalse(p.Allows(ConsolidationItineraryAccess.Edit, company, "LTL", "PA", "CR"));
-        Assert.IsFalse(new ConsolidationItineraryAccess(principal, company, false, []).Allows(ConsolidationItineraryAccess.Edit, company, "LTL", "GT", "CR"));
+        Assert.IsTrue(p.Allows(ConsolidationItineraryAccess.Edit, company, "LTL", "PA", "CR"));
+        Assert.IsTrue(new ConsolidationItineraryAccess(principal, company, false, []).Allows(ConsolidationItineraryAccess.Edit, company, "LTL", "GT", "CR"));
+        Assert.IsFalse(new ConsolidationItineraryAccess(principal, company, false, [], false).Allows(ConsolidationItineraryAccess.Edit, company, "LTL", "GT", "CR"));
+        Assert.IsFalse(p.CanCreate);
+        Assert.IsFalse(p.Allows(ConsolidationItineraryAccess.Link, company, "LTL", "GT", "CR"));
     }
 
     [TestMethod]
-    public void PricingCalendarUsesOperationalScopeAndRouteWithoutLeadership()
+    public void PricingCalendarEditUsesCompanyWideScopeWithoutLeadership()
     {
         var company = Guid.NewGuid();
         var user = Actor("operations.case.read", ConsolidationItineraryAccess.Edit, ConsolidationItineraryAccess.Link);
@@ -58,20 +61,23 @@ public sealed class ConsolidationItineraryAccessTests
         Assert.IsTrue(policy.AllowsPricing(ConsolidationItineraryAccess.Edit, "Shanghai, China", "Limón, Costa Rica"));
         Assert.IsTrue(policy.AllowsPricing(ConsolidationItineraryAccess.Link, "Shanghai, China", "Limón, Costa Rica"));
         Assert.IsFalse(policy.AllowsPricing(ConsolidationItineraryAccess.Create, "Shanghai, China", "Limón, Costa Rica"));
-        Assert.IsFalse(policy.AllowsPricing(ConsolidationItineraryAccess.Edit, "Miami, United States", "Limón, Costa Rica"));
-        Assert.IsFalse(new ConsolidationItineraryAccess(user, company, false, []).AllowsPricing(
+        Assert.IsTrue(policy.AllowsPricing(ConsolidationItineraryAccess.Edit, "Miami, United States", "Limón, Costa Rica"));
+        Assert.IsTrue(policy.AllowsPricingEdit(null));
+        Assert.IsTrue(policy.AllowsPricingEdit(company));
+        Assert.IsFalse(policy.AllowsPricingEdit(Guid.NewGuid()));
+        Assert.IsTrue(new ConsolidationItineraryAccess(user, company, false, []).AllowsPricing(
             ConsolidationItineraryAccess.Edit, "Shanghai, China", "Limón, Costa Rica"));
     }
 
     [TestMethod]
-    public void CalendarEditUsesOnlyItsOwnActionAndRouteMembership()
+    public void CalendarEditUsesOnlyItsOwnActionWithinCompany()
     {
         var company = Guid.NewGuid();
         var p = new ConsolidationItineraryAccess(Actor(ConsolidationItineraryAccess.View,
             ConsolidationItineraryAccess.Edit, ConsolidationItineraryAccess.ViewCases,
             ConsolidationItineraryAccess.Link), company, false, [OperationsOriginRouting.LclAirTeam]);
         Assert.IsTrue(p.AllowsPricing(ConsolidationItineraryAccess.Edit, "CN", "CR"));
-        Assert.IsFalse(p.AllowsPricing(ConsolidationItineraryAccess.Edit, "PA", "CR"));
+        Assert.IsTrue(p.AllowsPricing(ConsolidationItineraryAccess.Edit, "PA", "CR"));
         Assert.IsFalse(p.AllowsPricing(ConsolidationItineraryAccess.ViewCases, "CN", "CR"));
         Assert.IsFalse(p.AllowsPricing(ConsolidationItineraryAccess.Link, "CN", "CR"));
     }
