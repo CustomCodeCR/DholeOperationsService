@@ -39,13 +39,14 @@ public static class OperationsTransitionEndpoints
             var directNonMaritime = OperationsTransportOwnership.Transport(operation) is ("ROAD" or "AIR") &&
                 !await db.ItineraryLegs.AnyAsync(l => l.CaseId == id && l.Status != "CANCELLED", ct);
             var commercialReady = await OperationsTransitCommercialGate.IsReadyAsync(db, operation, ct);
-            var canExecute = !directNonMaritime && commercialReady && checklist.EnforcementEnabled && result.CanTransfer && result.Mode == "MANUAL" &&
+            var commercialBlockingEnabled = db.BlockOperationalTransferForCommercialReview;
+            var canExecute = !directNonMaritime && (!commercialBlockingEnabled || commercialReady) && checklist.EnforcementEnabled && result.CanTransfer && result.Mode == "MANUAL" &&
                 origin.Status is "READY" or "IN_PROGRESS" &&
                 OperationsCaseAccess.HasScope(http.User, "operations.workflow.transfer") &&
                 await access.CanEditAssignedStageAsync(origin.Id, http.User, ct);
             http.Response.Headers.CacheControl = "private, no-store";
             return Results.Ok(new { caseId = id, caseVersion = operation.Version, stageVersion = origin.Version,
-                executionEnabled = checklist.EnforcementEnabled, commercialReady, canExecute, evaluation = result });
+                executionEnabled = checklist.EnforcementEnabled, commercialReady, commercialBlockingEnabled, canExecute, evaluation = result });
         });
 
         api.MapPost("/cases/{id:guid}/origin/transfers", async (
@@ -93,7 +94,7 @@ public static class OperationsTransitionEndpoints
                     return Results.Conflict(new { code = "OPERATIONS_TRANSFER_VERSION_CONFLICT" });
                 if (await db.OriginTransfers.AnyAsync(x => x.OriginStageId == origin.Id, ct))
                     return Results.Conflict(new { code = "OPERATIONS_TRANSFER_ALREADY_COMPLETED" });
-                if (!await OperationsTransitCommercialGate.IsReadyAsync(db, operation, ct))
+                if (!await OperationsTransitCommercialGate.CanTransferAsync(db, operation, ct))
                     return Results.Conflict(new { code = "OPERATIONS_TRANSIT_QUOTE_NOT_VALIDATED" });
                 var evaluation = await checklist.EvaluateAsync(db, operation, origin, http.Request.Headers.Authorization.ToString(), ct);
                 if (!evaluation.CanTransfer || evaluation.Mode != "MANUAL" ||

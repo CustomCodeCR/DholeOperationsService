@@ -37,6 +37,19 @@ public sealed class OperationsTransitionRulesTests
     }
 
     [TestMethod]
+    public void TemporaryCommercialBypassPreservesPendingEvidenceAndOperationalChecks()
+    {
+        var rule = RuleFor();
+        var permitted = Evaluate([rule], ContextForFcl(), PendingPricing(), Now, blockCommercialReview: false);
+        Assert.IsTrue(permitted.CanTransfer);
+        Assert.AreEqual("PENDING", permitted.Checks.Single().State);
+        Assert.IsFalse(permitted.Checks.Single().Blocks);
+        Assert.IsFalse(Evaluate([rule], ContextForFcl(), PendingPricing(), Now, blockCommercialReview: true).CanTransfer);
+        var withDeparture = rule with { Criteria = [new("PRICING_RESOLVED", "BLOCKING"), new("ACTUAL_DEPARTURE", "REQUIRED")] };
+        Assert.IsFalse(Evaluate([withDeparture], ContextForFcl(), PendingPricing(), Now, blockCommercialReview: false).CanTransfer);
+    }
+
+    [TestMethod]
     public void SpecificityWinsAndEqualSpecificityConflicts()
     {
         var general = RuleFor();
