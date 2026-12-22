@@ -1,3 +1,8 @@
+## [1.23.5] - 2026-12-21 (candidato)
+
+- Edición autónoma por scope: itinerarios Operations de la propia empresa y fechas del calendario global Pricing, sin dependencia de rol, equipo, IDTRA, etapa o ETD. Crear/vincular/ver expedientes conserva sus controles. Concurrencia, auditoría y Outbox sin cambios.
+- Regresiones HTTP PostgreSQL para calendario global sin IDTRA, compartido, histórico y límites empresariales de itinerarios propios. CI y evidencia autenticada pendientes.
+
 ## [1.23.4] - 2026-12-21 (candidato)
 
 - Validar la credencial exclusiva de itinerarios procedente del entorno canónico antes del despliegue, sin cambios de permisos de usuario ni contrato funcional.

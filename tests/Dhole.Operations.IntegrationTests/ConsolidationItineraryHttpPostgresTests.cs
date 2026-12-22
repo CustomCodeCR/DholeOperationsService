@@ -109,21 +109,79 @@ public sealed class ConsolidationItineraryHttpPostgresTests
         Assert.AreEqual(1, pricingHandler.Calls);
         using var maritimeLink = await client.PostAsJsonAsync(path + "/" + pricing.Id + "/cases", new { idtra = operation.Idtra });
         Assert.AreEqual(HttpStatusCode.OK, maritimeLink.StatusCode, await maritimeLink.Content.ReadAsStringAsync());
+        // A calendar must stay editable by the explicit edit scope after the linked IDTRA
+        // moves to Transit and its Origin assignment is released. No case visibility
+        // or edit permission is required for the calendar's estimate-only mutation.
+        await db.Entry(operation).ReloadAsync();
+        await db.Entry(assignment).ReloadAsync();
+        await db.Entry(stage).ReloadAsync();
+        assignment.ReleasedAtUtc = DateTimeOffset.UtcNow;
+        stage.Status = "COMPLETED";
+        operation.CreatedBy = foreign;
+        pricing.Etd = new DateOnly(2020, 1, 3);
+        pricing.Cutoff = new DateOnly(2020, 1, 1);
+        await db.SaveChangesAsync();
+        var historical = await client.GetFromJsonAsync<JsonElement>(path + "/?search=" + Uri.EscapeDataString(pricing.Name));
+        Assert.IsTrue(historical.GetProperty("items").EnumerateArray().Single().GetProperty("canEdit").GetBoolean());
+        using var historicalEdit = await client.PatchAsJsonAsync(path + "/" + pricing.Id + "/dates",
+            new { expectedVersion = 1, cutoff = "2020-01-01", etd = "2020-01-04" });
+        Assert.AreEqual(HttpStatusCode.OK, historicalEdit.StatusCode);
+        Assert.AreEqual(2, pricingHandler.Calls);
+        var linkedAfterRelease = await client.GetFromJsonAsync<JsonElement>(path + "/" + pricing.Id + "/cases");
+        Assert.AreEqual(0, linkedAfterRelease.GetProperty("total").GetInt32());
+        // Impersonation uses the target's subject and grants, never its administrator's grants.
+        Grant(ConsolidationItineraryAccess.View + " " + ConsolidationItineraryAccess.Edit);
+        client.DefaultRequestHeaders.Add("X-Impersonator", foreign.ToString());
+        var impersonated = await client.GetFromJsonAsync<JsonElement>(path + "/?search=" + Uri.EscapeDataString(pricing.Name));
+        Assert.IsTrue(impersonated.GetProperty("items").EnumerateArray().Single().GetProperty("canEdit").GetBoolean());
+        using var impersonatedEdit = await client.PatchAsJsonAsync(path + "/" + pricing.Id + "/dates", dates);
+        Assert.AreEqual(HttpStatusCode.OK, impersonatedEdit.StatusCode);
+        using var invisibleCases = await client.GetAsync(path + "/" + pricing.Id + "/cases");
+        Assert.AreEqual(HttpStatusCode.Forbidden, invisibleCases.StatusCode);
+        client.DefaultRequestHeaders.Remove("X-Impersonator");
+        Grant(write);
+        // Explicitly owned calendars need no linked IDTRA, team or route membership.
+        var owned = new OperationsConsolidationSchedule { Id = Guid.NewGuid(), CompanyId = company, Source = "OPERATIONS",
+            Name = name + " company-owned", Modality = "LCL", Origin = "Miami, United States", Destination = pricing.Destination };
+        db.ConsolidationSchedules.Add(owned);
+        await db.SaveChangesAsync();
+        client.DefaultRequestHeaders.Remove("X-Actor");
+        client.DefaultRequestHeaders.Add("X-Actor", foreign.ToString());
+        Grant(ConsolidationItineraryAccess.View + " " + ConsolidationItineraryAccess.Edit);
+        var ownedList = await client.GetFromJsonAsync<JsonElement>(path + "/?search=" + Uri.EscapeDataString(owned.Name));
+        Assert.IsTrue(ownedList.GetProperty("items").EnumerateArray().Single().GetProperty("canEdit").GetBoolean());
+        using var ownedEdit = await client.PutAsJsonAsync(path + "/" + owned.Id, Draft(owned.Name + " edited", version: 1));
+        Assert.AreEqual(HttpStatusCode.OK, ownedEdit.StatusCode);
+        client.DefaultRequestHeaders.Remove("X-Company");
+        client.DefaultRequestHeaders.Add("X-Company", Guid.NewGuid().ToString());
+        using var foreignOwnedEdit = await client.PutAsJsonAsync(path + "/" + owned.Id, Draft(owned.Name, version: 2));
+        Assert.AreEqual(HttpStatusCode.NotFound, foreignOwnedEdit.StatusCode);
+        using var foreignManualEdit = await client.PutAsJsonAsync(path + "/" + id, Draft(name, version: version + 1));
+        Assert.AreEqual(HttpStatusCode.NotFound, foreignManualEdit.StatusCode);
+        client.DefaultRequestHeaders.Remove("X-Company");
+        client.DefaultRequestHeaders.Add("X-Company", company.ToString());
+        client.DefaultRequestHeaders.Remove("X-Actor");
+        client.DefaultRequestHeaders.Add("X-Actor", actor.ToString());
+        Grant(write);
         var unrelated = new OperationsConsolidationSchedule { Id = Guid.NewGuid(), Source = "PRICING",
             Name = name + " unrelated", Modality = "LCL", Origin = pricing.Origin, Destination = pricing.Destination };
         db.ConsolidationSchedules.Add(unrelated);
         await db.SaveChangesAsync();
+        var globalList = await client.GetFromJsonAsync<JsonElement>(path + "/?search=" + Uri.EscapeDataString(unrelated.Name));
+        Assert.IsTrue(globalList.GetProperty("items").EnumerateArray().Single().GetProperty("canEdit").GetBoolean());
         using var unrelatedEdit = await client.PatchAsJsonAsync(path + "/" + unrelated.Id + "/dates", dates);
-        Assert.AreEqual(HttpStatusCode.Forbidden, unrelatedEdit.StatusCode);
+        Assert.AreEqual(HttpStatusCode.OK, unrelatedEdit.StatusCode);
         var foreignCase = new OperationsCase { CompanyId = Guid.NewGuid(), AccountId = Guid.NewGuid(),
             ExecutiveUserId = foreign, Idtra = "QA" + Guid.NewGuid().ToString("N")[..24].ToUpperInvariant(),
             SeriesCode = "IDTRA", ModalityCode = "LCL", Status = "ACTIVE", CreatedBy = foreign,
             OpeningDataJson = JsonSerializer.Serialize(new { consolidationId = pricing.Id }) };
         db.Cases.Add(foreignCase);
         await db.SaveChangesAsync();
+        var sharedList = await client.GetFromJsonAsync<JsonElement>(path + "/?search=" + Uri.EscapeDataString(pricing.Name));
+        Assert.IsTrue(sharedList.GetProperty("items").EnumerateArray().Single().GetProperty("canEdit").GetBoolean());
         using var crossCompanyEdit = await client.PatchAsJsonAsync(path + "/" + pricing.Id + "/dates", dates);
-        Assert.AreEqual(HttpStatusCode.Forbidden, crossCompanyEdit.StatusCode);
-        Assert.AreEqual(1, pricingHandler.Calls);
+        Assert.AreEqual(HttpStatusCode.OK, crossCompanyEdit.StatusCode);
+        Assert.AreEqual(5, pricingHandler.Calls);
         Grant(read);
         using var noScope = await client.PatchAsJsonAsync(path + "/" + pricing.Id + "/dates", dates);
         Assert.AreEqual(HttpStatusCode.Forbidden, noScope.StatusCode);
@@ -169,8 +227,14 @@ public sealed class ConsolidationItineraryHttpPostgresTests
         {
             if (!Guid.TryParse(Request.Headers["X-Actor"], out var actor) || !Guid.TryParse(Request.Headers["X-Company"], out var company))
                 return Task.FromResult(AuthenticateResult.Fail("Missing test actor"));
-            var claims = new[] { new Claim("sub", actor.ToString()), new Claim("company_id", company.ToString()),
+            var claims = new List<Claim> { new Claim("sub", actor.ToString()), new Claim("company_id", company.ToString()),
                 new Claim("scope", Request.Headers["X-Scopes"].ToString()), new Claim("role", "Operativo") };
+            if (Guid.TryParse(Request.Headers["X-Impersonator"], out var impersonator))
+            {
+                claims.Add(new Claim("impersonation", "true"));
+                claims.Add(new Claim("impersonator_user_id", impersonator.ToString()));
+                claims.Add(new Claim("impersonated_user_id", actor.ToString()));
+            }
             return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(new ClaimsIdentity(claims, Scheme.Name)), Scheme.Name)));
         }
     }
