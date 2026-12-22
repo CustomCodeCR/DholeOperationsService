@@ -69,22 +69,22 @@ jobs:
         run: |
           set -euo pipefail
           psql -X -v ON_ERROR_STOP=1 <<'SQL'
-          DO $ BEGIN
+          DO $$ BEGIN
             IF (SELECT count(*) FROM operations.operations_case_opening_services) <> 6 THEN RAISE EXCEPTION 'service row count'; END IF;
             IF (SELECT count(*) FROM operations.operations_case_opening_references) <> 3 THEN RAISE EXCEPTION 'reference row count'; END IF;
             IF (SELECT count(*) FROM operations.operations_case_opening_equipment_conditions) <> 1 THEN RAISE EXCEPTION 'equipment condition row count'; END IF;
             IF (SELECT count(*) FROM operations.operations_case_opening_support_documents) <> 1 THEN RAISE EXCEPTION 'support document row count'; END IF;
             IF EXISTS(SELECT 1 FROM operations.opening_relational_reconciliation WHERE state <> 'matched') THEN RAISE EXCEPTION 'opening not matched'; END IF;
-          END $;
+          END $$;
           BEGIN;
           UPDATE operations.operations_cases SET opening_data_json='{"services":[],"providerSelections":null,"missingFields":[],"legacyContainerConditions":null,"equipment":[{"unitConditions":[]},{"unitConditions":null}]}';
-          DO $ BEGIN
+          DO $$ BEGIN
             IF EXISTS(SELECT 1 FROM operations.opening_relational_reconciliation WHERE state <> 'matched') THEN RAISE EXCEPTION 'null and empty roundtrip'; END IF;
-          END $;
+          END $$;
           UPDATE operations.operations_cases SET opening_data_json='{"services":[{"serviceId":"S","future":123}]}';
-          DO $ BEGIN
+          DO $$ BEGIN
             IF EXISTS(SELECT 1 FROM operations.opening_relational_reconciliation WHERE state <> 'partial') THEN RAISE EXCEPTION 'unknown service incorrectly accepted'; END IF;
-          END $;
+          END $$;
           ROLLBACK;
           SQL
       - name: Unknown shape rolls back all backfills and flag activation

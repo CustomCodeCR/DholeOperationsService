@@ -57,6 +57,7 @@ public sealed class OperationsRelationalModuleReadPostgresTests
             await db.Database.ExecuteSqlInterpolatedAsync($"SELECT operations.sync_manual_draft_relational({draft.Id},CAST({manual} AS jsonb))");
             await db.Database.ExecuteSqlInterpolatedAsync($"SELECT operations.sync_leg_destination_relational({leg.Id},'draft',CAST({legDraft} AS jsonb))");
             await db.Database.ExecuteSqlInterpolatedAsync($"SELECT operations.sync_leg_destination_relational({leg.Id},'execution',CAST({legExecution} AS jsonb))");
+            Matched(await OperationsRelationalRead.HouseBillAsync(db,c.Id,houseBill.Version,hbl,true,ct),hbl);
             Assert.AreEqual("transaction-legacy",(await OperationsRelationalRead.TransitAsync(db,c.Id,stage.Id,stage.Version,transit,true,ct)).State);
             await tx.CommitAsync();
         }

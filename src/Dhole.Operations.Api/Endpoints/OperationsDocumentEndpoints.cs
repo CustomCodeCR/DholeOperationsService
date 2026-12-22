@@ -388,6 +388,9 @@ public static class OperationsDocumentEndpoints
                     draft = draft with { Currency = value.Maritime?.Currency, InternationalFreight = value.Maritime?.Amount,
                         OriginCharges = value.Origin, LandFreight = value.Land, PanamaCostaRica = value.PanamaCostaRica };
                 var saved = await db.HouseBillDrafts.AsNoTracking().SingleOrDefaultAsync(d => d.CaseId == id, ct);
+                if (saved is not null)
+                    saved.PayloadJson = (await OperationsRelationalRead.HouseBillAsync(db,id,saved.Version,saved.PayloadJson,
+                        OperationsRelationalRead.Enabled(config,"HouseBill"),ct)).Payload ?? saved.PayloadJson;
                 var inputs = HouseBillDocumentDraftEndpoints.Read(saved);
                 draft = inputs.ApplyCharges(draft);
                 // Legacy editable inputs are retained for API compatibility, but cannot override case-owned HBL fields.

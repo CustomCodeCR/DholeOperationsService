@@ -87,7 +87,7 @@ SHADOW_TABLES = [
 ]
 AREAS = {area: ("review" if area == "commercial_review" else area) for area in evidence.VIEWS}
 MIGRATIONS = ["202612220950_OperationsRelationalCargoShadow","202612220951_OperationsRelationalOpeningShadow","202612220952_OperationsRelationalTransitShadow","202612220953_OperationsRelationalDestinationShadow","202612220954_OperationsRelationalDraftShadow","202612220955_OperationsRelationalReviewShadow","202612220956_OperationsRelationalCargoAuthority","202612220957_OperationsRelationalLegacyOrigin","202612221000_OperationsRelationalManualDraftForm","202612221001_OperationsRelationalOpeningExtensions"]
-READ_FLAGS = ("Cargo", "Opening", "Transit", "Destination", "Itinerary", "RoadDraft", "ManualDraft")
+READ_FLAGS = ("Cargo", "Opening", "Transit", "Destination", "Itinerary", "RoadDraft", "ManualDraft", "HouseBill", "Review")
 IDENTITY_SQL = """SELECT system_identifier::text || '|' ||
   (SELECT oid::text FROM pg_database WHERE datname=current_database()) || '|' ||
   (current_setting('server_version_num')::int / 10000)::text FROM pg_control_system()"""
