@@ -34,7 +34,7 @@ public static class OperationsCaseWorkspaceEndpoints
 
     public sealed record UpdateOriginStatusRequest(long ExpectedVersion, string StatusCode);
     public sealed record ConfirmOriginWeightRequest(long ExpectedVersion, decimal Value, string Unit);
-    public sealed record UpdateOriginPlanningRequest(long ExpectedVersion, string? Etd, string? Eta, string? ConsolidationReference, string? ClientPoReference = null, string? InvoiceReference = null, string? ConsolidationId = null, int? ConsolidationNumber = null, string? BookingNumber = null, string? BookingConfirmedDate = null, string? ShippingOrderDate = null, Dictionary<string, JsonElement>? OriginDetails = null, Dictionary<string, OperationsOpeningCatalogValidator.OriginRouteSelection>? Route = null, string? Incoterm = null, decimal? ActualWeightValue = null, string? ActualWeightUnit = null, string? ShipmentType = null, string? TransportType = null, Guid? CarrierId = null, Guid? AgentId = null, string? Airline = null, string? ItineraryId = null, string? GcfMode = null, string? GcfValue = null, JsonElement? PickupLocations = null, Guid? PickupServiceId = null, Guid? OriginTeamId = null, Guid? OriginUserId = null, PlannedEquipment[]? Equipment = null, bool GeneralEdit = false, Guid? AssignmentStageId = null, Guid? AssignmentTeamId = null, Guid? AssignmentUserId = null, OperationsCargoDetailEndpoints.Edit? Cargo = null, UpdateOriginStatusRequest? Status = null);
+    public sealed record UpdateOriginPlanningRequest(long ExpectedVersion, string? Etd, string? Eta, string? ConsolidationReference, string? ClientPoReference = null, string? InvoiceReference = null, string? ConsolidationId = null, int? ConsolidationNumber = null, string? BookingNumber = null, string? BookingConfirmedDate = null, string? ShippingOrderDate = null, Dictionary<string, JsonElement>? OriginDetails = null, Dictionary<string, OperationsOpeningCatalogValidator.OriginRouteSelection>? Route = null, string? Incoterm = null, decimal? ActualWeightValue = null, string? ActualWeightUnit = null, string? ShipmentType = null, string? TransportType = null, Guid? CarrierId = null, Guid? AgentId = null, string? Airline = null, string? ItineraryId = null, string? GcfMode = null, string? GcfValue = null, JsonElement? PickupLocations = null, Guid? PickupServiceId = null, Guid? OriginTeamId = null, Guid? OriginUserId = null, PlannedEquipment[]? Equipment = null, bool GeneralEdit = false, Guid? AssignmentStageId = null, Guid? AssignmentTeamId = null, Guid? AssignmentUserId = null, OperationsCargoDetailEndpoints.Edit? Cargo = null, UpdateOriginStatusRequest? Status = null, string? PreviousInvoiceReference = null);
     public sealed record PlannedEquipment(Guid EquipmentCatalogId, int Quantity);
 
     public static bool TryExwPickupLocations(JsonElement input, out JsonArray? points)
@@ -708,7 +708,7 @@ public static class OperationsCaseWorkspaceEndpoints
                 if (input.Cargo is not null || input.Status is not null) return Results.Forbid();
                 if (!await access.CanEditGeneralCaseAsync(id, http.User, ct)) return Results.Forbid();
                 if (input.Etd is not null || input.Eta is not null || input.ConsolidationReference is not null ||
-                    input.ClientPoReference is not null || input.InvoiceReference is not null || input.ConsolidationId is not null ||
+                    input.ClientPoReference is not null || input.InvoiceReference is not null || input.PreviousInvoiceReference is not null || input.ConsolidationId is not null ||
                     input.ConsolidationNumber.HasValue || input.BookingNumber is not null || input.BookingConfirmedDate is not null ||
                     input.ShippingOrderDate is not null || input.OriginDetails?.Keys.Any(k => k is not ("carrier" or "roadCarrier" or "airlineId")) == true || input.ActualWeightValue.HasValue ||
                     input.ActualWeightUnit is not null || input.GcfMode is not null || input.GcfValue is not null)
@@ -1052,8 +1052,21 @@ public static class OperationsCaseWorkspaceEndpoints
                 (consolidation.Length > 0 && operation.ModalityCode is not ("LCL" or "LTL"))))
                 return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_PLANNING_INVALID" });
             var before = new { etd = data["etm"]?.DeepClone(), eta = data["eta"]?.DeepClone(), consolidation = data["consolidationReference"]?.DeepClone(), po = data["clientPoReference"]?.DeepClone(), invoice = data["invoiceReference"]?.DeepClone() };
-            try { OperationsCargoMeasurements.SetOriginReferences(data, input.ClientPoReference, input.InvoiceReference); }
+            try { OperationsCargoMeasurements.SetOriginReferences(data, input.ClientPoReference, input.PreviousInvoiceReference is null ? input.InvoiceReference : null); }
+            
             catch (ArgumentException) { return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_PLANNING_INVALID" }); }
+            if (input.PreviousInvoiceReference is not null)
+            {
+                if (string.IsNullOrWhiteSpace(input.InvoiceReference) || input.OriginDetails?.ContainsKey("invoiceReference") == true)
+                    return Results.BadRequest(new { code = "OPERATIONS_DOCUMENT_NUMBER_REQUIRED" });
+                var previous = input.PreviousInvoiceReference.Trim();
+                var replacement = input.InvoiceReference.Trim();
+                if (!OperationsCargoMeasurements.CorrectInvoiceReference(data, previous, replacement))
+                    return Results.Conflict(new { code = "OPERATIONS_DOCUMENT_NUMBER_INVALID" });
+                var correction = await OperationsDocumentEndpoints.CorrectInvoiceReferenceAsync(db, id, stage.Id, actor.Value, http, previous, replacement, ct);
+                if (correction == "OPERATIONS_DOCUMENT_NUMBER_FORBIDDEN") return Results.Forbid();
+                if (correction is not null) return Results.Conflict(new { code = correction });
+            }
             if (input.Etd is not null) data["etm"] = etd;
             if (input.Eta is not null) data["eta"] = eta;
             if (input.ItineraryId is not null)

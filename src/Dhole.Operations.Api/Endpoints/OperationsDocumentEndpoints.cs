@@ -63,8 +63,7 @@ public static class OperationsDocumentEndpoints
 
     private static bool CanReview(HttpContext http) => OperationsCaseAccess.HasScope(http.User, "dhole.operations.documents.review") &&
         OperationsCaseAccess.HasScope(http.User, "operations.document.validate");
-    private static bool CanRemove(HttpContext http) => OperationsCaseAccess.HasScope(http.User, "operations.document.delete") &&
-        OperationsCaseAccess.HasScope(http.User, "operations.document.manage");
+    private static bool CanRemove(HttpContext http) => OperationsCaseAccess.HasScope(http.User, "operations.document.delete");
 
     // Filter is built from persisted document ownership, not a caller's department.
     private static IQueryable<OperationsDocument> Transversal(OperationsDbContext db, Guid caseId) =>
@@ -113,6 +112,42 @@ public static class OperationsDocumentEndpoints
         catch (Exception ex) when (ex is JsonException or InvalidOperationException) { return null; }
     }
 
+    private static Task<Guid[]> ActorDocumentTeamsAsync(OperationsDbContext db, Guid caseId, Guid actor, CancellationToken ct) =>
+        db.TeamMembers.AsNoTracking().Where(m => m.UserId == actor && m.Team.IsActive &&
+            db.Cases.Any(c => c.Id == caseId && c.CompanyId == m.Team.CompanyId))
+            .Select(m => m.TeamId).Distinct().ToArrayAsync(ct);
+
+    internal static async Task<string?> CorrectInvoiceReferenceAsync(OperationsDbContext db, Guid caseId, Guid stageId,
+        Guid actor, HttpContext http, string previous, string replacement, CancellationToken ct)
+    {
+        if (previous == replacement) return null;
+        var visible = await Transversal(db, caseId).Where(d => d.DocumentTypeCode == "COMMERCIAL_INVOICE" &&
+            d.Status != "REMOVED" && d.DocumentNumber == previous)
+            .Select(d => new { d.Id, d.CaseId, Shared = db.DocumentCaseLinks.Any(l => l.DocumentId == d.Id) }).ToArrayAsync(ct);
+        if (visible.Any(d => d.CaseId != caseId || d.Shared)) return "OPERATIONS_DOCUMENT_LINKED_NUMBER_IMMUTABLE";
+        if (visible.Length > 0 && !OperationsCaseAccess.HasScope(http.User, "operations.document.manage") &&
+            !OperationsCaseAccess.HasScope(http.User, "operations.document.upload")) return "OPERATIONS_DOCUMENT_NUMBER_FORBIDDEN";
+        var ids = visible.Select(d => d.Id).ToArray();
+        var idtra = await db.Cases.Where(c => c.Id == caseId).Select(c => c.Idtra).SingleAsync(ct);
+        var teamId = await db.CaseStages.Where(s => s.Id == stageId && s.CaseId == caseId).Select(s => s.TeamId).SingleAsync(ct);
+        var actorTeamIds = await ActorDocumentTeamsAsync(db, caseId, actor, ct);
+        foreach (var doc in await db.Documents.Include(d => d.Versions).Where(d => ids.Contains(d.Id)).ToArrayAsync(ct))
+        {
+            var current = OperationsDocumentCatalog.CurrentVersion(doc);
+            if (current is null) return "OPERATIONS_DOCUMENT_NO_VERSION";
+            doc.DocumentNumber = replacement;
+            doc.Version++;
+            OperationsAuditWriter.Case(db, caseId, stageId, actor, "operations.document.reference.updated",
+                new { documentNumber = previous }, new { documentId = doc.Id, versionId = current.Id, documentNumber = replacement, doc.Version,
+                    actorName = ActorName(http), idtra, teamId, actorTeamIds, impersonatorId = http.User.FindFirst("impersonator_id")?.Value, correlationId = http.TraceIdentifier });
+            db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.document.reviewed.v1",
+                JsonSerializer.Serialize(new { caseId, documentId = doc.Id, versionId = current.Id, version = doc.Version })));
+        }
+        OperationsAuditWriter.Case(db, caseId, stageId, actor, "operations.invoice.reference.corrected",
+            new { number = previous }, new { number = replacement, reference = previous, documentIds = ids, idtra, teamId, actorTeamIds, actorName = ActorName(http), impersonatorId = http.User.FindFirst("impersonator_id")?.Value, correlationId = http.TraceIdentifier });
+        return null;
+    }
+
     internal static async Task<string?> SyncOperationalNumbersAsync(OperationsDbContext db, Guid caseId, Guid stageId,
         Guid actor, HttpContext http, IReadOnlyDictionary<string, JsonElement> patch, JsonObject before, JsonObject after, CancellationToken ct)
     {
@@ -156,6 +191,54 @@ public static class OperationsDocumentEndpoints
             }
         }
         return null;
+    }
+
+    private static Guid? OpeningSupportId(JsonNode? node)
+    {
+        if (node is not JsonObject entry) return null;
+        return Guid.TryParse((entry["storageId"] ?? entry["id"])?.ToString(), out var id) && id != Guid.Empty ? id : null;
+    }
+
+    private static async Task<Guid[]> RemovableOpeningSupportAsync(OperationsDbContext db, OperationsCase operation, CancellationToken ct)
+    {
+        // Only case-owned persisted associations, never the merged commercial read model.
+        var opening = OperationsCargoMeasurements.Parse(operation.OpeningDataJson);
+        if (opening["supportDocuments"] is not JsonArray entries) return [];
+        var snapshots = await db.AcceptedQuoteSnapshots.AsNoTracking().Where(x => x.CaseId == operation.Id)
+            .Select(x => new { x.SnapshotJson, x.RecoveredDocumentStorageIds }).ToArrayAsync(ct);
+        if (operation.SourceQuoteId.HasValue && snapshots.Length == 0) return [];
+        var quoteIds = snapshots.SelectMany(s => OperationsQuoteDocumentReferences.Read(s.SnapshotJson)
+            .Concat(s.RecoveredDocumentStorageIds ?? [])).ToHashSet();
+        var registeredIds = (await db.Documents.AsNoTracking().Where(d => d.CaseId == operation.Id)
+            .SelectMany(d => d.Versions).Select(v => v.StorageFileId).ToArrayAsync(ct)).ToHashSet();
+        return entries.Select(OpeningSupportId).OfType<Guid>().Where(id => !quoteIds.Contains(id) && !registeredIds.Contains(id)).Distinct().ToArray();
+    }
+
+    private static async Task<IResult> RemoveOpeningSupportAsync(Guid id, Guid storageId, ReviewRequest input, HttpContext http,
+        OperationsCaseAccess access, OperationsDbContext db, Guid actor, CancellationToken ct)
+    {
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        await OperationsStageChecklistGate.LockAsync(db, id, ct);
+        if (!await CanModifyDocuments(id, http, access, db, ct)) return Results.Forbid();
+        var operation = await db.Cases.SingleOrDefaultAsync(c => c.Id == id, ct);
+        if (operation is null || IsTerminalCase(operation.Status)) return Results.Forbid();
+        if (!(await RemovableOpeningSupportAsync(db, operation, ct)).Contains(storageId)) return Results.Forbid();
+        if (operation.Version != input.ExpectedVersion) return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" });
+        var opening = OperationsCargoMeasurements.Parse(operation.OpeningDataJson);
+        var entries = (JsonArray)opening["supportDocuments"]!;
+        var removed = entries.Where(entry => OpeningSupportId(entry) == storageId).Select(entry => entry!.DeepClone()).ToArray();
+        foreach (var entry in entries.Where(entry => OpeningSupportId(entry) == storageId).ToArray()) entries.Remove(entry);
+        operation.OpeningDataJson = opening.ToJsonString();
+        operation.Version++; operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
+        OperationsAuditWriter.Case(db, id, null, actor, "operations.document.opening.removed", new { removed },
+            new { documentId = storageId, operation.Idtra, reason = input.Reason.Trim(), actorName = ActorName(http), actorTeamIds = await ActorDocumentTeamsAsync(db, id, actor, ct),
+                impersonatorId = http.User.FindFirst("impersonator_id")?.Value, correlationId = http.TraceIdentifier });
+        db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
+            JsonSerializer.Serialize(new { caseId = id, version = operation.Version })));
+        try { await db.SaveChangesAsync(ct); await tx.CommitAsync(ct); }
+        catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" }); }
+        // Retain the original Storage file; removal only affects this audited association.
+        return Results.Ok(new { documentId = storageId, operation.Version });
     }
 
     private static bool IsTerminalCase(string status) => status is "CANCELLED" or "COMPLETED" or "CLOSED";
@@ -395,7 +478,14 @@ public static class OperationsDocumentEndpoints
                     if (await CanUpload(candidate.Id, http, access, db, ct))
                         uploadOwners.Add(new { stageId = candidate.Id, departmentCode = candidate.DepartmentCode });
             }
-            return Results.Ok(new { caseId = id, enabled = true, items, uploadOwners, registeredStorageIds,
+            var documentCase = await db.Cases.AsNoTracking().SingleAsync(c => c.Id == id, ct);
+            var removableOpeningStorageIds = canModify && CanRemove(http) && !IsTerminalCase(documentCase.Status)
+                ? await RemovableOpeningSupportAsync(db, documentCase, ct) : Array.Empty<Guid>();
+            var invoiceData = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(documentCase.OpeningDataJson));
+            var invoiceReferences = (invoiceData["invoiceReferences"] as JsonArray ?? new JsonArray())
+                .Select(n => n?.ToString()).Append(invoiceData["invoiceReference"]?.ToString())
+                .Where(n => !string.IsNullOrWhiteSpace(n)).Distinct(StringComparer.Ordinal).ToArray();
+            return Results.Ok(new { caseId = id, enabled = true, items, uploadOwners, registeredStorageIds, invoiceReferences, removableOpeningStorageIds, caseVersion = documentCase.Version,
                 documentTypes = OperationsDocumentPolicy.DocumentTypes, documentCatalog = OperationsDocumentCatalog.Entries,
                 documentDepartments = await CaseDocumentDepartments(db, id, ct) });
         });
@@ -416,6 +506,8 @@ public static class OperationsDocumentEndpoints
                 input.DocumentId.HasValue != input.ExpectedLatestVersionId.HasValue ||
                 input.DocumentId == Guid.Empty || input.ExpectedLatestVersionId == Guid.Empty)
                 return Results.BadRequest(new { code = "OPERATIONS_DOCUMENT_INVALID" });
+            if (type == "COMMERCIAL_INVOICE" && (string.IsNullOrWhiteSpace(input.DocumentNumber) || input.DocumentNumber.Trim().Length > 160))
+                return Results.BadRequest(new { code = "OPERATIONS_DOCUMENT_NUMBER_REQUIRED", field = "invoiceReference" });
             var ownerDepartment = await db.CaseStages.AsNoTracking().Where(s => s.Id == input.OwnerStageId && s.CaseId == id)
                 .Select(s => s.DepartmentCode).SingleOrDefaultAsync(ct);
             if (ownerDepartment is null) return Results.Forbid();
@@ -425,17 +517,21 @@ public static class OperationsDocumentEndpoints
             var metadata = await ReadStorageMetadata(input, http, factory, config, ct);
             if (metadata is null || metadata.UploadedByUserId != actor.Value || metadata.CreatedAtUtc is null) return Results.Conflict(new { code = "OPERATIONS_DOCUMENT_STORAGE_UNVERIFIED" });
 
+            if (type == "IMAGES" && !OperationsDocumentPolicy.SupportsImageMime(metadata.MimeType))
+                return Results.BadRequest(new { code = "OPERATIONS_DOCUMENT_IMAGE_REQUIRED" });
+
             await using var tx = await db.Database.BeginTransactionAsync(ct);
             var key = "operations-document:" + input.StorageFileId.ToString("N");
             await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0));", ct);
             if (!await CanUpload(input.OwnerStageId, http, access, db, ct)) return Results.Forbid();
             var previous = await db.DocumentVersions.AsNoTracking().Where(v => v.StorageFileId == input.StorageFileId)
                 .Select(v => new { v.Id, v.DocumentId, v.Document.CaseId, OwnerStageId = v.StorageOwnerStageId ?? v.Document.OwnerStageId,
-                    v.Comment, v.Document.DocumentTypeCode, v.Document.AccessClass, Department = v.DepartmentCode ?? v.Document.DocumentDepartmentCode ?? v.Document.OwnerStage!.DepartmentCode }).SingleOrDefaultAsync(ct);
+                    v.Comment, v.Document.DocumentTypeCode, v.Document.DocumentNumber, v.Document.AccessClass, Department = v.DepartmentCode ?? v.Document.DocumentDepartmentCode ?? v.Document.OwnerStage!.DepartmentCode }).SingleOrDefaultAsync(ct);
             if (previous is not null)
             {
                 if (previous.CaseId != id || previous.OwnerStageId != input.OwnerStageId ||
                     previous.DocumentTypeCode != type || previous.AccessClass != OperationsDocumentPolicy.Operational || previous.Comment != comment ||
+                    (type == "COMMERCIAL_INVOICE" && !string.Equals(previous.DocumentNumber, input.DocumentNumber?.Trim(), StringComparison.Ordinal)) ||
                     (input.DocumentId.HasValue && previous.DocumentId != input.DocumentId.Value))
                     return Results.Conflict(new { code = "OPERATIONS_DOCUMENT_ALREADY_REGISTERED" });
                 await tx.CommitAsync(ct);
@@ -457,7 +553,7 @@ public static class OperationsDocumentEndpoints
                 if (OperationsDocumentCatalog.CurrentVersion(doc)?.Id != input.ExpectedLatestVersionId)
                     return Results.Conflict(new { code = "OPERATIONS_DOCUMENT_VERSION_CONFLICT" });
             }
-            else if (OperationsDocumentCatalog.IsVersioned(type))
+            else if (OperationsDocumentCatalog.IsVersioned(type) && !OperationsDocumentCatalog.RequiresExplicitVersion(type))
             {
                 // The case-scoped transaction lock serializes discovery and append, even for distinct Storage IDs.
                 var candidates = await db.Documents.Include(x => x.Versions).Where(x => x.CaseId == id &&
@@ -509,6 +605,9 @@ public static class OperationsDocumentEndpoints
                 doc.Version++;
                 doc.Status = "PENDING_REVIEW";
             }
+            if (type == "COMMERCIAL_INVOICE" && doc.DocumentNumber is not null &&
+                !string.Equals(doc.DocumentNumber, documentNumber, StringComparison.Ordinal))
+                return Results.Conflict(new { code = "OPERATIONS_DOCUMENT_INVOICE_NUMBER_IMMUTABLE" });
             if (doc.DocumentNumber is not null && doc.DocumentNumber != documentNumber &&
                 await db.DocumentCaseLinks.AnyAsync(l => l.DocumentId == doc.Id, ct))
                 return Results.Conflict(new { code = "OPERATIONS_DOCUMENT_LINKED_NUMBER_IMMUTABLE" });
@@ -518,6 +617,12 @@ public static class OperationsDocumentEndpoints
             {
                 var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
                 opening[numberField] = documentNumber;
+                operation.OpeningDataJson = opening.ToJsonString();
+            }
+            if (type == "COMMERCIAL_INVOICE")
+            {
+                var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
+                OperationsCargoMeasurements.AddInvoiceReference(opening, documentNumber!);
                 operation.OpeningDataJson = opening.ToJsonString();
             }
             var version = new OperationsDocumentVersion { DocumentId = doc.Id, StorageFileId = metadata.Id,
@@ -542,7 +647,8 @@ public static class OperationsDocumentEndpoints
             try
             {
                 var linkedCases = await NotifyLinkedCases(db, doc, numberField, actor.Value, ct);
-                await ReconcileDocuments(db, id, linkedCases, ct);
+                if (OperationsDocumentCatalog.RequiresExplicitVersion(type)) await db.SaveChangesAsync(ct);
+                else await ReconcileDocuments(db, id, linkedCases, ct);
                 await tx.CommitAsync(ct);
             }
             catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" }); }
@@ -563,7 +669,11 @@ public static class OperationsDocumentEndpoints
             if (decision == "REMOVED" ? !CanRemove(http) : !CanReview(http)) return Results.Forbid();
             var visible = await Transversal(db, id).Where(d => d.Id == documentId && d.CaseId == id)
                 .Select(d => new { d.OwnerStageId }).SingleOrDefaultAsync(ct);
-            if (visible is null || !await CanModifyDocuments(id, http, access, db, ct)) return Results.Forbid();
+            if (visible is null)
+                return decision == "REMOVED"
+                    ? await RemoveOpeningSupportAsync(id, documentId, input, http, access, db, actor.Value, ct)
+                    : Results.Forbid();
+            if (!await CanModifyDocuments(id, http, access, db, ct)) return Results.Forbid();
             await using var tx = await db.Database.BeginTransactionAsync(ct);
             await OperationsStageChecklistGate.LockAsync(db, id, ct);
             if (!await CanModifyDocuments(id, http, access, db, ct)) return Results.Forbid();
@@ -595,7 +705,7 @@ public static class OperationsDocumentEndpoints
             operation.Version++;
             operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
             OperationsAuditWriter.Case(db, id, visible.OwnerStageId, actor.Value, decision == "REMOVED" ? "operations.document.removed" : "operations.document.reviewed", before,
-                new { documentId, versionId = current.Id, decision, reason = input.Reason.Trim(), doc.Version, actorName = ActorName(http) });
+                new { documentId, versionId = current.Id, decision, reason = input.Reason.Trim(), doc.Version, actorName = ActorName(http), operation.Idtra, doc.DocumentTypeCode, doc.DocumentNumber, current.FileName, current.VersionNumber, doc.DocumentDepartmentCode, actorTeamIds = await ActorDocumentTeamsAsync(db, id, actor.Value, ct), impersonatorId = http.User.FindFirst("impersonator_id")?.Value, correlationId = http.TraceIdentifier });
             // Only IDs/versions in realtime; no names, bytes or review reasons.
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1", JsonSerializer.Serialize(new { caseId = id, version = operation.Version })));
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.document.reviewed.v1",
@@ -638,7 +748,9 @@ public static class OperationsDocumentEndpoints
             doc.Version++; operation.Version++; operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
             OperationsAuditWriter.Case(db, id, doc.OwnerStageId, actor.Value, "operations.document.version.removed", before,
                 new { documentId, versionId, currentVersionId = doc.CurrentVersionId, doc.Status, doc.Version,
-                    reason = input.Reason.Trim(), actorName = ActorName(http) });
+                    reason = input.Reason.Trim(), actorName = ActorName(http), operation.Idtra, doc.DocumentTypeCode, doc.DocumentNumber,
+                    target.FileName, target.VersionNumber, doc.DocumentDepartmentCode, actorTeamIds = await ActorDocumentTeamsAsync(db, id, actor.Value, ct),
+                    impersonatorId = http.User.FindFirst("impersonator_id")?.Value, correlationId = http.TraceIdentifier });
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.document.reviewed.v1",
                 JsonSerializer.Serialize(new { caseId = id, documentId, versionId, version = doc.Version })));
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",

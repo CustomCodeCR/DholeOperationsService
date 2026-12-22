@@ -1,3 +1,8 @@
+## [1.24.0] - 2026-12-22 (candidato, no promover)
+
+- Candidato parcial: referencias de factura conservadas, registro explícito de versiones de imágenes y facturas, eliminación lógica de referencias de Aperturas con exclusión de QUO.
+- Validación integral y CI pendientes.
+
 ## [1.23.5] - 2026-12-21 (candidato)
 
 - Edición autónoma por scope: itinerarios Operations de la propia empresa y fechas del calendario global Pricing, sin dependencia de rol, equipo, IDTRA, etapa o ETD. Crear/vincular/ver expedientes conserva sus controles. Concurrencia, auditoría y Outbox sin cambios.

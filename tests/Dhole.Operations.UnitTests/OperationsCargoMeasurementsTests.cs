@@ -6,6 +6,19 @@ namespace Dhole.Operations.UnitTests;
 public sealed class OperationsCargoMeasurementsTests
 {
     [TestMethod]
+    public void CorrectsOnlyExplicitInvoiceReferenceAndKeepsUnrelatedReferences()
+    {
+        var data = OperationsCargoMeasurements.Parse("""{"invoiceReference":"001-A","invoiceReferences":["001-A","002","HIST"]}""");
+        Assert.IsFalse(OperationsCargoMeasurements.CorrectInvoiceReference(data, "missing", "003"));
+        Assert.IsTrue(OperationsCargoMeasurements.CorrectInvoiceReference(data, "002", "003"));
+        Assert.AreEqual("001-A", data["invoiceReference"]!.GetValue<string>());
+        Assert.AreEqual("""["001-A","003","HIST"]""", data["invoiceReferences"]!.ToJsonString());
+        Assert.IsTrue(OperationsCargoMeasurements.CorrectInvoiceReference(data, "001-A", "003"));
+        Assert.AreEqual("003", data["invoiceReference"]!.GetValue<string>());
+        Assert.AreEqual("""["003","HIST"]""", data["invoiceReferences"]!.ToJsonString());
+    }
+
+    [TestMethod]
     public void NormalizesOriginalMeasurementsWithoutReplacingThem()
     {
         var data = OperationsCargoMeasurements.Parse("""{"estimatedWeightValue":"100","estimatedWeightUnit":"LB","volumeValue":"35.315","volumeUnit":"CFT","lengthValue":"40","lengthUnit":"IN","widthValue":1,"widthUnit":"M","heightValue":50,"heightUnit":"IN"}""");
@@ -171,5 +184,16 @@ public sealed class OperationsCargoMeasurementsTests
         OperationsCargoMeasurements.NormalizeOpening(data,true,new HashSet<string>{"cargoDescription"});
         Assert.AreEqual("5",data["volumeValue"]!.ToString());
         Assert.ThrowsExactly<ArgumentException>(()=>OperationsCargoMeasurements.NormalizeOpening(data,true,new HashSet<string>{"volumeValue"}));
+    }
+    [TestMethod]
+    public void InvoiceReferencesPreserveManualNumbersAndLeadingZerosWithoutDuplicates()
+    {
+        var data = OperationsCargoMeasurements.Parse("{\"invoiceReference\":\"MANUAL-1\"}");
+        OperationsCargoMeasurements.AddInvoiceReference(data, " 000123-A ");
+        OperationsCargoMeasurements.AddInvoiceReference(data, "000123-A");
+        OperationsCargoMeasurements.AddInvoiceReference(data, "000124-B");
+        Assert.AreEqual("MANUAL-1", data["invoiceReference"]!.ToString());
+        CollectionAssert.AreEqual(new[] { "MANUAL-1", "000123-A", "000124-B" },
+            data["invoiceReferences"]!.AsArray().Select(n => n!.ToString()).ToArray());
     }
 }

@@ -8,7 +8,7 @@ namespace Dhole.Operations.Domain.Services;
 /// Actual weight is written only by the Origin workflow, never by Aperturas.</summary>
 public static class OperationsCargoMeasurements
 {
-    private static readonly string[] OriginKeys = ["actualWeightValue", "actualWeightUnit", "actualWeightKg", "equipmentUnits", "originDetails"];
+    private static readonly string[] OriginKeys = ["actualWeightValue", "actualWeightUnit", "actualWeightKg", "equipmentUnits", "originDetails", "invoiceReferences"];
     private static readonly string[] LegacyWeightKeys = ["weightValue", "weightUnit", "weightKg"];
     public static JsonObject Parse(string json) => JsonNode.Parse(json) as JsonObject
         ?? throw new ArgumentException("Opening data must be an object.");
@@ -82,7 +82,47 @@ public static class OperationsCargoMeasurements
         if (po?.Length > 250 || invoice?.Length > 250)
             throw new ArgumentException("Origin reference exceeds 250 characters.");
         if (po is not null) data["clientPoReference"] = po;
-        if (invoice is not null) data["invoiceReference"] = invoice;
+        if (invoice is not null)
+        {
+            if (!string.IsNullOrWhiteSpace(Text(data["invoiceReference"]))) AddInvoiceReference(data, Text(data["invoiceReference"])!);
+            if (invoice.Length > 0) AddInvoiceReference(data, invoice);
+            data["invoiceReference"] = invoice;
+        }
+    }
+
+    public static void AddInvoiceReference(JsonObject data, string number)
+    {
+        number = number.Trim();
+        if (number.Length is 0 or > 250) throw new ArgumentException("Invalid invoice reference.");
+        var references = data["invoiceReferences"] as JsonArray;
+        if (references is null)
+        {
+            references = new JsonArray();
+            data["invoiceReferences"] = references;
+        }
+        void Add(string? value)
+        {
+            if (!string.IsNullOrWhiteSpace(value) && !references.Any(item => string.Equals(Text(item), value, StringComparison.Ordinal)))
+                references.Add(value);
+        }
+        Add(Text(data["invoiceReference"]));
+        Add(number);
+        if (string.IsNullOrWhiteSpace(Text(data["invoiceReference"]))) data["invoiceReference"] = number;
+    }
+
+    public static bool CorrectInvoiceReference(JsonObject data, string previous, string replacement)
+    {
+        previous = previous.Trim();
+        replacement = replacement.Trim();
+        if (previous.Length == 0 || replacement.Length is 0 or > 160) return false;
+        var primary = Text(data["invoiceReference"]);
+        var refs = (data["invoiceReferences"] as JsonArray)?.Select(Text).OfType<string>().ToList() ?? [];
+        if (!string.IsNullOrWhiteSpace(primary) && !refs.Contains(primary, StringComparer.Ordinal)) refs.Add(primary);
+        if (!refs.Contains(previous, StringComparer.Ordinal)) return false;
+        data["invoiceReferences"] = new JsonArray(refs.Select(x => x == previous ? replacement : x)
+            .Distinct(StringComparer.Ordinal).Select(x => (JsonNode?)JsonValue.Create(x)).ToArray());
+        if (primary == previous) data["invoiceReference"] = replacement;
+        return true;
     }
 
     public static void PreserveOriginFields(JsonObject incoming, JsonObject previous)

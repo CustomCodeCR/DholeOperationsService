@@ -141,6 +141,13 @@ public static class OperationsOriginDetails
                 if (key == "whs") details["whsName"] = null;
                 else { details["carrierReference"] = null; details["carrierName"] = null; }
             }
+            if (key == "invoiceReference")
+            {
+                var oldReference = details[canonical]?.ToString()?.Trim();
+                var newReference = normalized?.ToString()?.Trim();
+                if (!string.IsNullOrWhiteSpace(oldReference)) OperationsCargoMeasurements.AddInvoiceReference(details, oldReference);
+                if (!string.IsNullOrWhiteSpace(newReference)) OperationsCargoMeasurements.AddInvoiceReference(details, newReference);
+            }
             details[canonical] = normalized;
         }
         foreach (var pair in new[] { ("volumeValue", "volumeUnit"), ("cargoValue", "cargoValueCurrency") })
