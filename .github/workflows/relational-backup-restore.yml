@@ -63,6 +63,7 @@ jobs:
           baseline=json.loads((root/'baseline.json').read_text())
           assert proof['source_snapshot_matches_restore'] and proof['original_rows']==2
           assert proof['constraints']>=3 and proof['acl_owner_parity_verified'] is False
+          assert proof['clone_system_identifier'].isdigit() and proof['clone_database_oid'].isdigit()
           assert hashlib.sha256((root/'operations.dump').read_bytes()).hexdigest()==proof['archive_sha256']
           assert baseline['tables']['operations_cases']['count']==1
           PY

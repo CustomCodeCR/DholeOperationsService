@@ -23,7 +23,9 @@
    unset PGPASSWORD PGPASSFILE PGSERVICE PGSERVICEFILE PGHOSTADDR PGOPTIONS PGSSLMODE
    export PGHOST="$ROOT/socket" PGPORT=55432 PGUSER=operations_clone_admin PGDATABASE=operations_clone_verified
    ```
-   Use an isolated migration process with no production endpoints, no workers, no event publishing; apply the reviewed EF candidate only after confirming the target database. Do not substitute SQL slices from individual synthetic tests for the full EF migration chain.
+   Apply the full reviewed EF chain without starting an API, worker, Redis or other integrations. The clone-only migrator uses the verified private socket and PostgreSQL system identifier/database OID, and refuses any unknown, legacy-pending or unapproved migration. Requires .NET 10 SDK and authorized repository NuGet restore access.
+   `dotnet run --project tools/Dhole.Operations.CloneMigrator -c Release -- --work-dir "$ROOT" --acknowledge-isolated-restore`
+   Do not substitute SQL slices from individual synthetic tests for the full EF migration chain.
 6. Run the existing bounded backfill and evidence gate:
    ```bash
    python3 scripts/operations_relational_backfill.py --baseline "$ROOT/baseline.json" \

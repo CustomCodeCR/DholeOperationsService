@@ -161,12 +161,15 @@ def main():
             actual_constraints = run(psql + ["-c", CONSTRAINTS], local_read, log, capture=True).splitlines()
             if expected != actual or constraints != actual_constraints or sha(archive) != archive_hash:
                 raise RuntimeError("Restore differs from original source snapshot.")
+            identity = run(psql + ["-c", "SELECT system_identifier::text || '|' || (SELECT oid::text FROM pg_database WHERE datname=current_database()) FROM pg_control_system()"], local_read, log, capture=True).split("|")
+            if len(identity) != 2 or not all(x.isdecimal() for x in identity):
+                raise RuntimeError("Could not establish isolated cluster identity.")
             save_json(root / "baseline.json", {"format": 1, "tables": expected})
             save_json(root / "restore-proof.json", {"format": 1, "postgres_major":16,
                       "archive_sha256":archive_hash, "original_tables":len(expected),
                       "original_rows":sum(x["count"] for x in expected.values()),
                       "constraints":len(constraints), "source_snapshot_matches_restore":True,
-                      "clone_database":db, "acl_owner_parity_verified":False})
+                      "clone_database":db, "clone_system_identifier":identity[0], "clone_database_oid":identity[1], "acl_owner_parity_verified":False})
             print(json.dumps({"backup_restore_gate_passed":True, "original_tables":len(expected),
                               "original_rows":sum(x["count"] for x in expected.values())}))
         finally:
