@@ -1,0 +1,5 @@
+# Commercial discrepancy evidence projection
+
+OperationsQuoteComparison.Row uses PascalCase JSON, ordered row evidence, optional catalog changes, additional cost, confirmed cost references, cargo draft and equipment weight groups. Review rows belong to the existing review UUID and commercial revision; never change the review, quote, IDTRA, accepted snapshot, fingerprint, status or cost/sale. Historical reconciled_snapshot_json remains immutable evidence, not an operational price store.
+
+The migration is additive, defaults off, no initial backfill. All known nested rows use explicit columns, numeric precision, order and original presence. Unknown historical shapes are quarantined unchanged; exact JSONB comparison is mandatory. No edits to replay, authorization, outbox or operational transfer gate. Read cutover not enabled. Confirmed cost references retain original string form and duplicates. Full restoration and replay comparison are required before authorizing enablement.
