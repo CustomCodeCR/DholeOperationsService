@@ -13,9 +13,13 @@ jobs:
   transaction:
     runs-on: ubuntu-24.04
     timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres: ['16', '17']
     services:
       postgres:
-        image: postgres:16
+        image: postgres:${{ matrix.postgres }}
         env:
           POSTGRES_USER: pilot
           POSTGRES_PASSWORD: pilot
@@ -31,6 +35,7 @@ jobs:
       PGUSER: pilot
       PGPASSWORD: pilot
       PGDATABASE: staging_transaction_ci
+      EXPECTED_POSTGRES_MAJOR: ${{ matrix.postgres }}
     steps:
       - uses: actions/checkout@v4
       - name: Apply all additive EF SQL on synthetic originals
@@ -39,10 +44,12 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -f tests/relational-staging/setup.sql
           python3 - <<'PY'
           from pathlib import Path
-          import sys
+          import sys,os
           sys.path.insert(0,'scripts')
           import operations_relational_staging as s
           import operations_relational_evidence as e
+          identity=e.query(s.IDENTITY_SQL).split('|')
+          assert len(identity)==3 and all(x.isdecimal() for x in identity) and identity[2]==os.environ['EXPECTED_POSTGRES_MAJOR']
           names=e.query(e.TABLES).splitlines()
           Path('/tmp/backfill.sql').write_text(s.transaction_sql(names))
           files=Path('src/Dhole.Operations.Persistence/Migrations').glob('OperationsRelational*.cs')

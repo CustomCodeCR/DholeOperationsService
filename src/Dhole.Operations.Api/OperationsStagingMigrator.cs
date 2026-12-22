@@ -15,6 +15,9 @@ internal static class OperationsStagingMigrator
         var server = Environment.GetEnvironmentVariable("OPERATIONS_MIGRATION_SYSTEM_ID");
         var oid = Environment.GetEnvironmentVariable("OPERATIONS_MIGRATION_DATABASE_OID");
         var name = Environment.GetEnvironmentVariable("OPERATIONS_MIGRATION_DATABASE");
+        var major = Environment.GetEnvironmentVariable("OPERATIONS_MIGRATION_POSTGRES_MAJOR");
+        if (major is not ("16" or "17"))
+            throw new InvalidOperationException("Unverified PostgreSQL major version.");
         if (string.IsNullOrEmpty(raw) || string.IsNullOrEmpty(server) || string.IsNullOrEmpty(oid) || string.IsNullOrEmpty(name))
             throw new InvalidOperationException("Staging backup identity required.");
         var connection = new NpgsqlConnectionStringBuilder(raw) { Pooling = false, CommandTimeout = 180 };
@@ -31,7 +34,7 @@ internal static class OperationsStagingMigrator
                 FROM pg_control_system()
                 """;
             await using var reader = await cmd.ExecuteReaderAsync();
-            if (!await reader.ReadAsync() || reader.GetString(0) != name || reader.GetInt32(1) != 16 ||
+            if (!await reader.ReadAsync() || reader.GetString(0) != name || reader.GetInt32(1).ToString(System.Globalization.CultureInfo.InvariantCulture) != major ||
                 reader.GetString(2) != server || reader.GetString(3) != oid)
                 throw new InvalidOperationException("Backup and migration database identity differ.");
         }
