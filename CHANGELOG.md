@@ -1,3 +1,7 @@
+## [1.26.0] - 2026-12-22 (piloto, no promover)
+
+- Preparación de persistencia relacional de mercancías: esquema aditivo, proyección transaccional deshabilitada por defecto, backfill manual y conciliación exacta; JSONB permanece como fuente de verdad. CI, restauración histórica y coordinación pendientes.
+
 ## [1.25.0] - 2026-12-22 (candidato)
 
 - Ampliación documental coordinada: contacto Shipper, formatos protegidos sin visor y comentarios por archivo y versión. CI y staging pendientes.
