@@ -310,6 +310,50 @@ public sealed class OperationsRelationalOpeningShadow20261222 : Migration
          RETURN p::numeric;
         EXCEPTION WHEN data_exception THEN RETURN NULL;
         END $$;
+        ALTER TABLE operations.operations_case_opening_details ADD CONSTRAINT ck_opening_details_numeric_wire CHECK (
+            (commercial_revision_wire IS NULL OR commercial_revision IS NOT DISTINCT FROM operations.opening_numeric(commercial_revision_wire)) AND
+            (commercial_cost_reconciliation_count_wire IS NULL OR commercial_cost_reconciliation_count IS NOT DISTINCT FROM operations.opening_numeric(commercial_cost_reconciliation_count_wire)) AND
+            (opening_validation_version_wire IS NULL OR opening_validation_version IS NOT DISTINCT FROM operations.opening_numeric(opening_validation_version_wire)) AND
+            (consolidation_number_wire IS NULL OR consolidation_number IS NOT DISTINCT FROM operations.opening_numeric(consolidation_number_wire)) AND
+            (package_count_wire IS NULL OR package_count IS NOT DISTINCT FROM operations.opening_numeric(package_count_wire)) AND
+            (packages_wire IS NULL OR packages IS NOT DISTINCT FROM operations.opening_numeric(packages_wire)) AND
+            (pallet_count_wire IS NULL OR pallet_count IS NOT DISTINCT FROM operations.opening_numeric(pallet_count_wire)) AND
+            (chargeable_quantity_wire IS NULL OR chargeable_quantity IS NOT DISTINCT FROM operations.opening_numeric(chargeable_quantity_wire)) AND
+            (quoted_weight_kg_wire IS NULL OR quoted_weight_kg IS NOT DISTINCT FROM operations.opening_numeric(quoted_weight_kg_wire)) AND
+            (estimated_weight_value_wire IS NULL OR estimated_weight_value IS NOT DISTINCT FROM operations.opening_numeric(estimated_weight_value_wire)) AND
+            (estimated_weight_kg_wire IS NULL OR estimated_weight_kg IS NOT DISTINCT FROM operations.opening_numeric(estimated_weight_kg_wire)) AND
+            (actual_weight_value_wire IS NULL OR actual_weight_value IS NOT DISTINCT FROM operations.opening_numeric(actual_weight_value_wire)) AND
+            (actual_weight_kg_wire IS NULL OR actual_weight_kg IS NOT DISTINCT FROM operations.opening_numeric(actual_weight_kg_wire)) AND
+            (weight_value_wire IS NULL OR weight_value IS NOT DISTINCT FROM operations.opening_numeric(weight_value_wire)) AND
+            (weight_kg_wire IS NULL OR weight_kg IS NOT DISTINCT FROM operations.opening_numeric(weight_kg_wire)) AND
+            (volume_value_wire IS NULL OR volume_value IS NOT DISTINCT FROM operations.opening_numeric(volume_value_wire)) AND
+            (volume_cbm_wire IS NULL OR volume_cbm IS NOT DISTINCT FROM operations.opening_numeric(volume_cbm_wire)) AND
+            (volume_wire IS NULL OR volume IS NOT DISTINCT FROM operations.opening_numeric(volume_wire)) AND
+            (length_cm_wire IS NULL OR length_cm IS NOT DISTINCT FROM operations.opening_numeric(length_cm_wire)) AND
+            (width_cm_wire IS NULL OR width_cm IS NOT DISTINCT FROM operations.opening_numeric(width_cm_wire)) AND
+            (height_cm_wire IS NULL OR height_cm IS NOT DISTINCT FROM operations.opening_numeric(height_cm_wire)) AND
+            (length_value_wire IS NULL OR length_value IS NOT DISTINCT FROM operations.opening_numeric(length_value_wire)) AND
+            (width_value_wire IS NULL OR width_value IS NOT DISTINCT FROM operations.opening_numeric(width_value_wire)) AND
+            (height_value_wire IS NULL OR height_value IS NOT DISTINCT FROM operations.opening_numeric(height_value_wire)) AND
+            (cargo_length_cm_wire IS NULL OR cargo_length_cm IS NOT DISTINCT FROM operations.opening_numeric(cargo_length_cm_wire)) AND
+            (cargo_width_cm_wire IS NULL OR cargo_width_cm IS NOT DISTINCT FROM operations.opening_numeric(cargo_width_cm_wire)) AND
+            (cargo_height_cm_wire IS NULL OR cargo_height_cm IS NOT DISTINCT FROM operations.opening_numeric(cargo_height_cm_wire)) AND
+            (cargo_value_wire IS NULL OR cargo_value IS NOT DISTINCT FROM operations.opening_numeric(cargo_value_wire)) AND
+            (warehouse_received_package_count_wire IS NULL OR warehouse_received_package_count IS NOT DISTINCT FROM operations.opening_numeric(warehouse_received_package_count_wire)) AND
+            (air_volumetric_divisor_wire IS NULL OR air_volumetric_divisor IS NOT DISTINCT FROM operations.opening_numeric(air_volumetric_divisor_wire)) AND
+            (air_chargeable_weight_kg_wire IS NULL OR air_chargeable_weight_kg IS NOT DISTINCT FROM operations.opening_numeric(air_chargeable_weight_kg_wire))
+        );
+        ALTER TABLE operations.operations_case_opening_equipment ADD CONSTRAINT ck_opening_equipment_numeric_wire CHECK (
+            (quantity_wire IS NULL OR quantity IS NOT DISTINCT FROM operations.opening_numeric(quantity_wire)) AND
+            (weight_kg_wire IS NULL OR weight_kg IS NOT DISTINCT FROM operations.opening_numeric(weight_kg_wire)) AND
+            (weight_value_wire IS NULL OR weight_value IS NOT DISTINCT FROM operations.opening_numeric(weight_value_wire)) AND
+            (volume_value_wire IS NULL OR volume_value IS NOT DISTINCT FROM operations.opening_numeric(volume_value_wire)) AND
+            (package_count_wire IS NULL OR package_count IS NOT DISTINCT FROM operations.opening_numeric(package_count_wire))
+        );
+        ALTER TABLE operations.operations_case_opening_points ADD CONSTRAINT ck_opening_points_numeric_wire CHECK (
+            (latitude_wire IS NULL OR latitude IS NOT DISTINCT FROM operations.opening_numeric(latitude_wire)) AND
+            (longitude_wire IS NULL OR longitude IS NOT DISTINCT FROM operations.opening_numeric(longitude_wire))
+        );
         CREATE VIEW operations.opening_relational_payload AS
         SELECT d.case_id,
          CASE WHEN NOT d.root_object THEN d.unmapped_payload ELSE

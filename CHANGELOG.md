@@ -4,6 +4,8 @@
 
 - Incremento Aperturas/Origen: proyección tipada de encabezado, rutas, participantes, facturas, equipos y puntos; preserva representaciones históricas y marca fragmentos pendientes de normalizar. No activar ni promover.
 
+- Incremento Tránsito: observaciones, revisión de Origen y llegada/ETA legadas en tablas tipadas por etapa, conciliación exacta y cuarentena; pruebas de carrera entre backfill y escritor, y consistencia de representación numérica de Aperturas. Sin activación.
+
 ## [1.25.0] - 2026-12-22 (candidato)
 
 - Ampliación documental coordinada: contacto Shipper, formatos protegidos sin visor y comentarios por archivo y versión. CI y staging pendientes.

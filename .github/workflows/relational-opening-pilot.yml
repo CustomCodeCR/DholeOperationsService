@@ -47,3 +47,5 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -f tests/relational-opening/setup.sql
           psql -X -v ON_ERROR_STOP=1 -1 -f /tmp/opening-pilot.sql
           psql -X -v ON_ERROR_STOP=1 -f tests/relational-opening/assertions.sql
+      - name: Verify concurrent writer and backfill use source row locks
+        run: python3 tests/relational-opening/concurrency.py

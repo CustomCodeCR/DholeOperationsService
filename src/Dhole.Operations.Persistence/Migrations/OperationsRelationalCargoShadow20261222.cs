@@ -133,6 +133,8 @@ public sealed class OperationsRelationalCargoShadow20261222 : Migration
                 RETURN NEXT r.id;
             END LOOP;
         END $body$;
+        REVOKE EXECUTE ON FUNCTION operations.sync_cargo_relational(uuid,jsonb) FROM PUBLIC;
+        REVOKE EXECUTE ON FUNCTION operations.backfill_cargo_relational(uuid,integer) FROM PUBLIC;
         """);
     protected override void Down(MigrationBuilder migrationBuilder) =>
         throw new NotSupportedException("Disable dual write; keep shadow and source data. Destructive rollback is prohibited.");

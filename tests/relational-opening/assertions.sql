@@ -11,6 +11,11 @@ BEGIN
  IF (SELECT package_count FROM operations.operations_case_opening_details WHERE case_id=cid) IS DISTINCT FROM 1.250::numeric THEN RAISE EXCEPTION 'string numeric precision'; END IF;
  IF (SELECT package_count_wire FROM operations.operations_case_opening_details WHERE case_id=cid) IS DISTINCT FROM '001.250' THEN RAISE EXCEPTION 'wire spelling'; END IF;
  IF (SELECT actual_weight_value FROM operations.operations_case_opening_details WHERE case_id=cid) IS DISTINCT FROM 1.23456789::numeric THEN RAISE EXCEPTION 'numeric precision'; END IF;
+ BEGIN
+  UPDATE operations.operations_case_opening_details SET package_count=999 WHERE case_id=cid;
+  RAISE EXCEPTION 'typed numeric drift accepted';
+ EXCEPTION WHEN check_violation THEN NULL;
+ END;
  IF (SELECT count(*) FROM operations.operations_case_opening_invoice_references WHERE case_id=cid) <> 3 THEN RAISE EXCEPTION 'duplicate historical refs lost'; END IF;
  IF (SELECT count(*) FROM operations.operations_case_opening_equipment WHERE case_id=cid) <> 2 THEN RAISE EXCEPTION 'equipment granularity'; END IF;
  IF (SELECT equipment_id FROM operations.operations_case_opening_equipment WHERE case_id=cid AND source_key='equipmentUnits') IS DISTINCT FROM '00000000-0000-0000-0000-000000000041' THEN RAISE EXCEPTION 'equipment identity'; END IF;
