@@ -68,6 +68,7 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
         // Exact same framework mappings and message entities as DholeConfigService.
         m.HasDefaultSchema("operations");
         base.OnModelCreating(m);
+        Relational.OperationsRelationalReadMapping.Configure(m);
         m.ApplyConfiguration(new OutboxMessageConfiguration());
         m.ApplyConfiguration(new InboxMessageConfiguration());
         // Config inbox does not retain payloads. Operations needs payload for
@@ -673,7 +674,8 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
         // Business entities use the established snake_case convention from Config.
         // Messaging columns are mapped by CustomCodeFramework configurations.
         foreach (var entity in m.Model.GetEntityTypes().Where(e =>
-            e.ClrType != typeof(OutboxMessage) && e.ClrType != typeof(InboxMessage)))
+            e.ClrType != typeof(OutboxMessage) && e.ClrType != typeof(InboxMessage) &&
+            e.ClrType.Namespace != typeof(Relational.RelationalCaseCargoDetails).Namespace))
             foreach (var property in entity.GetProperties())
                 property.SetColumnName(ToSnakeCase(property.Name));
     }

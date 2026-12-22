@@ -1,0 +1,5 @@
+# Read-only EF Core shadow entities
+
+All 34 payload tables introduced through the six pilot migrations have typed keyless EF mappings. They map existing tables with ToView to exclude them from EF schema creation and prevent SaveChanges writes. Existing domain aggregates and command handlers remain authoritative. These are internal persistence query sources (public CLR types are required by integration tests), not authorization endpoints. Residual JSON is explicit and not considered normalized. All columns are mapped to the exact SQL types; numeric uses .NET decimal and out-of-range historical values must be detected during clone profiling before enabling typed reads. UUID text from legacy references remains text where source representation requires it.
+
+A PostgreSQL regression migrates a test database, verifies model metadata and queries every table. No flag or API is activated by adding these mappings. Future adapters must enforce access and exact matched source/version, and project contracts only after evidence.

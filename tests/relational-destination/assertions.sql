@@ -1,0 +1,47 @@
+DO $$
+DECLARE sid uuid := '00000000-0000-0000-0000-000000000001';
+        lid uuid := '00000000-0000-0000-0000-000000000011';
+        eid uuid := '00000000-0000-0000-0000-000000000021';
+        original jsonb;
+BEGIN
+ IF EXISTS(SELECT 1 FROM operations.operations_stage_destination_headers) THEN RAISE EXCEPTION 'unexpected auto backfill'; END IF;
+ PERFORM operations.backfill_destination_relational(NULL,10);
+ PERFORM operations.backfill_leg_destination_relational(NULL,10);
+ PERFORM operations.backfill_equipment_weights_relational(NULL,10);
+ PERFORM operations.backfill_destination_relational(NULL,10);
+ PERFORM operations.backfill_leg_destination_relational(NULL,10);
+ PERFORM operations.backfill_equipment_weights_relational(NULL,10);
+ IF (SELECT state FROM operations.destination_relational_reconciliation WHERE stage_id=sid) IS DISTINCT FROM 'matched' THEN RAISE EXCEPTION 'destination match'; END IF;
+ IF (SELECT state FROM operations.destination_relational_reconciliation WHERE stage_id='00000000-0000-0000-0000-000000000002') IS DISTINCT FROM 'partial' THEN RAISE EXCEPTION 'unknown field not marked'; END IF;
+ IF (SELECT state FROM operations.destination_relational_reconciliation WHERE stage_id='00000000-0000-0000-0000-000000000004') IS DISTINCT FROM 'blocked' THEN RAISE EXCEPTION 'unknown shape not blocked'; END IF;
+ IF (SELECT count(*) FROM operations.operations_stage_destination_scopes WHERE stage_id=sid)<>2 THEN RAISE EXCEPTION 'scope collision'; END IF;
+ IF (SELECT pa_ti_number FROM operations.operations_stage_destination_scopes WHERE stage_id=sid AND scope_key='panama:hub') IS DISTINCT FROM 'TI001' THEN RAISE EXCEPTION 'known field'; END IF;
+ IF (SELECT amount FROM operations.operations_stage_destination_taxes WHERE stage_id=sid AND scope_key='panama:hub') IS DISTINCT FROM 12.34::numeric THEN RAISE EXCEPTION 'amount'; END IF;
+ IF (SELECT count(*) FROM operations.leg_destination_relational_reconciliation WHERE leg_id=lid AND state='matched')<>2 THEN RAISE EXCEPTION 'draft/execution collision'; END IF;
+ IF (SELECT field_value FROM operations.operations_leg_destination_fields WHERE leg_id=lid AND kind='draft' AND field_code='CUSTOM_DEFINED_1') IS DISTINCT FROM 'draft' THEN RAISE EXCEPTION 'draft field'; END IF;
+ IF (SELECT state FROM operations.equipment_weights_relational_reconciliation WHERE equipment_line_id=eid) IS DISTINCT FROM 'matched' THEN RAISE EXCEPTION 'weight match'; END IF;
+ IF (SELECT count(*) FROM operations.operations_case_equipment_unit_weights WHERE equipment_line_id=eid)<>4 THEN RAISE EXCEPTION 'weight ordinal or duplicate lost'; END IF;
+ IF (SELECT weight_kg FROM operations.operations_case_equipment_unit_weights WHERE equipment_line_id=eid AND ordinal=1) IS DISTINCT FROM 123.456789::numeric THEN RAISE EXCEPTION 'weight precision'; END IF;
+ IF (SELECT state FROM operations.equipment_weights_relational_reconciliation WHERE equipment_line_id='00000000-0000-0000-0000-000000000023') IS DISTINCT FROM 'blocked' THEN RAISE EXCEPTION 'string weight discarded'; END IF;
+ UPDATE operations.destination_relational_settings SET dual_write=true;
+ UPDATE operations.leg_destination_relational_settings SET dual_write=true;
+ UPDATE operations.equipment_weights_relational_settings SET dual_write=true;
+ SELECT destination_common_json INTO original FROM operations.operations_case_stages WHERE id=sid;
+ BEGIN
+  UPDATE operations.operations_case_stages SET destination_common_json=jsonb_set(original,'{panama:hub,fields,PA_TI_NUMBER}','"ROLLBACK"') WHERE id=sid;
+  RAISE EXCEPTION USING ERRCODE='P0002',MESSAGE='rollback';
+ EXCEPTION WHEN no_data_found THEN NULL;
+ END;
+ IF (SELECT pa_ti_number FROM operations.operations_stage_destination_scopes WHERE stage_id=sid AND scope_key='panama:hub') IS DISTINCT FROM 'TI001' THEN RAISE EXCEPTION 'rollback'; END IF;
+ UPDATE operations.operations_case_stages SET destination_common_json=jsonb_set(original,'{panama:hub,fields,PA_TI_NUMBER}','"TI002"') WHERE id=sid;
+ UPDATE operations.operations_itinerary_legs SET destination_draft_json=NULL WHERE id=lid;
+ UPDATE operations.operations_case_equipment_lines SET unit_weights_kg_json='[2,3]' WHERE id=eid;
+ IF (SELECT pa_ti_number FROM operations.operations_stage_destination_scopes WHERE stage_id=sid AND scope_key='panama:hub') IS DISTINCT FROM 'TI002' THEN RAISE EXCEPTION 'destination writer'; END IF;
+ IF (SELECT state FROM operations.leg_destination_relational_reconciliation WHERE leg_id=lid AND kind='draft') IS DISTINCT FROM 'absent' OR (SELECT state FROM operations.leg_destination_relational_reconciliation WHERE leg_id=lid AND kind='execution') IS DISTINCT FROM 'matched' THEN RAISE EXCEPTION 'leg isolation'; END IF;
+ IF (SELECT count(*) FROM operations.operations_case_equipment_unit_weights WHERE equipment_line_id=eid)<>2 THEN RAISE EXCEPTION 'weights writer'; END IF;
+ UPDATE operations.destination_relational_settings SET dual_write=false;
+ UPDATE operations.operations_case_stages SET destination_common_json=original WHERE id=sid;
+ IF (SELECT state FROM operations.destination_relational_reconciliation WHERE stage_id=sid) IS DISTINCT FROM 'stale' THEN RAISE EXCEPTION 'stale'; END IF;
+ PERFORM operations.backfill_destination_relational(NULL,10);
+ IF (SELECT state FROM operations.destination_relational_reconciliation WHERE stage_id=sid) IS DISTINCT FROM 'matched' THEN RAISE EXCEPTION 'replay'; END IF;
+END $$;

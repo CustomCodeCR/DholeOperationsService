@@ -84,7 +84,7 @@ internal static class OperationsTransitTrackingEndpoints
         await access.CanEditAssignedStageAsync(stage.Id, h.User, ct);
     public static void Map(RouteGroupBuilder api)
     {
-        api.MapGet("/cases/{id:guid}/transit/tracking", async (Guid id, HttpContext h, OperationsDbContext db, OperationsCaseAccess access, CancellationToken ct) =>
+        api.MapGet("/cases/{id:guid}/transit/tracking", async (Guid id, HttpContext h, OperationsDbContext db, OperationsCaseAccess access, IConfiguration config, CancellationToken ct) =>
         {
             if (!OperationsCaseAccess.HasScope(h.User, "dhole.operations.transit.view-tracking")) return Results.Forbid();
             var panama = PanamaTracking(h);
@@ -92,7 +92,8 @@ internal static class OperationsTransitTrackingEndpoints
             var stage = await Stage(db, id, ct, panama: panama);
             var c = await db.Cases.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct);
             if (stage is null || c is null || stage.Status == "SKIPPED") return Results.NotFound();
-            var data = TransitTracking.Read(stage.TransitTrackingJson);
+            var read = await OperationsRelationalRead.TransitAsync(db,id,stage.Id,stage.Version,stage.TransitTrackingJson,OperationsRelationalRead.Enabled(config,"Transit"),ct);
+            var data = TransitTracking.Read(read.Payload);
             var legs = await db.ItineraryLegs.AsNoTracking().Where(x => x.CaseId == id && x.Status != "CANCELLED").OrderBy(x => x.Sequence).ToArrayAsync(ct);
             var route = OperationsPanamaHandoffPolicy.Route(legs);
             var road = panama ? route?.Road : null;

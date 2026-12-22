@@ -1,0 +1,68 @@
+name: Operations restored-clone evidence tool
+on:
+  pull_request:
+    branches: [develop]
+    paths:
+      - 'scripts/operations_relational_evidence.py'
+      - '.github/workflows/relational-evidence-tool.yml'
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: evidence
+          POSTGRES_PASSWORD: evidence
+          POSTGRES_DB: operations_clone_ci
+        ports:
+          - 54321:5432
+        options: >-
+          --health-cmd "pg_isready -U evidence" --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 54321
+      PGUSER: evidence
+      PGPASSWORD: evidence
+      PGDATABASE: operations_clone_ci
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check immutable source evidence and failure paths
+        run: |
+          set -eu
+          psql -X -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE SCHEMA operations;
+          CREATE TABLE operations.operations_cases(id uuid PRIMARY KEY,opening_data_json jsonb);
+          INSERT INTO operations.operations_cases VALUES('00000000-0000-0000-0000-000000000001','{"x":1}');
+          CREATE TABLE operations.operations_documents(id uuid PRIMARY KEY);
+          CREATE TABLE operations.operations_case_stages(id integer PRIMARY KEY);
+          INSERT INTO operations.operations_case_stages VALUES(1);
+          CREATE TABLE operations.operations_itinerary_legs(id integer PRIMARY KEY);
+          INSERT INTO operations.operations_itinerary_legs VALUES(1);
+          CREATE TABLE operations.operations_case_equipment_lines(id integer PRIMARY KEY);
+          INSERT INTO operations.operations_case_equipment_lines VALUES(1);
+          CREATE TABLE operations.operations_house_bill_drafts(id integer PRIMARY KEY);
+          INSERT INTO operations.operations_house_bill_drafts VALUES(1);
+          CREATE TABLE operations.operations_road_document_drafts(id integer PRIMARY KEY);
+          INSERT INTO operations.operations_road_document_drafts VALUES(1);
+          CREATE TABLE operations.operations_manual_opening_drafts(id integer PRIMARY KEY);
+          INSERT INTO operations.operations_manual_opening_drafts VALUES(1);
+          CREATE TABLE operations.operations_quote_discrepancy_reviews(id integer PRIMARY KEY);
+          INSERT INTO operations.operations_quote_discrepancy_reviews VALUES(1);
+          SQL
+          python3 scripts/operations_relational_evidence.py baseline --baseline /tmp/baseline.json
+          for area in cargo opening transit destination leg_destination equipment_weights house_bill road_draft manual_draft review; do
+            psql -X -v ON_ERROR_STOP=1 -c "CREATE VIEW operations.${area}_relational_reconciliation AS SELECT 'matched'::text state"
+          done
+          psql -X -v ON_ERROR_STOP=1 -c "CREATE OR REPLACE VIEW operations.leg_destination_relational_reconciliation AS SELECT 'matched'::text state UNION ALL SELECT 'absent'::text"
+          python3 scripts/operations_relational_evidence.py verify --baseline /tmp/baseline.json
+          psql -X -v ON_ERROR_STOP=1 -c "CREATE OR REPLACE VIEW operations.opening_relational_reconciliation AS SELECT 'matched'::text state WHERE false"
+          if python3 scripts/operations_relational_evidence.py verify --baseline /tmp/baseline.json; then exit 1; else test "$?" = 2; fi
+          psql -X -v ON_ERROR_STOP=1 -c "CREATE OR REPLACE VIEW operations.opening_relational_reconciliation AS SELECT 'partial'::text state"
+          if python3 scripts/operations_relational_evidence.py verify --baseline /tmp/baseline.json; then exit 1; else test "$?" = 2; fi
+          psql -X -v ON_ERROR_STOP=1 -c "CREATE OR REPLACE VIEW operations.opening_relational_reconciliation AS SELECT 'matched'::text state"
+          psql -X -v ON_ERROR_STOP=1 -c "UPDATE operations.operations_cases SET opening_data_json='{\"x\":2}'"
+          if python3 scripts/operations_relational_evidence.py verify --baseline /tmp/baseline.json; then exit 1; else test "$?" = 2; fi
+          if PGDATABASE=postgres python3 scripts/operations_relational_evidence.py baseline --baseline /tmp/refuse.json; then exit 1; fi

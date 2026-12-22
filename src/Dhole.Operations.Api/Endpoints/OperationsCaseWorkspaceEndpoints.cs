@@ -628,12 +628,13 @@ public static class OperationsCaseWorkspaceEndpoints
         });
 
         api.MapGet("/cases/{id:guid}/edit-context", async (Guid id, HttpContext http,
-            OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
+            OperationsCaseAccess access, OperationsDbContext db, IConfiguration config, CancellationToken ct) =>
         {
             if (!await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
             var operation = await db.Cases.AsNoTracking().SingleOrDefaultAsync(c => c.Id == id, ct);
             if (operation is null) return Results.NotFound();
-            var data = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
+            var read = await OperationsRelationalRead.OpeningAsync(db,id,operation.Version,operation.OpeningDataJson,OperationsRelationalRead.Enabled(config,"Opening"),ct);
+            var data = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(read.Payload ?? operation.OpeningDataJson));
             var stages = await db.CaseStages.AsNoTracking().Where(s => s.CaseId == id)
                 .Select(s => new { s.Id, s.DepartmentCode, s.Status, s.TeamId }).ToArrayAsync(ct);
             var primary = await db.StageAssignments.AsNoTracking().Where(a => a.CaseStage.CaseId == id && a.ReleasedAtUtc == null)
@@ -679,7 +680,8 @@ public static class OperationsCaseWorkspaceEndpoints
             var team = await db.Teams.AsNoTracking().SingleOrDefaultAsync(t =>
                 t.Id == stage.TeamId && t.CompanyId == operation.CompanyId &&
                 t.DepartmentCode == "COORDINACION_ORIGEN", ct);
-            var data = OperationsCargoMeasurements.Parse(operation.OpeningDataJson);
+            var read = await OperationsRelationalRead.OpeningAsync(db,id,operation.Version,operation.OpeningDataJson,OperationsRelationalRead.Enabled(configuration,"Opening"),ct);
+            var data = OperationsCargoMeasurements.Parse(read.Payload ?? operation.OpeningDataJson);
             var portIds = configuration.GetSection("Operations:OriginProfiles:CalderaCatalogIds")
                 .GetChildren().Select(x => x.Value?.Trim()).OfType<string>()
                 .Where(x => x.Length > 0).ToHashSet(StringComparer.OrdinalIgnoreCase);

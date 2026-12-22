@@ -15,6 +15,12 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using StackExchange.Redis;
 
+if (args.SequenceEqual(new[] { "--operations-staging-migrate-only" }))
+{
+    await Dhole.Operations.Api.OperationsStagingMigrator.RunAsync();
+    return;
+}
+
 var builder = WebApplication.CreateBuilder(args);
 // Granular permission claims can exceed the 32 KiB default; keep a finite budget.
 builder.WebHost.ConfigureKestrel(options =>

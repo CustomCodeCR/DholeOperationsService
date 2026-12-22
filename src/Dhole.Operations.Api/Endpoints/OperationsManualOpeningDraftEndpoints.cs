@@ -4,6 +4,7 @@ using Dhole.Operations.Api.Security;
 using Dhole.Operations.Domain.Models;
 using Dhole.Operations.Persistence;
 using Dhole.Operations.Persistence.Messaging;
+using Dhole.Operations.Persistence.Cases;
 using Microsoft.EntityFrameworkCore;
 
 namespace Dhole.Operations.Api.Endpoints;
@@ -24,7 +25,7 @@ public static class OperationsManualOpeningDraftEndpoints
 
         api.MapGet("/current", async (
             HttpContext http, OperationsCaseAccess access, OperationsDbContext db,
-            CancellationToken ct) =>
+            IConfiguration config, CancellationToken ct) =>
         {
             if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.aperture-drafts.view")) return Results.Forbid();
             var identity = await ResolveIdentityAsync(http, access, ct);
@@ -34,7 +35,8 @@ public static class OperationsManualOpeningDraftEndpoints
                 .SingleOrDefaultAsync(x => x.CompanyId == companyId &&
                     x.CreatedBy == userId, ct);
             if (record is null) return Results.NoContent();
-            using var document = JsonDocument.Parse(record.PayloadJson);
+            var read = await OperationsRelationalRead.ManualDraftAsync(db,companyId,userId,record.Id,record.Version,record.PayloadJson,OperationsRelationalRead.Enabled(config,"ManualDraft"),ct);
+            using var document = JsonDocument.Parse(read.Payload ?? record.PayloadJson);
             return Results.Ok(new {
                 record.Id, record.Version, record.CreatedAtUtc, record.UpdatedAtUtc,
                 draft = document.RootElement.Clone()
