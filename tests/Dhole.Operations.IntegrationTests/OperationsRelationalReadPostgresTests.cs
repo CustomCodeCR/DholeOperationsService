@@ -23,7 +23,12 @@ public sealed class OperationsRelationalReadPostgresTests
             new CreateManualCaseCommand(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), "LCL", 1, 2m,
                 Guid.NewGuid(), "CN", "CR"), CancellationToken.None);
         var c = await db.Cases.SingleAsync(x => x.Id == created.Id);
-        var cargo=JsonSerializer.Serialize(new OperationsCargoDetail.Detail("LCL",6000,[]));
+        var line = new OperationsCargoDetail.Line(Guid.NewGuid(), null, null, null, "Synthetic cargo",
+            null, "BOX", "Box", 2, new OperationsCargoDetail.Measurement(12.3456789m,"KG"), null,
+            new OperationsCargoDetail.Measurement(0.125m,"CBM",true),
+            new OperationsCargoDetail.Dimensions(10,20,30,"CM"), false);
+        var cargo=JsonSerializer.Serialize(new OperationsCargoDetail.Detail("LCL",6000,[line],
+            new DateTimeOffset(2026,12,22,12,0,0,TimeSpan.FromHours(-6)),Guid.NewGuid()));
         const string opening="""{"shipmentType":"LCL","pol":"Origin"}""";
         await using (var tx=await db.Database.BeginTransactionAsync())
         {
