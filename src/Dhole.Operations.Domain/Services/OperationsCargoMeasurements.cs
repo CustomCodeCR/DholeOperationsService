@@ -110,6 +110,21 @@ public static class OperationsCargoMeasurements
         if (string.IsNullOrWhiteSpace(Text(data["invoiceReference"]))) data["invoiceReference"] = number;
     }
 
+    public static bool CorrectInvoiceReference(JsonObject data, string previous, string replacement)
+    {
+        previous = previous.Trim();
+        replacement = replacement.Trim();
+        if (previous.Length == 0 || replacement.Length is 0 or > 160) return false;
+        var primary = Text(data["invoiceReference"]);
+        var refs = (data["invoiceReferences"] as JsonArray)?.Select(Text).OfType<string>().ToList() ?? [];
+        if (!string.IsNullOrWhiteSpace(primary) && !refs.Contains(primary, StringComparer.Ordinal)) refs.Add(primary);
+        if (!refs.Contains(previous, StringComparer.Ordinal)) return false;
+        data["invoiceReferences"] = new JsonArray(refs.Select(x => x == previous ? replacement : x)
+            .Distinct(StringComparer.Ordinal).Select(x => (JsonNode?)JsonValue.Create(x)).ToArray());
+        if (primary == previous) data["invoiceReference"] = replacement;
+        return true;
+    }
+
     public static void PreserveOriginFields(JsonObject incoming, JsonObject previous)
     {
         // ReadForClient exposes a computed, read-only legacy projection even when

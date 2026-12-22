@@ -112,6 +112,34 @@ public static class OperationsDocumentEndpoints
         catch (Exception ex) when (ex is JsonException or InvalidOperationException) { return null; }
     }
 
+    internal static async Task<string?> CorrectInvoiceReferenceAsync(OperationsDbContext db, Guid caseId, Guid stageId,
+        Guid actor, HttpContext http, string previous, string replacement, CancellationToken ct)
+    {
+        if (previous == replacement) return null;
+        var visible = await Transversal(db, caseId).Where(d => d.DocumentTypeCode == "COMMERCIAL_INVOICE" &&
+            d.Status != "REMOVED" && d.DocumentNumber == previous)
+            .Select(d => new { d.Id, d.CaseId, Shared = db.DocumentCaseLinks.Any(l => l.DocumentId == d.Id) }).ToArrayAsync(ct);
+        if (visible.Any(d => d.CaseId != caseId || d.Shared)) return "OPERATIONS_DOCUMENT_LINKED_NUMBER_IMMUTABLE";
+        if (visible.Length > 0 && !OperationsCaseAccess.HasScope(http.User, "operations.document.manage") &&
+            !OperationsCaseAccess.HasScope(http.User, "operations.document.upload")) return "OPERATIONS_DOCUMENT_NUMBER_FORBIDDEN";
+        var ids = visible.Select(d => d.Id).ToArray();
+        foreach (var doc in await db.Documents.Include(d => d.Versions).Where(d => ids.Contains(d.Id)).ToArrayAsync(ct))
+        {
+            var current = OperationsDocumentCatalog.CurrentVersion(doc);
+            if (current is null) return "OPERATIONS_DOCUMENT_NO_VERSION";
+            doc.DocumentNumber = replacement;
+            doc.Version++;
+            OperationsAuditWriter.Case(db, caseId, stageId, actor, "operations.document.reference.updated",
+                new { documentNumber = previous }, new { documentId = doc.Id, versionId = current.Id, documentNumber = replacement, doc.Version,
+                    actorName = ActorName(http), correlationId = http.TraceIdentifier });
+            db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.document.reviewed.v1",
+                JsonSerializer.Serialize(new { caseId, documentId = doc.Id, versionId = current.Id, version = doc.Version })));
+        }
+        OperationsAuditWriter.Case(db, caseId, stageId, actor, "operations.invoice.reference.corrected",
+            new { number = previous }, new { number = replacement, documentIds = ids, actorName = ActorName(http), correlationId = http.TraceIdentifier });
+        return null;
+    }
+
     internal static async Task<string?> SyncOperationalNumbersAsync(OperationsDbContext db, Guid caseId, Guid stageId,
         Guid actor, HttpContext http, IReadOnlyDictionary<string, JsonElement> patch, JsonObject before, JsonObject after, CancellationToken ct)
     {
