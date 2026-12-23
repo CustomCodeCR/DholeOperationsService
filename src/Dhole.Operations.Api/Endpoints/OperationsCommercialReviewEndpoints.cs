@@ -93,7 +93,10 @@ public static class OperationsCommercialReviewEndpoints
                 }
             }
             return Results.Ok(await candidates.OrderByDescending(c => c.SequenceNumber).Take(50)
-                .Select(c => new { c.Id, c.Idtra, c.ModalityCode, c.Version }).ToArrayAsync(ct));
+                .Select(c => new { c.Id, c.Idtra, c.ModalityCode, c.Version,
+                    LinkPending = rateId.HasValue && db.CaseQuoteLinks.Any(l => l.Case.CompanyId == c.CompanyId &&
+                        l.QuoteOptionId == rateId && (l.Status == "PENDING_OPERATIONAL" ||
+                        l.Status == "PENDING_OPERATIONAL_UNLINK" || l.Status == "PENDING_REPLACEMENT")) }).ToArrayAsync(ct));
         });
 
         // Poll the durable request rather than treating a 202 as acceptance.
