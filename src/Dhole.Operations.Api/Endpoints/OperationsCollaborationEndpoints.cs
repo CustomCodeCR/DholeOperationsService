@@ -194,7 +194,18 @@ public static class OperationsCollaborationEndpoints
             if (operation is null) return Results.NotFound();
             var openCase = operation.Status is not ("CANCELLED" or "COMPLETED");
             var departmentStages = await db.CaseStages.AsNoTracking().Where(s => s.CaseId == id && (!documentOnly || s.DepartmentCode == "DOCUMENTACION"))
-                .Select(s => new { s.Id, s.DepartmentCode, s.Status, s.TeamId }).ToArrayAsync(ct);
+                .Select(s => new { s.Id, s.DepartmentCode, s.Status, s.TeamId, s.TransitTrackingJson }).ToArrayAsync(ct);
+            // Existing checklist rows may predate a policy correction. Project only facts recorded
+            // by the same review endpoint, without changing data in a GET or fabricating a confirmation.
+            var currentTransitReviews = departmentStages.Where(s => s.DepartmentCode == "TRANSITO" && OperationsStageChecklistPolicy.IsActive(s.Status))
+                .Select(s => new { s.Id, s.TeamId, Review = TransitTracking.Read(s.TransitTrackingJson).OriginReview })
+                .Where(s => OperationsTransitTrackingPolicy.ReviewIsCurrent(s.Review, operation)).ToDictionary(s => s.Id);
+            TransitOriginReview? CurrentReview(Guid? stageId, Guid? teamId, string? code) =>
+                code == "TRANSIT_2027_ORIGIN_REVIEW" && stageId.HasValue && currentTransitReviews.TryGetValue(stageId.Value, out var match) &&
+                (teamId == null || teamId == match.TeamId) ? match.Review : null;
+            tasks = tasks.Select(t => CurrentReview(t.CaseStageId, t.OwnerTeamId, t.RuleCode) is { } review
+                ? t with { Status = "COMPLETED", CompletedAtUtc = review.ReviewedAt, CompletedBy = review.ReviewerId, CompletionSource = "AUTOMATIC" }
+                : !OperationsChecklistPolicy.IsBlockingRule(t.RuleCode) ? t with { IsBlocking = false } : t).ToArray();
             var serviceEntities=await db.CaseServiceLines.AsNoTracking().Where(s=>s.CaseId==id).ToArrayAsync(ct);
             var services=serviceEntities.Select(s=>new OperationsChecklistPolicy.Service(s.ServiceCode,s.ServiceName)).ToArray();
             var itineraryLegs=await db.ItineraryLegs.AsNoTracking().Where(l=>l.CaseId==id && l.Status!="CANCELLED").OrderBy(l=>l.Sequence).ToArrayAsync(ct);
@@ -239,7 +250,8 @@ public static class OperationsCollaborationEndpoints
             var summaryTasks = taskFacts.Select(t => new OperationsSummaryChecklist.Task(t.Id,t.CaseStageId,t.OwnerTeamId,
                 t.OwnerTeamId.HasValue && teamDepartments.TryGetValue(t.OwnerTeamId.Value,out var ownerDepartment) ? ownerDepartment :
                 t.CaseStageId.HasValue && stageDepartments.TryGetValue(t.CaseStageId.Value,out var stageDepartment) ? stageDepartment : "OTROS",
-                t.RuleCode,t.Status,t.CompletedAtUtc)).ToArray();
+                t.RuleCode,CurrentReview(t.CaseStageId,t.OwnerTeamId,t.RuleCode) is not null ? "COMPLETED" : t.Status,
+                CurrentReview(t.CaseStageId,t.OwnerTeamId,t.RuleCode)?.ReviewedAt ?? t.CompletedAtUtc)).ToArray();
             var finalCountry = OperationsOriginRouting.Country(operation.DestinationCountryCode,null);
             var finalDepartment = finalCountry is null ? null : OperationsItineraryPolicy.DestinationDepartment(finalCountry);
             var summaryPlans = new List<OperationsSummaryChecklist.Planned>();

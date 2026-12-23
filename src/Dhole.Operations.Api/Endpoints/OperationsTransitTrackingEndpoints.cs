@@ -128,7 +128,7 @@ internal static class OperationsTransitTrackingEndpoints
                 canHandoff = stage.DepartmentCode == "TRANSITO" && canWrite && OperationsCaseAccess.HasScope(h.User, "dhole.operations.transit.handoff") && arrived.HasValue && OperationsWorkflow2027Policy.SupportedDestination(c.DestinationCountryCode, c) &&
                     (panamaHandoffPending || (editable && (legs.Length == 0 ? Direct(c) : finalReady))),
                 canReviewOrigin = !panama && canWrite && Has(h, "dhole.operations.transit.review-origin") && (Mode(c) == "MARITIME" || legs.Any(x => x.TransportCode == "MARITIME")),
-                originReview = new { isCurrent = OperationsTransitTrackingPolicy.ReviewIsCurrent(data.OriginReview, OperationsCargoMeasurements.Parse(c.OpeningDataJson)),
+                originReview = new { isCurrent = OperationsTransitTrackingPolicy.ReviewIsCurrent(data.OriginReview, c),
                     reviewedAt = data.OriginReview?.ReviewedAt, reviewerId = data.OriginReview?.ReviewerId, reason = data.OriginReview?.Reason },
                 observations = data.Observations });
         });
@@ -206,9 +206,14 @@ internal static class OperationsTransitTrackingEndpoints
                 if (Mode(c) != "MARITIME" && !await db.ItineraryLegs.AnyAsync(x => x.CaseId == id && x.Status != "CANCELLED" && x.TransportCode == "MARITIME", ct))
                     return Results.Forbid();
                 var data = TransitTracking.Read(stage.TransitTrackingJson);
-                var fingerprint = OperationsTransitTrackingPolicy.OriginFingerprint(OperationsCargoMeasurements.Parse(c.OpeningDataJson));
+                var fingerprint = OperationsTransitTrackingPolicy.OriginFingerprint(c);
                 if (data.OriginReview?.Fingerprint == fingerprint)
+                {
+                    // A repeated review repairs stale derived checklist rows, without inventing another review.
+                    await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);
+                    await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
                     return Results.Ok(new { caseId = id, caseVersion = c.Version, duplicate = true });
+                }
                 if (c.Version != input.ExpectedCaseVersion) return Conflict();
                 var reason = input.Reason?.Trim();
                 if (reason?.Length > 2000 || (data.OriginReview is not null && string.IsNullOrWhiteSpace(reason)))
@@ -304,7 +309,7 @@ internal static class OperationsTransitTrackingEndpoints
                     return Results.Ok(new { caseId = id, caseVersion = c.Version });
                 }
                 if ((Mode(c) == "MARITIME" || legs.Any(x => x.TransportCode == "MARITIME")) &&
-                    !OperationsTransitTrackingPolicy.ReviewIsCurrent(TransitTracking.Read(stage.TransitTrackingJson).OriginReview, OperationsCargoMeasurements.Parse(c.OpeningDataJson)))
+                    !OperationsTransitTrackingPolicy.ReviewIsCurrent(TransitTracking.Read(stage.TransitTrackingJson).OriginReview, c))
                     return Conflict("OPERATIONS_TRANSIT_ORIGIN_REVIEW_REQUIRED");
                 var localDelivery = OperationsPanamaHandoffPolicy.LocalDelivery(legs);
                 var final = legs.LastOrDefault();

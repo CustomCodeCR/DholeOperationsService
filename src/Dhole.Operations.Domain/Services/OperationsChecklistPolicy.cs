@@ -13,6 +13,9 @@ public static class OperationsChecklistPolicy
     public const string Departure = "ORIGIN_DEPARTURE_CONFIRMED";
     public sealed record Service(string Code, string Name);
     public sealed record Rule(string Code, string Title, string? Trigger = null);
+    public const string OptionalTransitArrivalNotice = "TRANSIT_2027_ARRIVAL_NOTICE";
+    // Keep the document activity on the checklist, but never make it a transition prerequisite.
+    public static bool IsBlockingRule(string? code) => code != OptionalTransitArrivalNotice;
     public static bool SupportsTrigger(string? trigger) => trigger is null or Weight or Planning or Booking or Departure;
     public static Rule[] Rules(string department, string shipment, string? destinationCountry, string openingJson, IEnumerable<Service> services, string? originCountry = null, IReadOnlyCollection<string>? itineraryTransports = null, string? assignedOriginTeam = null)
     {
