@@ -162,6 +162,7 @@ public sealed class ConsolidationItineraryHttpPostgresTests
             Assert.AreEqual("2027-01-16", originProjection.RootElement.GetProperty("eta").GetString());
             Assert.AreEqual("QA-SEAL-II", legProjection.RootElement.GetProperty("equipment")[0].GetProperty("seal").GetString());
             Assert.AreEqual("QA VESSEL II", legProjection.RootElement.GetProperty("vessel").GetString());
+            Assert.AreEqual(new DateOnly(2027, 1, 16), OperationsItineraryCalendarPolicy.Date(leg.EstimatedArrivalAtUtc, leg.EstimatedArrivalOffsetMinutes));
             Assert.IsNull(leg.ActualDepartureAtUtc);
         }
 

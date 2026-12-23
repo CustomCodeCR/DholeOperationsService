@@ -40,6 +40,7 @@ public static class OperationsConsolidationTransportSynchronizer
             await db.Entry(operation).ReloadAsync(ct);
             if (operation.Status is "COMPLETED" or "CANCELLED" or "CLOSED") continue;
             bool changed = false, origin = false;
+            var previousOpening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
             if (OperationsConsolidationTransportProjection.OwnsOrigin(schedule, operation))
             {
                 var before = OperationsCargoMeasurements.Parse(operation.OpeningDataJson)["sharedTransport"]?.DeepClone();
@@ -56,6 +57,33 @@ public static class OperationsConsolidationTransportSynchronizer
             }
             var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
             var shipment = opening["shipmentType"]?.ToString()?.Trim().ToUpperInvariant() ?? operation.ModalityCode;
+            if (origin)
+            {
+                var route = await db.ItineraryLegs.Where(l => l.CaseId == id && l.Status != "CANCELLED").ToArrayAsync(ct);
+                var (departure, arrival) = OperationsItineraryCalendarPolicy.OriginLegs(opening, route);
+                var departureChanged = previousOpening["etm"]?.ToString() != opening["etm"]?.ToString();
+                var arrivalChanged = previousOpening["eta"]?.ToString() != opening["eta"]?.ToString();
+                // No implicit allocation or cross-HUB synchronization: only unlinked
+                // origin boundaries inherit these dates. Explicit linked legs are handled below.
+                foreach (var leg in route.Where(l => l.Status != "COMPLETED" && l.ConsolidationScheduleId == null &&
+                    (departureChanged && l.Id == departure?.Id || arrivalChanged && l.Id == arrival?.Id)))
+                {
+                    var before = new { leg.EstimatedDepartureAtUtc, leg.EstimatedArrivalAtUtc, leg.Version };
+                    var etd = departureChanged && leg.Id == departure?.Id ? OperationsItineraryCalendarPolicy.Date(opening["etm"]?.ToString())
+                        : OperationsItineraryCalendarPolicy.Date(leg.EstimatedDepartureAtUtc, leg.EstimatedDepartureOffsetMinutes);
+                    var eta = arrivalChanged && leg.Id == arrival?.Id ? OperationsItineraryCalendarPolicy.Date(opening["eta"]?.ToString())
+                        : OperationsItineraryCalendarPolicy.Date(leg.EstimatedArrivalAtUtc, leg.EstimatedArrivalOffsetMinutes);
+                    if (!OperationsItineraryCalendarPolicy.Valid(etd, eta)) continue;
+                    var dateChanged = departureChanged && leg.Id == departure?.Id && OperationsItineraryCalendarPolicy.SetDeparture(leg, etd, "CONSOLIDATION");
+                    dateChanged |= arrivalChanged && leg.Id == arrival?.Id && OperationsItineraryCalendarPolicy.SetArrival(leg, eta, "CONSOLIDATION");
+                    if (!dateChanged) continue;
+                    leg.Version++;
+                    OperationsAuditWriter.Case(db, id, leg.TransitStageId, actor, "operations.itinerary.estimates.synchronized",
+                        before, new { leg.Id, leg.EstimatedDepartureAtUtc, leg.EstimatedArrivalAtUtc, leg.Version });
+                    db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.itinerary.changed.v1",
+                        JsonSerializer.Serialize(new { caseId = id, legId = leg.Id, version = operation.Version + 1 })));
+                }
+            }
             var legs = await db.ItineraryLegs.Where(l => l.CaseId == id && l.ConsolidationScheduleId == schedule.Id && l.Status != "CANCELLED").ToArrayAsync(ct);
             foreach (var leg in legs)
             {

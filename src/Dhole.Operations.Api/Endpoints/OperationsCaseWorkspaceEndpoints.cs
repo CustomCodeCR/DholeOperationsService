@@ -1098,9 +1098,16 @@ public static class OperationsCaseWorkspaceEndpoints
             }
             var etd = data["etm"]?.ToString();
             var eta = data["eta"]?.ToString();
+            // When migrating a single changed AIR field to a calendar date, validate
+            // against the other field's original local day without rewriting it.
+            var calendarInput = input.Etd?.Length == 10 || input.Eta?.Length == 10;
+            var validateEtd = calendarInput && input.Etd is null ? OperationsItineraryCalendarPolicy.Text(OperationsItineraryCalendarPolicy.Date(etd)) : etd;
+            var validateEta = calendarInput && input.Eta is null ? OperationsItineraryCalendarPolicy.Text(OperationsItineraryCalendarPolicy.Date(eta)) : eta;
             if ((input.Etd is not null || input.Eta is not null) &&
-                !OperationsOriginTransitDuration.TryMergePlanning(etd, eta, input.Etd, input.Eta, out etd, out eta, transportType == "AIR"))
+                !OperationsOriginTransitDuration.TryMergePlanning(validateEtd, validateEta, input.Etd, input.Eta, out _, out _, transportType == "AIR"))
                 return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_PLANNING_INVALID" });
+            etd = input.Etd?.Trim() ?? etd;
+            eta = input.Eta?.Trim() ?? eta;
             var consolidation = input.ConsolidationReference?.Trim() ?? data["consolidationReference"]?.ToString() ?? "";
             if (input.ConsolidationReference is not null && (consolidation.Length > 250 ||
                 (consolidation.Length > 0 && operation.ModalityCode is not ("LCL" or "LTL"))))
@@ -1365,6 +1372,37 @@ public static class OperationsCaseWorkspaceEndpoints
                         serviceId = newPickupService.Id, newPickupService.ServiceCode, newPickupReview.Reason, requestedBy = actor.Value,
                         requestedAtUtc = newPickupReview.RequestedAtUtc, quoteId = operation.SourceQuoteId, acceptedOptionId = operation.SourceQuoteOptionId })));
             }
+            // Synchronize only the Origin POL/POE boundaries in the same transaction.
+            // Each later HUB leg retains its own estimates and actual timestamps.
+            var departureChanged = input.Etd is not null || !JsonNode.DeepEquals(previousData["etm"], data["etm"]);
+            var arrivalChanged = input.Eta is not null || !JsonNode.DeepEquals(previousData["eta"], data["eta"]);
+            if (departureChanged || arrivalChanged)
+            {
+                var itineraryLegs = await db.ItineraryLegs.Where(l => l.CaseId == id && l.Status != "CANCELLED").ToArrayAsync(ct);
+                var (originDeparture, originArrival) = OperationsItineraryCalendarPolicy.OriginLegs(data, itineraryLegs);
+                foreach (var leg in itineraryLegs.Where(l => departureChanged && l.Id == originDeparture?.Id || arrivalChanged && l.Id == originArrival?.Id))
+                {
+                    if (db.Entry(leg).State == EntityState.Deleted || leg.Status == "CANCELLED") continue;
+                    var beforeLeg = new { leg.EstimatedDepartureAtUtc, leg.EstimatedArrivalAtUtc, leg.Version };
+                    var departureDate = departureChanged && leg.Id == originDeparture?.Id
+                        ? OperationsItineraryCalendarPolicy.Date(data["etm"]?.ToString())
+                        : OperationsItineraryCalendarPolicy.Date(leg.EstimatedDepartureAtUtc, leg.EstimatedDepartureOffsetMinutes);
+                    var arrivalDate = arrivalChanged && leg.Id == originArrival?.Id
+                        ? OperationsItineraryCalendarPolicy.Date(data["eta"]?.ToString())
+                        : OperationsItineraryCalendarPolicy.Date(leg.EstimatedArrivalAtUtc, leg.EstimatedArrivalOffsetMinutes);
+                    if (!OperationsItineraryCalendarPolicy.Valid(departureDate, arrivalDate))
+                        return Results.Conflict(new { code = "OPERATIONS_ESTIMATES_INVALID" });
+                    var changed = departureChanged && leg.Id == originDeparture?.Id && OperationsItineraryCalendarPolicy.SetDeparture(leg, departureDate, "ORIGIN");
+                    changed |= arrivalChanged && leg.Id == originArrival?.Id && OperationsItineraryCalendarPolicy.SetArrival(leg, arrivalDate, "ORIGIN");
+                    if (!changed) continue;
+                    if (leg.Status == "COMPLETED") return Results.Conflict(new { code = "OPERATIONS_ITINERARY_HISTORY_PROTECTED" });
+                    leg.Version++;
+                    OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.itinerary.estimates.synchronized", beforeLeg,
+                        new { leg.Id, leg.EstimatedDepartureAtUtc, leg.EstimatedArrivalAtUtc, leg.Version });
+                    db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.itinerary.changed.v1",
+                        JsonSerializer.Serialize(new { caseId = id, version = operation.Version + 1 })));
+                }
+            }
             operation.Version++;
             operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
             if (bookingChanged)
@@ -1379,6 +1417,8 @@ public static class OperationsCaseWorkspaceEndpoints
                 before, new { etd, eta, consolidation, po = data["clientPoReference"], invoice = data["invoiceReference"] });
             await OperationsOutboxFactory.QueueScheduleChangeAsync(db, operation, "ETD",
                 before.etd?.ToString(), data["etm"]?.ToString(), "Origen", ct);
+            await OperationsOutboxFactory.QueueScheduleChangeAsync(db, operation, "ETA",
+                before.eta?.ToString(), data["eta"]?.ToString(), "Origen", ct);
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
                 JsonSerializer.Serialize(new { caseId = id, stageId = stage.Id, version = operation.Version })));
             if (cargoChanged)

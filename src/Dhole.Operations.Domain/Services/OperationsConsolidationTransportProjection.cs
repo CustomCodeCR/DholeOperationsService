@@ -100,10 +100,23 @@ public static class OperationsConsolidationTransportProjection
     public static bool ApplyLeg(OperationsItineraryLeg leg, Snapshot snapshot)
     {
         var json = Serialize(snapshot);
-        if (leg.ConsolidationTransportSnapshotJson is not null &&
-            JsonNode.DeepEquals(JsonNode.Parse(leg.ConsolidationTransportSnapshotJson), JsonNode.Parse(json))) return false;
+        var previous = leg.ConsolidationTransportSnapshotJson is null ? null : JsonNode.Parse(leg.ConsolidationTransportSnapshotJson);
+        var changed = !JsonNode.DeepEquals(previous, JsonNode.Parse(json));
         leg.ConsolidationTransportSnapshotJson = json;
-        // No fabricated UTC timestamps and never replace actual execution data.
-        return true;
+        // The existing itinerary calendar policy encodes dates, never actual movement times.
+        if (leg.Status is "COMPLETED" or "CANCELLED") return changed;
+        var sameSchedule = previous?["scheduleId"]?.ToString() == snapshot.ScheduleId.ToString("D");
+        var ownsDeparture = snapshot.Etd is not null || sameSchedule && previous?["etd"] is not null;
+        var ownsArrival = snapshot.Eta is not null || sameSchedule && previous?["eta"] is not null;
+        var etd = ownsDeparture ? OperationsItineraryCalendarPolicy.Date(snapshot.Etd)
+            : OperationsItineraryCalendarPolicy.Date(leg.EstimatedDepartureAtUtc, leg.EstimatedDepartureOffsetMinutes);
+        var eta = ownsArrival ? OperationsItineraryCalendarPolicy.Date(snapshot.Eta)
+            : OperationsItineraryCalendarPolicy.Date(leg.EstimatedArrivalAtUtc, leg.EstimatedArrivalOffsetMinutes);
+        if (OperationsItineraryCalendarPolicy.Valid(etd, eta))
+        {
+            if (ownsDeparture) changed |= OperationsItineraryCalendarPolicy.SetDeparture(leg, etd, "CONSOLIDATION");
+            if (ownsArrival) changed |= OperationsItineraryCalendarPolicy.SetArrival(leg, eta, "CONSOLIDATION");
+        }
+        return changed;
     }
 }
