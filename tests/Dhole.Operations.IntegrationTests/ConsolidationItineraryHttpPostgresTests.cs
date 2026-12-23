@@ -108,7 +108,11 @@ public sealed class ConsolidationItineraryHttpPostgresTests
         await db.SaveChangesAsync();
         await db.Entry(operation).ReloadAsync();
         var originalOpening = operation.OpeningDataJson;
-        Grant(write + " operations.transit.read operations.transit.update");
+        // Origin-only planner can select and link a Transit-owned draft without execution privileges.
+        Grant(read + " " + ConsolidationItineraryAccess.Link + " operations.origin.read operations.origin.update");
+        var contextList = await client.GetFromJsonAsync<JsonElement>(path + "/?search=" +
+            Uri.EscapeDataString(name) + "&planningCaseId=" + operation.Id + "&planningLegId=" + leg.Id);
+        Assert.IsTrue(contextList.GetProperty("items").EnumerateArray().Single(x => x.GetProperty("id").GetGuid() == id).GetProperty("canLink").GetBoolean());
         using var legLinked = await client.PostAsJsonAsync(path + "/" + id + "/cases",
             new { idtra = operation.Idtra, legId = leg.Id, expectedCaseVersion = operation.Version, expectedLegVersion = leg.Version });
         Assert.AreEqual(HttpStatusCode.OK, legLinked.StatusCode, await legLinked.Content.ReadAsStringAsync());

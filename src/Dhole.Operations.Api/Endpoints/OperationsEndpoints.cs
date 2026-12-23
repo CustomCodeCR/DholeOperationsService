@@ -284,6 +284,13 @@ public static class OperationsEndpoints
                     Stages = x.Stages.Where(s => !documentOnly || s.DepartmentCode == "DOCUMENTACION").Select(s => new { s.Id, s.DepartmentCode, s.Status, s.TeamId, s.Version })
                 }).SingleAsync(ct);
             var opening = OperationsOriginDetails.ReadForClient(result.OpeningDataJson);
+            if (!documentOnly && result.Status is not ("COMPLETED" or "CANCELLED"))
+            {
+                var dates = OperationsCargoMeasurements.Parse(opening);
+                var legs = await db.ItineraryLegs.AsNoTracking().Where(l => l.CaseId == id && l.Status != "CANCELLED").ToArrayAsync(ct);
+                OperationsItineraryCalendarPolicy.ProjectOrigin(dates, legs);
+                opening = dates.ToJsonString();
+            }
             if (documentOnly)
             {
                 var shared = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(opening));
