@@ -558,6 +558,8 @@ public static class OperationsCaseWorkspaceEndpoints
                     if (!OperationsCargoDetail.PreservesEquipment(OperationsCargoDetail.Read(operation.CargoDetailJson),
                         OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(before.OpeningDataJson)),incoming))
                         return Results.Conflict(new { code = "OPERATIONS_CARGO_DETAIL_EQUIPMENT_REVIEW_REQUIRED" });
+                    OperationsConsolidationTransportProjection.PreserveInheritedOrigin(incoming,
+                        OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(before.OpeningDataJson)));
                     operation.OpeningDataJson = incoming.ToJsonString();
                 }
                 catch (ArgumentException) { return Results.BadRequest(new { code = "OPERATIONS_OPENING_MEASUREMENT_INVALID" }); }
@@ -1296,6 +1298,7 @@ public static class OperationsCaseWorkspaceEndpoints
                 if (outcome.Error is not null) return outcome.Error;
                 cargoChanged = outcome.Changed;
             }
+            OperationsConsolidationTransportProjection.PreserveInheritedOrigin(data, previousData);
             operation.OpeningDataJson = data.ToJsonString();
             if (input.Status is not null)
             {

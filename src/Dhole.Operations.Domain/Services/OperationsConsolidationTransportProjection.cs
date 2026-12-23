@@ -72,6 +72,31 @@ public static class OperationsConsolidationTransportProjection
         return true;
     }
 
+    /// <summary>Case edits cannot overwrite an itinerary-owned value or forge a transport snapshot.
+    /// A change of association retains the previous snapshot only as history.</summary>
+    public static void PreserveInheritedOrigin(JsonObject data, JsonObject previous)
+    {
+        var snapshot = previous["sharedTransport"] as JsonObject;
+        if (snapshot is null) { data.Remove("sharedTransport"); return; }
+        data["sharedTransport"] = snapshot.DeepClone();
+        var scheduleId = snapshot["scheduleId"]?.ToString();
+        if (!Guid.TryParse(scheduleId, out var owningId) ||
+            !(Guid.TryParse(data["sharedItineraryId"]?.ToString(), out var shared) && shared == owningId ||
+              Guid.TryParse(data["consolidationId"]?.ToString(), out var pricing) && pricing == owningId)) return;
+        void Restore(string field, string snapshotField)
+        {
+            if (snapshot[snapshotField] is not null)
+                data[field] = snapshot[snapshotField]!.DeepClone();
+        }
+        Restore("etm", "etd"); Restore("eta", "eta");
+        if (snapshot["modality"]?.ToString() == "LCL")
+        {
+            Restore("departureVessel", "vessel"); Restore("departureVoyage", "voyage");
+            Restore("bookingNumber", "booking");
+        }
+        else Restore("roadReservationReference", "booking");
+    }
+
     public static bool ApplyLeg(OperationsItineraryLeg leg, Snapshot snapshot)
     {
         var json = Serialize(snapshot);
