@@ -111,10 +111,8 @@ public static class OperationsItineraryEndpoints
             OperationsItineraryCalendarPolicy.SeedMissing(opening, legs);
             var shipment = OperationsWorkflow2027Endpoints.Shipment(operation);
             var regionalHub = OperationsRegionalHubPolicy.IsRoute(legs, shipment);
-            Guid OwnerId(OperationsItineraryLeg leg) => regionalHub ? OperationsRegionalHubPolicy.OwnerStageId(leg, legs, now) :
-                OperationsPanamaHandoffPolicy.OwnerStageId(leg, panamaRoute, now);
-            string OwnerDepartment(OperationsItineraryLeg leg) => regionalHub ? OperationsRegionalHubPolicy.OwnerDepartment(leg, legs, now) :
-                OperationsPanamaHandoffPolicy.PanamaOwns(leg, panamaRoute, now) ? "PANAMA" : "TRANSITO";
+            Guid OwnerId(OperationsItineraryLeg leg) => OperationsPanamaHandoffPolicy.EffectiveOwnerStageId(leg, legs, regionalHub, now);
+            string OwnerDepartment(OperationsItineraryLeg leg) => OperationsPanamaHandoffPolicy.EffectiveOwnerDepartment(leg, legs, regionalHub, now);
             bool HubOwns(OperationsItineraryLeg leg) => OwnerDepartment(leg) != "TRANSITO";
             bool CanEditLeg(OperationsItineraryLeg leg) => HubOwns(leg)
                 ? workflowEnabled && OperationsWorkflow2027Endpoints.HasHubRoadAccess(http, OwnerDepartment(leg)) &&
@@ -472,9 +470,8 @@ public static class OperationsItineraryEndpoints
                 var now = DateTimeOffset.UtcNow;
                 var ordered = allLegs.OrderBy(l=>l.Sequence).ToArray();
                 var regionalHub = OperationsRegionalHubPolicy.IsRoute(ordered, OperationsWorkflow2027Endpoints.Shipment(operation));
-                var ownerId = regionalHub ? OperationsRegionalHubPolicy.OwnerStageId(leg, ordered, now) : OperationsPanamaHandoffPolicy.OwnerStageId(leg, route, now);
-                var ownerDepartment = regionalHub ? OperationsRegionalHubPolicy.OwnerDepartment(leg, ordered, now) :
-                    OperationsPanamaHandoffPolicy.PanamaOwns(leg, route, now) ? "PANAMA" : "TRANSITO";
+                var ownerId = OperationsPanamaHandoffPolicy.EffectiveOwnerStageId(leg, ordered, regionalHub, now);
+                var ownerDepartment = OperationsPanamaHandoffPolicy.EffectiveOwnerDepartment(leg, ordered, regionalHub, now);
                 var ownsExecution = (ownerDepartment != "TRANSITO" ? config.GetValue<bool>("OperationsWorkflow2027:Enabled") && OperationsWorkflow2027Endpoints.HasHubRoadAccess(http, ownerDepartment) :
                     Has(http, "operations.transit.read") && Has(http, "operations.transit.update")) &&
                     await db.CaseStages.AsNoTracking().AnyAsync(s => s.Id == ownerId && s.CaseId == id &&

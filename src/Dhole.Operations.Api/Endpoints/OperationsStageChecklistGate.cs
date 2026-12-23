@@ -23,7 +23,7 @@ internal static class OperationsStageChecklistGate
         var serviceEntities = await db.CaseServiceLines.AsNoTracking().Where(s => s.CaseId == operation.Id).ToArrayAsync(ct);
         var services = serviceEntities.Select(s=>new OperationsChecklistPolicy.Service(s.ServiceCode,s.ServiceName)).ToArray();
         var legs = await db.ItineraryLegs.AsNoTracking().Where(l => l.CaseId == operation.Id && l.Status != "CANCELLED").ToArrayAsync(ct);
-        var transports = legs.Select(l => l.TransportCode).ToArray();
+        var transports = OperationsPanamaHandoffPolicy.ChecklistTransports(stage.DepartmentCode, legs);
         var assignedTeam = await db.Teams.AsNoTracking().Where(t => t.Id == stage.TeamId && t.CompanyId == operation.CompanyId).Select(t => t.Name).SingleOrDefaultAsync(ct);
         var rules = OperationsChecklistPolicy.Rules(stage.DepartmentCode, operation.ModalityCode,
             operation.DestinationCountryCode, operation.OpeningDataJson, services, operation.OriginCountryCode, transports, assignedTeam);
@@ -76,7 +76,7 @@ internal static class OperationsStageChecklistGate
         await db.SaveChangesAsync(ct);
         var pending = await PendingAsync(db, operation, stage, transitionRule, ct);
         if (pending.Length != 0)
-            return Results.Conflict(new { code = "OPERATIONS_STAGE_CHECKLIST_INCOMPLETE", stageId = stage.Id, pendingCount = pending.Length });
+            return Results.Conflict(new { code = "OPERATIONS_STAGE_CHECKLIST_INCOMPLETE", stageId = stage.Id, pendingCount = pending.Length, pendingCodes = pending });
         if (transitionRule is not null)
         {
             var tasks = await db.CaseTasks.Where(t => t.CaseId == operation.Id && t.CaseStageId == stage.Id &&

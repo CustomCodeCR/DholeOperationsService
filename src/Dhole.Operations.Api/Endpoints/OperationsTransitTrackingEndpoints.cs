@@ -110,10 +110,13 @@ internal static class OperationsTransitTrackingEndpoints
             var editable = canWrite && !panamaEntryArrived && (panama || stage.DepartmentCode == "TRANSITO" || departure.HasValue);
             var arrived = panama ? road?.ActualArrivalAtUtc : panamaEntryArrived ? route!.Entry.ActualArrivalAtUtc :
                 legs.Length > 0 ? (legs.All(x => x.ActualArrivalAtUtc.HasValue && x.Status == "COMPLETED") ? legs.Last().ActualArrivalAtUtc : null) : data.LegacyArrivalAt;
+            var localDelivery = OperationsPanamaHandoffPolicy.LocalDelivery(legs);
+            if (!panama && localDelivery is not null && legs.Where(x => x.Id != localDelivery.Road.Id).All(x => OperationsPanamaHandoffPolicy.Arrived(x, now)))
+                arrived = localDelivery.Entry.ActualArrivalAtUtc;
             var finalLeg = legs.LastOrDefault();
             var finalReady = finalLeg is not null && finalLeg.DestinationKind == "FINAL" &&
                 finalLeg.ToCountryCode == c.DestinationCountryCode && finalLeg.DestinationStageId.HasValue &&
-                legs.All(x => x.TransitStageId == stage.Id && x.Status == "COMPLETED" && x.ActualArrivalAtUtc.HasValue);
+                legs.Where(x => x.Id != localDelivery?.Road.Id).All(x => x.TransitStageId == stage.Id && OperationsPanamaHandoffPolicy.Arrived(x, now));
             h.Response.Headers.CacheControl = "private, no-store";
             return Results.Ok(new { caseId = id, caseVersion = c.Version, stageId = stage.Id, ownerDepartment = stage.DepartmentCode, transport = panama ? "ROAD" : Mode(c), canEdit = editable,
                 hasLegs = legs.Length > 0, departureAt = departure, arrivalAt = arrived, legacyEta = data.LegacyEta,
@@ -124,7 +127,7 @@ internal static class OperationsTransitTrackingEndpoints
                 panamaHandoffPending,
                 canHandoff = stage.DepartmentCode == "TRANSITO" && canWrite && OperationsCaseAccess.HasScope(h.User, "dhole.operations.transit.handoff") && arrived.HasValue && OperationsWorkflow2027Policy.SupportedDestination(c.DestinationCountryCode, c) &&
                     (panamaHandoffPending || (editable && (legs.Length == 0 ? Direct(c) : finalReady))),
-                canReviewOrigin = !panama && editable && (Mode(c) == "MARITIME" || legs.Any(x => x.TransportCode == "MARITIME")),
+                canReviewOrigin = !panama && canWrite && (Mode(c) == "MARITIME" || legs.Any(x => x.TransportCode == "MARITIME")),
                 originReview = new { isCurrent = OperationsTransitTrackingPolicy.ReviewIsCurrent(data.OriginReview, OperationsCargoMeasurements.Parse(c.OpeningDataJson)),
                     reviewedAt = data.OriginReview?.ReviewedAt, reviewerId = data.OriginReview?.ReviewerId, reason = data.OriginReview?.Reason },
                 observations = data.Observations });
@@ -296,6 +299,7 @@ internal static class OperationsTransitTrackingEndpoints
                 if ((Mode(c) == "MARITIME" || legs.Any(x => x.TransportCode == "MARITIME")) &&
                     !OperationsTransitTrackingPolicy.ReviewIsCurrent(TransitTracking.Read(stage.TransitTrackingJson).OriginReview, OperationsCargoMeasurements.Parse(c.OpeningDataJson)))
                     return Conflict("OPERATIONS_TRANSIT_ORIGIN_REVIEW_REQUIRED");
+                var localDelivery = OperationsPanamaHandoffPolicy.LocalDelivery(legs);
                 var final = legs.LastOrDefault();
                 if (final is null)
                 {
@@ -303,7 +307,7 @@ internal static class OperationsTransitTrackingEndpoints
                         return Conflict("OPERATIONS_DESTINATION_UNVERIFIED");
                 }
                 else if (final.DestinationKind != "FINAL" || final.ToCountryCode != c.DestinationCountryCode ||
-                    !final.DestinationStageId.HasValue || legs.Any(x => x.TransitStageId != stage.Id || x.Status != "COMPLETED" || !x.ActualArrivalAtUtc.HasValue))
+                    !final.DestinationStageId.HasValue || legs.Where(x => x.Id != localDelivery?.Road.Id).Any(x => x.TransitStageId != stage.Id || !OperationsPanamaHandoffPolicy.Arrived(x, handoffNow)))
                     return Conflict("OPERATIONS_DESTINATION_UNVERIFIED");
                 var department = OperationsItineraryPolicy.DestinationDepartment(c.DestinationCountryCode!);
                 var destination = await db.CaseStages.SingleOrDefaultAsync(x => x.CaseId == id && x.DepartmentCode == department, ct);
