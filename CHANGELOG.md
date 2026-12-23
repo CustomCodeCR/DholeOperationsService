@@ -1,3 +1,7 @@
+## [1.28.2] - 2026-12-23 (PATCH P0)
+
+- Aviso de arribo opcional, no bloqueante; revisión de Origen coherente con la confirmación registrada y reparación idempotente del checklist. Regresión de transferencia sin aviso, sin alterar permisos ni historial. CI y staging obligatorios.
+
 ## [1.28.1] - 2026-12-23 (borrador, no integrar)
 
 - Seguimiento manual compatible con evidencia auditada; propiedad de entrega nacional final y transferencia sin esperar el tramo terrestre de Destino; códigos de bloqueo explícitos. Validación CI/staging pendiente.

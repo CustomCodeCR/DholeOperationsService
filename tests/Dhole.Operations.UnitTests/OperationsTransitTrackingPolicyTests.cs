@@ -138,6 +138,15 @@ public sealed class OperationsTransitTrackingPolicyTests
         }
     }
     [TestMethod]
+    public void ArrivalNoticeNeverBlocksButRealRequirementsStillDo()
+    {
+        var notice = new Dhole.Operations.Domain.Models.OperationsCaseTask { RuleCode = "TRANSIT_2027_ARRIVAL_NOTICE", Status = "PENDING", IsBlocking = true };
+        var rules = new[] { new OperationsChecklistPolicy.Rule("TRANSIT_2027_ARRIVAL_NOTICE", "Aviso"), new OperationsChecklistPolicy.Rule("TRANSIT_2027_ORIGIN_REVIEW", "Origen") };
+        CollectionAssert.AreEqual(new[] { "TRANSIT_2027_ORIGIN_REVIEW" }, OperationsStageChecklistPolicy.Pending(rules, new[] { notice }));
+        Assert.IsEmpty(OperationsStageChecklistPolicy.Pending(rules.Take(1), Array.Empty<Dhole.Operations.Domain.Models.OperationsCaseTask>()));
+        Assert.IsFalse(OperationsChecklistPolicy.IsBlockingRule(notice.RuleCode));
+    }
+    [TestMethod]
     public void OriginReviewChecklistAppliesToMaritimeOnly()
     {
         var maritime = OperationsChecklistPolicy.Rules("TRANSITO", "FCL", "CR", """{"transportType":"MARITIME"}""", []);

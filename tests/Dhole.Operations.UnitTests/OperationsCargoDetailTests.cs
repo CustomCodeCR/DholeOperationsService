@@ -10,6 +10,24 @@ public sealed class OperationsCargoDetailTests
         3,new(350,"KG"),new(300,"KG"),null,new(120,100,150,"CM"),true);
 
     [TestMethod]
+    public void TransitReviewUsesRecordedOpeningFingerprintNotDerivedCargoTotals()
+    {
+        var operation = new Dhole.Operations.Domain.Models.OperationsCase {
+            ModalityCode = "FCL",
+            OpeningDataJson = """{"transportType":"MARITIME","equipment":[{"quantity":1,"equipmentType":"40HC"}],"equipmentUnits":[{"containerNumber":"ABC"}]}"""
+        };
+        var opening = OperationsCargoMeasurements.Parse(operation.OpeningDataJson);
+        var equipment = EquipmentFor(operation.Id, opening)[0].Id;
+        var detail = new Detail("FCL",6000,[NewLine(equipment)]) with { ConfirmedAtUtc = DateTimeOffset.UtcNow };
+        operation.CargoDetailJson = System.Text.Json.JsonSerializer.Serialize(detail);
+        var review = new TransitOriginReview(OperationsTransitTrackingPolicy.OriginFingerprint(operation), DateTimeOffset.UtcNow, Guid.NewGuid(), null);
+        Assert.IsTrue(OperationsTransitTrackingPolicy.ReviewIsCurrent(review, operation));
+        Assert.IsFalse(OperationsTransitTrackingPolicy.ReviewIsCurrent(review, OperationalFacts(operation.Id, operation.OpeningDataJson, operation.CargoDetailJson)));
+        operation.OpeningDataJson = operation.OpeningDataJson.Replace("ABC","DEF");
+        Assert.IsFalse(OperationsTransitTrackingPolicy.ReviewIsCurrent(review, operation));
+    }
+
+    [TestMethod]
     public void ReportedFclDraftUsesTotalsWithoutRequiringDimensions()
     {
         var equipment=Guid.NewGuid();

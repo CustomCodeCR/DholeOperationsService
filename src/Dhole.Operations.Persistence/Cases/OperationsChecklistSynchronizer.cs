@@ -64,6 +64,11 @@ public static class OperationsChecklistSynchronizer
                     var existing = tasks.SingleOrDefault(t => t.CaseStageId == stage.Id && t.RuleCode == rule.Code);
                     if (existing is not null)
                     {
+                        if (!OperationsChecklistPolicy.IsBlockingRule(rule.Code) && existing.IsBlocking)
+                        {
+                            existing.IsBlocking = false; existing.Version++; existing.UpdatedAtUtc = DateTimeOffset.UtcNow; changed = true;
+                            OperationsAuditWriter.Case(db, caseId, stage.Id, Guid.Empty, "operations.checklist.requirement.updated", null, new { existing.Id, existing.RuleCode, existing.IsBlocking });
+                        }
                         if (existing.Status == "SKIPPED" && OperationsDestinationCommonPolicy.IsRule(existing.RuleCode) && existing.CreatedBy == Guid.Empty)
                         {
                             existing.Status="PENDING"; existing.CompletedAtUtc=null; existing.CompletedBy=null; existing.CompletionSource=null;
@@ -78,7 +83,7 @@ public static class OperationsChecklistSynchronizer
                         continue;
                     }
                     var task = new OperationsCaseTask { CaseId = caseId, CaseStageId = stage.Id, Title = rule.Title, RuleCode = rule.Code,
-                        AutomaticTrigger = rule.Trigger, CreatedBy = Guid.Empty };
+                        AutomaticTrigger = rule.Trigger, CreatedBy = Guid.Empty, IsBlocking = OperationsChecklistPolicy.IsBlockingRule(rule.Code) };
                     tasks.Add(task); db.CaseTasks.Add(task); changed = true;
                 }
                 // If the underlying condition disappears, cancel only untouched generated activities.
@@ -171,7 +176,7 @@ public static class OperationsChecklistSynchronizer
                 rules.Any(r => r.Code == "TRANSIT_2027_ORIGIN_REVIEW"))
             {
                 var review = TransitTracking.Read(stage.TransitTrackingJson).OriginReview;
-                var current = OperationsTransitTrackingPolicy.ReviewIsCurrent(review, opening);
+                var current = OperationsTransitTrackingPolicy.ReviewIsCurrent(review, operation);
                 foreach (var task in tasks.Where(t => t.CaseStageId == stage.Id && t.RuleCode == "TRANSIT_2027_ORIGIN_REVIEW" &&
                     (t.OwnerTeamId == null || t.OwnerTeamId == stage.TeamId)))
                 {

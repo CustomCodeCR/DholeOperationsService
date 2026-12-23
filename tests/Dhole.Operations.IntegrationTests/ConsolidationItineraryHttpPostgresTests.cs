@@ -446,26 +446,42 @@ public sealed class ConsolidationItineraryHttpPostgresTests
             Assert.AreEqual(HttpStatusCode.OK, reviewed.StatusCode, await reviewed.Content.ReadAsStringAsync());
         Assert.AreEqual("COMPLETED", (await TaskRow("TRANSIT_2027_ORIGIN_REVIEW")).Status);
         Assert.AreEqual("PENDING", (await TaskRow("TRANSIT_2027_ARRIVAL_NOTICE")).Status);
-        // Persist a genuine operational document registration (synthetic file identity).
-        var notice = new OperationsDocument { CaseId = operation.Id, OwnerStageId = transit.Id,
-            AccessClass = OperationsDocumentPolicy.Operational, DocumentTypeCode = "CLIENT_ARRIVAL_NOTICE" };
-        var version = new OperationsDocumentVersion { DocumentId = notice.Id, StorageFileId = Guid.NewGuid(),
-            VersionNumber = 1, FileName = "qa-arrival.pdf", MimeType = "application/pdf", UploadedBy = actor };
-        db.AddRange(notice, version); await db.SaveChangesAsync();
-        notice.CurrentVersionId = version.Id; await db.SaveChangesAsync();
+        // Reproduce existing 7.29.1 records: posted review, stale generated task,
+        // and arrival notice still marked blocking. No document or email is generated.
+        await db.CaseTasks.Where(t => t.CaseStageId == transit.Id && t.RuleCode == "TRANSIT_2027_ORIGIN_REVIEW")
+            .ExecuteUpdateAsync(p => p.SetProperty(t => t.Status, "PENDING").SetProperty(t => t.CompletedBy, (Guid?)null)
+                .SetProperty(t => t.CompletedAtUtc, (DateTimeOffset?)null).SetProperty(t => t.CompletionSource, (string?)null));
+        await db.CaseTasks.Where(t => t.CaseStageId == transit.Id && t.RuleCode == "TRANSIT_2027_ARRIVAL_NOTICE")
+            .ExecuteUpdateAsync(p => p.SetProperty(t => t.IsBlocking, true));
         db.ChangeTracker.Clear();
-        await Reconcile();
-        Assert.AreEqual("COMPLETED", (await TaskRow("TRANSIT_2027_ARRIVAL_NOTICE")).Status);
+        var persisted = await db.Cases.AsNoTracking().SingleAsync(c => c.Id == operation.Id);
+        var collaboration = await client.GetFromJsonAsync<JsonElement>(path + "/collaboration");
+        var reviewedRow = collaboration.GetProperty("tasks").EnumerateArray().Single(t => t.GetProperty("ruleCode").GetString() == "TRANSIT_2027_ORIGIN_REVIEW");
+        Assert.AreEqual("COMPLETED", reviewedRow.GetProperty("status").GetString());
+        var noticeRow = collaboration.GetProperty("tasks").EnumerateArray().Single(t => t.GetProperty("ruleCode").GetString() == "TRANSIT_2027_ARRIVAL_NOTICE");
+        Assert.IsFalse(noticeRow.GetProperty("isBlocking").GetBoolean());
+        var initialGate = collaboration.GetProperty("stageChecklistGates").EnumerateArray().Single(g => g.GetProperty("stageId").GetGuid() == transit.Id);
+        Assert.IsFalse(initialGate.GetProperty("pendingCodes").EnumerateArray().Any(p => p.GetString() is "TRANSIT_2027_ORIGIN_REVIEW" or "TRANSIT_2027_ARRIVAL_NOTICE"));
+        using (var replayReview = await client.PostAsJsonAsync(path + "/transit/origin-review", new { expectedCaseVersion = persisted.Version }))
+            Assert.AreEqual(HttpStatusCode.OK, replayReview.StatusCode, await replayReview.Content.ReadAsStringAsync());
+        Assert.AreEqual("COMPLETED", (await TaskRow("TRANSIT_2027_ORIGIN_REVIEW")).Status);
+        Assert.IsFalse((await TaskRow("TRANSIT_2027_ARRIVAL_NOTICE")).IsBlocking);
+        Assert.AreEqual(1, await db.CaseAuditEntries.CountAsync(x => x.CaseId == operation.Id && x.ActionCode == "operations.transit.origin.reviewed"));
         var pending = await db.CaseTasks.AsNoTracking().Where(t => t.CaseStageId == transit.Id && t.Status == "PENDING" &&
-            t.RuleCode != "TRANSIT_2027_DESTINATION_HANDOVER").ToArrayAsync();
+            t.RuleCode != "TRANSIT_2027_DESTINATION_HANDOVER" && t.RuleCode != "TRANSIT_2027_ARRIVAL_NOTICE").ToArrayAsync();
         foreach (var task in pending) await Complete(task.RuleCode!);
         Assert.AreEqual("PENDING", (await TaskRow("TRANSIT_2027_DESTINATION_HANDOVER")).Status);
+        Assert.AreEqual("PENDING", (await TaskRow("TRANSIT_2027_ARRIVAL_NOTICE")).Status);
+        var ready = await client.GetFromJsonAsync<JsonElement>(path + "/collaboration");
+        Assert.IsTrue(ready.GetProperty("stageChecklistGates").EnumerateArray().Single(g => g.GetProperty("stageId").GetGuid() == transit.Id).GetProperty("canAdvance").GetBoolean());
+        Assert.IsFalse(await db.Documents.AnyAsync(d => d.CaseId == operation.Id));
         var currentVersion = await db.Cases.AsNoTracking().Where(c => c.Id == operation.Id).Select(c => c.Version).SingleAsync();
         using (var handed = await client.PostAsJsonAsync(path + "/transit/handoff", new { expectedCaseVersion = currentVersion }))
             Assert.AreEqual(HttpStatusCode.OK, handed.StatusCode, await handed.Content.ReadAsStringAsync());
         Assert.AreEqual("COMPLETED", (await db.CaseStages.AsNoTracking().SingleAsync(x => x.Id == transit.Id)).Status);
         Assert.AreEqual("PENDING", (await db.CaseStages.AsNoTracking().SingleAsync(x => x.Id == destination.Id)).Status);
         Assert.AreEqual("COMPLETED", (await TaskRow("TRANSIT_2027_DESTINATION_HANDOVER")).Status);
+        Assert.AreEqual("PENDING", (await TaskRow("TRANSIT_2027_ARRIVAL_NOTICE")).Status);
         Assert.AreEqual("DRAFT", (await db.ItineraryLegs.AsNoTracking().SingleAsync(x => x.Id == road.Id)).Status);
         Assert.IsNull((await db.ItineraryLegs.AsNoTracking().SingleAsync(x => x.Id == road.Id)).ActualDepartureAtUtc);
         Assert.AreEqual(0, await db.StageAssignments.CountAsync(x => x.CaseStageId == transit.Id && x.ReleasedAtUtc == null));

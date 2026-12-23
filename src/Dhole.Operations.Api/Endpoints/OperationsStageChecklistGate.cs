@@ -40,6 +40,13 @@ internal static class OperationsStageChecklistGate
             (t.CaseStageId == stage.Id && (t.OwnerTeamId == null || t.OwnerTeamId == stage.TeamId) ||
              t.CaseStageId == null && t.OwnerTeamId == stage.TeamId)).ToArrayAsync(ct);
         var pending = OperationsStageChecklistPolicy.Pending(rules, tasks, transitionRule);
+        if (stage.DepartmentCode == "TRANSITO" && rules.Any(r => r.Code == "TRANSIT_2027_ORIGIN_REVIEW"))
+        {
+            // Gate and tracking read the same persisted confirmation; a stale derived row cannot override it.
+            var current = OperationsTransitTrackingPolicy.ReviewIsCurrent(TransitTracking.Read(stage.TransitTrackingJson).OriginReview, operation);
+            pending = pending.Where(code => code != "TRANSIT_2027_ORIGIN_REVIEW")
+                .Concat(current ? Array.Empty<string>() : new[] { "TRANSIT_2027_ORIGIN_REVIEW" }).ToArray();
+        }
         pending=pending.Concat(destinationChecks.Where(c=>!c.Complete).Select(c=>c.Code)).Distinct(StringComparer.Ordinal).ToArray();
         var opening = OperationsCargoDetail.OperationalFacts(operation.Id,operation.OpeningDataJson,operation.CargoDetailJson);
         if (stage.DepartmentCode == "COORDINACION_ORIGEN" && OperationsMaritimeChecklistPolicy.Applies(operation.ModalityCode, opening))
@@ -62,8 +69,8 @@ internal static class OperationsStageChecklistGate
         if (!OperationsFtlChecklistPolicy.Applies(operation.ModalityCode, opening)) return pending;
         var documents = await db.Documents.AsNoTracking().Where(d => d.Status != "REMOVED" && d.CaseId == operation.Id && d.OwnerStageId == stage.Id &&
             d.AccessClass == OperationsDocumentPolicy.Operational).ToArrayAsync(ct);
-        return pending.Concat(rules.Where(r => !OperationsFtlChecklistPolicy.CurrentFacts(r.Code, opening, documents) ||
-            (OperationsFtlChecklistPolicy.NeedsEvidence(r.Code) && !tasks.Any(t => t.RuleCode == r.Code && !string.IsNullOrWhiteSpace(t.Details))))
+        return pending.Concat(rules.Where(r => OperationsChecklistPolicy.IsBlockingRule(r.Code) && (!OperationsFtlChecklistPolicy.CurrentFacts(r.Code, opening, documents) ||
+            (OperationsFtlChecklistPolicy.NeedsEvidence(r.Code) && !tasks.Any(t => t.RuleCode == r.Code && !string.IsNullOrWhiteSpace(t.Details)))))
             .Select(r => r.Code)).Distinct(StringComparer.Ordinal).ToArray();
     }
 
