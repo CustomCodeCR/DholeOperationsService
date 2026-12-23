@@ -14,17 +14,98 @@ namespace Dhole.Operations.Api.Endpoints;
 
 public static class OperationsConsolidationItineraryEndpoints
 {
-    public sealed record SaveSchedule(string Name,string Modality,string Origin,string Destination,DateOnly? Cutoff,DateOnly? Etd,long? ExpectedVersion,string? CargoCutoffAt=null,string? DocumentCutoffAt=null);
+    public sealed record SaveSchedule(string Name,string Modality,string Origin,string Destination,DateOnly? Cutoff,DateOnly? Etd,long? ExpectedVersion,string? CargoCutoffAt=null,string? DocumentCutoffAt=null,TransportDraft? Transport=null);
     public sealed record LinkCase(string Idtra, Guid? LegId = null, long? ExpectedCaseVersion = null, long? ExpectedLegVersion = null);
     [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
     public sealed record ChangeDates(long ExpectedVersion, DateOnly? Cutoff, DateOnly? Etd);
     
+    public sealed record TransportEquipmentInput(Guid Id, string Number, string? Seal);
+    public sealed record TransportDraft(long ExpectedTransportVersion, DateOnly? Eta, string? Vessel, string? Voyage,
+        string? Booking, TransportEquipmentInput[] Equipment);
+    [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+    public sealed record SaveTransport(long ExpectedScheduleVersion, long ExpectedTransportVersion,
+        DateOnly? Eta, string? Vessel, string? Voyage, string? Booking, TransportEquipmentInput[] Equipment);
+
+    private static object TransportResponse(OperationsConsolidationSchedule schedule, OperationsConsolidationTransport? data) =>
+        new { scheduleId = schedule.Id, scheduleVersion = schedule.Version, transportVersion = data?.Version ?? 0,
+            schedule.Modality, schedule.Etd, eta = data?.Eta, vessel = data?.Vessel, voyage = data?.Voyage,
+            booking = data?.Booking, equipment = data?.Equipment.Where(e => e.Active).OrderBy(e => e.Id)
+                .Select(e => new TransportEquipmentInput(e.Id, e.Number, e.Seal)).ToArray() ?? [] };
+
+    private static async Task<(object? Response, IResult? Error)> PersistTransportAsync(OperationsDbContext db,
+        OperationsConsolidationSchedule schedule, TransportDraft input, Guid actor, CancellationToken ct)
+    {
+        if (input.ExpectedTransportVersion < 0 || input.Equipment is null ||
+            input.Equipment.Any(e => e is null || e.Id == Guid.Empty || string.IsNullOrWhiteSpace(e.Number)) ||
+            input.Equipment.Select(e => e.Id).Distinct().Count() != input.Equipment.Length)
+            return (null, Results.BadRequest(new { code = "OPERATIONS_CONSOLIDATION_TRANSPORT_INVALID" }));
+        var id = schedule.Id;
+            var row = await db.ConsolidationTransport.Include(x => x.Equipment).SingleOrDefaultAsync(x => x.ScheduleId == id, ct);
+            if ((row?.Version ?? 0) != input.ExpectedTransportVersion)
+                return (null, Results.Conflict(new { code = "OPERATIONS_CONSOLIDATION_TRANSPORT_VERSION_CONFLICT" }));
+
+            var proposed = new OperationsConsolidationTransport { ScheduleId = id, Version = (row?.Version ?? 0) + 1,
+                UpdatedBy = actor, UpdatedAtUtc = DateTimeOffset.UtcNow,
+                Eta = input.Eta, Vessel = NormalizeTransportText(input.Vessel), Voyage = NormalizeTransportText(input.Voyage),
+                Booking = NormalizeTransportText(input.Booking),
+                Equipment = input.Equipment.Select(e => new OperationsConsolidationEquipment
+                    { ScheduleId = id, Id = e.Id, Number = e.Number.Trim(), Seal = NormalizeTransportText(e.Seal) }).ToList() };
+            if (!OperationsConsolidationTransportPolicy.Valid(schedule, proposed))
+                return (null, Results.BadRequest(new { code = "OPERATIONS_CONSOLIDATION_TRANSPORT_INVALID" }));
+            var before = JsonSerializer.Serialize(TransportResponse(schedule, row));
+            if (row is null)
+            {
+                row = proposed;
+                db.ConsolidationTransport.Add(row);
+            }
+            else
+            {
+                var removed = row.Equipment.Where(e => e.Active && proposed.Equipment.All(p => p.Id != e.Id)).ToArray();
+                var removedIds = removed.Select(e => e.Id).ToArray();
+                if (proposed.Equipment.Any(e => row.Equipment.Any(old => old.Id == e.Id && !old.Active)) ||
+                    await db.ConsolidationEquipmentAssignments.AnyAsync(a => a.ScheduleId == id &&
+                        removedIds.Contains(a.EquipmentId) && a.RetiredAtUtc == null, ct))
+                    return (null, Results.Conflict(new { code = "OPERATIONS_CONSOLIDATION_EQUIPMENT_ASSIGNMENT_CONFLICT" }));
+
+                foreach (var old in removed) old.Active = false;
+                foreach (var next in proposed.Equipment)
+                {
+                    var existing = row.Equipment.SingleOrDefault(e => e.Id == next.Id);
+                    if (existing is null) row.Equipment.Add(next);
+                    else { existing.Number = next.Number; existing.Seal = next.Seal; }
+                }
+                row.Eta = proposed.Eta; row.Vessel = proposed.Vessel; row.Voyage = proposed.Voyage;
+                row.Booking = proposed.Booking; row.Version = proposed.Version;
+                row.UpdatedBy = proposed.UpdatedBy; row.UpdatedAtUtc = proposed.UpdatedAtUtc;
+            }
+            var after = TransportResponse(schedule, row);
+            OperationsAuditWriter.Entity(db, "OperationsConsolidationSchedule", id,
+                actor, "operations.consolidation-itinerary.transport.updated",
+                JsonSerializer.Deserialize<JsonElement>(before), after);
+            db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.consolidation-itinerary.changed.v1",
+                JsonSerializer.Serialize(new { scheduleId = id, version = schedule.Version, transportVersion = row.Version })));
+            try
+            {
+                await db.SaveChangesAsync(ct);
+                await OperationsConsolidationTransportSynchronizer.SynchronizeAsync(db, schedule, row, proposed.UpdatedBy, ct);
+            }
+            catch (DbUpdateConcurrencyException)
+            { return (null, Results.Conflict(new { code = "OPERATIONS_CONSOLIDATION_TRANSPORT_VERSION_CONFLICT" })); }
+
+        return (after, null);
+    }
+
+    public sealed record AssignTransportEquipment(Guid CaseId, Guid? LegId, long ExpectedTransportVersion, Guid[] EquipmentIds);
+
+    private static string? NormalizeTransportText(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
     private static bool Valid(SaveSchedule input) =>
         !string.IsNullOrWhiteSpace(input.Name) && input.Name.Length<=200 &&
         input.Modality is "LCL" or "LTL" or "FCL" or "FTL" or "AIR" &&
         !string.IsNullOrWhiteSpace(input.Origin) && input.Origin.Length<=250 &&
         !string.IsNullOrWhiteSpace(input.Destination) && input.Destination.Length<=250 &&
-        OperationsConsolidationSchedulePolicy.ValidDates(input.Cutoff,input.Etd) &&
+        (!input.Etd.HasValue || !input.Cutoff.HasValue || input.Cutoff.Value <= input.Etd.Value) &&
+        (input.Modality is "LCL" or "LTL" || input.Etd.HasValue && input.Transport is null) &&
         (string.IsNullOrEmpty(input.CargoCutoffAt) || OperationsOriginDetails.ValidCutoffInstant(input.CargoCutoffAt)) &&
         (string.IsNullOrEmpty(input.DocumentCutoffAt) || OperationsOriginDetails.ValidCutoffInstant(input.DocumentCutoffAt));
 
@@ -109,6 +190,11 @@ public static class OperationsConsolidationItineraryEndpoints
             OperationsAuditWriter.Entity(db,"OperationsConsolidationSchedule",row.Id,OperationsCaseAccess.UserId(http.User)!.Value,
                 "operations.consolidation-itinerary.created",null,row);
             await db.SaveChangesAsync(ct);
+            if (input.Transport is not null)
+            {
+                var (_, error) = await PersistTransportAsync(db, row, input.Transport, OperationsCaseAccess.UserId(http.User)!.Value, ct);
+                if (error is not null) return error;
+            }
             await tx.CommitAsync(ct);
             return Results.Created($"/api/operations/consolidation-itineraries/{row.Id}",new {row.Id,row.Version});
         });
@@ -134,7 +220,24 @@ public static class OperationsConsolidationItineraryEndpoints
             Notify(db,row);
             OperationsAuditWriter.Entity(db,"OperationsConsolidationSchedule",row.Id,OperationsCaseAccess.UserId(http.User)!.Value,
                 "operations.consolidation-itinerary.updated",before,row);
-            try { await db.SaveChangesAsync(ct); }
+            try
+            {
+                await db.SaveChangesAsync(ct);
+                if (input.Transport is not null)
+                {
+                    var (_, error) = await PersistTransportAsync(db, row, input.Transport, OperationsCaseAccess.UserId(http.User)!.Value, ct);
+                    if (error is not null) return error;
+                }
+                else
+                {
+                    var transport = await db.ConsolidationTransport.AsNoTracking().Include(x => x.Equipment).SingleOrDefaultAsync(x => x.ScheduleId == id, ct);
+                    if (transport is not null)
+                    {
+                        if (!OperationsConsolidationTransportPolicy.Valid(row, transport)) return Results.BadRequest(new {code="OPERATIONS_CONSOLIDATION_TRANSPORT_INVALID"});
+                        await OperationsConsolidationTransportSynchronizer.SynchronizeAsync(db, row, transport, OperationsCaseAccess.UserId(http.User)!.Value, ct);
+                    }
+                }
+            }
             catch (DbUpdateConcurrencyException) { return Results.Conflict(new {code="OPERATIONS_CONSOLIDATION_SCHEDULE_VERSION_CONFLICT"}); }
             await tx.CommitAsync(ct);
             return Results.Ok(new {row.Id,row.Version});
@@ -154,6 +257,9 @@ public static class OperationsConsolidationItineraryEndpoints
             if (input.ExpectedVersion < 1 || !input.Etd.HasValue ||
                 !OperationsConsolidationSchedulePolicy.ValidDates(input.Cutoff, input.Etd))
                 return Results.BadRequest(new { code = "OPERATIONS_CONSOLIDATION_SCHEDULE_INVALID" });
+            var storedEta = await db.ConsolidationTransport.AsNoTracking().Where(t => t.ScheduleId == id).Select(t => t.Eta).SingleOrDefaultAsync(ct);
+            if (storedEta.HasValue && input.Etd.HasValue && input.Etd.Value > storedEta.Value)
+                return Results.Conflict(new { code = "OPERATIONS_CONSOLIDATION_TRANSPORT_DATE_CONFLICT" });
             // The signed operational authorization applies to this exact resource revision.
             if (input.ExpectedVersion != row.Version)
                 return Results.Conflict(new { code = "OPERATIONS_CONSOLIDATION_SCHEDULE_VERSION_CONFLICT" });
@@ -174,6 +280,120 @@ public static class OperationsConsolidationItineraryEndpoints
             await db.SaveChangesAsync(ct);
             // Pricing's transactional Outbox remains the only source for projection and SignalR updates.
             return Results.Ok(result.Schedule);
+        });
+        // Transport execution is owned by Operations; Pricing retains its authoritative calendar revision.
+        api.MapGet("/{id:guid}/transport", async (Guid id, HttpContext http, OperationsCaseAccess access,
+            OperationsDbContext db, CancellationToken ct) =>
+        {
+            if (!ConsolidationItineraryAccess.HasAction(http.User, ConsolidationItineraryAccess.View)) return Results.Forbid();
+            var company = await access.ResolveCompanyIdAsync(http.User, ct);
+            var admin = OperationsCaseAccess.IsSystemAdministrator(http.User);
+            if (!admin && !company.HasValue) return Results.Forbid();
+            var schedule = await db.ConsolidationSchedules.AsNoTracking().SingleOrDefaultAsync(s =>
+                s.Id == id && s.Active && (s.Modality == "LCL" || s.Modality == "LTL") &&
+                (s.Source == "PRICING" || admin || s.CompanyId == company), ct);
+            if (schedule is null) return Results.NotFound();
+            var data = await db.ConsolidationTransport.AsNoTracking().Include(x => x.Equipment)
+                .SingleOrDefaultAsync(x => x.ScheduleId == id, ct);
+            http.Response.Headers.CacheControl = "private, no-store";
+            return Results.Ok(TransportResponse(schedule, data));
+        });
+        api.MapPut("/{id:guid}/transport", async (Guid id, SaveTransport input, HttpContext http,
+            OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
+        {
+            if (!ConsolidationItineraryAccess.HasAction(http.User, ConsolidationItineraryAccess.Edit)) return Results.Forbid();
+            var company = await access.ResolveCompanyIdAsync(http.User, ct);
+            if (!company.HasValue) return Results.Forbid();
+            if (input.ExpectedScheduleVersion < 1 || input.ExpectedTransportVersion < 0 || input.Equipment is null ||
+                input.Equipment.Any(e => e is null || e.Id == Guid.Empty || string.IsNullOrWhiteSpace(e.Number)) ||
+                input.Equipment.Select(e => e.Id).Distinct().Count() != input.Equipment.Length)
+                return Results.BadRequest(new { code = "OPERATIONS_CONSOLIDATION_TRANSPORT_INVALID" });
+
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
+            // Serialize the initial insert and later transport revisions against the canonical calendar row.
+            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT id FROM operations.operations_consolidation_schedules WHERE id={id} FOR UPDATE", ct);
+            var schedule = await db.ConsolidationSchedules.AsNoTracking().SingleOrDefaultAsync(x =>
+                x.Id == id && x.Active && (x.Modality == "LCL" || x.Modality == "LTL"), ct);
+            if (schedule is null) return Results.NotFound();
+            var policy = await ConsolidationItineraryAccess.LoadAsync(http.User, db, company.Value, ct);
+            if (schedule.Source == "PRICING" ? !policy.AllowsPricingEdit(schedule.CompanyId) :
+                !schedule.CompanyId.HasValue || !policy.Allows(ConsolidationItineraryAccess.Edit,
+                    schedule.CompanyId.Value, schedule.Modality, schedule.Origin, schedule.Destination))
+                return Results.Forbid();
+            if (input.ExpectedScheduleVersion != schedule.Version)
+                return Results.Conflict(new { code = "OPERATIONS_CONSOLIDATION_TRANSPORT_VERSION_CONFLICT" });
+            var (after, error) = await PersistTransportAsync(db, schedule,
+                new TransportDraft(input.ExpectedTransportVersion, input.Eta, input.Vessel, input.Voyage, input.Booking, input.Equipment),
+                OperationsCaseAccess.UserId(http.User)!.Value, ct);
+            if (error is not null) return error;
+            await tx.CommitAsync(ct);
+            return Results.Ok(after);
+        });
+        api.MapPut("/{id:guid}/transport/assignments", async (Guid id, AssignTransportEquipment input, HttpContext http,
+            OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
+        {
+            if (!ConsolidationItineraryAccess.HasAction(http.User, ConsolidationItineraryAccess.Edit) ||
+                !ConsolidationItineraryAccess.HasAction(http.User, ConsolidationItineraryAccess.ViewCases)) return Results.Forbid();
+            var company = await access.ResolveCompanyIdAsync(http.User, ct);
+            if (!company.HasValue) return Results.Forbid();
+            if (input.CaseId == Guid.Empty || input.LegId == Guid.Empty || input.EquipmentIds is null ||
+                input.EquipmentIds.Any(e => e == Guid.Empty) || input.EquipmentIds.Distinct().Count() != input.EquipmentIds.Length)
+                return Results.BadRequest(new { code = "OPERATIONS_CONSOLIDATION_EQUIPMENT_ASSIGNMENT_INVALID" });
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
+            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT id FROM operations.operations_consolidation_schedules WHERE id={id} FOR UPDATE", ct);
+            var schedule = await db.ConsolidationSchedules.AsNoTracking().SingleOrDefaultAsync(s => s.Id == id && s.Active, ct);
+            if (schedule is null) return Results.NotFound();
+            var policy = await ConsolidationItineraryAccess.LoadAsync(http.User, db, company.Value, ct);
+            if (schedule.Source == "PRICING" ? !policy.AllowsPricingEdit(schedule.CompanyId) :
+                !schedule.CompanyId.HasValue || !policy.Allows(ConsolidationItineraryAccess.Edit, schedule.CompanyId.Value,
+                    schedule.Modality, schedule.Origin, schedule.Destination)) return Results.Forbid();
+            var operation = await access.FilterVisibleCases(db.Cases.AsNoTracking(), http.User, company)
+                .SingleOrDefaultAsync(c => c.Id == input.CaseId, ct);
+            if (operation is null) return Results.NotFound();
+            await OperationsStageChecklistGate.LockAsync(db, operation.Id, ct);
+            operation = await access.FilterVisibleCases(db.Cases.AsNoTracking(), http.User, company)
+                .SingleOrDefaultAsync(c => c.Id == input.CaseId, ct);
+            if (operation is null) return Results.NotFound();
+            if (input.LegId.HasValue)
+            {
+                var leg = await db.ItineraryLegs.AsNoTracking().SingleOrDefaultAsync(l => l.CaseId == operation.Id && l.Id == input.LegId, ct);
+                var shipment = OperationsWorkflow2027Endpoints.Shipment(operation);
+                if (leg is null || !OperationsConsolidationTransportPolicy.AppliesToLeg(schedule, operation, leg, shipment))
+                    return Results.Conflict(new {code="OPERATIONS_CONSOLIDATION_EQUIPMENT_ASSIGNMENT_INVALID"});
+            }
+            else if (!OperationsConsolidationTransportProjection.OwnsOrigin(schedule, operation))
+                return Results.Conflict(new {code="OPERATIONS_CONSOLIDATION_EQUIPMENT_ASSIGNMENT_INVALID"});
+            var transport = await db.ConsolidationTransport.Include(t => t.Equipment).SingleOrDefaultAsync(t => t.ScheduleId == id, ct);
+            if (transport is null || transport.Version != input.ExpectedTransportVersion)
+                return Results.Conflict(new {code="OPERATIONS_CONSOLIDATION_TRANSPORT_VERSION_CONFLICT"});
+            if (input.EquipmentIds.Any(e => !transport.Equipment.Any(eq => eq.Id == e && eq.Active)))
+                return Results.BadRequest(new {code="OPERATIONS_CONSOLIDATION_EQUIPMENT_ASSIGNMENT_INVALID"});
+            var active = await db.ConsolidationEquipmentAssignments.Where(a => a.ScheduleId == id &&
+                a.CaseId == operation.Id && a.LegId == input.LegId && a.RetiredAtUtc == null).ToArrayAsync(ct);
+            var previous = active.Select(a => a.EquipmentId).ToArray();
+            // Do not claim a change on the same assignment set.
+            if (previous.Order().SequenceEqual(input.EquipmentIds.Order()))
+                return Results.Ok(new {transportVersion=transport.Version});
+            foreach (var old in active.Where(a => !input.EquipmentIds.Contains(a.EquipmentId)))
+                old.RetiredAtUtc = DateTimeOffset.UtcNow;
+            foreach (var e in input.EquipmentIds.Where(e => !previous.Contains(e)))
+                db.ConsolidationEquipmentAssignments.Add(new OperationsConsolidationEquipmentAssignment
+                    {ScheduleId=id, EquipmentId=e, CaseId=operation.Id, LegId=input.LegId});
+            var actor = OperationsCaseAccess.UserId(http.User)!.Value;
+            transport.Version++; transport.UpdatedBy=actor; transport.UpdatedAtUtc=DateTimeOffset.UtcNow;
+            OperationsAuditWriter.Case(db, operation.Id, null, actor, "operations.consolidation-itinerary.equipment-assigned",
+                new { scheduleId=id, input.LegId, equipmentIds=previous },
+                new { scheduleId=id, input.LegId, equipmentIds=input.EquipmentIds, transport.Version });
+            db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.consolidation-itinerary.changed.v1",
+                JsonSerializer.Serialize(new {scheduleId=id, version=schedule.Version, transportVersion=transport.Version})));
+            try
+            {
+                await db.SaveChangesAsync(ct);
+                await OperationsConsolidationTransportSynchronizer.SynchronizeAsync(db, schedule, transport, actor, ct);
+            }
+            catch (DbUpdateConcurrencyException) { return Results.Conflict(new {code="OPERATIONS_CONSOLIDATION_TRANSPORT_VERSION_CONFLICT"}); }
+            await tx.CommitAsync(ct);
+            return Results.Ok(new {transportVersion=transport.Version});
         });
         api.MapPost("/{id:guid}/cases",async (Guid id,LinkCase input,HttpContext http,OperationsCaseAccess access,OperationsDbContext db,CancellationToken ct)=>
         {
@@ -229,7 +449,18 @@ public static class OperationsConsolidationItineraryEndpoints
                     "operations.itinerary.consolidation.linked", before, new { legId = leg.Id, scheduleId = schedule.Id, schedule.Name, leg.Version });
                 db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.itinerary.changed.v1",
                     JsonSerializer.Serialize(new { caseId = operation.Id, version = operation.Version, legId = leg.Id })));
-                try { await db.SaveChangesAsync(ct); await OperationsChecklistSynchronizer.ReconcileAsync(db, operation.Id, ct); await db.SaveChangesAsync(ct); }
+                try
+                {
+                    await db.SaveChangesAsync(ct);
+                    var transport = await db.ConsolidationTransport.AsNoTracking().Include(x => x.Equipment).SingleOrDefaultAsync(x => x.ScheduleId == id, ct);
+                    if (transport is not null)
+                        await OperationsConsolidationTransportSynchronizer.SynchronizeAsync(db, schedule, transport, OperationsCaseAccess.UserId(http.User)!.Value, ct, operation.Id);
+                    else
+                    {
+                        await OperationsChecklistSynchronizer.ReconcileAsync(db, operation.Id, ct);
+                        await db.SaveChangesAsync(ct);
+                    }
+                }
                 catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" }); }
                 await tx.CommitAsync(ct);
                 return Results.Ok(new { caseId = operation.Id, legId = leg.Id, caseVersion = operation.Version, legVersion = leg.Version });
@@ -270,7 +501,13 @@ public static class OperationsConsolidationItineraryEndpoints
             OperationsAuditWriter.Case(db,operation.Id,null,OperationsCaseAccess.UserId(http.User)!.Value,
                 "operations.consolidation-itinerary.linked",null,new {scheduleId=id});
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",JsonSerializer.Serialize(new {caseId=operation.Id,version=operation.Version})));
-            try { await db.SaveChangesAsync(ct); }
+            try
+            {
+                await db.SaveChangesAsync(ct);
+                var transport = await db.ConsolidationTransport.AsNoTracking().Include(x => x.Equipment).SingleOrDefaultAsync(x => x.ScheduleId == id, ct);
+                if (transport is not null)
+                    await OperationsConsolidationTransportSynchronizer.SynchronizeAsync(db, schedule, transport, OperationsCaseAccess.UserId(http.User)!.Value, ct, operation.Id);
+            }
             catch (DbUpdateConcurrencyException) { return Results.Conflict(new {code="OPERATIONS_CASE_VERSION_CONFLICT"}); }
             await tx.CommitAsync(ct);
             return Results.Ok(new {caseId=operation.Id});
@@ -301,9 +538,20 @@ public static class OperationsConsolidationItineraryEndpoints
                         .Select(g=>g.Code).FirstOrDefault(),
                     gcfMasterCountry=db.GcfReferences.Where(g=>g.OwnerKey=="case:"+c.Id.ToString() && g.RetiredAtUtc==null && g.Kind=="CHILD")
                         .Select(g=>g.ParentCode).FirstOrDefault()}).ToArrayAsync(ct);
+            var rowIds = rows.Select(c => c.caseId).ToArray();
+            var originIds = await originalCaseIds.Where(c => rowIds.Contains(c)).ToArrayAsync(ct);
+            var allocationLegs = await db.ItineraryLegs.AsNoTracking().Where(l => rowIds.Contains(l.CaseId) &&
+                l.ConsolidationScheduleId == id && l.Status != "CANCELLED").Select(l => new {l.CaseId,l.Id,l.FromLabel,l.ToLabel}).ToArrayAsync(ct);
+            var allocations = await db.ConsolidationEquipmentAssignments.AsNoTracking().Where(a => a.ScheduleId == id &&
+                rowIds.Contains(a.CaseId) && a.RetiredAtUtc == null).ToArrayAsync(ct);
+            var projected = rows.Select(c => new {c.caseId,c.Idtra,c.DestinationCountryCode,c.ModalityCode,c.Status,c.SourceQuoteId,c.gcf,c.gcfMasterCountry,
+                allocationScopes = (new[] { new {legId=(Guid?)null,label="Origen",
+                    equipmentIds=allocations.Where(a=>a.CaseId==c.caseId && a.LegId==null).Select(a=>a.EquipmentId).ToArray()} }.Take(originIds.Contains(c.caseId) ? 1 : 0))
+                    .Concat(allocationLegs.Where(l=>l.CaseId==c.caseId).Select(l=>new {legId=(Guid?)l.Id,label=l.FromLabel+" → "+l.ToLabel,
+                        equipmentIds=allocations.Where(a=>a.CaseId==c.caseId && a.LegId==l.Id).Select(a=>a.EquipmentId).ToArray()})).ToArray() });
             http.Response.Headers.CacheControl="private, no-store";
             return Results.Ok(new {consolidationId=id,countries,page=current,pageSize=size,total,
-                groups=rows.GroupBy(c=>string.IsNullOrWhiteSpace(c.DestinationCountryCode)?"UNSPECIFIED":c.DestinationCountryCode)
+                groups=projected.GroupBy(c=>string.IsNullOrWhiteSpace(c.DestinationCountryCode)?"UNSPECIFIED":c.DestinationCountryCode)
                     .Select(g=>new {countryCode=g.Key,cases=g.ToArray()}).ToArray()});
         });
         return app;

@@ -1,5 +1,6 @@
 using System.Data;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Dhole.Operations.Api.Integrations;
 using Dhole.Operations.Api.Security;
 using Dhole.Operations.Domain.Models;
@@ -146,6 +147,7 @@ public static class OperationsItineraryEndpoints
                     x.Id, x.Sequence, x.TransportCode, x.FromLocationId, x.ToLocationId, x.FromLabel, x.ToLabel,
                     x.FromCountryCode, x.ToCountryCode, x.Status, x.Version,
                     consolidationScheduleId = execution || sharedPlanner ? x.ConsolidationScheduleId : null, consolidationReference = x.ConsolidationReferenceSnapshot,
+                    sharedTransport = x.ConsolidationTransportSnapshotJson is null ? (JsonElement?)null : JsonSerializer.Deserialize<JsonElement>(x.ConsolidationTransportSnapshotJson),
                     canLinkConsolidation = (execution || sharedPlanner) && CanLinkConsolidation(x),
                     x.PlannedDepartureAtUtc, x.PlannedArrivalAtUtc, x.EstimatedDepartureAtUtc, x.EstimatedArrivalAtUtc,
                     x.ActualDepartureAtUtc, x.ActualArrivalAtUtc,
@@ -179,7 +181,8 @@ public static class OperationsItineraryEndpoints
                 .Select(x => new { legId = x.Id, x.Sequence, countryCode = x.ToCountryCode, locationId = x.ToLocationId,
                     locationLabel = x.ToLabel, kind = x.DestinationKind, stageId = x.DestinationStageId,
                     stageStatus = stages.Single(s => s.Id == x.DestinationStageId).Status, x.Status, x.Version,
-                    x.EstimatedDepartureAtUtc, x.EstimatedDepartureOffsetMinutes, x.EstimatedArrivalAtUtc, x.EstimatedArrivalOffsetMinutes, x.ActualArrivalAtUtc, x.TransportCode, x.DestinationDraftJson, destinationCompleted = x.DestinationExecutionJson != null, completedFields = CompletedFields(x.DestinationExecutionJson) }).ToArray();
+                    x.EstimatedDepartureAtUtc, x.EstimatedDepartureOffsetMinutes, x.EstimatedArrivalAtUtc, x.EstimatedArrivalOffsetMinutes, x.ActualArrivalAtUtc, x.TransportCode, x.DestinationDraftJson,
+                    sharedTransport = x.ConsolidationTransportSnapshotJson is null ? (JsonElement?)null : JsonSerializer.Deserialize<JsonElement>(x.ConsolidationTransportSnapshotJson), destinationCompleted = x.DestinationExecutionJson != null, completedFields = CompletedFields(x.DestinationExecutionJson) }).ToArray();
             var selections = destinations.Select(x => new OperationsItineraryCatalog.ProfileSelection(x.countryCode, x.kind)).Distinct().ToArray();
             var profiles = await catalog.ResolveProfilesAsync(selections, http.Request.Headers.Authorization.ToString(), ct);
             var sections = destinations.Select(x =>
@@ -189,7 +192,7 @@ public static class OperationsItineraryEndpoints
                 return new { x.legId, x.Sequence, x.countryCode, x.locationId, x.locationLabel, x.kind, x.stageId, x.stageStatus,
                     configurationState = profile?.State ?? "CONFIG_UNAVAILABLE", profileId = profile?.ProfileId,
                     profileVersion = profile?.Version, fields = profile?.Fields ?? Array.Empty<string>(),
-                    legStatus = x.Status, legVersion = x.Version, x.EstimatedDepartureAtUtc, x.EstimatedDepartureOffsetMinutes, x.EstimatedArrivalAtUtc, x.EstimatedArrivalOffsetMinutes, x.ActualArrivalAtUtc, x.TransportCode, x.destinationCompleted, x.completedFields,
+                    legStatus = x.Status, legVersion = x.Version, x.EstimatedDepartureAtUtc, x.EstimatedDepartureOffsetMinutes, x.EstimatedArrivalAtUtc, x.EstimatedArrivalOffsetMinutes, x.ActualArrivalAtUtc, x.TransportCode, x.sharedTransport, x.destinationCompleted, x.completedFields,
                     draftFields = x.destinationCompleted ? new Dictionary<string,string>() : CurrentDraft(x.DestinationDraftJson, profile?.ProfileId, profile?.Version),
                     canComplete = workflowEnabled && editableDestinations.Contains(x.stageId!.Value) && Has(http, "operations.destination.update") &&
                         x.stageStatus is ("READY" or "IN_PROGRESS") && x.Status == "COMPLETED" && !x.destinationCompleted &&
@@ -235,6 +238,7 @@ public static class OperationsItineraryEndpoints
                 toLocationId = canRevisePlan ? (Guid?)x.ToLocationId : null,
                 destinationServiceLineId = canRevisePlan ? x.DestinationServiceLineId : null,
                 consolidationReference = x.ConsolidationReferenceSnapshot,
+                sharedTransport = x.ConsolidationTransportSnapshotJson is null ? (JsonElement?)null : JsonSerializer.Deserialize<JsonElement>(x.ConsolidationTransportSnapshotJson),
                 mblReference = regionalFcl && x.Sequence == 2 ? opening["mblNumber"]?.ToString() : null,
                 x.EstimatedDepartureAtUtc, x.EstimatedArrivalAtUtc, x.EstimatedDepartureOffsetMinutes, x.EstimatedArrivalOffsetMinutes,
                 x.ActualDepartureAtUtc, x.ActualArrivalAtUtc
@@ -491,6 +495,18 @@ public static class OperationsItineraryEndpoints
                     await OperationsItinerarySelection.ResolveAsync(db, opening, operation.ModalityCode, operation.CompanyId, ct) is { Etd: { } calendarEtd } &&
                     OperationsItineraryCalendarPolicy.Date(etd, etdOffset) != calendarEtd)
                     return Results.Conflict(new { code = "OPERATIONS_CONSOLIDATION_ETD_AUTHORITATIVE" });
+                // Consolidation-owned planned dates can only be edited on the shared calendar.
+                var legSnapshot = leg.ConsolidationTransportSnapshotJson is null ? null : JsonNode.Parse(leg.ConsolidationTransportSnapshotJson);
+                var originSnapshot = opening["sharedTransport"];
+                bool ConflictsWithSnapshot(JsonNode? snapshot, Guid? scheduleId, string field, DateOnly? requested)
+                    => scheduleId.HasValue && snapshot?["scheduleId"]?.ToString() == scheduleId.Value.ToString("D") &&
+                       OperationsItineraryCalendarPolicy.Date(snapshot?[field]?.ToString()) is { } owned && owned != requested;
+                var originSchedule = await OperationsItinerarySelection.ResolveAsync(db, opening, operation.ModalityCode, operation.CompanyId, ct);
+                if (input.Etd is not null && ConflictsWithSnapshot(legSnapshot, leg.ConsolidationScheduleId, "etd", OperationsItineraryCalendarPolicy.Date(etd, etdOffset)) ||
+                    input.Eta is not null && ConflictsWithSnapshot(legSnapshot, leg.ConsolidationScheduleId, "eta", OperationsItineraryCalendarPolicy.Date(eta, etaOffset)) ||
+                    input.Eta is not null && originArrival?.Id == leg.Id &&
+                        ConflictsWithSnapshot(originSnapshot, originSchedule?.Id, "eta", OperationsItineraryCalendarPolicy.Date(eta, etaOffset)))
+                    return Results.Conflict(new { code = "OPERATIONS_CONSOLIDATION_TRANSPORT_AUTHORITATIVE" });
                 var originChanged = (input.Etd is not null && originDeparture?.Id == leg.Id && OperationsItineraryCalendarPolicy.Date(opening["etm"]?.ToString()) != OperationsItineraryCalendarPolicy.Date(etd, etdOffset)) ||
                     (input.Eta is not null && originArrival?.Id == leg.Id && OperationsItineraryCalendarPolicy.Date(opening["eta"]?.ToString()) != OperationsItineraryCalendarPolicy.Date(eta, etaOffset));
                 if (!originChanged && etd == leg.EstimatedDepartureAtUtc && eta == leg.EstimatedArrivalAtUtc &&
