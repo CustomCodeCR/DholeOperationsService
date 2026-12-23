@@ -49,17 +49,24 @@ public static class OperationsOriginTransport
             Get(e, key).ValueKind == JsonValueKind.String ? Get(e, key).GetString() : null;
         static bool Airport(string? name) => Regex.IsMatch(name ?? "", @"\([A-Z]{3}\)\s*$");
         var explicitTransport = Text(quote, "transportType");
-        if (!string.IsNullOrWhiteSpace(explicitTransport)) return explicitTransport;
-        if (!string.Equals(Text(quote, "shipmentMode"), "Lcl", StringComparison.OrdinalIgnoreCase)) return null;
+        if (!string.Equals(Text(quote, "shipmentMode"), "Lcl", StringComparison.OrdinalIgnoreCase)) return explicitTransport;
         if ((Guid.TryParse(Text(quote, "consolidationId"), out var id) && id != Guid.Empty) ||
             (Get(quote, "consolidationNumber").ValueKind == JsonValueKind.Number &&
-             Get(quote, "consolidationNumber").TryGetInt32(out var number) && number > 0)) return null;
+             Get(quote, "consolidationNumber").TryGetInt32(out var number) && number > 0)) return explicitTransport;
         var route = Get(quote, "route");
-        if (!Airport(Text(route, "polName")) || !Airport(Text(route, "poeName"))) return null;
         var lines = Get(quote, "costLines");
-        if (lines.ValueKind != JsonValueKind.Array) return null;
-        if (lines.EnumerateArray().Any(line => Regex.IsMatch(Text(line, "notes") ?? "",
-            @"LCL\s*PROPIO|ConsolidadoId:|Fuente LCL:\s*Propio", RegexOptions.IgnoreCase))) return null;
+        if (lines.ValueKind == JsonValueKind.Array && lines.EnumerateArray().Any(line => Regex.IsMatch(Text(line, "notes") ?? "",
+            @"LCL\s*PROPIO|ConsolidadoId:|Fuente LCL:\s*Propio", RegexOptions.IgnoreCase))) return explicitTransport;
+        // Legacy Pricing published MARITIME for Air-LCL if the label lacked "(IATA)".
+        // Two explicit persisted airport terminal codes plus distinct route IDs are stronger evidence.
+        static bool AirportCode(string? code) => (code ?? "").Split('_').Contains("APT", StringComparer.OrdinalIgnoreCase);
+        if ((string.IsNullOrWhiteSpace(explicitTransport) || Normalize(explicitTransport, null) == "MARITIME") &&
+            AirportCode(Text(route, "polCode")) && AirportCode(Text(route, "poeCode")) &&
+            Guid.TryParse(Text(route, "polId"), out var pol) && pol != Guid.Empty &&
+            Guid.TryParse(Text(route, "poeId"), out var poe) && poe != Guid.Empty && pol != poe)
+            return "AIR";
+        if (!string.IsNullOrWhiteSpace(explicitTransport)) return explicitTransport;
+        if (!Airport(Text(route, "polName")) || !Airport(Text(route, "poeName")) || lines.ValueKind != JsonValueKind.Array) return null;
         var freight = lines.EnumerateArray().Where(line =>
             string.Equals(Text(line, "costDetailType"), "Freight", StringComparison.OrdinalIgnoreCase)).ToArray();
         return freight.Length > 0 && freight.All(line =>
