@@ -1,0 +1,36 @@
+name: Audit staging relational catalog (read only)
+on:
+  push:
+    branches: [diagnostics/operations-relational-authority-schema]
+permissions:
+  contents: read
+concurrency:
+  group: dhole-operations-staging
+  cancel-in-progress: false
+jobs:
+  audit:
+    if: github.repository == 'CustomCodeCR/DholeOperationsService' && github.ref == 'refs/heads/diagnostics/operations-relational-authority-schema'
+    runs-on: dhole-staging
+    timeout-minutes: 3
+    steps:
+      - name: Inspect real PostgreSQL tables and constraints
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          exec 9>"$HOME/.local/state/dhole-deploy-locks/host-infrastructure.lock"
+          flock -s -w 30 9
+          mapfile -t pg < <(docker ps -q --filter label=com.docker.compose.project=dhole-staging-infra --filter label=com.docker.compose.service=postgres)
+          [[ ${#pg[@]} == 1 ]]
+          docker exec -i "${pg[0]}" sh -c 'exec psql -X -w -qAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d dhole_operations' <<'SQL'
+          BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+          SELECT 'postgres',current_setting('server_version_num')::int/10000;
+          WITH wanted AS (SELECT unnest(ARRAY['operations_case_cargo_details','operations_case_cargo_lines','operations_stage_destination_headers','operations_stage_destination_scopes','operations_stage_destination_units','operations_stage_destination_taxes','operations_stage_destination_labels','operations_leg_destination_details','operations_leg_destination_fields','operations_case_equipment_weight_headers','operations_case_equipment_unit_weights','operations_house_bill_draft_details','operations_road_draft_details','operations_road_draft_cargo_lines','operations_road_draft_review','operations_road_draft_ocr_sources','operations_manual_draft_details','operations_case_legacy_origin_details','operations_case_legacy_origin_equipment','operations_case_legacy_origin_shippers','operations_manual_draft_form','operations_manual_draft_route','operations_manual_draft_legacy_conditions','operations_manual_draft_strings','operations_manual_draft_points','operations_manual_draft_equipment','operations_manual_draft_equipment_conditions','operations_manual_draft_services','operations_manual_draft_documents','operations_case_opening_extensions','operations_case_opening_equipment_extensions','operations_case_opening_equipment_conditions','operations_case_opening_services','operations_case_opening_references','operations_case_opening_support_documents','operations_case_opening_details','operations_case_opening_routes','operations_case_opening_parties','operations_case_opening_invoice_references','operations_case_opening_equipment','operations_case_opening_points','review_relational_headers','review_relational_rows','review_relational_cost','review_relational_catalog','review_relational_confirmed_costs','review_relational_cargo','review_relational_equipment','review_relational_weights','operations_stage_transit_details','operations_stage_transit_observations','operations_stage_transit_origin_review']::text[]) AS name)
+          SELECT w.name, COALESCE(c.relkind::text,'missing'), count(*) FILTER(WHERE p.contype='p'), count(*) FILTER(WHERE p.contype='f')
+          FROM wanted w LEFT JOIN pg_class c ON c.relname=w.name AND c.relnamespace='operations'::regnamespace
+          LEFT JOIN pg_constraint p ON p.conrelid=c.oid GROUP BY w.name,c.relkind ORDER BY w.name;
+          SELECT 'table_count',count(*) FROM pg_tables WHERE schemaname='operations';
+          SELECT 'operational_jsonb_columns',count(*) FROM information_schema.columns WHERE table_schema='operations' AND data_type='jsonb';
+          SELECT 'opening',state,count(*) FROM operations.opening_relational_reconciliation GROUP BY state;
+          ROLLBACK;
+          SQL
