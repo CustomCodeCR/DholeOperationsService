@@ -30,4 +30,33 @@ public sealed class OperationsPricingIdtraModeTests
         StringAssert.Contains(sql, "@>");
         StringAssert.Contains(sql, "AIRCONSOL");
     }
+
+    [TestMethod]
+    public async Task PostgresCandidateSearchSeparatesAirAndSeaWithinCompanyAndAccount()
+    {
+        var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
+        if (string.IsNullOrWhiteSpace(connection)) Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
+        await using var db = new OperationsDbContext(new DbContextOptionsBuilder<OperationsDbContext>().UseNpgsql(connection!).Options);
+        await db.Database.MigrateAsync();
+        await using var tx = await db.Database.BeginTransactionAsync();
+        var company = Guid.NewGuid(); var account = Guid.NewGuid(); var actor = Guid.NewGuid();
+        OperationsCase Case(string mode, string transport, Guid owner, Guid client, string type) => new()
+        {
+            CompanyId = owner, AccountId = client, ExecutiveUserId = actor, CreatedBy = actor,
+            Idtra = "IDTRA" + Guid.NewGuid().ToString("N")[..24], SeriesCode = "IDTRA",
+            ModalityCode = mode, OpeningDataJson = System.Text.Json.JsonSerializer.Serialize(new { transportType = transport }),
+            ApertureType = type
+        };
+        var air = Case("AIR", "AIR", company, account, "AUTOMATIC");
+        var legacy = Case("LCL", "AIR", company, account, "MANUAL");
+        var sea = Case("LCL", "MARITIME", company, account, "MANUAL");
+        var foreign = Case("AIR", "AIR", Guid.NewGuid(), account, "MANUAL");
+        var wrongAccount = Case("AIR", "AIR", company, Guid.NewGuid(), "MANUAL");
+        db.Cases.AddRange(air, legacy, sea, foreign, wrongAccount);
+        await db.SaveChangesAsync();
+        var scoped = db.Cases.Where(c => c.CompanyId == company && c.AccountId == account);
+        CollectionAssert.AreEquivalent(new[] { air.Id, legacy.Id }, await OperationsPricingIdtraMode.Filter(scoped, "AIR").Select(c => c.Id).ToArrayAsync());
+        CollectionAssert.AreEquivalent(new[] { sea.Id }, await OperationsPricingIdtraMode.Filter(scoped, "LCL").Select(c => c.Id).ToArrayAsync());
+        await tx.RollbackAsync();
+    }
 }
