@@ -43,11 +43,30 @@ public static class OperationsWorkflow2027Endpoints
     public static async Task<bool> CanPlanAsync(HttpContext http, OperationsDbContext db, OperationsCase operation, CancellationToken ct)
     {
         var actor = OperationsCaseAccess.UserId(http.User);
-        return actor.HasValue && Has(http, "operations.itinerary.configure") &&
-            (OperationsCaseAccess.IsSystemAdministrator(http.User) || OperationsCaseAccess.HasGlobalCaseAccess(http.User) ||
-             (Has(http, "operations.case.read-all") && await db.TeamMembers.AsNoTracking().AnyAsync(m =>
+        if (!actor.HasValue || !Has(http, "operations.itinerary.configure")) return false;
+        var access = new OperationsCaseAccess(db);
+        if (!await access.CanReadAsync(operation.Id, http.User, ct)) return false;
+        if (OperationsCaseAccess.IsSystemAdministrator(http.User) || OperationsCaseAccess.HasGlobalCaseAccess(http.User) ||
+            (Has(http, "operations.case.read-all") && await db.TeamMembers.AsNoTracking().AnyAsync(m =>
                 m.UserId == actor.Value && m.Team.IsActive && m.Team.CompanyId == operation.CompanyId &&
-                m.RoleCode == OperationsTeamResponsibility.OperationsHead, ct)));
+                m.RoleCode == OperationsTeamResponsibility.OperationsHead, ct))) return true;
+
+        // Route planning is shared, but only for a real active stage owner with
+        // the explicit itinerary permission. This grants no other stage's actuals.
+        var stages = await db.CaseStages.AsNoTracking().Where(s => s.CaseId == operation.Id &&
+            (s.Status == "READY" || s.Status == "IN_PROGRESS")).ToArrayAsync(ct);
+        foreach (var stage in stages)
+        {
+            var scoped = stage.DepartmentCode switch
+            {
+                "COORDINACION_ORIGEN" => Has(http, "operations.origin.read") && Has(http, "operations.origin.update"),
+                "TRANSITO" => Has(http, "operations.transit.read") && Has(http, "operations.transit.update"),
+                _ => OperationsItineraryPolicy.DestinationCountry(stage.DepartmentCode) is string country &&
+                    Has(http, "operations.destination.read") && Has(http, "operations.destination.update") && CountryGrant(http, country)
+            };
+            if (scoped && await access.CanEditAssignedStageAsync(stage.Id, http.User, ct)) return true;
+        }
+        return false;
     }
 
     public static IEndpointRouteBuilder MapOperationsWorkflow2027Endpoints(this IEndpointRouteBuilder app)

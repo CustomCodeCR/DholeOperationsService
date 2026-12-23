@@ -26,7 +26,7 @@ public static class OperationsTransitTrackingPolicy
         return OperationsTransportOwnership.Transport(c) == "MARITIME" &&
             (string.IsNullOrWhiteSpace(entry) || string.IsNullOrWhiteSpace(destination) || entry == destination);
     }
-    public static bool FactManaged(string? code) => code is "TRANSIT_2027_HANDOVER" or "TRANSIT_2027_ESTIMATES" or "TRANSIT_2027_ITINERARY" or "TRANSIT_2027_ARRIVAL_NOTICE" or "TRANSIT_2027_DESTINATION_HANDOVER";
+    public static bool FactManaged(string? code) => code is "TRANSIT_TRACKING" or "TRANSIT_2027_HANDOVER" or "TRANSIT_2027_ESTIMATES" or "TRANSIT_2027_ITINERARY" or "TRANSIT_2027_ARRIVAL_NOTICE" or "TRANSIT_2027_DESTINATION_HANDOVER";
     public static bool OriginReceived(bool completed, DateTimeOffset? departure, DateTimeOffset now) =>
         completed && departure.HasValue && departure.Value <= now;
     public static bool CurrentChecklistFact(string? code, OperationsCase operation, JsonObject opening, TransitTracking tracking,
@@ -49,8 +49,14 @@ public static class OperationsTransitTrackingPolicy
                 : (tracking.LegacyEta.HasValue
                     ? departure.HasValue && tracking.LegacyEta.Value >= departure.Value
                     : OperationsOriginTransitDuration.Calculate(opening["etm"]?.ToString(), opening["eta"]?.ToString()).State == "CALCULATED"),
-            "TRANSIT_2027_ITINERARY" => legs.Count > 0
-                ? legs.OrderBy(l => l.Sequence).First().ActualDepartureAtUtc.HasValue
+            "TRANSIT_TRACKING" => tracking.Observations.Any(o => !string.IsNullOrWhiteSpace(o.Status) &&
+                o.RequestId != Guid.Empty && o.ActorId != Guid.Empty && o.OccurredAt != default && o.OccurredAt <= now),
+            // A persisted catalog-verified route is itinerary evidence, not
+            // evidence of actual departure or arrival. Never require a real
+            // movement just to complete the itinerary data task.
+            "TRANSIT_2027_ITINERARY" => activeLegs.Length > 0
+                ? activeLegs.All(l => l.Sequence > 0 && l.FromLocationId != Guid.Empty && l.ToLocationId != Guid.Empty &&
+                    l.FromLocationId != l.ToLocationId && l.TransportCode is ("MARITIME" or "ROAD" or "AIR"))
                 : received && tracking.Observations.Any(o => !string.IsNullOrWhiteSpace(o.Status)),
             "TRANSIT_2027_ARRIVAL_NOTICE" => documents.Any(d => d.AccessClass == OperationsDocumentPolicy.Operational &&
                 d.DocumentTypeCode is ("ARRIVAL_NOTICE" or "GENERATED_ARRIVAL_NOTICE" or "CLIENT_ARRIVAL_NOTICE") &&

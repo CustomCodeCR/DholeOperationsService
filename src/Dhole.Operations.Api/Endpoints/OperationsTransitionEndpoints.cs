@@ -26,7 +26,7 @@ public static class OperationsTransitionEndpoints
         {
             if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.origin.view-transition-checklist")) return Results.Forbid();
             if (!OperationsCaseAccess.HasScope(http.User, "operations.origin.read") ||
-                !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
+                !await access.CanReadTrackingStageAsync(id, "COORDINACION_ORIGEN", http.User, ct)) return Results.Forbid();
             var company = OperationsCaseAccess.IsSystemAdministrator(http.User) ? null : await access.ResolveCompanyIdAsync(http.User, ct);
             var visible = access.FilterVisibleCases(db.Cases.AsNoTracking().Where(c => c.Id == id),
                 http.User, company, department: "COORDINACION_ORIGEN");

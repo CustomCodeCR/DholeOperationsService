@@ -10,6 +10,10 @@ public static class OperationsItineraryEditPolicy
         leg.Status == "DRAFT" && leg.ActualDepartureAtUtc is null && leg.ActualArrivalAtUtc is null &&
         string.IsNullOrWhiteSpace(leg.DestinationExecutionJson) && string.IsNullOrWhiteSpace(leg.DestinationDraftJson);
 
+    public static bool CanReviseSharedDraft(OperationsItineraryLeg leg) =>
+        CanSupersedeDraft(leg) && leg.ConsolidationScheduleId is null &&
+        leg.SrmProviderId is null && string.IsNullOrWhiteSpace(leg.ConsolidationReferenceSnapshot);
+
     public static bool CanRevise(OperationsItineraryLeg leg, Guid from, Guid to, string transport)
     {
         if (leg.FromLocationId == from && leg.ToLocationId == to && leg.TransportCode == transport) return true;
