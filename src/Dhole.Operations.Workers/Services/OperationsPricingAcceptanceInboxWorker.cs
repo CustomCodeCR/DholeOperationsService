@@ -319,7 +319,10 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
         var manualId = ReadGuid(root, "manualCaseId");
         if (manualId != Guid.Empty)
         {
-            var company = await operations.Cases.AsNoTracking().Where(x => x.Id == manualId && x.AccountId == accountId && x.ApertureType == "MANUAL").Select(x => (Guid?)x.CompanyId).SingleOrDefaultAsync(ct);
+            var requestId = ReadGuid(root, "quoteLinkRequestId");
+            var company = await operations.Cases.AsNoTracking().Where(x => x.Id == manualId && x.AccountId == accountId &&
+                operations.CaseQuoteLinks.Any(l => l.Id == requestId && l.CaseId == x.Id && l.QuoteOptionId == optionId))
+                .Select(x => (Guid?)x.CompanyId).SingleOrDefaultAsync(ct);
             companyId = company ?? throw new InvalidOperationException("Manual quote link company does not match.");
         }
         else if (Guid.TryParse(configured, out var explicitCompany) &&

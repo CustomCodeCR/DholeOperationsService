@@ -1,3 +1,7 @@
+## [1.28.5] - 2026-12-23 (PATCH P0; candidato)
+
+- Corrige búsqueda y reserva QUO ↔ IDTRA AIR/AirConsol, conserva LCL marítimo, evita aceptación con búsqueda pendiente. CI y validación real pendientes; sin Dynamics, F10 ni migración relacional.
+
 ## [1.28.4] - 2026-12-23 (candidato P0)
 
 - Recuperación individual de Air-LCL automático, persistencia AIR, metadatos de ruta y reconciliación del checklist. Requiere CI, staging y verificación individual de IDTRA999.13066; excluye Dynamics, F10 y migración relacional.
