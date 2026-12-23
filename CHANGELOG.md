@@ -1,3 +1,7 @@
+## [1.28.1] - 2026-12-23 (PATCH; promoción condicionada a CI y staging)
+
+- Seguimiento manual compatible con evidencia auditada; propiedad de entrega nacional final y transferencia sin esperar el tramo terrestre de Destino; códigos de bloqueo explícitos. Incluye revisión de Origen, evidencia de arribo e idempotencia de la transferencia.
+
 ## [1.28.0] - 2026-12-23 (candidato CI/staging)
 
 - Base de transporte de consolidados LCL/LTL: entidad y revisión operacional independientes del calendario Pricing, ETA, buque, viaje, booking, equipos con marchamo e identidad estable. Migración aditiva específica y validaciones de selección de equipo por tramo. Añade asignaciones persistentes por caso y tramo y contrato GET/PUT de transporte con revisión optimista, permisos, auditoría e invalidación Outbox. Añade comandos de asignación, sincronización a casos, Booking Listo, protección de campos heredados y regresiones; integra los cambios de planificación HUB de 1.27.4. Promoción condicionada al CI y staging verificados.
@@ -33,7 +37,7 @@
 
 ## [1.26.5] - 2026-12-22 (candidato master, hotfix QUO exclusivamente)
 
-- Corrige la presencia de QUO confirmadas (ACCEPTED y LINKED), múltiples asociaciones vigentes, búsqueda y reconciliación realtime del listado. Sin migraciones, cambios comerciales, permisos, Dynamics ni F10. CI y staging pendientes.
+- Corrige la presencia de QUO confirmadas (ACCEPTED y LINKED), múltiples asociaciones vigentes, búsqueda y reconciliación realtime del listado. Sin migraciones, cambios comerciales, permisos, Dynamics ni F10. Conserva permisos y ejecución por propietario.
 
 
 ## [1.26.4] - 2026-12-22 (candidato master, filtros exclusivamente)

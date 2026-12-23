@@ -54,7 +54,7 @@ public static class OperationsChecklistSynchronizer
             d.AccessClass == OperationsDocumentPolicy.Operational).ToArrayAsync(ct);
         foreach (var stage in stages.Where(s => !documentationOnly || s.DepartmentCode == "DOCUMENTACION"))
         {
-            var rules = OperationsChecklistPolicy.Rules(stage.DepartmentCode,operation.ModalityCode,operation.DestinationCountryCode,operation.OpeningDataJson,serviceRows,operation.OriginCountryCode,itineraryTransports, stage.TeamId is Guid owner && teamNames.TryGetValue(owner, out var teamName) ? teamName : null);
+            var rules = OperationsChecklistPolicy.Rules(stage.DepartmentCode,operation.ModalityCode,operation.DestinationCountryCode,operation.OpeningDataJson,serviceRows,operation.OriginCountryCode,OperationsPanamaHandoffPolicy.ChecklistTransports(stage.DepartmentCode, itinerary), stage.TeamId is Guid owner && teamNames.TryGetValue(owner, out var teamName) ? teamName : null);
             var destinationChecks=OperationsDestinationCommonPolicy.StageChecks(operation,stage,itinerary,serviceEntities,allStages,documents,tasks,DateTimeOffset.UtcNow);
             rules = rules.Concat(destinationChecks.Select(c=>new OperationsChecklistPolicy.Rule(c.Code,c.Code+" · "+c.Title))).ToArray();
             if (stage.Status != "COMPLETED")
@@ -84,7 +84,7 @@ public static class OperationsChecklistSynchronizer
                 // If the underlying condition disappears, cancel only untouched generated activities.
                 // Do not silently remove completed work or a user-edited activity.
                 foreach (var task in tasks.Where(t => t.CaseStageId == stage.Id && t.RuleCode != null && (stage.DepartmentCode == "COORDINACION_ORIGEN" && t.CreatedBy == Guid.Empty && t.Status is ("PENDING" or "IN_PROGRESS" or "COMPLETED") ||
-                    OperationsDestinationCommonPolicy.IsRule(t.RuleCode) && t.CreatedBy == Guid.Empty && t.Status is ("PENDING" or "IN_PROGRESS") || t.Status == "PENDING" && t.Version == 1) &&
+                    (OperationsDestinationCommonPolicy.IsRule(t.RuleCode) || stage.DepartmentCode == "TRANSITO") && t.CreatedBy == Guid.Empty && t.Status is ("PENDING" or "IN_PROGRESS") || t.Status == "PENDING" && t.Version == 1) &&
                     !rules.Any(r => r.Code == t.RuleCode)).ToArray())
                 {
                     task.Status = "SKIPPED"; task.Version++; task.UpdatedAtUtc = DateTimeOffset.UtcNow; changed = true;
@@ -93,9 +93,7 @@ public static class OperationsChecklistSynchronizer
             }
             // Generated rules are separate from user-defined automatic triggers.
             // Existing tasks are upgraded without recreating them or modifying manual completion.
-            var stageLegs = itinerary.Where(l => (regionalRoute
-                ? OperationsRegionalHubPolicy.OwnerStageId(l, itinerary, ownershipAt)
-                : OperationsPanamaHandoffPolicy.OwnerStageId(l, panamaRoute, ownershipAt)) == stage.Id && l.Status != "CANCELLED").ToArray();
+            var stageLegs = itinerary.Where(l => OperationsPanamaHandoffPolicy.EffectiveOwnerStageId(l, itinerary, regionalRoute, ownershipAt) == stage.Id && l.Status != "CANCELLED").ToArray();
             var stageDocuments = documents;
             if (stage.DepartmentCode == "DOCUMENTACION" && stage.Status is not ("SKIPPED" or "CANCELLED"))
             {

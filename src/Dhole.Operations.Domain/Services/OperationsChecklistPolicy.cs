@@ -28,7 +28,8 @@ public static class OperationsChecklistPolicy
         // Explicit itinerary transport codes take precedence for multimodal cases.
         // Never infer a maritime or terrestrial leg from the shipment label alone.
         var legModes = itineraryTransports ?? [];
-        bool HasMode(string mode) => transport == mode || legModes.Contains(mode, StringComparer.Ordinal);
+        bool HasMode(string mode) => department == "TRANSITO" && legModes.Count > 0
+            ? legModes.Contains(mode, StringComparer.Ordinal) : transport == mode || legModes.Contains(mode, StringComparer.Ordinal);
         if (department == "APERTURAS")
         {
             rules.Add(new("OPENING_REVIEW", "Revisar datos y referencias de la apertura"));

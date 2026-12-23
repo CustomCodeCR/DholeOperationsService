@@ -35,8 +35,8 @@ public static class OperationsWorkflow2027Endpoints
         Has(http, "operations.destination.update") && CountryGrant(http, "PA");
     internal static bool HasHubRoadAccess(HttpContext http, string department) =>
         department == "PANAMA" ? HasPanamaRoadAccess(http) :
-        department == "COSTA_RICA" && Has(http, "operations.destination.read") &&
-        Has(http, "operations.destination.update") && CountryGrant(http, "CR");
+        OperationsItineraryPolicy.DestinationCountry(department) is string country &&
+        Has(http, "operations.destination.read") && Has(http, "operations.destination.update") && CountryGrant(http, country);
     internal static string Shipment(OperationsCase operation) =>
         OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson))["shipmentType"]?.ToString()?.Trim().ToUpperInvariant() ?? operation.ModalityCode;
     private static bool Open(OperationsCase c) => c.Status is "ACTIVE" or "OPEN" or "APERTURA_VALIDADA";
@@ -166,9 +166,8 @@ public static class OperationsWorkflow2027Endpoints
                 var route = OperationsPanamaHandoffPolicy.Route(legs);
                 var now = DateTimeOffset.UtcNow;
                 var regionalHub = OperationsRegionalHubPolicy.IsRoute(legs, Shipment(operation));
-                var ownerId = regionalHub ? OperationsRegionalHubPolicy.OwnerStageId(leg, legs, now) : OperationsPanamaHandoffPolicy.OwnerStageId(leg, route, now);
-                var ownerDepartment = regionalHub ? OperationsRegionalHubPolicy.OwnerDepartment(leg, legs, now) :
-                    OperationsPanamaHandoffPolicy.PanamaOwns(leg, route, now) ? "PANAMA" : "TRANSITO";
+                var ownerId = OperationsPanamaHandoffPolicy.EffectiveOwnerStageId(leg, legs, regionalHub, now);
+                var ownerDepartment = OperationsPanamaHandoffPolicy.EffectiveOwnerDepartment(leg, legs, regionalHub, now);
                 var transit = stages.SingleOrDefault(s => s.Id == ownerId && s.DepartmentCode == ownerDepartment);
                 if (!(ownerDepartment != "TRANSITO" ? HasHubRoadAccess(http, ownerDepartment) : Has(http, "operations.transit.read") && Has(http, "operations.transit.update")) ||
                     !await access.CanEditAssignedStageAsync(ownerId, http.User, ct)) return Results.Forbid();
