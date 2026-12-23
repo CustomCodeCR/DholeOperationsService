@@ -1,3 +1,7 @@
+## [1.27.4] - 2026-12-23 (candidato)
+
+- Corrige planificación de itinerarios y HUBs para operativos asignados de Origen, Tránsito y Destino, preparación sin checklist, asociación de consolidados por tramo, proyección de servicios operativos y tabla de carga sin superposición. Conserva ejecución por propietario, controles de compañía y auditoría/realtime. Sin migraciones, Dynamics ni F10. CI y validación autenticada pendientes.
+
 ## [1.27.3] - 2026-12-23 (candidato)
 
 - Avanza a BOOKING_READY al guardar un número de booking válido en Origen, sin exigir fechas ni Shipping Order; conserva estados superiores, validaciones documentales, auditoría y Outbox transaccionales.
