@@ -21,7 +21,7 @@ public sealed class OperationsQuoteComparisonTests
         Assert.AreEqual("CHANGED", compare.Rows.Single(x => x.Field == "packageCount").Status);
         Assert.AreEqual("RED", OperationsQuoteComparison.Severity(compare, null));
         Assert.AreEqual("YELLOW", OperationsQuoteComparison.Severity(compare, "PENDING_PRICING"));
-        Assert.AreEqual("GREEN", OperationsQuoteComparison.Severity(compare, "RESOLVED_NO_PRICE_CHANGE"));
+        Assert.AreEqual("RED", OperationsQuoteComparison.Severity(compare, "RESOLVED_NO_PRICE_CHANGE"));
         operation.OpeningDataJson = operation.OpeningDataJson.Replace("packageCount\":7", "packageCount\":8");
         Assert.AreNotEqual(compare.Fingerprint, OperationsQuoteComparison.Compare(operation, snapshot).Fingerprint);
     }
@@ -479,18 +479,19 @@ public sealed class OperationsQuoteComparisonTests
     }
 
     [TestMethod]
-    public void AcceptedWeightRevisionCarriesNewOverweightCostWithoutChangingOriginal()
+    public void AcceptedExplicitOverweightRevisionCarriesNewOverweightCostWithoutChangingOriginal()
     {
         var surchargeId = Guid.NewGuid();
         var snapshot = new OperationsAcceptedQuoteSnapshot {
             CaseId = Guid.NewGuid(), QuoteId = Guid.NewGuid(), AcceptedOptionId = Guid.NewGuid(),
-            CommercialRevision = 1, SnapshotJson = """{"shipmentMode":"Fcl","cargo":{"weightKg":18000},"costLines":[]}"""
+            CommercialRevision = 1, SnapshotJson = """{"shipmentMode":"Fcl","cargo":{"weightKg":18000,"overweight":false},"costLines":[]}"""
         };
         var operation = new OperationsCase { Id = snapshot.CaseId, ModalityCode = "FCL",
-            OpeningDataJson = """{"actualWeightValue":23000,"actualWeightUnit":"KG"}""" };
+            OpeningDataJson = """{"actualWeightValue":23000,"actualWeightUnit":"KG","overweight":true}""" };
         var checks = Array.Empty<OperationsCostCheck>();
         var comparison = OperationsQuoteComparison.WithCostChecks(OperationsQuoteComparison.Compare(operation, snapshot), snapshot, checks);
-        Assert.IsTrue(comparison.Differences.Any(), "The changed weight must be detected");
+        Assert.IsTrue(comparison.Differences.Any(x => x.Field == "overweight"), "Explicit overweight must be detected");
+        Assert.IsFalse(comparison.Differences.Any(x => x.Field == "weightValue"), "Weight alone is not a full-load discrepancy");
         var review = new OperationsQuoteDiscrepancyReview { CaseId = snapshot.CaseId, QuoteId = snapshot.QuoteId,
             AcceptedOptionId = snapshot.AcceptedOptionId, CommercialRevision = 1, Fingerprint = comparison.Fingerprint };
         var approved = System.Text.Json.JsonSerializer.Serialize(new {

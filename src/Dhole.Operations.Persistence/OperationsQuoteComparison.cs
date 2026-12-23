@@ -338,6 +338,7 @@ public static class OperationsQuoteComparison
         // Full-load cargo is only compared where a quoted charge basis depends on it.
         var mode = OperationsCargoDetail.Modality(operation.ModalityCode,
             OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson)));
+        mode = OperationsOriginTransport.ComparableShipment(mode, currentTransport) ?? mode;
         var fullLoad = OperationsCargoDetail.IsFull(mode);
         var bases = Get(quote, "costLines").ValueKind == JsonValueKind.Array
             ? Get(quote, "costLines").EnumerateArray().Select(x => Text(x,"chargeBasis")).ToHashSet(StringComparer.OrdinalIgnoreCase)
@@ -408,11 +409,11 @@ public static class OperationsQuoteComparison
             // Backward compatible legacy evidence for cases without detailed lines.
             if (comparePackages) Add("packageCount", "Bultos", Quantity(Number(cargo, "packages"), "bultos"),
                 Quantity(Get(current, "packageCount").ValueKind != JsonValueKind.Undefined ? Number(current, "packageCount") : Number(current, "packages"), "bultos"));
-            // Historic full-load cases recorded explicitly confirmed physical weights, often
-            // before the quote carried a structured overweight limit. Preserve that existing
-            // review path; never infer actual weight from a quote estimate.
+            // Confirmed physical weight is operational evidence, not proof of a
+            // commercial change for full loads. Apply the same charge-basis rule
+            // to legacy and detailed cargo. Explicit overweight remains separate.
             var legacyActualWeight = CurrentQuantity(current, "actualWeightValue", "actualWeightUnit", "actualWeightKg", "KG", "LB", 0.45359237m);
-            if (compareWeight || legacyActualWeight.HasValue) Add("weightValue", "Peso (kg)", Quantity(Number(cargo, "weightKg"), "kg"),
+            if (compareWeight) Add("weightValue", "Peso (kg)", Quantity(Number(cargo, "weightKg"), "kg"),
                 Quantity(legacyActualWeight
                     ?? (Number(current, "quotedWeightKg").HasValue || operation.ApertureType == "AUTOMATIC"
                         ? null : CurrentQuantity(current, "weightValue", "weightUnit", "weightKg", "KG", "LB", 0.45359237m)), "kg"));
@@ -436,8 +437,12 @@ public static class OperationsQuoteComparison
         var deliveryAfter = Text(current, "destinationAddress");
         if (deliveryBefore is not null && deliveryAfter is not null)
             Add("destinationAddress", "Dirección de entrega", deliveryBefore, deliveryAfter);
-        Add("equipment", "Equipos y cantidades", Equipment(Get(quote, "equipment"), "equipmentName", "equipmentCode"),
-            Equipment(Get(current, "equipment"), "equipmentName", "equipmentType"));
+        // Consolidated cargo is contracted by its physical/chargeable profile,
+        // not by the equipment in which the operator consolidates it. Keep the
+        // historical comparison for unknown modes instead of assuming a profile.
+        if (mode is not ("LCL" or "LTL" or "AIR"))
+            Add("equipment", "Equipos y cantidades", Equipment(Get(quote, "equipment"), "equipmentName", "equipmentCode"),
+                Equipment(Get(current, "equipment"), "equipmentName", "equipmentType"));
         var currentConsolidationType = Text(current, "consolidationType");
         if (string.IsNullOrWhiteSpace(currentConsolidationType) &&
             (!string.IsNullOrWhiteSpace(Text(current, "consolidationId")) || Number(current, "consolidationNumber") > 0))
@@ -609,7 +614,8 @@ public static class OperationsQuoteComparison
         reviewStatus is null && comparison.Differences.Any() &&
             comparison.Differences.All(x => x.Field.StartsWith("cost:", StringComparison.Ordinal)) ? "YELLOW" :
         comparison.Differences.Any() ? reviewStatus switch {
-            "RESOLVED_NO_PRICE_CHANGE" => comparison.Rows.Any(x => x.Status == "UNCONFIRMED") ? "YELLOW" : "GREEN",
+            // A Pricing decision does not erase independently observed differences.
+            "RESOLVED_NO_PRICE_CHANGE" => "RED",
             "PENDING_PRICING" => "YELLOW",
             _ => "RED"
         } : comparison.Rows.Any(x => x.Status == "UNCONFIRMED") ? "YELLOW" : "GREEN";

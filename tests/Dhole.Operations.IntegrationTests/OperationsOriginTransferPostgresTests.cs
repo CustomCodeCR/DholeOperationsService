@@ -162,6 +162,24 @@ public sealed class OperationsOriginTransferPostgresTests
                 AcceptedAtUtc = DateTimeOffset.UtcNow, SnapshotJson = """{"shipmentMode":"FCL","transportType":"MARITIME","incoterm":"FOB","route":{"polName":"Qingdao","poeName":"Balboa","podName":"San Jose"},"cargo":{"packages":1,"weightKg":100,"volumeCbm":1},"equipment":[{"equipmentCode":"40HC","quantity":1}]}""" });
             await blocked.SaveChangesAsync();
             Assert.IsTrue(await OperationsTransitCommercialGate.IsReadyAsync(blocked, linked, CancellationToken.None));
+            var snapshot = await blocked.AcceptedQuoteSnapshots.SingleAsync(x => x.CaseId == created.Id);
+            var originalOpening = linked.OpeningDataJson;
+            var modifiedOpening = System.Text.Json.Nodes.JsonNode.Parse(originalOpening)!.AsObject();
+            modifiedOpening["incoterm"] = "CIF";
+            linked.OpeningDataJson = modifiedOpening.ToJsonString();
+            var comparison = OperationsQuoteComparison.Compare(linked, snapshot);
+            Assert.IsTrue(comparison.Differences.Any(x => x.Field == "incoterm"));
+            blocked.QuoteDiscrepancyReviews.Add(new OperationsQuoteDiscrepancyReview {
+                CaseId = linked.Id, QuoteId = quoteId, AcceptedOptionId = optionId,
+                CommercialRevision = 1, Fingerprint = comparison.Fingerprint,
+                DifferencesJson = System.Text.Json.JsonSerializer.Serialize(comparison.Differences),
+                Status = "RESOLVED_NO_PRICE_CHANGE", RequestedBy = actor, Reason = "Sin cambio de venta"
+            });
+            await blocked.SaveChangesAsync();
+            Assert.IsFalse(await OperationsTransitCommercialGate.IsReadyAsync(blocked, linked, CancellationToken.None));
+            linked.OpeningDataJson = originalOpening;
+            await blocked.SaveChangesAsync();
+            Assert.IsTrue(await OperationsTransitCommercialGate.IsReadyAsync(blocked, linked, CancellationToken.None));
             }
             Assert.IsTrue(await OperationsTransitCommercialGate.CanTransferAsync(blocked, linked, CancellationToken.None));
             await using var tx = await blocked.Database.BeginTransactionAsync();

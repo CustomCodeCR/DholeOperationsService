@@ -82,4 +82,60 @@ public sealed class OperationsCargoCommercialComparisonTests
         var accepted=new OperationsAcceptedQuoteSnapshot {CaseId=operation.Id,QuoteId=quoteId,AcceptedOptionId=optionId,CommercialRevision=2,SnapshotJson=reconciled!};
         Assert.IsFalse(OperationsQuoteComparison.Compare(operation,accepted).Differences.Any());
     }
+
+    [TestMethod]
+    [DataRow("FCL")]
+    [DataRow("FTL")]
+    public void LegacyFullLoadMeasurementsAreNotCommercialWithoutChargeBasis(string mode)
+    {
+        var snapshot = new OperationsAcceptedQuoteSnapshot { SnapshotJson = JsonSerializer.Serialize(new {
+            shipmentMode = mode, cargo = new { weightKg = 10000, volumeCbm = 40, packages = 100 },
+            equipment = new[] { new { equipmentCode = "40HC", quantity = 1 } }
+        }) };
+        var operation = new OperationsCase { ModalityCode = mode,
+            OpeningDataJson = """{"actualWeightKg":12000,"volumeCbm":45,"packageCount":150,"equipment":[{"equipmentType":"40HC","quantity":1}]}""" };
+        var result = OperationsQuoteComparison.Compare(operation, snapshot);
+        Assert.IsFalse(result.Differences.Any());
+        Assert.IsFalse(result.Rows.Any(x => x.Field is "weightValue" or "volumeValue" or "packageCount"));
+        Assert.AreEqual("MATCH", result.Rows.Single(x => x.Field == "equipment").Status);
+
+        operation.OpeningDataJson = operation.OpeningDataJson.Replace("\"quantity\":1", "\"quantity\":2");
+        Assert.AreEqual("CHANGED", OperationsQuoteComparison.Compare(operation, snapshot).Rows.Single(x => x.Field == "equipment").Status);
+        operation.OpeningDataJson = operation.OpeningDataJson.Replace("40HC", "40RF");
+        Assert.AreEqual("CHANGED", OperationsQuoteComparison.Compare(operation, snapshot).Rows.Single(x => x.Field == "equipment").Status);
+    }
+
+    [TestMethod]
+    [DataRow("FCL", "PerKg", "weightValue")]
+    [DataRow("FTL", "PerCbm", "volumeValue")]
+    [DataRow("FCL", "PerPackage", "packageCount")]
+    public void FullLoadWithExplicitChargeBasisStillDetectsCommercialImpact(string mode, string basis, string field)
+    {
+        var snapshot = new OperationsAcceptedQuoteSnapshot { SnapshotJson = JsonSerializer.Serialize(new {
+            shipmentMode = mode, cargo = new { weightKg = 10000, volumeCbm = 40, packages = 100 },
+            costLines = new[] { new { chargeBasis = basis } }
+        }) };
+        var operation = new OperationsCase { ModalityCode = mode,
+            OpeningDataJson = """{"actualWeightKg":12000,"volumeCbm":45,"packageCount":150}""" };
+        Assert.AreEqual("CHANGED", OperationsQuoteComparison.Compare(operation, snapshot).Rows.Single(x => x.Field == field).Status);
+    }
+
+    [TestMethod]
+    [DataRow("LCL")]
+    [DataRow("LTL")]
+    [DataRow("AIR")]
+    public void ConsolidatedEquipmentChangeIsNotCommercialButCargoChangesAre(string mode)
+    {
+        var snapshot = new OperationsAcceptedQuoteSnapshot { SnapshotJson = JsonSerializer.Serialize(new {
+            shipmentMode = mode, cargo = new { weightKg = 100, volumeCbm = 5, packages = 4 },
+            equipment = new[] { new { equipmentCode = "40HC", quantity = 1 } }
+        }) };
+        var operation = new OperationsCase { ModalityCode = mode,
+            OpeningDataJson = """{"actualWeightKg":100,"volumeCbm":5,"packageCount":4,"equipment":[{"equipmentType":"40RF","quantity":2}]}""" };
+        var result = OperationsQuoteComparison.Compare(operation, snapshot);
+        Assert.IsFalse(result.Rows.Any(x => x.Field == "equipment"));
+        Assert.IsFalse(result.Differences.Any());
+        operation.OpeningDataJson = operation.OpeningDataJson.Replace("\"volumeCbm\":5", "\"volumeCbm\":7");
+        Assert.AreEqual("CHANGED", OperationsQuoteComparison.Compare(operation, snapshot).Rows.Single(x => x.Field == "volumeValue").Status);
+    }
 }
