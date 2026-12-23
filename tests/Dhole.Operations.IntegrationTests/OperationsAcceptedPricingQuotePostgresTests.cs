@@ -69,6 +69,7 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
     [TestMethod]
     [DataRow("AirConsol")]
     [DataRow("Lcl")]
+    [DataRow("LclCatalog")]
     public async Task AirAcceptedFromMiamiUsesAirExecutionAndVerifiedUsOriginPoolWithoutAnOperator(string mode)
     {
         await using var db = Db();
@@ -78,12 +79,15 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
             Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), []);
         var pol = Guid.NewGuid(); var poe = Guid.NewGuid();
         var payload = System.Text.Json.Nodes.JsonNode.Parse(input.CommercialSnapshotJson)!.AsObject();
+        var catalogEvidence = mode == "LclCatalog";
+        if (catalogEvidence) mode = "Lcl";
         payload["shipmentMode"] = mode;
+        if (catalogEvidence) payload["transportType"] = "MARITIME";
         payload["costLines"] = JsonSerializer.SerializeToNode(new[] { new { rateDetailId = Guid.NewGuid(), sourceCostId = Guid.NewGuid(), description = "Flete aéreo", costType = "Freight", costDetailType = "Freight", chargeBasis = "PerKg", currencyCode = "USD", quantity = 300m, unitCost = 1m, unitSale = 2m } });
         payload["incoterm"] = "EXW";
         payload["equipment"] = new System.Text.Json.Nodes.JsonArray();
-        payload["route"] = JsonSerializer.SerializeToNode(new { polId = pol, polName = "Miami (MIA)",
-            poeId = poe, poeName = "Tocumen (PTY)" });
+        payload["route"] = JsonSerializer.SerializeToNode(new { polId = pol, polName = catalogEvidence ? "Miami" : "Miami (MIA)", polCode = catalogEvidence ? "US_MIA_APT" : "",
+            poeId = poe, poeName = catalogEvidence ? "Tocumen" : "Tocumen (PTY)", poeCode = catalogEvidence ? "PA_PTY_APT" : "" });
         input = input with { ModalityCode = mode, CommercialSnapshotJson = payload.ToJsonString() };
         var team = new Dhole.Operations.Domain.Models.OperationsTeam {
             CompanyId = input.CompanyId, DepartmentCode = "COORDINACION_ORIGEN",
@@ -98,6 +102,10 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         Assert.AreEqual("AIR", operation.ModalityCode);
         Assert.AreEqual("AIR", opening.RootElement.GetProperty("transportType").GetString());
         Assert.AreEqual("AIR", opening.RootElement.GetProperty("shipmentType").GetString());
+        if (catalogEvidence) {
+            Assert.AreEqual("US_MIA_APT", opening.RootElement.GetProperty("polCatalogCode").GetString());
+            Assert.AreEqual("PA_PTY_APT", opening.RootElement.GetProperty("poeCatalogCode").GetString());
+        }
         Assert.AreEqual("US", operation.OriginCountryCode);
         Assert.AreEqual("PA", operation.DestinationCountryCode);
         Assert.IsTrue(opening.RootElement.GetProperty("requiresPickup").GetBoolean());
@@ -125,6 +133,26 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         Assert.AreEqual("MATCH", comparison.Rows.Single(r => r.Field == "transportType").Status);
     }
 
+    [TestMethod]
+    public void IndividualAirRecoveryPreservesOperatorFieldsAndRehydratesRoute()
+    {
+        var pol = Guid.NewGuid(); var poe = Guid.NewGuid();
+        var previous = System.Text.Json.Nodes.JsonNode.Parse("""{"transportType":"MARITIME","shipmentType":"LCL","observations":"Keep exactly","packages":9}""")!.AsObject();
+        using var quote = JsonDocument.Parse(JsonSerializer.Serialize(new {
+            shipmentMode="Lcl", incoterm="EXW", operationType="Import",
+            route=new {polId=pol, polCode="US_MIA_APT", polName="Miami", poeId=poe, poeCode="PA_PTY_APT", poeName="Tocumen"},
+            cargo=new {packages=5,weightKg=200,volumeCbm=2}
+        }));
+        var recovered = OperationsCaseStore.RecoverAcceptedAirOpening(previous,quote.RootElement);
+        Assert.AreEqual("AIR",recovered["transportType"]!.ToString());
+        Assert.AreEqual("AIR",recovered["shipmentType"]!.ToString());
+        Assert.AreEqual("US_MIA_APT",recovered["polCatalogCode"]!.ToString());
+        Assert.AreEqual("Keep exactly",recovered["observations"]!.ToString());
+        Assert.AreEqual("9",recovered["packages"]!.ToString());
+        Assert.AreEqual("MARITIME",previous["transportType"]!.ToString());
+        var again = OperationsCaseStore.RecoverAcceptedAirOpening(recovered,quote.RootElement);
+        Assert.IsTrue(System.Text.Json.Nodes.JsonNode.DeepEquals(recovered,again));
+    }
     private sealed class ExactAirRouteCountries(Guid pol, Guid poe) : IOperationsRouteCountryResolver
     {
         public Task<string?> ResolveAsync(Guid locationId, string role, CancellationToken ct) =>

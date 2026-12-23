@@ -43,3 +43,5 @@ print("Existing staging read switches preserved; no architecture activation.")
 "${psql[@]}" < scripts/diagnose_current_quotes_7275.sql
 # P0 Air-LCL diagnostics on the real staging schema (read-only).
 "${psql[@]}" < scripts/diagnose_air_lcl_opening_7292.sql
+
+"${psql[@]}" < scripts/diagnose_air_recovery_7294.sql

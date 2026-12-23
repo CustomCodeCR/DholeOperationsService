@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "1.28.3",
-  "ecosystemVersion": "7.29.3",
-  "releaseId": "DH-20261223-OPTIONAL-ARRIVAL-NOTICE-7293",
+  "version": "1.28.4",
+  "ecosystemVersion": "7.29.4",
+  "releaseId": "DH-20261223-ACCEPTED-AIR-RECOVERY-7294",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261223-OPTIONAL-ARRIVAL-NOTICE-7293"
+  "businessReleaseId": "DH-20261223-ACCEPTED-AIR-RECOVERY-7294"
 }
