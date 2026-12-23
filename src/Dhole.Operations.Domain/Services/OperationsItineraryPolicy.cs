@@ -31,6 +31,29 @@ public static class OperationsItineraryPolicy
         return null;
     }
 
+    /// <summary>Reject a new standard hub plan that omits a mandatory hub, adds an
+    /// intermediate country or changes the transport on any of its legs.
+    /// Existing actual itineraries are not rewritten by this validation.</summary>
+    public static string? ValidateStandardHubPlan(IReadOnlyList<LegInput> legs,
+        IReadOnlyDictionary<Guid, Location> locations, string? shipment, string? origin,
+        string? entry, string? destination)
+    {
+        var expected = StandardHubCountries(shipment, origin, entry, destination);
+        if (expected is null) return null;
+        if (legs.Count != expected.Length - 1) return "OPERATIONS_HUB_ROUTE_MISMATCH";
+        for (var i = 0; i < legs.Count; i++)
+        {
+            var leg = legs[i];
+            var mode = shipment == "LTL" || i > 0 ? "ROAD" : "MARITIME";
+            if (!locations.TryGetValue(leg.FromLocationId, out var from) ||
+                !locations.TryGetValue(leg.ToLocationId, out var to) ||
+                from.CountryCode != expected[i] || to.CountryCode != expected[i + 1] ||
+                leg.TransportCode != mode)
+                return "OPERATIONS_HUB_ROUTE_MISMATCH";
+        }
+        return null;
+    }
+
     public static string DestinationDepartment(string country) => country switch
     {
         "PA" => "PANAMA", "CR" => "COSTA_RICA", _ => "DESTINO_" + country

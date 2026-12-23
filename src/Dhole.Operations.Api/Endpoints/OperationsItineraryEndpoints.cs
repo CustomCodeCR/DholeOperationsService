@@ -246,6 +246,15 @@ public static class OperationsItineraryEndpoints
                 // Preserve explicit commercial route anchors. Missing legacy IDs
                 // are not inferred from labels and require an explicit draft.
                 var opening = OperationsCargoMeasurements.Parse(operation.OpeningDataJson);
+                var sharedOpening = OperationsOriginDetails.ReadShared(opening);
+                var shipment = sharedOpening["shipmentType"]?.ToString()?.Trim().ToUpperInvariant() ?? operation.ModalityCode;
+                var entry = sharedOpening["entryCountryCode"]?.ToString();
+                if (Guid.TryParse(opening["poeCatalogId"]?.ToString(), out var verifiedEntry) &&
+                    locations.TryGetValue(verifiedEntry, out var entryLocation))
+                    entry = entryLocation.CountryCode;
+                var hubValidation = OperationsItineraryPolicy.ValidateStandardHubPlan(input.Legs, locations,
+                    shipment, operation.OriginCountryCode, entry, operation.DestinationCountryCode);
+                if (hubValidation is not null) return Results.Conflict(new { code = hubValidation });
                 bool Anchor(string name, Guid actual) => !Guid.TryParse(opening[name]?.ToString(), out var expected) ||
                     expected == Guid.Empty || expected == actual;
                 if (!Anchor("polCatalogId", input.Legs[0].FromLocationId) ||

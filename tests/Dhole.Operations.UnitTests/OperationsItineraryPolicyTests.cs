@@ -35,6 +35,34 @@ public sealed class OperationsItineraryPolicyTests
     }
 
     [TestMethod]
+    public void StandardHubPlanEnforcesExactSequenceAndMode()
+    {
+        var honduras = Guid.NewGuid();
+        var locations = new Dictionary<Guid, Location>(Locations)
+        {
+            [honduras] = new(honduras, "Tegucigalpa", "HN", "SD")
+        };
+        var regional = Guid.NewGuid();
+        LegInput[] fcl = [
+            new(Shanghai, Balboa, "MARITIME", Transit, "ENTRY_TRANSFER", Panama, Service),
+            new(Balboa, honduras, "ROAD", Transit, "FINAL", regional, null)
+        ];
+        LegInput[] lcl = [
+            fcl[0], new(Balboa, SanJose, "ROAD", Transit, "NONE", null, null),
+            new(SanJose, honduras, "ROAD", Transit, "FINAL", regional, null)
+        ];
+        Assert.IsNull(ValidateStandardHubPlan(fcl, locations, "FCL", "CN", "PA", "HN"));
+        Assert.IsNull(ValidateStandardHubPlan(lcl, locations, "LCL", "CN", "PA", "HN"));
+        Assert.AreEqual("OPERATIONS_HUB_ROUTE_MISMATCH", ValidateStandardHubPlan(lcl, locations, "FCL", "CN", "PA", "HN"));
+        Assert.AreEqual("OPERATIONS_HUB_ROUTE_MISMATCH", ValidateStandardHubPlan(fcl, locations, "LCL", "CN", "PA", "HN"));
+        Assert.IsNull(ValidateStandardHubPlan(lcl[1..], locations, "LTL", "PA", "HN", "HN"));
+        Assert.IsNull(ValidateStandardHubPlan(Multimodal(), locations, "LCL", "CN", "PA", "CR"));
+        fcl[1] = fcl[1] with { TransportCode = "AIR" };
+        Assert.AreEqual("OPERATIONS_HUB_ROUTE_MISMATCH", ValidateStandardHubPlan(fcl, locations, "FCL", "CN", "PA", "HN"));
+        Assert.IsNull(ValidateStandardHubPlan(fcl, locations, "AIR", "CN", "PA", "HN"));
+    }
+
+    [TestMethod]
     public void MultimodalUsesExplicitEntryAndFinalResponsibilities()
     {
         Assert.IsNull(Validate(Multimodal(), Locations, "CN", "CR"));
