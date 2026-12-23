@@ -1,3 +1,7 @@
+## [1.27.2] - 2026-12-23 (borrador, no integrar)
+
+- Separa navegación de Origen/Tránsito de la mera lectura del expediente. Verifica responsabilidad por etapa en consultas protegidas de Origen; preserva roles globales autorizados. Añade regresión PostgreSQL pendiente de CI. No modifica esquema ni Dynamics. Release coordinado 7.28.2 pendiente de completar.
+
 ## [1.27.1] - 2026-12-22 (candidato)
 
 - PATCH del release 7.28.0: permite exclusivamente la migración aditiva de asociación HUB en staging, bloquea cualquier otra pendiente, verifica FK/columnas y ejecuta diagnóstico de solo lectura IDTRA13110.

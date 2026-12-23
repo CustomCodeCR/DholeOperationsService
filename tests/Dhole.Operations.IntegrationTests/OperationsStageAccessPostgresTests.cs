@@ -21,6 +21,40 @@ public sealed class OperationsStageAccessPostgresTests
         }, "integration-test"));
 
 
+
+    [TestMethod]
+    public async Task GlobalCaseReaderAssignedOnlyToTransitCannotReadOriginStage()
+    {
+        var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
+        if (string.IsNullOrWhiteSpace(connection)) Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
+        await using var db = new OperationsDbContext(new DbContextOptionsBuilder<OperationsDbContext>().UseNpgsql(connection!).Options);
+        await db.Database.MigrateAsync();
+        await using var tx = await db.Database.BeginTransactionAsync();
+        var actor = Guid.NewGuid();
+        var company = Guid.NewGuid();
+        var originTeam = new OperationsTeam { CompanyId = company, DepartmentCode = "COORDINACION_ORIGEN", Name = "Origin-" + Guid.NewGuid() };
+        var transitTeam = new OperationsTeam { CompanyId = company, DepartmentCode = "TRANSITO", Name = "Transit-" + Guid.NewGuid() };
+        var operation = new OperationsCase { CompanyId = company, AccountId = Guid.NewGuid(), ExecutiveUserId = actor,
+            Idtra = "IDTRA" + Guid.NewGuid().ToString("N")[..24], SeriesCode = "IDTRA", ModalityCode = "FCL",
+            Status = "APERTURA_VALIDADA", CreatedBy = actor };
+        var origin = new OperationsCaseStage { Case = operation, CaseId = operation.Id, TeamId = originTeam.Id,
+            DepartmentCode = "COORDINACION_ORIGEN", Status = "COMPLETED" };
+        var transit = new OperationsCaseStage { Case = operation, CaseId = operation.Id, TeamId = transitTeam.Id,
+            DepartmentCode = "TRANSITO", Status = "READY" };
+        var member = new OperationsTeamMember { UserId = actor, Team = transitTeam, TeamId = transitTeam.Id };
+        var assignment = new OperationsStageAssignment { CaseStage = transit, CaseStageId = transit.Id,
+            TeamId = transitTeam.Id, UserId = actor, AssignedBy = actor, AssignedPoints = 1m };
+        db.AddRange(operation, originTeam, transitTeam, origin, transit, member, assignment);
+        await db.SaveChangesAsync();
+        var access = new OperationsCaseAccess(db);
+        var user = User(actor, company, "operations.case.read operations.case.read-all operations.origin.read operations.transit.read");
+        var ct = CancellationToken.None;
+        Assert.IsTrue(await access.CanReadAsync(operation.Id, user, ct));
+        Assert.IsTrue(await access.CanReadTrackingStageAsync(operation.Id, "TRANSITO", user, ct));
+        Assert.IsFalse(await access.CanReadTrackingStageAsync(operation.Id, "COORDINACION_ORIGEN", user, ct));
+        await tx.RollbackAsync();
+    }
+
     [TestMethod]
     public async Task ExplicitGlobalCaseReadDoesNotRequireTeamOrGrantWrites()
     {
