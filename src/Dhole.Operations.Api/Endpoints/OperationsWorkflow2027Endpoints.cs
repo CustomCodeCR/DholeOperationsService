@@ -43,18 +43,19 @@ public static class OperationsWorkflow2027Endpoints
     public static async Task<bool> CanPlanAsync(HttpContext http, OperationsDbContext db, OperationsCase operation, CancellationToken ct)
     {
         var actor = OperationsCaseAccess.UserId(http.User);
-        if (!actor.HasValue || !Has(http, "operations.itinerary.configure")) return false;
+        if (!actor.HasValue || !Open(operation)) return false;
         var access = new OperationsCaseAccess(db);
         if (!await access.CanReadAsync(operation.Id, http.User, ct)) return false;
-        if (OperationsCaseAccess.IsSystemAdministrator(http.User) || OperationsCaseAccess.HasGlobalCaseAccess(http.User) ||
+        if ((Has(http, "operations.itinerary.configure") || Has(http, "dhole.operations.itinerary.save-draft")) &&
+            (OperationsCaseAccess.IsSystemAdministrator(http.User) || OperationsCaseAccess.HasGlobalCaseAccess(http.User) ||
             (Has(http, "operations.case.read-all") && await db.TeamMembers.AsNoTracking().AnyAsync(m =>
                 m.UserId == actor.Value && m.Team.IsActive && m.Team.CompanyId == operation.CompanyId &&
-                m.RoleCode == OperationsTeamResponsibility.OperationsHead, ct))) return true;
+                m.RoleCode == OperationsTeamResponsibility.OperationsHead, ct)))) return true;
 
         // Route planning is shared, but only for a real active stage owner with
         // the explicit itinerary permission. This grants no other stage's actuals.
         var stages = await db.CaseStages.AsNoTracking().Where(s => s.CaseId == operation.Id &&
-            (s.Status == "READY" || s.Status == "IN_PROGRESS")).ToArrayAsync(ct);
+            (s.Status == "READY" || s.Status == "IN_PROGRESS" || s.Status == "PENDING" || s.Status == "WAITING_ARRIVAL")).ToArrayAsync(ct);
         foreach (var stage in stages)
         {
             var scoped = stage.DepartmentCode switch
@@ -62,7 +63,7 @@ public static class OperationsWorkflow2027Endpoints
                 "COORDINACION_ORIGEN" => Has(http, "operations.origin.read") && Has(http, "operations.origin.update"),
                 "TRANSITO" => Has(http, "operations.transit.read") && Has(http, "operations.transit.update"),
                 _ => OperationsItineraryPolicy.DestinationCountry(stage.DepartmentCode) is string country &&
-                    Has(http, "operations.destination.read") && Has(http, "operations.destination.update") && CountryGrant(http, country)
+                    Has(http, "operations.destination.read") && Has(http, "operations.destination.update") && (CountryGrant(http, country) || stage.DepartmentCode == "DESTINO_CR" && Has(http, "operations.destination.regional-cr"))
             };
             if (scoped && await access.CanEditAssignedStageAsync(stage.Id, http.User, ct)) return true;
         }
@@ -90,8 +91,8 @@ public static class OperationsWorkflow2027Endpoints
                 if (operation is null || !Open(operation) || !await CanPlanAsync(http, db, operation, ct))
                     return Results.Forbid();
                 var stages = await db.CaseStages.Where(x => x.CaseId == id).ToListAsync(ct);
-                if (!stages.Any(x => x.DepartmentCode == "COORDINACION_ORIGEN"))
-                    return Results.Conflict(new { code = "OPERATIONS_OPENING_NOT_VALIDATED" });
+                // An already opened import can start in Destination without an Origin stage.
+                // Open(operation) plus assigned-stage authorization above is the planning gate.
                 var transfers = input.Transfers ?? [];
                 var exportCountry = operation.OriginCountryCode;
                 var localExport = exportCountry is not null && OperationsDestinationCommonPolicy.LocalExport(operation,exportCountry);
@@ -116,7 +117,7 @@ public static class OperationsWorkflow2027Endpoints
                     .Concat(OperationsWorkflow2027Policy.SupportedDestination(operation.DestinationCountryCode, operation) ? new[] { OperationsItineraryPolicy.DestinationDepartment(operation.DestinationCountryCode!) } : Array.Empty<string>())
                     .Concat(localExport ? new[] { exportDepartment! } : Array.Empty<string>())
                     .Concat(regionalCr ? new[] { OperationsDestinationCommonPolicy.RegionalCrDepartment } : Array.Empty<string>())
-                    .Append("DOCUMENTACION").Distinct(StringComparer.Ordinal).ToArray();
+                    .Append("DOCUMENTACION").Concat(!localExport && !stages.Any(s => s.DepartmentCode == "TRANSITO") ? new[] { "TRANSITO" } : Array.Empty<string>()).Distinct(StringComparer.Ordinal).ToArray();
                 if (departments.All(d => stages.Any(s => s.DepartmentCode == d)))
                     return Results.Ok(new { caseId = id, caseVersion = operation.Version, duplicate = true, stages = stages.Select(s => new { s.Id, s.DepartmentCode, s.Status }) });
                 if (operation.Version != input.ExpectedCaseVersion)
@@ -125,7 +126,7 @@ public static class OperationsWorkflow2027Endpoints
                 {
                     var local = localExport && department == exportDepartment || regionalCr && department==OperationsDestinationCommonPolicy.RegionalCrDepartment;
                     var stage = new OperationsCaseStage { CaseId = id, DepartmentCode = department,
-                        Status = department == "DOCUMENTACION" || local ? "PENDING" : "WAITING_ARRIVAL",
+                        Status = department is "DOCUMENTACION" or "TRANSITO" || local ? "PENDING" : "WAITING_ARRIVAL",
                         DestinationCommonJson = local ? OperationsDestinationCommonPolicy.Serialize(new()
                         { [OperationsDestinationCommonPolicy.LocalExportKey] = OperationsDestinationCommonPolicy.Empty() }) : null };
                     db.CaseStages.Add(stage); stages.Add(stage);
