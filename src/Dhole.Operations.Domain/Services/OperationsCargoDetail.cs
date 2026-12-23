@@ -62,6 +62,20 @@ public static class OperationsCargoDetail
         { "AEREO" or "AÉREO" or "AIR" or "AIRCONSOL" => "AIR", var m => m };
     public static bool IsFull(string modality) => modality is "FCL" or "FTL";
 
+    // LCL and AIR use the same loose cargo line contract. Preserve every identifier,
+    // measurement and any confirmation; air chargeable weight is a derived calculation.
+    public static Detail? ReclassifyLooseAir(Detail? detail)
+    {
+        if (detail is null) return null;
+        if (detail.Modality is not ("LCL" or "AIR") || detail.Lines.Any(line => line.EquipmentId.HasValue))
+            throw new ArgumentException("Cargo is not compatible with air reclassification.");
+        var result = detail with { Modality = "AIR" };
+        Validate(result, new HashSet<Guid>());
+        if (result.ConfirmedAtUtc.HasValue && !CanConfirm(result, new HashSet<Guid>()))
+            throw new ArgumentException("Confirmed cargo requires review.");
+        return result;
+    }
+
     // Legacy physical equipment is an ordered set of planned slots. Its identifiers
     // do not depend on a container number, which may not be known yet.
     public static Equipment[] EquipmentFor(Guid caseId, JsonObject opening)

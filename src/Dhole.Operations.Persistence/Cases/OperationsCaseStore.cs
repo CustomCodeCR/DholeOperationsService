@@ -1,6 +1,7 @@
 using Dhole.Operations.Persistence.Audit;
 using System.Data;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Dhole.Operations.Application.Cases;
 using Dhole.Operations.Persistence.Messaging;
 using Dhole.Operations.Domain.Models;
@@ -571,8 +572,8 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         else next = await NextSequenceAsync("00000", ct);
         var route = ObjectProperty(accepted, "route");
         var originCountry = OperationsOriginRouting.Country(StringProperty(route, "originCountryCode"), StringProperty(route, "polName"));
-        var destinationCountry = OperationsOriginRouting.Country(StringProperty(route, "destinationCountryCode"), StringProperty(route, "podName"));
-        (originCountry, destinationCountry) = await ResolveAcceptedRouteCountriesAsync(route, originCountry, destinationCountry, ct);
+        var destinationCountry = OperationsOriginRouting.Country(StringProperty(route, "destinationCountryCode"), StringProperty(route, execution.Transport == "AIR" ? "poeName" : "podName"));
+        (originCountry, destinationCountry) = await ResolveAcceptedRouteCountriesAsync(route, originCountry, destinationCountry, ct, execution.Transport == "AIR");
         var cargo = ObjectProperty(accepted, "cargo");
         var providers = ObjectProperty(accepted, "providers");
         var description = CargoDescription(cargo);
@@ -623,9 +624,14 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             executiveName = input.InstitutionalExecutive ? input.ExecutiveName : StringProperty(accepted, "commercialExecutiveName"),
             polCatalogId = StringProperty(route, "polId"),
             poeCatalogId = StringProperty(route, "poeId"),
-            podCatalogId = StringProperty(route, "podId"),
+            podCatalogId = execution.Transport == "AIR" ? "" : StringProperty(route, "podId"),
+            polCatalogCode = StringProperty(route, "polCode"),
+            poeCatalogCode = StringProperty(route, "poeCode"),
+            podCatalogCode = execution.Transport == "AIR" ? "" : StringProperty(route, "podCode"),
+            polTerminalType = execution.Transport == "AIR" ? "APT" : null,
+            poeTerminalType = execution.Transport == "AIR" ? "APT" : null,
             pol = StringProperty(route, "polName"),
-            pod = StringProperty(route, "podName"),
+            pod = execution.Transport == "AIR" ? "" : StringProperty(route, "podName"),
             poe = StringProperty(route, "poeName"),
             cargoDescription = description,
             volumeCbm = DecimalProperty(cargo, "volumeCbm"),
@@ -646,6 +652,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             merchantReference = StringProperty(providers, "merchantName"),
             palletCount = OptionalDecimalProperty(cargo, "pallets"),
             chargeableQuantity = OptionalDecimalProperty(cargo, "chargeableQuantity"),
+            quotedAirChargeableWeightKg = OptionalDecimalProperty(cargo, "airChargeableWeightKg"),
             services = services.Select(item => new {
                 serviceId = item.Id, serviceCode = item.Code,
                 name = item.Name, source = "QUOTED"
@@ -850,6 +857,93 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         catch (JsonException) { return default; }
     }
 
+    // Explicit recovery of an unvalidated automatic aperture: hydrate only absent
+    // commercial facts; the caller verifies quote identity, catalog and lifecycle.
+    public static JsonObject RecoverAcceptedAirOpening(JsonObject previous, JsonElement accepted)
+    {
+        var result = (JsonObject)previous.DeepClone();
+        var route = ObjectProperty(accepted, "route");
+        var cargo = ObjectProperty(accepted, "cargo");
+        var providers = ObjectProperty(accepted, "providers");
+        void Fill(string key, JsonNode? value)
+        {
+            if (value is null || string.IsNullOrWhiteSpace(value.ToString())) return;
+            if (result[key] is null || string.IsNullOrWhiteSpace(result[key]?.ToString()) ||
+                result[key] is JsonArray { Count: 0 }) result[key] = value.DeepClone();
+        }
+        void FillText(string key, string? value) => Fill(key, JsonValue.Create(value));
+        void FillNumber(string key, decimal? value)
+        {
+            if (value is > 0 && (!decimal.TryParse(result[key]?.ToString(), System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out var stored) || stored <= 0))
+                result[key] = value.Value;
+        }
+        foreach (var role in new[] { "pol", "poe" })
+        {
+            // Route may have been edited by the operator: never replace a different identity.
+            var quotedId = StringProperty(route, role + "Id");
+            if (!Guid.TryParse(quotedId, out var id) || id == Guid.Empty ||
+                (Guid.TryParse(result[role + "CatalogId"]?.ToString(), out var oldId) && oldId != Guid.Empty && oldId != id))
+                throw new ArgumentException("Route identity requires manual reconciliation.");
+            result[role] = StringProperty(route, role + "Name");
+            result[role + "CatalogId"] = quotedId;
+            result[role + "CatalogCode"] = StringProperty(route, role + "Code");
+            result[role + "TerminalType"] = "APT";
+        }
+        // AIR has no operational POD; preserve the old value in the audit and immutable QUO.
+        if (!string.IsNullOrWhiteSpace(result["pod"]?.ToString()) || !string.IsNullOrWhiteSpace(result["podCatalogId"]?.ToString()))
+        {
+            if (!string.Equals(result["pod"]?.ToString(), StringProperty(route, "podName"), StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(result["podCatalogId"]?.ToString(), StringProperty(route, "podId"), StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("Edited POD requires manual reconciliation.");
+        }
+        foreach (var key in new[] { "pod", "podCatalogId", "podCatalogCode", "podTerminalType", "podCountryCode" })
+            result[key] = null;
+        result["transportType"] = "AIR"; result["shipmentType"] = "AIR";
+        FillText("quotedShipmentMode", StringProperty(accepted, "shipmentMode"));
+        FillText("source", "PRICING");
+        FillText("incoterm", StringProperty(accepted, "incoterm"));
+        FillText("incotermName", StringProperty(accepted, "incotermName"));
+        FillText("operationDirection", StringProperty(accepted, "operationType").ToUpperInvariant());
+        FillText("provenance", StringProperty(accepted, "operationType"));
+        FillText("agentId", StringProperty(providers, "agentId"));
+        FillText("agentReference", StringProperty(providers, "agentName"));
+        FillText("agentName", StringProperty(providers, "agentName"));
+        FillText("carrierId", StringProperty(providers, "carrierId"));
+        FillText("carrierReference", StringProperty(providers, "carrierName"));
+        FillText("cargoDescription", CargoDescription(cargo));
+        FillNumber("packageCount", OptionalDecimalProperty(cargo, "packages"));
+        FillNumber("packages", OptionalDecimalProperty(cargo, "packages"));
+        FillNumber("quotedWeightKg", OptionalDecimalProperty(cargo, "weightKg"));
+        if (string.IsNullOrWhiteSpace(result["estimatedWeightValue"]?.ToString()) || result["estimatedWeightValue"]?.ToString() == "0")
+        {
+            FillNumber("estimatedWeightValue", OptionalDecimalProperty(cargo, "weightKg"));
+            FillNumber("estimatedWeightKg", OptionalDecimalProperty(cargo, "weightKg"));
+            if (OptionalDecimalProperty(cargo, "weightKg") > 0) result["estimatedWeightUnit"] = "KG";
+        }
+        if (string.IsNullOrWhiteSpace(result["volumeValue"]?.ToString()) || result["volumeValue"]?.ToString() == "0")
+        {
+            FillNumber("volumeValue", OptionalDecimalProperty(cargo, "volumeCbm"));
+            FillNumber("volumeCbm", OptionalDecimalProperty(cargo, "volumeCbm"));
+            if (OptionalDecimalProperty(cargo, "volumeCbm") > 0) result["volumeUnit"] = "CBM";
+        }
+        FillNumber("chargeableQuantity", OptionalDecimalProperty(cargo, "chargeableQuantity"));
+        FillNumber("quotedAirChargeableWeightKg", OptionalDecimalProperty(cargo, "airChargeableWeightKg"));
+        Fill("stackable", JsonValue.Create(QuoteStackability(cargo)));
+        var pickups = QuotePickupPoints(accepted);
+        if (string.Equals(result["incoterm"]?.ToString(), "EXW", StringComparison.OrdinalIgnoreCase))
+        {
+            result["requiresPickup"] = true;
+            FillText("pickupAddress", pickups.FirstOrDefault()?.address);
+            Fill("pickupLocations", JsonSerializer.SerializeToNode(pickups));
+        }
+        Fill("services", JsonSerializer.SerializeToNode(ArrayProperty(accepted, "services").Select(row => new {
+            serviceId = GuidProperty(row, "serviceId"), serviceCode = StringProperty(row, "serviceCode"),
+            name = StringProperty(row, "serviceName"), source = "QUOTED"
+        }).ToArray()));
+        return result;
+    }
+
     private static bool? QuoteStackability(JsonElement cargo)
     {
         var explicitValue = OptionalBoolean(cargo, "stackable");
@@ -924,12 +1018,14 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
     // Only resolve missing countries from exact accepted snapshot catalog IDs.
     // Never rewrite an already persisted country or treat a city label as evidence.
     private async Task<(string? Origin, string? Destination)> ResolveAcceptedRouteCountriesAsync(
-        JsonElement route, string? origin, string? destination, CancellationToken ct)
+        JsonElement route, string? origin, string? destination, CancellationToken ct, bool air = false)
     {
         if (routeCountries is null) return (origin, destination);
         if (origin is null)
             origin = await routeCountries.ResolveAsync(GuidProperty(route, "polId"), "pol", ct);
-        if (destination is null)
+        if (air)
+            destination = await routeCountries.ResolveAsync(GuidProperty(route, "poeId"), "poe", ct) ?? destination;
+        else if (destination is null)
         {
             var podId = GuidProperty(route, "podId");
             if (podId != Guid.Empty)
