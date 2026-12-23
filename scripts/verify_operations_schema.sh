@@ -214,3 +214,11 @@ echo "HUB consolidation association migration, columns and constraints verified 
 if [[ "$COMPOSE_PROJECT" == "dhole-staging" ]]; then
   docker exec -i -e 'PGOPTIONS=-c default_transaction_read_only=on -c statement_timeout=30000' "$container" psql -X -v ON_ERROR_STOP=1 -U "$user" -d "$db" < scripts/diagnose_transit_hubs_idtra13110.sql
 fi
+
+transport_schema="$(docker exec "$container" psql -X -A -t -v ON_ERROR_STOP=1 -U "$user" -d "$db" -c "SELECT count(*) FROM information_schema.tables WHERE table_schema='operations' AND table_name IN ('operations_consolidation_transport','operations_consolidation_equipment','operations_consolidation_equipment_assignments');" | tr -d '\r')"
+test "$transport_schema" = "3" || { echo "Consolidation transport tables missing" >&2; exit 1; }
+transport_leg="$(docker exec "$container" psql -X -A -t -v ON_ERROR_STOP=1 -U "$user" -d "$db" -c "SELECT count(*) FROM information_schema.columns WHERE table_schema='operations' AND table_name='operations_itinerary_legs' AND column_name='consolidation_transport_snapshot_json' AND data_type='jsonb';" | tr -d '\r')"
+test "$transport_leg" = "1" || { echo "Consolidation transport leg snapshot missing" >&2; exit 1; }
+transport_migration="$(docker exec "$container" psql -X -A -t -v ON_ERROR_STOP=1 -U "$user" -d "$db" -c 'SELECT count(*) FROM "__EFMigrationsHistory" WHERE "MigrationId" = '\''202612230100_OperationsConsolidationTransport'\'';' | tr -d '\r')"
+test "$transport_migration" = "1" || { echo "Consolidation transport migration not recorded" >&2; exit 1; }
+echo "Consolidation transport tables and leg snapshot verified ($COMPOSE_PROJECT)"

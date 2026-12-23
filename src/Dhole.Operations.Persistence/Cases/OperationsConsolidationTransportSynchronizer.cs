@@ -24,6 +24,13 @@ public static class OperationsConsolidationTransportSynchronizer
             (schedule.Source == "PRICING" || c.CompanyId == schedule.CompanyId) &&
             (!onlyCase.HasValue || c.Id == onlyCase.Value)).OrderBy(c => c.Id).Select(c => c.Id).ToArrayAsync(ct);
         var assignments = await db.ConsolidationEquipmentAssignments.AsNoTracking().Where(a => a.ScheduleId == schedule.Id).ToArrayAsync(ct);
+        void PersistSingleAllocation(OperationsConsolidationTransportProjection.Snapshot snapshot, Guid caseId, Guid? legId)
+        {
+            if (snapshot.EquipmentResolved && snapshot.Equipment.Length == 1 &&
+                !assignments.Any(a => a.CaseId == caseId && a.LegId == legId))
+                db.ConsolidationEquipmentAssignments.Add(new OperationsConsolidationEquipmentAssignment
+                    { ScheduleId = schedule.Id, CaseId = caseId, LegId = legId, EquipmentId = snapshot.Equipment[0].Id });
+        }
         int count = 0;
         foreach (var id in ids)
         {
@@ -37,6 +44,7 @@ public static class OperationsConsolidationTransportSynchronizer
             {
                 var before = OperationsCargoMeasurements.Parse(operation.OpeningDataJson)["sharedTransport"]?.DeepClone();
                 var snapshot = OperationsConsolidationTransportProjection.Build(schedule, transport, id, null, assignments);
+                PersistSingleAllocation(snapshot, id, null);
                 var calendarChanged = OperationsConsolidationSchedulePolicy.Apply(operation, schedule);
                 origin = OperationsConsolidationTransportProjection.ApplyOrigin(operation, snapshot) || calendarChanged;
                 if (origin)
@@ -54,6 +62,7 @@ public static class OperationsConsolidationTransportSynchronizer
                 if (!OperationsConsolidationTransportPolicy.AppliesToLeg(schedule, operation, leg, shipment)) continue;
                 var before = leg.ConsolidationTransportSnapshotJson;
                 var snapshot = OperationsConsolidationTransportProjection.Build(schedule, transport, id, leg.Id, assignments);
+                PersistSingleAllocation(snapshot, id, leg.Id);
                 if (!OperationsConsolidationTransportProjection.ApplyLeg(leg, snapshot)) continue;
                 leg.Version++; changed = true;
                 OperationsAuditWriter.Case(db, id, leg.TransitStageId, actor, "operations.itinerary.transport.synchronized",
@@ -72,6 +81,7 @@ public static class OperationsConsolidationTransportSynchronizer
             await db.SaveChangesAsync(ct);
             count++;
         }
+        await db.SaveChangesAsync(ct);
         return count;
     }
 }
