@@ -42,7 +42,7 @@ public sealed class OperationsCaseListFiltersPostgresTests
         var cases = db.Cases.AsNoTracking().Where(c => c.CompanyId == company);
         var facets = OperationsCaseListFilters.Project(cases, db);
         var actual = await facets.ToArrayAsync();
-        Assert.AreEqual(3, actual.Length);
+        Assert.HasCount(3, actual);
         foreach (var c in new[] { first, second, empty })
         {
             var expected = OperationsResponsibilityPolicy.Select(c.Stages.Select(s =>
