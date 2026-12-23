@@ -84,6 +84,12 @@ public static class OperationsTransitTrackingPolicy
                 snapshot[field] = identity.ToString("D");
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(snapshot.ToJsonString())));
     }
+    // Persisted reviews were signed against the opening snapshot. Derived cargo aggregates
+    // must not silently change the fingerprint used by the checklist or transfer command.
+    public static string OriginFingerprint(OperationsCase operation) =>
+        OriginFingerprint(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
+    public static bool ReviewIsCurrent(TransitOriginReview? review, OperationsCase operation) =>
+        review is not null && review.Fingerprint == OriginFingerprint(operation);
     public static bool ReviewIsCurrent(TransitOriginReview? review, JsonObject opening) =>
         review is not null && review.Fingerprint == OriginFingerprint(opening);
 

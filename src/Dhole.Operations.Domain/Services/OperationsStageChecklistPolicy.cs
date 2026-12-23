@@ -9,7 +9,7 @@ public static class OperationsStageChecklistPolicy
     public static string[] Pending(IEnumerable<OperationsChecklistPolicy.Rule> applicable,
         IEnumerable<OperationsCaseTask> tasks, string? transitionRule = null)
     {
-        var rules = applicable.Select(r => r.Code).ToHashSet(StringComparer.Ordinal);
+        var rules = applicable.Where(r => OperationsChecklistPolicy.IsBlockingRule(r.Code)).Select(r => r.Code).ToHashSet(StringComparer.Ordinal);
         var rows = tasks.ToArray();
         var missing = new List<string>();
         foreach (var code in rules)
