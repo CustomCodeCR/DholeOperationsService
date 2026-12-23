@@ -49,7 +49,7 @@ public static class OperationsQuoteReservationReplacement
         var previous = await db.Cases.Where(c => c.CompanyId == target.CompanyId &&
             (c.SourceQuoteOptionId == change.QuoteOptionId || db.CaseQuoteLinks.Any(l => l.CaseId == c.Id &&
                 l.QuoteOptionId == change.QuoteOptionId && l.Status == "PENDING_LINK"))).ToArrayAsync(ct);
-        if (previous.Length > 1 || previous.Any(c => c.AccountId != target.AccountId || c.ModalityCode != target.ModalityCode) ||
+        if (previous.Length > 1 || previous.Any(c => c.AccountId != target.AccountId || OperationsPricingIdtraMode.ForCase(c) != OperationsPricingIdtraMode.ForCase(target)) ||
             (unlink && (previous.Length != 1 || previous[0].Id != target.Id)))
             throw new InvalidOperationException("Operational quote relationship changed during confirmation.");
         foreach (var prior in previous)
