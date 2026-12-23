@@ -1,3 +1,7 @@
+## [1.27.5] - 2026-12-23 (candidato)
+
+- ETD/ETA de planificación como fechas de calendario, sin hora ni zona horaria en UI; sincronización bidireccional Origen POL/POE e itinerario, estimaciones independientes por tramo HUB y proyección compartida de Destino. Conserva fechas reales, ACL, historial y calendario oficial; sin migraciones, Dynamics ni F10.
+
 ## [1.27.4] - 2026-12-23 (candidato)
 
 - Corrige planificación de itinerarios y HUBs para operativos asignados de Origen, Tránsito y Destino, preparación sin checklist, asociación de consolidados por tramo, proyección de servicios operativos y tabla de carga sin superposición. Conserva ejecución por propietario, controles de compañía y auditoría/realtime. Sin migraciones, Dynamics ni F10. CI y validación autenticada pendientes.
