@@ -192,8 +192,14 @@ public static class OperationsItineraryEndpoints
             // A case-authorized Transit reader needs route continuity even when
             // Panama owns an outgoing leg. This is a read-only summary, not a
             // grant to access destination profiles or mutate another stage.
-            var canReadRouteOverview = Has(http, "operations.transit.read") &&
-                stages.Any(s => s.DepartmentCode == "TRANSITO" && authorized.Contains(s.Id));
+            var canReadRouteOverview =
+                (Has(http, "operations.transit.read") && await access.CanReadTrackingStageAsync(id, "TRANSITO", http.User, ct)) ||
+                (Has(http, "operations.origin.read") && await access.CanReadTrackingStageAsync(id, "COORDINACION_ORIGEN", http.User, ct));
+            if (!canReadRouteOverview && Has(http, "operations.destination.read"))
+                foreach (var stage in stages)
+                    if (OperationsItineraryPolicy.DestinationCountry(stage.DepartmentCode) is string country &&
+                        CountryGrant(http, country) && await access.CanReadTrackingStageAsync(id, stage.DepartmentCode, http.User, ct))
+                    { canReadRouteOverview = true; break; }
             var expectedHubRoute = canReadRouteOverview ? OperationsItineraryPolicy.StandardHubCountries(shipment,
                 operation.OriginCountryCode, opening["entryCountryCode"]?.ToString(), operation.DestinationCountryCode) : null;
             var regionalFcl = shipment == "FCL" && operation.DestinationCountryCode != "CR" &&
@@ -220,7 +226,6 @@ public static class OperationsItineraryEndpoints
             if (!Enabled(config)) return Results.Conflict(new { code = "OPERATIONS_ITINERARY_DISABLED" });
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null || !Has(http, "operations.itinerary.configure") ||
-                !(Has(http, "operations.case.update") || Has(http, "operations.case.read-all")) ||
                 !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
             if (input.RequestId == Guid.Empty || input.ExpectedCaseVersion < 1 ||
                 input.Legs is null || input.Legs.Length is < 1 or > 20 || input.Legs.Any(x => x is null))
@@ -283,21 +288,21 @@ public static class OperationsItineraryEndpoints
                 var stages = await db.CaseStages.AsNoTracking().Where(s => s.CaseId == id && s.Status != "COMPLETED" && s.Status != "SKIPPED").ToArrayAsync(ct);
                 if (stages.Any(s => s.DepartmentCode == "TRANSITO" && TransitTracking.Read(s.TransitTrackingJson).LegacyArrivalAt.HasValue))
                     return Results.Conflict(new { code = "OPERATIONS_LEGACY_ARRIVAL_ALREADY_RECORDED" });
+                var sharedPlanner = await OperationsWorkflow2027Endpoints.CanPlanAsync(http, db, operation, ct);
                 foreach (var leg in input.Legs)
                 {
-                    if (!Has(http, "operations.transit.read") || !stages.Any(s => s.Id == leg.TransitStageId && s.DepartmentCode == "TRANSITO") ||
-                        !(await access.CanEditAssignedStageAsync(leg.TransitStageId, http.User, ct) ||
-                            await OperationsWorkflow2027Endpoints.CanPlanAsync(http, db, operation, ct))) return Results.Forbid();
+                    if (!stages.Any(s => s.Id == leg.TransitStageId && s.DepartmentCode == "TRANSITO") ||
+                        !(sharedPlanner || (Has(http, "operations.transit.read") &&
+                            (Has(http, "operations.case.update") || Has(http, "operations.case.read-all")) &&
+                            await access.CanEditAssignedStageAsync(leg.TransitStageId, http.User, ct)))) return Results.Forbid();
                     if (leg.DestinationStageId.HasValue)
                     {
                         var country = locations[leg.ToLocationId].CountryCode;
                         if (stages.Any(s => s.Id == leg.DestinationStageId && OperationsDestinationCommonPolicy.Read(s.DestinationCommonJson).ContainsKey(OperationsDestinationCommonPolicy.LocalExportKey)))
                             return Results.Conflict(new { code = "OPERATIONS_DESTINATION_SCOPE_INVALID" });
-                        if (!Has(http, "operations.destination.read") || !CountryGrant(http, country) ||
-                            !stages.Any(s => s.Id == leg.DestinationStageId && s.DepartmentCode == OperationsItineraryPolicy.DestinationDepartment(country)) ||
-                            !(await access.CanEditAssignedStageAsync(leg.DestinationStageId.Value, http.User, ct) ||
-                                (stages.Any(s => s.Id == leg.DestinationStageId && s.Status == "WAITING_ARRIVAL") &&
-                                    await OperationsWorkflow2027Endpoints.CanPlanAsync(http, db, operation, ct)))) return Results.Forbid();
+                        if (!stages.Any(s => s.Id == leg.DestinationStageId && s.DepartmentCode == OperationsItineraryPolicy.DestinationDepartment(country)) ||
+                            !(sharedPlanner || (Has(http, "operations.destination.read") && CountryGrant(http, country) &&
+                                await access.CanEditAssignedStageAsync(leg.DestinationStageId.Value, http.User, ct)))) return Results.Forbid();
                     }
                     if (leg.DestinationServiceLineId.HasValue && !await db.CaseServiceLines.AsNoTracking().AnyAsync(s =>
                         s.Id == leg.DestinationServiceLineId && s.CaseId == id && !s.RequiresPricingReview, ct))
@@ -439,6 +444,8 @@ public static class OperationsItineraryEndpoints
                 if (before.EstimatedArrivalAtUtc != leg.EstimatedArrivalAtUtc)
                     await OperationsOutboxFactory.QueueScheduleChangeAsync(db, operation, "ETA",
                         before.EstimatedArrivalAtUtc?.ToString("O"), leg.EstimatedArrivalAtUtc?.ToString("O"), ownerDepartment == "PANAMA" ? "Panamá · tramo" : ownerDepartment == "COSTA_RICA" ? "Costa Rica · tramo" : "Tránsito · tramo", ct, leg.Id);
+                await db.SaveChangesAsync(ct);
+                await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);
                 await db.SaveChangesAsync(ct);
                 await tx.CommitAsync(ct);
                 return Results.Ok(new { caseId = id, legId, caseVersion = operation.Version, legVersion = leg.Version, changed = true });

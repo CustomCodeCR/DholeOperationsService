@@ -262,7 +262,8 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
     /// This never grants case-wide access, changes assignment, or authorizes a write.</summary>
     public async Task<bool> CanReadTrackingStageAsync(Guid caseId, string department, ClaimsPrincipal user, CancellationToken ct)
     {
-        if (department is not ("COORDINACION_ORIGEN" or "TRANSITO") ||
+        if ((department is not ("COORDINACION_ORIGEN" or "TRANSITO") &&
+                OperationsItineraryPolicy.DestinationCountry(department) is null) ||
             !await CanReadAsync(caseId, user, ct)) return false;
         var actor = UserId(user);
         if (actor is null) return false;

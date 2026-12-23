@@ -52,6 +52,15 @@ public sealed class OperationsStageAccessPostgresTests
         Assert.IsTrue(await access.CanReadAsync(operation.Id, user, ct));
         Assert.IsTrue(await access.CanReadTrackingStageAsync(operation.Id, "TRANSITO", user, ct));
         Assert.IsFalse(await access.CanReadTrackingStageAsync(operation.Id, "COORDINACION_ORIGEN", user, ct));
+        var http = new DefaultHttpContext { User = user };
+        Assert.IsFalse(await OperationsWorkflow2027Endpoints.CanPlanAsync(http, db, operation, ct));
+        http.User = User(actor, company, "operations.case.read operations.case.read-all operations.transit.read operations.transit.update operations.itinerary.configure");
+        Assert.IsTrue(await OperationsWorkflow2027Endpoints.CanPlanAsync(http, db, operation, ct),
+            "An assigned Transit operator may plan the shared route without access to Origin or Destination.");
+        Assert.IsFalse(await access.CanReadTrackingStageAsync(operation.Id, "COORDINACION_ORIGEN", http.User, ct));
+        http.User = User(actor, company, "operations.case.read operations.case.read-all operations.origin.read operations.origin.update operations.itinerary.configure");
+        Assert.IsFalse(await OperationsWorkflow2027Endpoints.CanPlanAsync(http, db, operation, ct),
+            "A scope without an active owning assignment cannot grant route planning.");
         await tx.RollbackAsync();
     }
 
