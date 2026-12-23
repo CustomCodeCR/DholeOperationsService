@@ -22,11 +22,12 @@ public sealed class OperationsStageAccessPostgresTests
 
 
 
-    [DataTestMethod]
+    [TestMethod]
     [DataRow("COORDINACION_ORIGEN", "operations.origin.read operations.origin.update")]
     [DataRow("TRANSITO", "operations.transit.read operations.transit.update")]
     [DataRow("COSTA_RICA", "operations.destination.read operations.destination.update operations.destination.cr")]
     [DataRow("PANAMA", "operations.destination.read operations.destination.update operations.destination.pa")]
+    [DataRow("DESTINO_CR", "operations.destination.read operations.destination.update operations.destination.regional-cr")]
     public async Task AssignedOperationalPlannerNeedsNoAdminGrant(string department, string stageScopes)
     {
         var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
