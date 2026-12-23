@@ -66,12 +66,16 @@ public static class OperationsQuoteReservationReplacement
                 prior.SourceQuoteId = null;
                 prior.SourceQuoteOptionId = null;
             }
-            prior.Version++;
-            prior.UpdatedAtUtc = DateTimeOffset.UtcNow;
+            if (prior.Id != target.Id)
+            {
+                prior.Version++;
+                prior.UpdatedAtUtc = DateTimeOffset.UtcNow;
+            }
             OperationsAuditWriter.Case(db, prior.Id, null, change.LinkedBy, "operations.quote-link.operational-released", null,
                 new { requestId = change.Id, change.QuoteOptionId, prior.Idtra, status });
-            db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
-                JsonSerializer.Serialize(new { caseId = prior.Id, version = prior.Version })));
+            if (prior.Id != target.Id)
+                db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
+                    JsonSerializer.Serialize(new { caseId = prior.Id, version = prior.Version })));
         }
         change.Status = unlink ? "UNLINK_CONFIRMED" : "PENDING_LINK";
         target.Version++;
