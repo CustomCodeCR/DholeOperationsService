@@ -144,7 +144,7 @@ public static class OperationsPreparationEndpoints
             OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
         {
             if (!OperationsCaseAccess.HasScope(http.User, "operations.origin.read") ||
-                !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
+                !await access.CanReadTrackingStageAsync(id, "COORDINACION_ORIGEN", http.User, ct)) return Results.Forbid();
             var company = OperationsCaseAccess.IsSystemAdministrator(http.User) ? null : await access.ResolveCompanyIdAsync(http.User, ct);
             var operation = await access.FilterVisibleCases(db.Cases.AsNoTracking().Where(c => c.Id == id),
                 http.User, company, department: "COORDINACION_ORIGEN").SingleOrDefaultAsync(ct);
@@ -166,7 +166,7 @@ public static class OperationsPreparationEndpoints
             OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
         {
             if (!OperationsCaseAccess.HasScope(http.User, "operations.origin.read") ||
-                !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
+                !await access.CanReadTrackingStageAsync(id, "COORDINACION_ORIGEN", http.User, ct)) return Results.Forbid();
             var stage = await db.CaseStages.AsNoTracking()
                 .Where(x => x.CaseId == id && x.DepartmentCode == "COORDINACION_ORIGEN")
                 .Select(x => new { x.Id, x.Status, x.Version }).SingleOrDefaultAsync(ct);

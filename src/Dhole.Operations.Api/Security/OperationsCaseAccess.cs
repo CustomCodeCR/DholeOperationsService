@@ -262,7 +262,8 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
     /// This never grants case-wide access, changes assignment, or authorizes a write.</summary>
     public async Task<bool> CanReadTrackingStageAsync(Guid caseId, string department, ClaimsPrincipal user, CancellationToken ct)
     {
-        if (department is not ("COORDINACION_ORIGEN" or "TRANSITO") ||
+        if ((department is not ("COORDINACION_ORIGEN" or "TRANSITO") &&
+                OperationsItineraryPolicy.DestinationCountry(department) is null) ||
             !await CanReadAsync(caseId, user, ct)) return false;
         var actor = UserId(user);
         if (actor is null) return false;
@@ -272,12 +273,18 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
         var stages = db.CaseStages.AsNoTracking().Where(s => s.CaseId == caseId &&
             s.DepartmentCode == department && s.Status != "SKIPPED");
         if (!await stages.AnyAsync(ct)) return false;
-        if (admin || await FilterVisibleCases(cases, user, company, department: department).AnyAsync(ct))
+        if (admin || await IsCaseLeadershipAsync(caseId, user, ct)) return true;
+        // Case-wide list visibility is not authorization for a protected department.
+        if (!HasScope(user, "operations.case.read-all") &&
+            await FilterVisibleCases(cases, user, company, department: department).AnyAsync(ct))
             return true;
+        if (department == "COORDINACION_ORIGEN" && HasScope(user, "operations.origin.read-all") &&
+            await cases.AnyAsync(c => db.TeamMembers.Any(m => m.UserId == actor.Value && m.Team.IsActive &&
+                m.Team.CompanyId == c.CompanyId && m.Team.DepartmentCode == department &&
+                m.RoleCode == OperationsTeamResponsibility.OriginSupervisor), ct)) return true;
 
-        // The user still has case access; a released assignment is evidence of past
-        // responsibility only while the corresponding company/team membership is active.
-        return await stages.AnyAsync(s => s.Status == "COMPLETED" && s.TeamId.HasValue &&
+        // Current assignment for active stages; historical responsibility for completed stages.
+        return await stages.AnyAsync(s => (s.Status == "COMPLETED" || s.Status == "READY" || s.Status == "IN_PROGRESS") && s.TeamId.HasValue &&
             db.TeamMembers.Any(m => m.TeamId == s.TeamId.Value && m.UserId == actor.Value &&
                 m.Team.IsActive && m.Team.CompanyId == s.Case.CompanyId &&
                 (m.Team.DepartmentCode == s.DepartmentCode ||
@@ -294,7 +301,8 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
                       s.DepartmentCode == "DESTINO_GT" || s.DepartmentCode == "DESTINO_SV" || s.DepartmentCode == "DESTINO_HN" ||
                       s.DepartmentCode == "DESTINO_NI" || s.DepartmentCode == "DESTINO_BZ"))) &&
                 (m.IsSupervisor || db.StageAssignments.Any(a => a.CaseStageId == s.Id &&
-                    a.TeamId == m.TeamId && a.UserId == actor.Value))), ct);
+                    a.TeamId == m.TeamId && a.UserId == actor.Value &&
+                    (s.Status == "COMPLETED" || a.ReleasedAtUtc == null)))), ct);
     }
 
     /// <summary>Case-wide cost reconciliation is a leadership responsibility, not a stage assignment.
