@@ -222,3 +222,19 @@ test "$transport_leg" = "1" || { echo "Consolidation transport leg snapshot miss
 transport_migration="$(docker exec "$container" psql -X -A -t -v ON_ERROR_STOP=1 -U "$user" -d "$db" -c 'SELECT count(*) FROM "__EFMigrationsHistory" WHERE "MigrationId" = '\''202612230100_OperationsConsolidationTransport'\'';' | tr -d '\r')"
 test "$transport_migration" = "1" || { echo "Consolidation transport migration not recorded" >&2; exit 1; }
 echo "Consolidation transport tables and leg snapshot verified ($COMPOSE_PROJECT)"
+
+# P0 7.29.2: read-only diagnostic of the reported case, limited to stage/task
+# status and presence of recorded review. Never transfer or edit a real case.
+if [[ "$COMPOSE_PROJECT" == "dhole-staging" && -n "${OPERATIONS_ARRIVAL_NOTICE_QA_CASE_ID:-}" ]]; then
+  notice_case="$OPERATIONS_ARRIVAL_NOTICE_QA_CASE_ID"
+  [[ "$notice_case" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] || exit 1
+  notice_sql="
+    SELECT s.status,
+      COALESCE(jsonb_typeof(s.transit_tracking_json->'OriginReview')='object',false),
+      COALESCE((SELECT string_agg(t.status,',' ORDER BY t.status) FROM operations.operations_case_tasks t WHERE t.case_stage_id=s.id AND t.rule_code='TRANSIT_2027_ORIGIN_REVIEW'),'MISSING'),
+      COALESCE((SELECT string_agg(t.status || ':' || t.is_blocking::text,',' ORDER BY t.status) FROM operations.operations_case_tasks t WHERE t.case_stage_id=s.id AND t.rule_code='TRANSIT_2027_ARRIVAL_NOTICE'),'MISSING')
+    FROM operations.operations_case_stages s WHERE s.case_id='$notice_case'::uuid AND s.department_code='TRANSITO';"
+  notice_result="$(docker exec -e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=5000' "$container" psql -X -A -t -F '|' -v ON_ERROR_STOP=1 -U "$user" -d "$db" -c "$notice_sql")"
+  echo "P0 reported case (stage_status|review_present|origin_review_task_status|arrival_notice_status:blocking):"
+  if [[ -n "$notice_result" ]]; then printf '%s\n' "$notice_result"; else echo "Case or Transit stage absent in staging; synthetic PostgreSQL regression required."; fi
+fi
