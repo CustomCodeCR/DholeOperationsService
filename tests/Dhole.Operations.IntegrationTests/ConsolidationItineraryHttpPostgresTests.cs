@@ -149,6 +149,26 @@ public sealed class ConsolidationItineraryHttpPostgresTests
             Assert.AreEqual("QA-CONTAINER", originProjection.RootElement.GetProperty("sharedTransport").GetProperty("equipment")[0].GetProperty("number").GetString());
         }
         Grant(write);
+        // A second associated IDTRA must inherit its own snapshot, and both
+        // cases must receive the next calendar revision without manual edits.
+        var secondCase = new OperationsCase { CompanyId = company, AccountId = Guid.NewGuid(), ExecutiveUserId = actor,
+            Idtra = "QA" + Guid.NewGuid().ToString("N")[..24].ToUpperInvariant(), SeriesCode = "IDTRA", ModalityCode = "LCL",
+            OriginCountryCode = "CN", DestinationCountryCode = "CR", Status = "ACTIVE", CreatedBy = actor };
+        var secondStage = new OperationsCaseStage { Case = secondCase, CaseId = secondCase.Id, TeamId = team.Id,
+            DepartmentCode = "COORDINACION_ORIGEN", Status = "IN_PROGRESS" };
+        var secondAssignment = new OperationsStageAssignment { CaseStage = secondStage, CaseStageId = secondStage.Id,
+            TeamId = team.Id, UserId = actor, AssignedBy = actor, AssignedPoints = 1m };
+        db.AddRange(secondCase, secondStage, secondAssignment);
+        await db.SaveChangesAsync();
+        using var secondLinked = await client.PostAsJsonAsync(path + "/" + id + "/cases", new { idtra = secondCase.Idtra });
+        Assert.AreEqual(HttpStatusCode.OK, secondLinked.StatusCode, await secondLinked.Content.ReadAsStringAsync());
+        await db.Entry(secondCase).ReloadAsync();
+        using (var secondProjection = JsonDocument.Parse(secondCase.OpeningDataJson))
+            Assert.AreEqual("QA-BOOKING", secondProjection.RootElement.GetProperty("bookingNumber").GetString());
+        Assert.AreEqual("BOOKING_READY", await db.OriginProgress.AsNoTracking().Where(p => p.CaseStageId == secondStage.Id)
+            .Select(p => p.StatusCode).SingleAsync());
+        Assert.AreEqual("BOOKING_READY", await db.OriginProgress.AsNoTracking().Where(p => p.CaseStageId == stage.Id)
+            .Select(p => p.StatusCode).SingleAsync());
         using var renamedTransport = await client.PutAsJsonAsync(transportPath, new { expectedScheduleVersion = version + 1,
             expectedTransportVersion = 1, eta = "2027-01-16", vessel = "QA VESSEL II", voyage = "002", booking = "QA-BOOKING-II",
             equipment = new[] { new { id = equipmentId, number = "QA-CONTAINER-II", seal = "QA-SEAL-II" } } });
@@ -165,6 +185,21 @@ public sealed class ConsolidationItineraryHttpPostgresTests
             Assert.AreEqual(new DateOnly(2027, 1, 16), OperationsItineraryCalendarPolicy.Date(leg.EstimatedArrivalAtUtc, leg.EstimatedArrivalOffsetMinutes));
             Assert.IsNull(leg.ActualDepartureAtUtc);
         }
+
+        await db.Entry(secondCase).ReloadAsync();
+        using (var secondProjection = JsonDocument.Parse(secondCase.OpeningDataJson))
+        {
+            Assert.AreEqual("QA-BOOKING-II", secondProjection.RootElement.GetProperty("bookingNumber").GetString());
+            Assert.AreEqual("2027-01-16", secondProjection.RootElement.GetProperty("eta").GetString());
+            Assert.AreEqual("QA-CONTAINER-II", secondProjection.RootElement.GetProperty("sharedTransport").GetProperty("equipment")[0].GetProperty("number").GetString());
+        }
+        Assert.IsTrue(await db.CaseAuditEntries.AsNoTracking().AnyAsync(a => a.CaseId == secondCase.Id &&
+            a.ActionCode == "operations.origin.planning.updated"));
+        Assert.IsTrue(await db.CaseAuditEntries.AsNoTracking().AnyAsync(a => a.CaseId == secondCase.Id &&
+            a.ActionCode == "operations.origin.status.changed"));
+        var invalidations = await db.OutboxMessages.AsNoTracking().Where(o => o.EventName == "operations.case.updated.v1")
+            .Select(o => o.PayloadJson).ToListAsync();
+        Assert.IsTrue(invalidations.Any(json => json.Contains(secondCase.Id.ToString("D"))));
 
         // Expand an existing consolidation without copying every equipment to every scope.
         var secondEquipmentId = Guid.NewGuid();
