@@ -200,8 +200,24 @@ public static class OperationsItineraryEndpoints
                     if (OperationsItineraryPolicy.DestinationCountry(stage.DepartmentCode) is string country &&
                         CountryGrant(http, country) && await access.CanReadTrackingStageAsync(id, stage.DepartmentCode, http.User, ct))
                     { canReadRouteOverview = true; break; }
+            // Historical cases may have a verified POE identity but no persisted country
+            // snapshot. Resolve only that identity; never guess a country from terminal text.
+            var entryCountry = opening["entryCountryCode"]?.ToString();
+            if (canReadRouteOverview && !OperationsItineraryPolicy.Country(entryCountry) &&
+                Guid.TryParse(opening["poeCatalogId"]?.ToString(), out var entryId) && entryId != Guid.Empty)
+            {
+                var entryLabel = opening["poe"]?.ToString();
+                if (string.IsNullOrWhiteSpace(entryLabel) || Guid.TryParse(entryLabel, out _))
+                    entryLabel = opening["poeName"]?.ToString();
+                var entryAnchors = string.IsNullOrWhiteSpace(entryLabel) || Guid.TryParse(entryLabel, out _)
+                    ? Array.Empty<OperationsItineraryPolicy.RouteAnchor>()
+                    : new[] { new OperationsItineraryPolicy.RouteAnchor(entryId, "poe", entryLabel, null) };
+                var verified = await catalog.ResolveAsync(new[] { entryId }, http.Request.Headers.Authorization.ToString(), ct, entryAnchors);
+                if (verified is not null && verified.TryGetValue(entryId, out var location))
+                    entryCountry = location.CountryCode;
+            }
             var expectedHubRoute = canReadRouteOverview ? OperationsItineraryPolicy.StandardHubCountries(shipment,
-                operation.OriginCountryCode, opening["entryCountryCode"]?.ToString(), operation.DestinationCountryCode) : null;
+                operation.OriginCountryCode, entryCountry, operation.DestinationCountryCode) : null;
             var regionalFcl = shipment == "FCL" && operation.DestinationCountryCode != "CR" &&
                 expectedHubRoute is { Length: 3 } && legs.Length == 2 &&
                 legs[0].ToCountryCode == "PA" && legs[1].FromCountryCode == "PA" &&
