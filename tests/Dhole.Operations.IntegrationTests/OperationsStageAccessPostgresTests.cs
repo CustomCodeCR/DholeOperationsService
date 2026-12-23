@@ -22,6 +22,41 @@ public sealed class OperationsStageAccessPostgresTests
 
 
 
+    [DataTestMethod]
+    [DataRow("COORDINACION_ORIGEN", "operations.origin.read operations.origin.update")]
+    [DataRow("TRANSITO", "operations.transit.read operations.transit.update")]
+    [DataRow("COSTA_RICA", "operations.destination.read operations.destination.update operations.destination.cr")]
+    [DataRow("PANAMA", "operations.destination.read operations.destination.update operations.destination.pa")]
+    public async Task AssignedOperationalPlannerNeedsNoAdminGrant(string department, string stageScopes)
+    {
+        var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
+        if (string.IsNullOrWhiteSpace(connection)) Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
+        await using var db = new OperationsDbContext(new DbContextOptionsBuilder<OperationsDbContext>().UseNpgsql(connection!).Options);
+        await db.Database.MigrateAsync();
+        await using var tx = await db.Database.BeginTransactionAsync();
+        var actor = Guid.NewGuid(); var company = Guid.NewGuid();
+        var team = new OperationsTeam { CompanyId = company, DepartmentCode = department, Name = "QA plan " + Guid.NewGuid() };
+        var operation = new OperationsCase { CompanyId = company, AccountId = Guid.NewGuid(), ExecutiveUserId = actor,
+            Idtra = "QA" + Guid.NewGuid().ToString("N")[..24], SeriesCode = "IDTRA", ModalityCode = "LCL",
+            OriginCountryCode = "CN", DestinationCountryCode = "CR", Status = "ACTIVE", CreatedBy = actor };
+        var stage = new OperationsCaseStage { Case = operation, CaseId = operation.Id, TeamId = team.Id,
+            DepartmentCode = department, Status = "READY" };
+        var assignment = new OperationsStageAssignment { CaseStage = stage, CaseStageId = stage.Id, TeamId = team.Id,
+            UserId = actor, AssignedBy = actor, AssignedPoints = 1m };
+        db.AddRange(team, operation, stage, assignment, new OperationsTeamMember { UserId = actor, Team = team, TeamId = team.Id });
+        await db.SaveChangesAsync();
+        var claims = "operations.case.read dhole.operations.workflow.prepare dhole.operations.itinerary.save-draft " + stageScopes;
+        var http = new DefaultHttpContext { User = User(actor, company, claims) };
+        Assert.IsTrue(await OperationsWorkflow2027Endpoints.CanPlanAsync(http, db, operation, CancellationToken.None));
+        http.User = User(actor, Guid.NewGuid(), claims);
+        Assert.IsFalse(await OperationsWorkflow2027Endpoints.CanPlanAsync(http, db, operation, CancellationToken.None));
+        http.User = User(actor, company, claims);
+        assignment.ReleasedAtUtc = DateTimeOffset.UtcNow;
+        await db.SaveChangesAsync();
+        Assert.IsFalse(await OperationsWorkflow2027Endpoints.CanPlanAsync(http, db, operation, CancellationToken.None));
+        await tx.RollbackAsync();
+    }
+
     [TestMethod]
     public async Task GlobalCaseReaderAssignedOnlyToTransitCannotReadOriginStage()
     {
@@ -54,10 +89,15 @@ public sealed class OperationsStageAccessPostgresTests
         Assert.IsFalse(await access.CanReadTrackingStageAsync(operation.Id, "COORDINACION_ORIGEN", user, ct));
         var http = new DefaultHttpContext { User = user };
         Assert.IsFalse(await OperationsWorkflow2027Endpoints.CanPlanAsync(http, db, operation, ct));
-        http.User = User(actor, company, "operations.case.read operations.case.read-all operations.transit.read operations.transit.update operations.itinerary.configure");
+        http.User = User(actor, company, "operations.case.read operations.case.read-all operations.transit.read operations.transit.update dhole.operations.itinerary.save-draft dhole.operations.workflow.prepare");
         Assert.IsTrue(await OperationsWorkflow2027Endpoints.CanPlanAsync(http, db, operation, ct),
             "An assigned Transit operator may plan the shared route without access to Origin or Destination.");
         Assert.IsFalse(await access.CanReadTrackingStageAsync(operation.Id, "COORDINACION_ORIGEN", http.User, ct));
+        transit.Status = "PENDING";
+        await db.SaveChangesAsync();
+        Assert.IsTrue(await OperationsWorkflow2027Endpoints.CanPlanAsync(http, db, operation, ct), "Planning must not wait for execution.");
+        transit.Status = "READY";
+        await db.SaveChangesAsync();
         http.User = User(actor, company, "operations.case.read operations.case.read-all operations.origin.read operations.origin.update operations.itinerary.configure");
         Assert.IsFalse(await OperationsWorkflow2027Endpoints.CanPlanAsync(http, db, operation, ct),
             "A scope without an active owning assignment cannot grant route planning.");
