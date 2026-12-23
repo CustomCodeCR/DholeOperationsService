@@ -214,7 +214,8 @@ public static class OperationsCargoDetailEndpoints
             foreach (var row in lines)
             {
                 previous.TryGetValue(row.Id,out var old);
-                var line = row with { CabysDescription = null, PackageCode = null, PackageName = null };
+                var line = row with { CabysDescription = null, PackageCode = null, PackageName = null,
+                    Size = row.Size is { Unit: "" } size ? size with { Unit = null } : row.Size };
                 if (row.PackageTypeId is Guid package)
                 {
                     if (old?.PackageTypeId == package)

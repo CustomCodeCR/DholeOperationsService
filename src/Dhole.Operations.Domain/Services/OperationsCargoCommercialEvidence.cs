@@ -68,14 +68,14 @@ public static class OperationsCargoCommercialEvidence
     {
         if (detail.Modality is not ("LCL" or "LTL" or "AIR")) return null;
         var rows = OperationsCargoDetail.Validate(detail,equipmentIds);
-        if (rows.Length == 0 || rows.Any(r=>r.Line.Size is null || r.GrossUnitKg is null ||
+        if (rows.Length == 0 || rows.Any(r=>r.Line.Size is not { Length: not null, Width: not null, Height: not null, Unit: not (null or "") } || r.GrossUnitKg is null ||
             r.Line.Stackable is null || string.IsNullOrWhiteSpace(r.Line.PackageCode))) return null;
         var data = rows.Select(r => {
             var s = r.Line.Size!;
             var f = s.Unit switch { "M"=>100m,"CM"=>1m,"MM"=>.1m,"IN"=>2.54m,"FT"=>30.48m,_=>0m };
             var kind = r.Line.PackageCode switch { "PALLET"=>"Pallet","BOX"=>"Box","PACKAGE" or "PARCEL"=>"Loose",_=>"Other" };
             return new { Quantity=(long)r.Line.Quantity, GrossUnitKg=r.GrossUnitKg!.Value,
-                Length=s.Length*f,Width=s.Width*f,Height=s.Height*f,Stackable=r.Line.Stackable!.Value,Kind=kind };
+                Length=s.Length!.Value*f,Width=s.Width!.Value*f,Height=s.Height!.Value*f,Stackable=r.Line.Stackable!.Value,Kind=kind };
         });
         return data.GroupBy(r=>new { r.Length,r.Width,r.Height,r.Stackable,r.Kind,r.GrossUnitKg })
             .OrderBy(g=>g.Key.Length).ThenBy(g=>g.Key.Width).ThenBy(g=>g.Key.Height).ThenBy(g=>g.Key.Stackable)
