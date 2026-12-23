@@ -1,4 +1,4 @@
--- Diagnosis only. Run with an authorized read-only staging connection.
+-- Diagnosis only. Run with an authorized read-only staging or production connection.
 -- Do not execute on production as a repair and do not infer missing actuals.
 BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SET LOCAL statement_timeout = '30s';

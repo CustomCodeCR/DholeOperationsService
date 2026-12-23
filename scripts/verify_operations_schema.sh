@@ -211,6 +211,6 @@ test "$hub_columns" = "2" || { echo "HUB consolidation columns missing" >&2; exi
 hub_constraints="$(docker exec -e PGOPTIONS='-c default_transaction_read_only=on' "$container" psql -X -A -t -v ON_ERROR_STOP=1 -U "$user" -d "$db" -c "SELECT count(*) FROM pg_constraint WHERE conrelid='operations.operations_itinerary_legs'::regclass AND conname IN ('fk_operations_itinerary_leg_consolidation','ck_operations_itinerary_leg_consolidation_reference') AND convalidated;" | tr -d '\r')"
 test "$hub_constraints" = "2" || { echo "HUB consolidation constraints missing" >&2; exit 1; }
 echo "HUB consolidation association migration, columns and constraints verified ($COMPOSE_PROJECT)"
-if [[ "$COMPOSE_PROJECT" == "dhole-staging" ]]; then
+if [[ "$COMPOSE_PROJECT" == "dhole-staging" || "$COMPOSE_PROJECT" == "dhole" ]]; then
   docker exec -i -e 'PGOPTIONS=-c default_transaction_read_only=on -c statement_timeout=30000' "$container" psql -X -v ON_ERROR_STOP=1 -U "$user" -d "$db" < scripts/diagnose_transit_hubs_idtra13110.sql
 fi
