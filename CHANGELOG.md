@@ -1,3 +1,7 @@
+## [1.28.2] - 2026-12-23 (PATCH P0; CI y staging aprobados, promoción condicionada al CI de master)
+
+- Corrige la clasificación de cotizaciones Air-LCL: QUO-00000-001013 / IDTRA999.13066. Conserva el snapshot y exige evidencia independiente para LCL histórico; sin reparación masiva, Dynamics ni F10.
+
 ## [1.28.1] - 2026-12-23 (PATCH; promoción condicionada a CI y staging)
 
 - Seguimiento manual compatible con evidencia auditada; propiedad de entrega nacional final y transferencia sin esperar el tramo terrestre de Destino; códigos de bloqueo explícitos. Incluye revisión de Origen, evidencia de arribo e idempotencia de la transferencia.

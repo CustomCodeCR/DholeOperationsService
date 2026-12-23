@@ -1,3 +1,6 @@
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
 namespace Dhole.Operations.Domain.Services;
 
 /// <summary>Shared execution classification, matching supported manual opening combinations.</summary>
@@ -34,6 +37,35 @@ public static class OperationsOriginTransport
         if (!IsValid(transport, mode))
             throw new InvalidOperationException("Accepted quote transport and shipment do not match a supported execution profile.");
         return (transport, mode);
+    }
+
+    // Legacy Air-LCL used the same commercial code as sea LCL. Require
+    // independent route and freight evidence; explicit transport always wins.
+    public static string? QuotedTransport(JsonElement quote)
+    {
+        static JsonElement Get(JsonElement e, string key) =>
+            e.ValueKind == JsonValueKind.Object && e.TryGetProperty(key, out var v) ? v : default;
+        static string? Text(JsonElement e, string key) =>
+            Get(e, key).ValueKind == JsonValueKind.String ? Get(e, key).GetString() : null;
+        static bool Airport(string? name) => Regex.IsMatch(name ?? "", @"\([A-Z]{3}\)\s*$");
+        var explicitTransport = Text(quote, "transportType");
+        if (!string.IsNullOrWhiteSpace(explicitTransport)) return explicitTransport;
+        if (!string.Equals(Text(quote, "shipmentMode"), "Lcl", StringComparison.OrdinalIgnoreCase)) return null;
+        if ((Guid.TryParse(Text(quote, "consolidationId"), out var id) && id != Guid.Empty) ||
+            (Get(quote, "consolidationNumber").ValueKind == JsonValueKind.Number &&
+             Get(quote, "consolidationNumber").TryGetInt32(out var number) && number > 0)) return null;
+        var route = Get(quote, "route");
+        if (!Airport(Text(route, "polName")) || !Airport(Text(route, "poeName"))) return null;
+        var lines = Get(quote, "costLines");
+        if (lines.ValueKind != JsonValueKind.Array) return null;
+        if (lines.EnumerateArray().Any(line => Regex.IsMatch(Text(line, "notes") ?? "",
+            @"LCL\s*PROPIO|ConsolidadoId:|Fuente LCL:\s*Propio", RegexOptions.IgnoreCase))) return null;
+        var freight = lines.EnumerateArray().Where(line =>
+            string.Equals(Text(line, "costDetailType"), "Freight", StringComparison.OrdinalIgnoreCase)).ToArray();
+        return freight.Length > 0 && freight.All(line =>
+            Text(line, "chargeBasis") is ("PerKg" or "PerLb" or "Per100Kg") &&
+            Get(line, "quantity").ValueKind == JsonValueKind.Number &&
+            Get(line, "quantity").TryGetDecimal(out var q) && q > 0) ? "AIR" : null;
     }
 
     public static string? ComparableShipment(string? shipment, string? transport)
