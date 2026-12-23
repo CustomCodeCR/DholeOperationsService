@@ -558,7 +558,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         // Derive execution classification only from the immutable accepted quote.
         // Do not change existing cases during replay or manual quote linking.
         var execution = OperationsOriginTransport.AcceptedExecution(
-            StringProperty(accepted, "transportType"), input.ModalityCode);
+            OperationsOriginTransport.QuotedTransport(accepted), input.ModalityCode);
         long next;
         if (historicalNumber.HasValue)
         {

@@ -7,6 +7,22 @@ namespace Dhole.Operations.IntegrationTests;
 public sealed class OperationsQuoteComparisonTests
 {
     [TestMethod]
+    public void LegacyAirLclQuoteDoesNotMatchMaritimeOpening()
+    {
+        var operation = new Dhole.Operations.Domain.Models.OperationsCase {
+            ModalityCode = "LCL", OpeningDataJson = """{"transportType":"MARITIME","shipmentType":"LCL"}"""
+        };
+        var snapshot = new Dhole.Operations.Domain.Models.OperationsAcceptedQuoteSnapshot {
+            SnapshotJson = """{"shipmentMode":"Lcl","route":{"polName":"Miami (MIA)","poeName":"Tocumen (PTY)"},"costLines":[{"costDetailType":"Freight","chargeBasis":"PerKg","quantity":300}]}"""
+        };
+        var comparison = OperationsQuoteComparison.Compare(operation, snapshot);
+        Assert.AreEqual("CHANGED", comparison.Rows.Single(r => r.Field == "transportType").Status);
+        Assert.AreEqual("CHANGED", comparison.Rows.Single(r => r.Field == "shipmentType").Status);
+        var summary = System.Text.Json.JsonSerializer.SerializeToElement(OperationsCommercialSnapshotReader.Summary(snapshot.SnapshotJson));
+        Assert.AreEqual("AIR", summary.GetProperty("transportType").GetString());
+    }
+
+    [TestMethod]
     public void AcceptedSnapshotIsIndependentOfOperationalChanges()
     {
         var snapshot = new OperationsAcceptedQuoteSnapshot {
