@@ -35,7 +35,11 @@ public sealed class OperationsCaseListFiltersPostgresTests
         db.AddRange(first, second, hidden, empty, origin, transit, future, queued, hiddenStage, team);
         db.StageAssignments.Add(new OperationsStageAssignment { CaseStageId = transit.Id, TeamId = team.Id, UserId = actor });
         db.StageAssignments.Add(new OperationsStageAssignment { CaseStageId = origin.Id, TeamId = team.Id, UserId = Guid.NewGuid(), ReleasedAtUtc = DateTimeOffset.UtcNow });
-        db.CaseQuoteLinks.Add(new OperationsCaseQuoteLink { CaseId = first.Id, QuoteId = Guid.NewGuid(), Status = "LINKED", LinkedBy = actor });
+        var acceptedId = Guid.NewGuid();
+        db.CaseQuoteLinks.Add(new OperationsCaseQuoteLink { CaseId = first.Id, QuoteId = acceptedId, QuoteNumber = "QUO-ACCEPTED", Status = "ACCEPTED", IsPrimary = true, LinkedBy = actor });
+        db.CaseQuoteLinks.Add(new OperationsCaseQuoteLink { CaseId = first.Id, QuoteId = Guid.NewGuid(), QuoteNumber = "QUO-LINKED", Status = "LINKED", LinkedBy = actor });
+        db.CaseQuoteLinks.Add(new OperationsCaseQuoteLink { CaseId = first.Id, QuoteId = Guid.NewGuid(), QuoteNumber = "QUO-HISTORICAL", Status = "REPLACED_OPERATIONAL", LinkedBy = actor });
+        db.CaseQuoteLinks.Add(new OperationsCaseQuoteLink { CaseId = second.Id, QuoteId = Guid.NewGuid(), QuoteNumber = "QUO-PENDING", Status = "PENDING_LINK", LinkedBy = actor });
         db.CaseQuoteLinks.Add(new OperationsCaseQuoteLink { CaseId = second.Id, QuoteId = Guid.NewGuid(), Status = "UNLINKED_OPERATIONAL", LinkedBy = actor });
         await db.SaveChangesAsync();
 
@@ -57,6 +61,21 @@ public sealed class OperationsCaseListFiltersPostgresTests
         Assert.AreEqual(1, await filtered.CountAsync());
         Assert.AreEqual(first.Id, await filtered.OrderBy(c => c.Id).Take(1).Select(c => c.Id).SingleAsync());
         Assert.AreEqual(2, await OperationsCaseListFilters.FilterQuote(cases, db, "without").CountAsync());
+        var current = OperationsCaseListFilters.CurrentQuoteLinks(db);
+        Assert.AreEqual(2, await current.CountAsync(l => l.CaseId == first.Id));
+        Assert.AreEqual(0, await current.CountAsync(l => l.CaseId == second.Id));
+        Assert.AreEqual(1, await current.CountAsync(l => l.CaseId == first.Id && EF.Functions.ILike(l.QuoteNumber!, "%ACCEPTED%")));
+        Assert.AreEqual(0, await current.CountAsync(l => l.CaseId == first.Id && EF.Functions.ILike(l.QuoteNumber!, "%HISTORICAL%")));
+        var active = await db.CaseQuoteLinks.SingleAsync(l => l.QuoteId == acceptedId);
+        active.Status = "UNLINKED_OPERATIONAL";
+        await db.SaveChangesAsync();
+        Assert.AreEqual(1, await current.CountAsync(l => l.CaseId == first.Id));
+        Assert.AreEqual(1, await OperationsCaseListFilters.FilterQuote(cases, db, "with").CountAsync());
+        var last = await db.CaseQuoteLinks.SingleAsync(l => l.CaseId == first.Id && l.Status == "LINKED");
+        last.Status = "UNLINKED_OPERATIONAL";
+        await db.SaveChangesAsync();
+        Assert.AreEqual(0, await OperationsCaseListFilters.FilterQuote(cases, db, "with").CountAsync());
+        Assert.AreEqual(3, await OperationsCaseListFilters.FilterQuote(cases, db, "without").CountAsync());
         await tx.RollbackAsync();
     }
 }

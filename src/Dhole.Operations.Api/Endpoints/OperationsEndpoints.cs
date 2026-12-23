@@ -369,6 +369,7 @@ public static class OperationsEndpoints
                         (withoutOperator == true && f.OperatorId == null));
                 query = query.Where(c => matches.Select(f => f.CaseId).Contains(c.Id));
             }
+            var currentQuoteLinks = OperationsCaseListFilters.CurrentQuoteLinks(db);
             query = OperationsCaseListFilters.FilterQuote(query, db, quotePresence);
             if (!string.IsNullOrWhiteSpace(q))
             {
@@ -381,10 +382,10 @@ public static class OperationsEndpoints
                     gcfMatches.Contains(c.Id) || customerMatches.Contains(c.Id) ||
                     EF.Functions.ILike(c.Idtra, pattern, @"\") ||
                     EF.Functions.ILike(c.ModalityCode, pattern, @"\") ||
-                    (hasGuid && (c.AccountId == guid || c.SourceQuoteId == guid)) ||
-                    db.CaseQuoteLinks.Any(link => link.CaseId == c.Id &&
-                        link.QuoteNumber != null &&
-                        EF.Functions.ILike(link.QuoteNumber, pattern, @"\")));
+                    (hasGuid && c.AccountId == guid) ||
+                    currentQuoteLinks.Any(link => link.CaseId == c.Id &&
+                        ((hasGuid && (link.QuoteId == guid || link.QuoteOptionId == guid)) ||
+                         (link.QuoteNumber != null && EF.Functions.ILike(link.QuoteNumber, pattern, @"\")))));
             }
             if (!string.IsNullOrWhiteSpace(status))
             {
@@ -424,12 +425,9 @@ public static class OperationsEndpoints
                     c.Id, c.Idtra, c.AccountId, c.ExecutiveUserId, c.ModalityCode,
                     c.OriginCountryCode, c.DestinationCountryCode,
                     c.ApertureType, c.SourceQuoteId, c.SourceQuoteOptionId,
-                    CurrentQuoteId = db.CaseQuoteLinks.Where(q => q.CaseId == c.Id && q.Status == "LINKED")
-                        .OrderByDescending(q => q.IsPrimary).ThenByDescending(q => q.LinkedAtUtc).ThenBy(q => q.Id).Select(q => (Guid?)q.QuoteId).FirstOrDefault(),
-                    CurrentQuoteOptionId = db.CaseQuoteLinks.Where(q => q.CaseId == c.Id && q.Status == "LINKED")
-                        .OrderByDescending(q => q.IsPrimary).ThenByDescending(q => q.LinkedAtUtc).ThenBy(q => q.Id).Select(q => q.QuoteOptionId).FirstOrDefault(),
-                    CurrentQuoteNumber = db.CaseQuoteLinks.Where(q => q.CaseId == c.Id && q.Status == "LINKED")
-                        .OrderByDescending(q => q.IsPrimary).ThenByDescending(q => q.LinkedAtUtc).ThenBy(q => q.Id).Select(q => q.QuoteNumber).FirstOrDefault(),
+                    CurrentQuotes = currentQuoteLinks.Where(q => q.CaseId == c.Id)
+                        .OrderByDescending(q => q.IsPrimary).ThenByDescending(q => q.LinkedAtUtc).ThenBy(q => q.Id)
+                        .Select(q => new { q.Id, q.QuoteId, q.QuoteOptionId, q.QuoteNumber }).ToArray(),
                     QuoteNumber = db.CaseQuoteLinks.Where(q => q.CaseId == c.Id && q.IsPrimary)
                         .OrderByDescending(q => q.SnapshotVersion).Select(q => q.QuoteNumber).FirstOrDefault(),
                     c.Status, c.Priority, c.CreatedAtUtc, c.UpdatedAtUtc,
@@ -459,11 +457,15 @@ public static class OperationsEndpoints
                 var currentStageId = OperationsResponsibilityPolicy.Select(c.Stages.Select(s =>
                     new OperationsResponsibilityPolicy.Stage(s.Id, s.DepartmentCode, s.Status, s.StartedAtUtc)));
                 var stage = c.Stages.FirstOrDefault(s => s.Id == currentStageId);
+                var currentQuotes = c.CurrentQuotes.DistinctBy(q => new { q.QuoteId, q.QuoteOptionId }).ToArray();
+                var primaryQuote = currentQuotes.FirstOrDefault();
                 return new
                 {
                     c.Id, c.Idtra, c.AccountId, c.ExecutiveUserId, c.ModalityCode,
                     c.OriginCountryCode, c.DestinationCountryCode, c.ApertureType, c.SourceQuoteId,
-                    c.SourceQuoteOptionId, c.QuoteNumber, c.CurrentQuoteId, c.CurrentQuoteOptionId, c.CurrentQuoteNumber, c.Status, c.Priority, c.CreatedAtUtc, c.UpdatedAtUtc,
+                    c.SourceQuoteOptionId, c.QuoteNumber, CurrentQuotes = currentQuotes,
+                    CurrentQuoteId = primaryQuote?.QuoteId, CurrentQuoteOptionId = primaryQuote?.QuoteOptionId,
+                    CurrentQuoteNumber = primaryQuote?.QuoteNumber, c.Status, c.Priority, c.CreatedAtUtc, c.UpdatedAtUtc,
                     c.UnassignedDepartments, c.PendingValidatorIds, CurrentStageId = currentStageId,
                     DepartmentCode = stage?.DepartmentCode, DepartmentStatus = stage?.Status, TeamName = stage?.TeamName,
                     AssignedUserId = stage?.AssignedUserId ?? (stage?.DepartmentCode == "APERTURAS"

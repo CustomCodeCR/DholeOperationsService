@@ -342,16 +342,15 @@ public static class OperationsCaseWorkspaceEndpoints
             // Apply the same visibility predicate as list, REST and SignalR.
             var currentCase = await db.Cases.AsNoTracking().Where(c => c.Id == id)
                 .Select(c => new { c.CompanyId, c.AccountId, c.SourceQuoteId }).SingleAsync(ct);
-            var quoteIds = quotes.Where(q => q.Status == "LINKED").Select(q => q.QuoteId)
-                .Concat(currentCase.SourceQuoteId.HasValue ? new[] { currentCase.SourceQuoteId.Value } : Array.Empty<Guid>())
-                .Distinct().ToArray();
+            var currentQuoteLinks = OperationsCaseListFilters.CurrentQuoteLinks(db);
+            var quoteIds = await currentQuoteLinks.Where(q => q.CaseId == id && !documentOnly)
+                .Select(q => q.QuoteId).Distinct().ToArrayAsync(ct);
             var company = OperationsCaseAccess.IsSystemAdministrator(http.User) ? null
                 : await access.ResolveCompanyIdAsync(http.User, ct);
             var relatedCases = await access.FilterVisibleCases(db.Cases.AsNoTracking()
                 .Where(c => !documentOnly && c.Id != id && c.CompanyId == currentCase.CompanyId &&
                     c.AccountId == currentCase.AccountId &&
-                    ((c.SourceQuoteId.HasValue && quoteIds.Contains(c.SourceQuoteId.Value)) ||
-                     db.CaseQuoteLinks.Any(q => q.CaseId == c.Id && q.Status == "LINKED" && quoteIds.Contains(q.QuoteId)))),
+                    currentQuoteLinks.Any(q => q.CaseId == c.Id && quoteIds.Contains(q.QuoteId))),
                 http.User, company)
                 .OrderBy(c => c.Idtra).Select(c => new { c.Id, c.Idtra, c.Status, c.ModalityCode })
                 .ToArrayAsync(ct);
