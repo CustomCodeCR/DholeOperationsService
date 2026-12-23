@@ -164,7 +164,9 @@ public sealed class OperationsOriginTransferPostgresTests
             Assert.IsTrue(await OperationsTransitCommercialGate.IsReadyAsync(blocked, linked, CancellationToken.None));
             var snapshot = await blocked.AcceptedQuoteSnapshots.SingleAsync(x => x.CaseId == created.Id);
             var originalOpening = linked.OpeningDataJson;
-            linked.OpeningDataJson = originalOpening.Replace("\"incoterm\":\"FOB\"", "\"incoterm\":\"CIF\"");
+            var modifiedOpening = System.Text.Json.Nodes.JsonNode.Parse(originalOpening)!.AsObject();
+            modifiedOpening["incoterm"] = "CIF";
+            linked.OpeningDataJson = modifiedOpening.ToJsonString();
             var comparison = OperationsQuoteComparison.Compare(linked, snapshot);
             Assert.IsTrue(comparison.Differences.Any(x => x.Field == "incoterm"));
             blocked.QuoteDiscrepancyReviews.Add(new OperationsQuoteDiscrepancyReview {
