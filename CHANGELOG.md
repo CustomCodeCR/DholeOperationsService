@@ -1,3 +1,8 @@
+## [1.26.5] - 2026-12-22 (candidato master, hotfix QUO exclusivamente)
+
+- Corrige la presencia de QUO confirmadas (ACCEPTED y LINKED), múltiples asociaciones vigentes, búsqueda y reconciliación realtime del listado. Sin migraciones, cambios comerciales, permisos, Dynamics ni F10. CI y staging pendientes.
+
+
 ## [1.26.4] - 2026-12-22 (candidato master, filtros exclusivamente)
 
 - Promoción selectiva de los filtros de trámites por Status vigente, operativo y QUO. Se excluyen los cambios de arquitectura y migraciones relacionales de develop. CI y despliegue de producción pendientes.
