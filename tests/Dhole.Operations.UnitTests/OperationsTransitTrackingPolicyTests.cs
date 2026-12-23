@@ -71,7 +71,33 @@ public sealed class OperationsTransitTrackingPolicyTests
         Assert.IsFalse(OperationsTransitTrackingPolicy.OriginReceived(true, null, now));
         Assert.IsFalse(OperationsTransitTrackingPolicy.OriginReceived(true, now.AddDays(1), now));
         Assert.IsTrue(OperationsTransitTrackingPolicy.FactManaged("TRANSIT_2027_DESTINATION_HANDOVER"));
-        Assert.IsTrue(OperationsTransitTrackingPolicy.FactManaged("TRANSIT_TRACKING"));
+        Assert.IsFalse(OperationsTransitTrackingPolicy.FactManaged("TRANSIT_TRACKING"));
+        Assert.IsTrue(OperationsGeneratedChecklistEvidence.Supports("TRANSIT_TRACKING"));
+    }
+    [TestMethod]
+    public void DomesticFinalRoadBelongsToDestinationBeforeAndAfterPortArrival()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var transit = Guid.NewGuid(); var final = Guid.NewGuid(); var port = Guid.NewGuid(); var operation = Guid.NewGuid();
+        var entry = new Dhole.Operations.Domain.Models.OperationsItineraryLeg {
+            CaseId = operation, Sequence = 1, TransitStageId = transit, TransportCode = "MARITIME",
+            FromCountryCode = "CN", ToCountryCode = "CR", FromLocationId = Guid.NewGuid(), ToLocationId = port
+        };
+        var road = new Dhole.Operations.Domain.Models.OperationsItineraryLeg {
+            CaseId = operation, Sequence = 2, TransitStageId = transit, TransportCode = "ROAD",
+            FromCountryCode = "CR", ToCountryCode = "CR", FromLocationId = port, ToLocationId = Guid.NewGuid(),
+            DestinationKind = "FINAL", DestinationStageId = final
+        };
+        var route = new[] { entry, road };
+        Assert.AreEqual(final, OperationsPanamaHandoffPolicy.EffectiveOwnerStageId(road, route, false, now));
+        Assert.AreEqual("COSTA_RICA", OperationsPanamaHandoffPolicy.EffectiveOwnerDepartment(road, route, false, now));
+        Assert.AreEqual(transit, OperationsPanamaHandoffPolicy.EffectiveOwnerStageId(entry, route, false, now));
+        CollectionAssert.AreEqual(new[] { "MARITIME" }, OperationsPanamaHandoffPolicy.ChecklistTransports("TRANSITO", route));
+        entry.Status = "COMPLETED"; entry.ActualDepartureAtUtc = now.AddDays(-5); entry.ActualArrivalAtUtc = now.AddDays(-1);
+        Assert.AreEqual(final, OperationsPanamaHandoffPolicy.EffectiveOwnerStageId(road, route, false, now));
+        road.FromLocationId = Guid.NewGuid();
+        Assert.IsNull(OperationsPanamaHandoffPolicy.LocalDelivery(route));
+        Assert.AreEqual(transit, OperationsPanamaHandoffPolicy.EffectiveOwnerStageId(road, route, false, now));
     }
     [TestMethod]
     public void DirectArrivalRequiresRealDepartureAndNoLegs()

@@ -26,7 +26,7 @@ public static class OperationsTransitTrackingPolicy
         return OperationsTransportOwnership.Transport(c) == "MARITIME" &&
             (string.IsNullOrWhiteSpace(entry) || string.IsNullOrWhiteSpace(destination) || entry == destination);
     }
-    public static bool FactManaged(string? code) => code is "TRANSIT_TRACKING" or "TRANSIT_2027_HANDOVER" or "TRANSIT_2027_ESTIMATES" or "TRANSIT_2027_ITINERARY" or "TRANSIT_2027_ARRIVAL_NOTICE" or "TRANSIT_2027_DESTINATION_HANDOVER";
+    public static bool FactManaged(string? code) => code is "TRANSIT_2027_HANDOVER" or "TRANSIT_2027_ESTIMATES" or "TRANSIT_2027_ITINERARY" or "TRANSIT_2027_ARRIVAL_NOTICE" or "TRANSIT_2027_DESTINATION_HANDOVER";
     public static bool OriginReceived(bool completed, DateTimeOffset? departure, DateTimeOffset now) =>
         completed && departure.HasValue && departure.Value <= now;
     public static bool CurrentChecklistFact(string? code, OperationsCase operation, JsonObject opening, TransitTracking tracking,
