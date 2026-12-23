@@ -1,0 +1,23 @@
+namespace Dhole.Operations.Domain.Models;
+
+/// <summary>Operational transport data for the existing shared calendar identity.
+/// Its revision is independent of Pricing's authoritative calendar revision.</summary>
+public sealed class OperationsConsolidationTransport
+{
+    public Guid ScheduleId { get; set; }
+    public long Version { get; set; } = 1;
+    public DateOnly? Eta { get; set; }
+    public string? Vessel { get; set; }
+    public string? Voyage { get; set; }
+    public string? Booking { get; set; }
+    public List<OperationsConsolidationEquipment> Equipment { get; set; } = [];
+}
+
+public sealed class OperationsConsolidationEquipment
+{
+    public Guid ScheduleId { get; set; }
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public string Number { get; set; } = string.Empty;
+    public string? Seal { get; set; }
+    public bool Active { get; set; } = true;
+}

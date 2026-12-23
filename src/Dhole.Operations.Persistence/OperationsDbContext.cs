@@ -15,6 +15,8 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
         !bool.TryParse(configuration?["Operations:CommercialReconciliation:BlockOperationalTransfer"], out var block) || block;
     public DbSet<OutboxMessage> OutboxMessages => Set<OutboxMessage>();
     public DbSet<InboxMessage> InboxMessages => Set<InboxMessage>();
+    public DbSet<OperationsConsolidationTransport> ConsolidationTransport => Set<OperationsConsolidationTransport>();
+    public DbSet<OperationsConsolidationEquipment> ConsolidationEquipment => Set<OperationsConsolidationEquipment>();
     public DbSet<OperationsConsolidationSchedule> ConsolidationSchedules => Set<OperationsConsolidationSchedule>();
     public DbSet<OperationsGcfAnnualSequence> GcfAnnualSequences => Set<OperationsGcfAnnualSequence>();
     public DbSet<OperationsGcfReference> GcfReferences => Set<OperationsGcfReference>();
@@ -113,6 +115,27 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
             e.ToTable("operations_consolidation_schedules");
             e.HasKey(x => x.Id);
             e.Property(x => x.Version).IsConcurrencyToken();
+        });
+        m.Entity<OperationsConsolidationTransport>(e =>
+        {
+            e.ToTable("operations_consolidation_transport");
+            e.HasKey(x => x.ScheduleId);
+            e.Property(x => x.ScheduleId).ValueGeneratedNever();
+            e.Property(x => x.Version).IsConcurrencyToken();
+            e.Property(x => x.Vessel).HasMaxLength(250);
+            e.Property(x => x.Voyage).HasMaxLength(250);
+            e.Property(x => x.Booking).HasMaxLength(250);
+            e.HasOne<OperationsConsolidationSchedule>().WithMany()
+                .HasForeignKey(x => x.ScheduleId).OnDelete(DeleteBehavior.Restrict);
+            e.HasMany(x => x.Equipment).WithOne()
+                .HasForeignKey(x => x.ScheduleId).OnDelete(DeleteBehavior.Restrict);
+        });
+        m.Entity<OperationsConsolidationEquipment>(e =>
+        {
+            e.ToTable("operations_consolidation_equipment");
+            e.HasKey(x => new { x.ScheduleId, x.Id });
+            e.Property(x => x.Number).HasMaxLength(250).IsRequired();
+            e.Property(x => x.Seal).HasMaxLength(250);
         });
         m.Entity<OperationsGcfAnnualSequence>(e =>
         {

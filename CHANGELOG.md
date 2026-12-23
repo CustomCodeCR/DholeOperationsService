@@ -1,3 +1,7 @@
+## [1.28.0] - 2026-12-23 (borrador, no integrar)
+
+- Base de transporte de consolidados LCL/LTL: entidad y revisión operacional independientes del calendario Pricing, ETA, buque, viaje, booking, equipos con marchamo e identidad estable. Migración aditiva específica y validaciones de selección de equipo por tramo. Pendientes API, asignaciones persistentes por trámite, sincronización, UI y pruebas integrales; no desplegar.
+
 ## [1.27.3] - 2026-12-23 (candidato)
 
 - Avanza a BOOKING_READY al guardar un número de booking válido en Origen, sin exigir fechas ni Shipping Order; conserva estados superiores, validaciones documentales, auditoría y Outbox transaccionales.
