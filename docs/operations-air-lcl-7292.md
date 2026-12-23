@@ -1,0 +1,6 @@
+# P0 QUO aérea aperturada como marítima
+- Incidente: QUO-00000-001013 / IDTRA999.13066, Air-LCL EXW Miami (MIA)–Tocumen (PTY), pendiente de validación en captura.
+- Ejecutar primero scripts/diagnose_air_lcl_opening_7292.sql con lector autorizado. No se han consultado datos reales en este candidato.
+- Reparación individual: usar la API autenticada existente PATCH /api/operations/cases/{id} como usuario autorizado para Aperturas. Consultar expediente actual, confirmar identidad por snapshot/QUO, revisión y empresa. Enviar versión esperada, modalidad AIR, prioridad, complejidad, origen/destino actuales, openingDataPartial=true y únicamente transportType=AIR, shipmentType=AIR. Verificar ruta de catálogo APT y no forzar si hay carga estructurada, itinerarios o revisión concurrente: derivar a rectificación contextual. El endpoint registra auditoría y Outbox, conserva otros campos y no duplica expediente.
+- Mantener Aperturas hasta aprobación efectiva; Origen debe tomar la ruta y modalidad aérea mediante el asignador existente. Verificar semáforo y asociación QUO después de guardar. No modificar snapshots ni costos históricos; no ejecutar sobre otros IDTRA sin autorización.
+- Reversión de código mediante artefactos previos validados; no revertir automáticamente correcciones de datos auditadas.

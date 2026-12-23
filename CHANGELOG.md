@@ -2,6 +2,10 @@
 
 - Aviso de arribo opcional, no bloqueante; revisión de Origen coherente con la confirmación registrada y reparación idempotente del checklist. Regresión de transferencia sin aviso, sin alterar permisos ni historial. CI y staging obligatorios.
 
+## [1.28.2] - 2026-12-23 (candidato P0, CI/staging pendientes)
+
+- Corrige la clasificación de cotizaciones Air-LCL: QUO-00000-001013 / IDTRA999.13066. Conserva el snapshot y exige evidencia independiente para LCL histórico; sin reparación masiva, Dynamics ni F10.
+
 ## [1.28.1] - 2026-12-23 (borrador, no integrar)
 
 - Seguimiento manual compatible con evidencia auditada; propiedad de entrega nacional final y transferencia sin esperar el tramo terrestre de Destino; códigos de bloqueo explícitos. Validación CI/staging pendiente.
