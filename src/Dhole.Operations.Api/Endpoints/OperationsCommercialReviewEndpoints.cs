@@ -110,8 +110,26 @@ public static class OperationsCommercialReviewEndpoints
             if (company is null) return Results.Forbid();
             var link = await db.CaseQuoteLinks.AsNoTracking().Where(l => l.Id == requestId &&
                 l.QuoteOptionId == rateId && l.Case.CompanyId == company.Value)
-                .Select(l => new { l.Id, l.Status }).SingleOrDefaultAsync(ct);
-            return link is null ? Results.NotFound() : Results.Ok(link);
+                .Select(l => new { l.Id, l.CaseId, l.Status }).SingleOrDefaultAsync(ct);
+            if (link is null) return Results.NotFound();
+            string? reason = null;
+            if (link.Status == "LINK_REJECTED")
+            {
+                // The worker already persists this exact request/reason in the immutable audit.
+                // Return only the reason code, never the full audit or another case's payload.
+                var marker = JsonSerializer.Serialize(new { requestId });
+                var auditJson = await db.CaseAuditEntries.AsNoTracking().Where(a => a.CaseId == link.CaseId &&
+                    a.ActionCode == "operations.quote-link.rejected" && a.AfterJson != null &&
+                    EF.Functions.JsonContains(a.AfterJson, marker))
+                    .OrderByDescending(a => a.OccurredAtUtc).Select(a => a.AfterJson).FirstOrDefaultAsync(ct);
+                if (auditJson is not null)
+                {
+                    using var audit = JsonDocument.Parse(auditJson);
+                    if (audit.RootElement.TryGetProperty("reason", out var value) && value.ValueKind == JsonValueKind.String)
+                        reason = value.GetString();
+                }
+            }
+            return Results.Ok(new { link.Id, link.Status, reason });
         });
 
         // The same command is used by both modules; no client-side dual write.
