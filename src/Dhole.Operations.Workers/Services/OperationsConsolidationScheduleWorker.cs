@@ -5,6 +5,7 @@ using Dhole.Operations.Domain.Models;
 using Dhole.Operations.Domain.Services;
 using Dhole.Operations.Persistence;
 using Dhole.Operations.Persistence.Messaging;
+using Dhole.Operations.Persistence.Cases;
 using Microsoft.EntityFrameworkCore;
 using StackExchange.Redis;
 
@@ -60,6 +61,7 @@ public sealed class OperationsConsolidationScheduleWorker(IServiceScopeFactory s
                     { logger.LogWarning(e,"Consolidation schedule entry {EntryId} retained",entry.Id); }
                 }
                 await ReconcileAsync(ct);
+                await ReconcileTransportAsync(ct);
                 failures = 0;
             }
             catch (Exception e) when (!ct.IsCancellationRequested)
@@ -117,7 +119,7 @@ public sealed class OperationsConsolidationScheduleWorker(IServiceScopeFactory s
             JOIN operations.operations_consolidation_schedules s ON
               ((s.source='PRICING' AND c.opening_data_json->>'consolidationId'=s.id::text) OR
                (s.source='OPERATIONS' AND c.opening_data_json->>'sharedItineraryId'=s.id::text AND c.company_id=s.company_id))
-            WHERE s.active AND c.modality_code=s.modality AND c.status NOT IN ('COMPLETED','CANCELLED')
+            WHERE s.active AND c.modality_code=s.modality AND c.status NOT IN ('COMPLETED','CANCELLED','CLOSED')
               AND (c.opening_data_json->>'sharedScheduleAppliedId' IS DISTINCT FROM s.id::text OR
                    c.opening_data_json->>'sharedScheduleAppliedVersion' IS DISTINCT FROM s.version::text OR
                    c.opening_data_json->>'consolidationReference' IS DISTINCT FROM s.name OR
@@ -139,5 +141,46 @@ public sealed class OperationsConsolidationScheduleWorker(IServiceScopeFactory s
                 JsonSerializer.Serialize(new {caseId=operation.Id,version=operation.Version})));
         }
         await db.SaveChangesAsync(ct);
+    }
+
+    // Reconcile late associations and date changes from Pricing's authoritative calendar.
+    // Version markers are per origin/leg; closed/cancelled cases remain historical.
+    private async Task ReconcileTransportAsync(CancellationToken ct)
+    {
+        using var candidateScope = scopes.CreateScope();
+        var candidateDb = candidateScope.ServiceProvider.GetRequiredService<OperationsDbContext>();
+        var pending = await candidateDb.ConsolidationSchedules.FromSqlRaw("""
+            SELECT s.* FROM operations.operations_consolidation_schedules s
+            JOIN operations.operations_consolidation_transport t ON t.schedule_id=s.id
+            WHERE s.active AND s.modality IN ('LCL','LTL') AND
+             (EXISTS (SELECT 1 FROM operations.operations_cases c
+                 WHERE c.status NOT IN ('COMPLETED','CANCELLED','CLOSED') AND c.modality_code=s.modality
+                 AND ((s.source='PRICING' AND c.opening_data_json->>'consolidationId'=s.id::text) OR
+                      (s.source='OPERATIONS' AND c.opening_data_json->>'sharedItineraryId'=s.id::text AND c.company_id=s.company_id))
+                 AND (c.opening_data_json->'sharedTransport'->>'scheduleId' IS DISTINCT FROM s.id::text OR
+                      c.opening_data_json->'sharedTransport'->>'scheduleVersion' IS DISTINCT FROM s.version::text OR
+                      c.opening_data_json->'sharedTransport'->>'transportVersion' IS DISTINCT FROM t.version::text))
+              OR EXISTS (SELECT 1 FROM operations.operations_itinerary_legs l
+                 JOIN operations.operations_cases c ON c.id=l.case_id
+                 WHERE l.status<>'CANCELLED' AND c.status NOT IN ('COMPLETED','CANCELLED','CLOSED')
+                 AND l.consolidation_schedule_id=s.id AND (s.source='PRICING' OR c.company_id=s.company_id)
+                 AND ((s.modality='LTL' AND l.transport_code='ROAD') OR (s.modality='LCL' AND l.transport_code='MARITIME'))
+                 AND (l.consolidation_transport_snapshot_json->>'scheduleId' IS DISTINCT FROM s.id::text OR
+                      l.consolidation_transport_snapshot_json->>'scheduleVersion' IS DISTINCT FROM s.version::text OR
+                      l.consolidation_transport_snapshot_json->>'transportVersion' IS DISTINCT FROM t.version::text)))
+            ORDER BY s.id LIMIT 25
+            """).AsNoTracking().ToArrayAsync(ct);
+        foreach (var item in pending)
+        {
+            using var scope = scopes.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<OperationsDbContext>();
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
+            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT id FROM operations.operations_consolidation_schedules WHERE id={item.Id} FOR UPDATE", ct);
+            var schedule = await db.ConsolidationSchedules.AsNoTracking().SingleOrDefaultAsync(s => s.Id == item.Id, ct);
+            var transport = await db.ConsolidationTransport.AsNoTracking().Include(t => t.Equipment).SingleOrDefaultAsync(t => t.ScheduleId == item.Id, ct);
+            if (schedule is not null && transport is not null)
+                await OperationsConsolidationTransportSynchronizer.SynchronizeAsync(db, schedule, transport, transport.UpdatedBy, ct);
+            await tx.CommitAsync(ct);
+        }
     }
 }

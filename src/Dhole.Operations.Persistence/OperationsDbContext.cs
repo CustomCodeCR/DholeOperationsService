@@ -15,6 +15,9 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
         !bool.TryParse(configuration?["Operations:CommercialReconciliation:BlockOperationalTransfer"], out var block) || block;
     public DbSet<OutboxMessage> OutboxMessages => Set<OutboxMessage>();
     public DbSet<InboxMessage> InboxMessages => Set<InboxMessage>();
+    public DbSet<OperationsConsolidationTransport> ConsolidationTransport => Set<OperationsConsolidationTransport>();
+    public DbSet<OperationsConsolidationEquipmentAssignment> ConsolidationEquipmentAssignments => Set<OperationsConsolidationEquipmentAssignment>();
+    public DbSet<OperationsConsolidationEquipment> ConsolidationEquipment => Set<OperationsConsolidationEquipment>();
     public DbSet<OperationsConsolidationSchedule> ConsolidationSchedules => Set<OperationsConsolidationSchedule>();
     public DbSet<OperationsGcfAnnualSequence> GcfAnnualSequences => Set<OperationsGcfAnnualSequence>();
     public DbSet<OperationsGcfReference> GcfReferences => Set<OperationsGcfReference>();
@@ -114,6 +117,47 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
             e.HasKey(x => x.Id);
             e.Property(x => x.Version).IsConcurrencyToken();
         });
+        m.Entity<OperationsConsolidationTransport>(e =>
+        {
+            e.ToTable("operations_consolidation_transport");
+            e.HasKey(x => x.ScheduleId);
+            e.Property(x => x.ScheduleId).ValueGeneratedNever();
+            e.Property(x => x.Version).IsConcurrencyToken();
+            e.Property(x => x.Vessel).HasMaxLength(250);
+            e.Property(x => x.Voyage).HasMaxLength(250);
+            e.Property(x => x.Booking).HasMaxLength(250);
+            e.HasOne<OperationsConsolidationSchedule>().WithMany()
+                .HasForeignKey(x => x.ScheduleId).OnDelete(DeleteBehavior.Restrict);
+            e.HasMany(x => x.Equipment).WithOne()
+                .HasForeignKey(x => x.ScheduleId).OnDelete(DeleteBehavior.Restrict);
+        });
+        m.Entity<OperationsConsolidationEquipment>(e =>
+        {
+            e.ToTable("operations_consolidation_equipment");
+            e.HasKey(x => new { x.ScheduleId, x.Id });
+            e.Property(x => x.Number).HasMaxLength(250).IsRequired();
+            e.Property(x => x.Seal).HasMaxLength(250);
+        });
+        m.Entity<OperationsConsolidationEquipmentAssignment>(e =>
+        {
+            e.ToTable("operations_consolidation_equipment_assignments");
+            e.HasKey(x => x.Id);
+            e.HasOne<OperationsConsolidationEquipment>().WithMany()
+                .HasForeignKey(x => new { x.ScheduleId, x.EquipmentId }).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<OperationsCase>().WithMany()
+                .HasForeignKey(x => x.CaseId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<OperationsItineraryLeg>().WithMany()
+                .HasForeignKey(x => new { x.LegId, x.CaseId })
+                .HasPrincipalKey(x => new { x.Id, x.CaseId }).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x => new { x.ScheduleId, x.EquipmentId, x.CaseId }).IsUnique()
+                .HasFilter("leg_id IS NULL AND retired_at_utc IS NULL")
+                .HasDatabaseName("ux_operations_consolidation_equipment_assignment_origin");
+            e.HasIndex(x => new { x.ScheduleId, x.EquipmentId, x.CaseId, x.LegId }).IsUnique()
+                .HasFilter("leg_id IS NOT NULL AND retired_at_utc IS NULL")
+                .HasDatabaseName("ux_operations_consolidation_equipment_assignment_leg");
+            e.HasIndex(x => new { x.CaseId, x.LegId })
+                .HasDatabaseName("ix_operations_consolidation_equipment_assignment_case");
+        });
         m.Entity<OperationsGcfAnnualSequence>(e =>
         {
             e.ToTable("operations_gcf_annual_sequences");
@@ -199,6 +243,7 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
         {
             e.ToTable("operations_itinerary_legs");
             e.HasKey(x => x.Id);
+            e.HasAlternateKey(x => new { x.Id, x.CaseId }).HasName("uq_operations_itinerary_leg_id_case");
             e.HasIndex(x => new { x.CaseId, x.Sequence }).IsUnique().HasFilter("status <> 'CANCELLED'")
                 .HasDatabaseName("ux_operations_active_itinerary_sequence");
             e.HasIndex(x => x.PlanRequestId);
@@ -209,6 +254,7 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
             e.Property(x => x.ToCountryCode).HasMaxLength(2).IsRequired();
             e.Property(x => x.DestinationKind).HasMaxLength(20).IsRequired();
             e.Property(x => x.ConsolidationReferenceSnapshot).HasMaxLength(200);
+            e.Property(x => x.ConsolidationTransportSnapshotJson).HasColumnType("jsonb");
             e.HasIndex(x => x.ConsolidationScheduleId);
             e.HasOne<OperationsConsolidationSchedule>().WithMany().HasForeignKey(x => x.ConsolidationScheduleId).OnDelete(DeleteBehavior.Restrict);
             e.Property(x => x.DestinationExecutionJson).HasColumnType("jsonb");
