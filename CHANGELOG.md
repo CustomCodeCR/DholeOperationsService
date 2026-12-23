@@ -1,6 +1,6 @@
 ## [1.28.0] - 2026-12-23 (candidato incompleto)
 
-- DHOLE 7.29.0, fase 1: aplica la base de cobro también a peso histórico FCL/FTL, excluye equipo de consolidación de discrepancias LCL/LTL/AIR y evita semáforo verde mientras existan diferencias activas. Añade pruebas de regresión; CI y fases restantes pendientes.
+- DHOLE 7.29.0, fase 1: aplica la base de cobro también a peso histórico FCL/FTL, excluye equipo de consolidación de discrepancias LCL/LTL/AIR y evita semáforo verde mientras existan diferencias activas. Impide además que un estado resuelto sustituya la conciliación vigente en el control de transferencia. Añade pruebas de regresión; CI y fases restantes pendientes.
 
 ## [1.27.1] - 2026-12-22 (candidato)
 
