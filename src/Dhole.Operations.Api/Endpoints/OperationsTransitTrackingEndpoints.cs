@@ -263,7 +263,7 @@ internal static class OperationsTransitTrackingEndpoints
         {
             if (!OperationsCaseAccess.HasScope(h.User, "dhole.operations.transit.handoff")) return Results.Forbid();
             var actor = OperationsCaseAccess.UserId(h.User);
-            if (actor is null || !await CanRead(db, access, h, id, ct)) return Results.Forbid();
+            if (actor is null || !ReadScope(h, "TRANSITO")) return Results.Forbid();
             try
             {
                 await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
@@ -273,10 +273,11 @@ internal static class OperationsTransitTrackingEndpoints
                 // A retry by the original authorized actor returns the persisted result,
                 // without reactivating the receiver or emitting another event.
                 if (stage.Status == "COMPLETED" &&
+                    (OperationsCaseAccess.IsSystemAdministrator(h.User) || await access.ResolveCompanyIdAsync(h.User, ct) == c.CompanyId) &&
                     await db.CaseAuditEntries.AsNoTracking().AnyAsync(a => a.CaseId == id && a.CaseStageId == stage.Id &&
                         a.ActorUserId == actor.Value && a.ActionCode == "operations.transit.destination.transferred", ct))
                     return Results.Ok(new { caseId = id, caseVersion = c.Version, duplicate = true });
-                if (!await CanWrite(access, h, stage, ct)) return Results.Forbid();
+                if (!await CanRead(db, access, h, id, ct) || !await CanWrite(access, h, stage, ct)) return Results.Forbid();
                 if (c.Version != input.ExpectedCaseVersion) return Conflict();
                 if (!OperationsWorkflow2027Policy.SupportedDestination(c.DestinationCountryCode, c))
                     return Conflict("OPERATIONS_DESTINATION_UNVERIFIED");
