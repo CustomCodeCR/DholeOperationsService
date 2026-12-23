@@ -1,3 +1,7 @@
+## [1.28.4] - 2026-12-23 (candidato P0)
+
+- Recuperación individual de Air-LCL automático, persistencia AIR, metadatos de ruta y reconciliación del checklist. Requiere CI, staging y verificación individual de IDTRA999.13066; excluye Dynamics, F10 y migración relacional.
+
 ## [1.28.3] - 2026-12-23 (PATCH P0)
 
 - Aviso de arribo opcional, no bloqueante; revisión de Origen coherente con la confirmación registrada y reparación idempotente del checklist. Regresión de transferencia sin aviso, sin alterar permisos ni historial. CI y staging obligatorios.

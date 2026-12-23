@@ -1,3 +1,17 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Security.Claims;
+using System.Text.Encodings.Web;
+using Dhole.Operations.Api.Endpoints;
+using Dhole.Operations.Api.Integrations;
+using Dhole.Operations.Api.Security;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using System.Text.Json;
 using Dhole.Operations.Application.Cases;
 using Dhole.Operations.Persistence;
@@ -69,6 +83,7 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
     [TestMethod]
     [DataRow("AirConsol")]
     [DataRow("Lcl")]
+    [DataRow("LclCatalog")]
     public async Task AirAcceptedFromMiamiUsesAirExecutionAndVerifiedUsOriginPoolWithoutAnOperator(string mode)
     {
         await using var db = Db();
@@ -78,12 +93,15 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
             Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), []);
         var pol = Guid.NewGuid(); var poe = Guid.NewGuid();
         var payload = System.Text.Json.Nodes.JsonNode.Parse(input.CommercialSnapshotJson)!.AsObject();
+        var catalogEvidence = mode == "LclCatalog";
+        if (catalogEvidence) mode = "Lcl";
         payload["shipmentMode"] = mode;
+        if (catalogEvidence) payload["transportType"] = "MARITIME";
         payload["costLines"] = JsonSerializer.SerializeToNode(new[] { new { rateDetailId = Guid.NewGuid(), sourceCostId = Guid.NewGuid(), description = "Flete aéreo", costType = "Freight", costDetailType = "Freight", chargeBasis = "PerKg", currencyCode = "USD", quantity = 300m, unitCost = 1m, unitSale = 2m } });
         payload["incoterm"] = "EXW";
         payload["equipment"] = new System.Text.Json.Nodes.JsonArray();
-        payload["route"] = JsonSerializer.SerializeToNode(new { polId = pol, polName = "Miami (MIA)",
-            poeId = poe, poeName = "Tocumen (PTY)" });
+        payload["route"] = JsonSerializer.SerializeToNode(new { polId = pol, polName = catalogEvidence ? "Miami" : "Miami (MIA)", polCode = catalogEvidence ? "US_MIA_APT" : "",
+            poeId = poe, poeName = catalogEvidence ? "Tocumen" : "Tocumen (PTY)", poeCode = catalogEvidence ? "PA_PTY_APT" : "" });
         input = input with { ModalityCode = mode, CommercialSnapshotJson = payload.ToJsonString() };
         var team = new Dhole.Operations.Domain.Models.OperationsTeam {
             CompanyId = input.CompanyId, DepartmentCode = "COORDINACION_ORIGEN",
@@ -98,6 +116,10 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         Assert.AreEqual("AIR", operation.ModalityCode);
         Assert.AreEqual("AIR", opening.RootElement.GetProperty("transportType").GetString());
         Assert.AreEqual("AIR", opening.RootElement.GetProperty("shipmentType").GetString());
+        if (catalogEvidence) {
+            Assert.AreEqual("US_MIA_APT", opening.RootElement.GetProperty("polCatalogCode").GetString());
+            Assert.AreEqual("PA_PTY_APT", opening.RootElement.GetProperty("poeCatalogCode").GetString());
+        }
         Assert.AreEqual("US", operation.OriginCountryCode);
         Assert.AreEqual("PA", operation.DestinationCountryCode);
         Assert.IsTrue(opening.RootElement.GetProperty("requiresPickup").GetBoolean());
@@ -125,6 +147,117 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         Assert.AreEqual("MATCH", comparison.Rows.Single(r => r.Field == "transportType").Status);
     }
 
+    [TestMethod]
+    public void IndividualAirRecoveryPreservesOperatorFieldsAndRehydratesRoute()
+    {
+        var pol = Guid.NewGuid(); var poe = Guid.NewGuid();
+        var previous = System.Text.Json.Nodes.JsonNode.Parse("""{"transportType":"MARITIME","shipmentType":"LCL","observations":"Keep exactly","packages":9}""")!.AsObject();
+        using var quote = JsonDocument.Parse(JsonSerializer.Serialize(new {
+            shipmentMode="Lcl", incoterm="EXW", operationType="Import",
+            route=new {polId=pol, polCode="US_MIA_APT", polName="Miami", poeId=poe, poeCode="PA_PTY_APT", poeName="Tocumen"},
+            cargo=new {packages=5,weightKg=200,volumeCbm=2}
+        }));
+        var recovered = OperationsCaseStore.RecoverAcceptedAirOpening(previous,quote.RootElement);
+        Assert.AreEqual("AIR",recovered["transportType"]!.ToString());
+        Assert.AreEqual("AIR",recovered["shipmentType"]!.ToString());
+        Assert.AreEqual("US_MIA_APT",recovered["polCatalogCode"]!.ToString());
+        Assert.AreEqual("Keep exactly",recovered["observations"]!.ToString());
+        Assert.AreEqual("9",recovered["packages"]!.ToString());
+        Assert.AreEqual("MARITIME",previous["transportType"]!.ToString());
+        var again = OperationsCaseStore.RecoverAcceptedAirOpening(recovered,quote.RootElement);
+        Assert.IsTrue(System.Text.Json.Nodes.JsonNode.DeepEquals(recovered,again));
+    }
+    [TestMethod]
+    public async Task ExistingAutomaticLclIsRecoveredThroughHttpInPostgresExactlyOnce()
+    {
+        var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
+        if (string.IsNullOrWhiteSpace(connection)) Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
+        await using var db = Db();
+        await db.Database.MigrateAsync();
+        var input = Quote(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+            Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), []);
+        var pol=Guid.NewGuid(); var poe=Guid.NewGuid();
+        var payload=System.Text.Json.Nodes.JsonNode.Parse(input.CommercialSnapshotJson)!.AsObject();
+        payload["shipmentMode"]="Lcl"; payload["transportType"]="MARITIME"; payload["incoterm"]="EXW";
+        payload["equipment"]=new System.Text.Json.Nodes.JsonArray();
+        payload["route"]=JsonSerializer.SerializeToNode(new {polId=pol,polCode="US_MIA_APT",polName="Miami",poeId=poe,poeCode="PA_PTY_APT",poeName="Tocumen"});
+        input=input with { ModalityCode="Lcl",CommercialSnapshotJson=payload.ToJsonString() };
+        var result=await new OperationsCaseStore(db,routeCountries:new ExactAirRouteCountries(pol,poe)).CreateAcceptedQuoteAsync(input,CancellationToken.None);
+        var op=await db.Cases.SingleAsync(x=>x.Id==result.Id);
+        var legacy=System.Text.Json.Nodes.JsonNode.Parse(op.OpeningDataJson)!.AsObject();
+        legacy["transportType"]="MARITIME";legacy["shipmentType"]="LCL";legacy["observations"]="Conservar";
+        legacy.Remove("polCatalogCode"); legacy.Remove("poeCatalogCode");
+        op.ModalityCode="LCL";op.OpeningDataJson=legacy.ToJsonString();
+        await db.SaveChangesAsync();
+        var version=op.Version;
+        var builder=WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Configuration["Config:ApiBaseUrl"]="http://config.test";
+        builder.Services.AddDbContext<OperationsDbContext>(x=>x.UseNpgsql(connection));
+        builder.Services.AddScoped<OperationsCaseAccess>();
+        builder.Services.AddScoped<OperationsOpeningCatalogValidator>();
+        builder.Services.AddScoped<OperationsCrmAccountResolver>();
+        builder.Services.AddScoped<OperationsAssignedUserLabels>();
+        builder.Services.AddScoped<OperationsItineraryCatalog>();
+        builder.Services.AddSingleton<IOperationsAssignmentEligibility,RecoveryTestEligibility>();
+        builder.Services.AddAuthentication("test").AddScheme<AuthenticationSchemeOptions,RecoveryTestAuth>("test",_=>{});
+        builder.Services.AddAuthorization();
+        builder.Services.AddHttpClient("config-operations-opening").ConfigurePrimaryHttpMessageHandler(()=>new RecoveryAirportCatalog(pol,poe));
+        await using var app=builder.Build();
+        app.UseAuthentication();app.UseAuthorization();app.MapOperationsCaseWorkspaceEndpoints();app.MapOperationsCargoDetailEndpoints();
+        await app.StartAsync();
+        using var client=app.GetTestClient();
+        client.DefaultRequestHeaders.Authorization=new("Bearer",input.ActorUserId.ToString());
+        var path=$"/api/operations/cases/{op.Id}/aperture/recover-accepted-air";
+        using var forbidden=app.GetTestClient();
+        forbidden.DefaultRequestHeaders.Authorization=new("Bearer",Guid.NewGuid().ToString());
+        forbidden.DefaultRequestHeaders.Add("X-QA-No-Role","true");
+        using var denied=await forbidden.PostAsJsonAsync(path,new {expectedVersion=version});
+        Assert.AreEqual(HttpStatusCode.Forbidden,denied.StatusCode);
+        using var response=await client.PostAsJsonAsync(path,new {expectedVersion=version});
+        Assert.AreEqual(HttpStatusCode.OK,response.StatusCode,await response.Content.ReadAsStringAsync());
+        using var retry=await client.PostAsJsonAsync(path,new {expectedVersion=version});
+        Assert.AreEqual(HttpStatusCode.OK,retry.StatusCode,await retry.Content.ReadAsStringAsync());
+        Assert.IsFalse((await retry.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("recovered").GetBoolean());
+        await db.Entry(op).ReloadAsync();
+        Assert.AreEqual("AIR",op.ModalityCode);Assert.AreEqual(version+1,op.Version);
+        using var opening=JsonDocument.Parse(op.OpeningDataJson);
+        Assert.AreEqual("AIR",opening.RootElement.GetProperty("transportType").GetString());
+        Assert.AreEqual("AIR",opening.RootElement.GetProperty("shipmentType").GetString());
+        Assert.AreEqual("Conservar",opening.RootElement.GetProperty("observations").GetString());
+        Assert.AreEqual("US",op.OriginCountryCode);Assert.AreEqual("PA",op.DestinationCountryCode);
+        Assert.AreEqual(1,await db.Cases.CountAsync(x=>x.SourceQuoteId==input.QuoteId));
+        Assert.AreEqual(1,await db.CaseAuditEntries.CountAsync(x=>x.CaseId==op.Id && x.ActionCode=="operations.aperture.accepted-air.recovered"));
+        var snapshot=await db.AcceptedQuoteSnapshots.AsNoTracking().SingleAsync(x=>x.CaseId==op.Id);
+        Assert.AreEqual("Lcl",JsonDocument.Parse(snapshot.SnapshotJson).RootElement.GetProperty("shipmentMode").GetString());
+        var comparison=OperationsQuoteComparison.Compare(op,snapshot);
+        Assert.AreEqual("MATCH",comparison.Rows.Single(x=>x.Field=="transportType").Status);
+        Assert.AreEqual("MATCH",comparison.Rows.Single(x=>x.Field=="shipmentType").Status);
+    }
+    private sealed class RecoveryTestEligibility:IOperationsAssignmentEligibility
+    {
+        public Task<bool> IsEligibleAsync(Guid id,CancellationToken ct)=>Task.FromResult(true);
+    }
+    private sealed class RecoveryTestAuth(IOptionsMonitor<AuthenticationSchemeOptions> options,ILoggerFactory logger,UrlEncoder encoder)
+        :AuthenticationHandler<AuthenticationSchemeOptions>(options,logger,encoder)
+    {
+        protected override Task<AuthenticateResult> HandleAuthenticateAsync()
+        {
+            var actor=Request.Headers.Authorization.ToString().Replace("Bearer ","");
+            if (!Guid.TryParse(actor,out _)) return Task.FromResult(AuthenticateResult.Fail("Missing actor"));
+            var claims=new List<Claim>{new("sub",actor),new("name","QA")};
+            if(!Request.Headers.ContainsKey("X-QA-No-Role"))claims.Add(new("role","SuperAdmin"));
+            return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(new ClaimsIdentity(claims,Scheme.Name)),Scheme.Name)));
+        }
+    }
+    private sealed class RecoveryAirportCatalog(Guid pol,Guid poe):HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken ct)=>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK){Content=JsonContent.Create(new[]{
+                new{id=pol,isActive=true,value="Miami",label="Miami",code="US_MIA_APT",metadataJson="{\"countryCode\":\"US\",\"terminalType\":\"APT\"}"},
+                new{id=poe,isActive=true,value="Tocumen",label="Tocumen",code="PA_PTY_APT",metadataJson="{\"countryCode\":\"PA\",\"terminalType\":\"APT\"}"}
+            })});
+    }
     private sealed class ExactAirRouteCountries(Guid pol, Guid poe) : IOperationsRouteCountryResolver
     {
         public Task<string?> ResolveAsync(Guid locationId, string role, CancellationToken ct) =>
