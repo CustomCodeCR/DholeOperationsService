@@ -18,7 +18,7 @@ public sealed class OperationsCargoDetailTests
         };
         var opening = OperationsCargoMeasurements.Parse(operation.OpeningDataJson);
         var equipment = EquipmentFor(operation.Id, opening)[0].Id;
-        var detail = new Detail("FCL",6000,[NewLine(equipment)]) with { ConfirmedAtUtc = DateTimeOffset.UtcNow };
+        var detail = new Detail("FCL",6000,[NewLine(equipment) with { Size=null, Stackable=null, Volume=new(12,"CBM",true) }]) with { ConfirmedAtUtc = DateTimeOffset.UtcNow };
         operation.CargoDetailJson = System.Text.Json.JsonSerializer.Serialize(detail);
         var review = new TransitOriginReview(OperationsTransitTrackingPolicy.OriginFingerprint(operation), DateTimeOffset.UtcNow, Guid.NewGuid(), null);
         Assert.IsTrue(OperationsTransitTrackingPolicy.ReviewIsCurrent(review, operation));
