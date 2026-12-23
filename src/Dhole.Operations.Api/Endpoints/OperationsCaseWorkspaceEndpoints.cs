@@ -125,6 +125,17 @@ public static class OperationsCaseWorkspaceEndpoints
                         await access.CanEditAssignedStageAsync(stage.Id, http.User, ct))
                         level = "EDITABLE";
                 }
+                if (code is "COORDINACION_ORIGEN" or "TRANSITO")
+                {
+                    var scopedRead = code == "COORDINACION_ORIGEN"
+                        ? OperationsCaseAccess.HasScope(http.User, "operations.origin.read")
+                        : OperationsCaseAccess.HasScope(http.User, "operations.transit.read") ||
+                          OperationsCaseAccess.HasScope(http.User, "operations.transit.manage");
+                    var departmentRead = scopedRead && await access.CanReadTrackingStageAsync(id, code, http.User, ct);
+                    if (level != "NOT_APPLICABLE")
+                        level = DepartmentNavigationLevel(OperationsCaseAccess.IsSystemAdministrator(http.User),
+                            departmentRead, departmentRead && level == "EDITABLE");
+                }
                 if (code == "DOCUMENTACION")
                     level = await access.CanWorkDocumentationAsync(id, http.User, ct) ? "EDITABLE" : "READ_ONLY";
                 if (code == "TRANSITO" && directNonMaritime)
@@ -179,7 +190,7 @@ public static class OperationsCaseWorkspaceEndpoints
             }
 
             var canEditSummary = await CanEditApertureAsync(id, actor.Value, http, access, db, ct);
-            var originRead = await CanReadDepartment("COORDINACION_ORIGEN", Has("operations.origin.read"));
+            var originRead = Has("operations.origin.read") && await access.CanReadTrackingStageAsync(id, "COORDINACION_ORIGEN", http.User, ct);
             var originEdit = false;
             if (originRead && OperationsCaseAccess.HasScope(http.User, "operations.origin.update"))
             {
@@ -368,7 +379,7 @@ public static class OperationsCaseWorkspaceEndpoints
             if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.costs.view-origin")) return Results.Forbid();
             if (!OperationsCaseAccess.HasScope(http.User, "operations.cost.read") ||
                 !OperationsCaseAccess.HasScope(http.User, "operations.origin.read") ||
-                !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
+                !await access.CanReadTrackingStageAsync(id, "COORDINACION_ORIGEN", http.User, ct)) return Results.Forbid();
 
             var admin = OperationsCaseAccess.IsSystemAdministrator(http.User);
             var company = admin ? null : await access.ResolveCompanyIdAsync(http.User, ct);
@@ -664,7 +675,7 @@ public static class OperationsCaseWorkspaceEndpoints
         {
             if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.origin.view-profile")) return Results.Forbid();
             if (!OperationsCaseAccess.HasScope(http.User, "operations.origin.read") ||
-                !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
+                !await access.CanReadTrackingStageAsync(id, "COORDINACION_ORIGEN", http.User, ct)) return Results.Forbid();
             var admin = OperationsCaseAccess.IsSystemAdministrator(http.User);
             var company = admin ? null : await access.ResolveCompanyIdAsync(http.User, ct);
             var cases = db.Cases.AsNoTracking().Where(c => c.Id == id);
