@@ -69,7 +69,13 @@ public static class OperationsCaseListFilters
                 OperatorId = assigned ?? (stage.DepartmentCode == "APERTURAS" ? validator : null) };
     }
 
+    // ACCEPTED is the persisted confirmed binding for automatic and manual openings.
+    // LINKED is retained for compatible confirmed associations. Pending and historical
+    // links must never be interpreted as current commercial associations.
+    public static IQueryable<OperationsCaseQuoteLink> CurrentQuoteLinks(OperationsDbContext db) =>
+        db.CaseQuoteLinks.AsNoTracking().Where(l => l.Status == "ACCEPTED" || l.Status == "LINKED");
+
     public static IQueryable<OperationsCase> FilterQuote(IQueryable<OperationsCase> cases, OperationsDbContext db, string? quotePresence) =>
-        quotePresence == "with" ? cases.Where(c => db.CaseQuoteLinks.Any(l => l.CaseId == c.Id && l.Status == "LINKED")) :
-        quotePresence == "without" ? cases.Where(c => !db.CaseQuoteLinks.Any(l => l.CaseId == c.Id && l.Status == "LINKED")) : cases;
+        quotePresence == "with" ? cases.Where(c => CurrentQuoteLinks(db).Any(l => l.CaseId == c.Id)) :
+        quotePresence == "without" ? cases.Where(c => !CurrentQuoteLinks(db).Any(l => l.CaseId == c.Id)) : cases;
 }
