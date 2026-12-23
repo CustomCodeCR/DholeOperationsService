@@ -97,6 +97,8 @@ public sealed class OperationsCargoDetailHttpPostgresTests
         Line[] rows = Enumerable.Range(0, 2).Select(i => new Line(Guid.NewGuid(), full ? equipment[i] : null, Cabys, "NO CONFIAR",
             "Descripción comercial " + i, package, "WRONG", "NO CONFIAR", 2, new(100, "LB"), new(80, "LB"),
             full ? new(1, "CFT") : null, full ? null : new(100, 100, 100, "CM"), full ? null : i == 0)).ToArray();
+        rows[0] = rows[0] with { CommercialDescription = "ENTREPISO", Gross = new(2368,"KG",true),
+            Net = null, Volume = new(10.35m,"CBM",true), Size = null };
         long version = initial.GetProperty("version").GetInt64();
         async Task<HttpResponseMessage> Put(long expected, Line[] value, bool confirm = false) =>
             await client.PutAsJsonAsync(path, new { expectedVersion = expected, lines = value, confirm });
@@ -106,11 +108,18 @@ public sealed class OperationsCargoDetailHttpPostgresTests
         Assert.AreEqual("DETAIL", data.GetProperty("totalsSource").GetString());
         var total = data.GetProperty("totals");
         Assert.AreEqual(4L, total.GetProperty("packages").GetInt64());
-        Assert.AreEqual(181.436948m, total.GetProperty("grossKg").GetDecimal());
-        Assert.AreEqual(145.1495584m, total.GetProperty("netKg").GetDecimal());
-        Assert.AreEqual(full ? 4 * .028316846592m : 4m, total.GetProperty("volumeCbm").GetDecimal());
+        Assert.AreEqual(2458.718474m, total.GetProperty("grossKg").GetDecimal());
+        Assert.AreEqual(JsonValueKind.Null, total.GetProperty("netKg").ValueKind);
+        Assert.AreEqual(10.35m + (full ? 2 * .028316846592m : 2m), total.GetProperty("volumeCbm").GetDecimal());
+        var persisted = await seed.Cases.AsNoTracking().SingleAsync(c => c.Id == created.Id);
+        var savedLine = Read(persisted.CargoDetailJson)!.Lines[0];
+        Assert.IsNull(savedLine.Size);
+        Assert.AreEqual(10.35m, savedLine.Volume!.Value);
+        Assert.AreEqual(2368m, savedLine.Gross!.Value);
+        Assert.AreEqual(2, savedLine.Quantity);
+        Assert.IsNotNull(Read(persisted.CargoDetailJson)!.ConfirmedAtUtc);
         if (mode == "AIR")
-            Assert.AreEqual(total.GetProperty("volumetricKg").GetDecimal(), total.GetProperty("chargeableKg").GetDecimal());
+            Assert.AreEqual(Math.Max(total.GetProperty("volumetricKg").GetDecimal(), total.GetProperty("grossKg").GetDecimal()), total.GetProperty("chargeableKg").GetDecimal());
         Assert.AreEqual("Caja", data.GetProperty("lines")[0].GetProperty("line").GetProperty("packageName").GetString());
         Assert.AreEqual("Descripción oficial", data.GetProperty("lines")[0].GetProperty("line").GetProperty("cabysDescription").GetString());
         Assert.AreEqual(rows[0].CommercialDescription, data.GetProperty("lines")[0].GetProperty("line").GetProperty("commercialDescription").GetString());

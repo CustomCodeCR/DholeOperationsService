@@ -1,3 +1,7 @@
+## [1.28.6] - 2026-12-23 (PATCH P0; candidato)
+
+- Dimensiones de mercancías opcionales e independientes del volumen manual; cálculo automático solo con medidas y unidad completas. Conserva permisos, auditoría y realtime. CI y staging pendientes; sin Dynamics, F10 ni migración relacional.
+
 ## [1.28.5] - 2026-12-23 (PATCH P0; candidato)
 
 - Corrige búsqueda y reserva QUO ↔ IDTRA AIR/AirConsol, conserva LCL marítimo, evita aceptación con búsqueda pendiente. CI y validación real pendientes; sin Dynamics, F10 ni migración relacional.
