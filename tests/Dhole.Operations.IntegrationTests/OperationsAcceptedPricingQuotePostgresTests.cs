@@ -66,8 +66,10 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
             quoteId,optionId,"QUO-00000-000672",7,DateTimeOffset.UtcNow,eventId,payload,"Fcl");
     }
 
-    [TestMethod]
-    public async Task AirAcceptedFromMiamiUsesAirExecutionAndVerifiedUsOriginPoolWithoutAnOperator()
+    [DataTestMethod]
+    [DataRow("AirConsol")]
+    [DataRow("Lcl")]
+    public async Task AirAcceptedFromMiamiUsesAirExecutionAndVerifiedUsOriginPoolWithoutAnOperator(string mode)
     {
         await using var db = Db();
         await db.Database.MigrateAsync();
@@ -76,12 +78,13 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
             Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), []);
         var pol = Guid.NewGuid(); var poe = Guid.NewGuid();
         var payload = System.Text.Json.Nodes.JsonNode.Parse(input.CommercialSnapshotJson)!.AsObject();
-        payload["shipmentMode"] = "AirConsol";
+        payload["shipmentMode"] = mode;
+        payload["costLines"] = JsonSerializer.SerializeToNode(new[] { new { rateDetailId = Guid.NewGuid(), sourceCostId = Guid.NewGuid(), description = "Flete aéreo", costType = "Freight", costDetailType = "Freight", chargeBasis = "PerKg", currencyCode = "USD", quantity = 300m, unitCost = 1m, unitSale = 2m } });
         payload["incoterm"] = "EXW";
         payload["equipment"] = new System.Text.Json.Nodes.JsonArray();
         payload["route"] = JsonSerializer.SerializeToNode(new { polId = pol, polName = "Miami (MIA)",
-            poeId = poe, poeName = "San José (SJO)" });
-        input = input with { ModalityCode = "AirConsol", CommercialSnapshotJson = payload.ToJsonString() };
+            poeId = poe, poeName = "Tocumen (PTY)" });
+        input = input with { ModalityCode = mode, CommercialSnapshotJson = payload.ToJsonString() };
         var team = new Dhole.Operations.Domain.Models.OperationsTeam {
             CompanyId = input.CompanyId, DepartmentCode = "COORDINACION_ORIGEN",
             Name = "Origen · Estados Unidos"
@@ -96,7 +99,7 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         Assert.AreEqual("AIR", opening.RootElement.GetProperty("transportType").GetString());
         Assert.AreEqual("AIR", opening.RootElement.GetProperty("shipmentType").GetString());
         Assert.AreEqual("US", operation.OriginCountryCode);
-        Assert.AreEqual("CR", operation.DestinationCountryCode);
+        Assert.AreEqual("PA", operation.DestinationCountryCode);
         Assert.IsTrue(opening.RootElement.GetProperty("requiresPickup").GetBoolean());
         // Origin stage becomes available after the existing aperture validation gate.
         var stage = new Dhole.Operations.Domain.Models.OperationsCaseStage {
@@ -115,7 +118,7 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         Assert.AreEqual(count, await db.CaseTasks.CountAsync(t => t.CaseStageId == stage.Id, ct));
         using var original = JsonDocument.Parse(await db.AcceptedQuoteSnapshots.Where(x => x.CaseId == created.Id)
             .Select(x => x.SnapshotJson).SingleAsync(ct));
-        Assert.AreEqual("AirConsol", original.RootElement.GetProperty("shipmentMode").GetString());
+        Assert.AreEqual(mode, original.RootElement.GetProperty("shipmentMode").GetString());
         var snapshot = await db.AcceptedQuoteSnapshots.SingleAsync(x => x.CaseId == created.Id, ct);
         var comparison = OperationsQuoteComparison.Compare(operation, snapshot);
         Assert.AreEqual("MATCH", comparison.Rows.Single(r => r.Field == "shipmentType").Status);
@@ -126,7 +129,7 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
     {
         public Task<string?> ResolveAsync(Guid locationId, string role, CancellationToken ct) =>
             Task.FromResult<string?>(locationId == pol && role == "pol" ? "US" :
-                locationId == poe && role == "poe" ? "CR" : null);
+                locationId == poe && role == "poe" ? "PA" : null);
     }
 
     [TestMethod]
