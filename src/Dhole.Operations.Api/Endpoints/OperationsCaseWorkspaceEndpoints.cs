@@ -1367,8 +1367,9 @@ public static class OperationsCaseWorkspaceEndpoints
                 OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.origin.booking.updated", previousBooking,
                     new { number = data["bookingNumber"], confirmedDate = data["bookingConfirmedDate"], shippingOrderDate = data["shippingOrderDate"] });
             }
+            var bookingReferenceSaved = input.BookingNumber is not null || input.OriginDetails?.ContainsKey("bookingNumber") == true;
             if (!input.GeneralEdit && (bookingChanged || input.OriginDetails?.Keys.Any(key=>key is "bookingNumber" or "bookingConfirmedDate" or "terminalDeliveredAt") == true))
-                await TryAdvanceBookingAsync(operation, actor.Value, db, false, ct);
+                await TryAdvanceBookingAsync(operation, actor.Value, db, false, ct, bookingReferenceSaved);
             OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.origin.planning.updated",
                 before, new { etd, eta, consolidation, po = data["clientPoReference"], invoice = data["invoiceReference"] });
             await OperationsOutboxFactory.QueueScheduleChangeAsync(db, operation, "ETD",
@@ -1478,28 +1479,44 @@ public static class OperationsCaseWorkspaceEndpoints
 
     // Case revision belongs to the caller; booking and document writes are atomic with status and outbox.
     internal static async Task TryAdvanceBookingAsync(OperationsCase operation, Guid actor,
-        OperationsDbContext db, bool incomingShippingOrder, CancellationToken ct)
+        OperationsDbContext db, bool incomingShippingOrder, CancellationToken ct, bool bookingReferenceSaved = false)
     {
         if (operation.Status is "CANCELLED" or "COMPLETED") return;
-        var data = OperationsCargoMeasurements.Parse(operation.OpeningDataJson);
-        // FCL uses the shared persisted-facts reconciler (including backfill), not this legacy LCL command.
-        if (OperationsMaritimeChecklistPolicy.Applies(operation.ModalityCode, data)) return;
-        if (!OperationsOriginBookingPolicy.Applies(operation.ModalityCode, data["transportType"]?.ToString()) ||
-            !OperationsOriginBookingPolicy.HasBookingData(data["bookingNumber"]?.ToString(), data["bookingConfirmedDate"]?.ToString())) return;
+        var data = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
+        if (bookingReferenceSaved)
+        {
+            // Only the authorized planning command opts in, after validating and persisting its draft.
+            // The existing AIR details path also exposes a booking number.
+            if (!OperationsOriginStatusPolicy.Allowed(operation.ModalityCode, operation.OpeningDataJson).Contains("BOOKING_READY") ||
+                !(OperationsOriginBookingPolicy.Applies(operation.ModalityCode, data["transportType"]?.ToString()) ||
+                  operation.ModalityCode == "AIR" && OperationsAirChecklistPolicy.Applies(operation.ModalityCode, data)) ||
+                !OperationsOriginBookingPolicy.HasValidReference(data["bookingNumber"]?.ToString())) return;
+        }
+        else
+        {
+            // Preserve the existing evidence-driven reconciliation and document path.
+            if (OperationsMaritimeChecklistPolicy.Applies(operation.ModalityCode, data)) return;
+            if (!OperationsOriginBookingPolicy.Applies(operation.ModalityCode, data["transportType"]?.ToString()) ||
+                !OperationsOriginBookingPolicy.HasBookingData(data["bookingNumber"]?.ToString(), data["bookingConfirmedDate"]?.ToString())) return;
+        }
         var stage = await db.CaseStages.SingleOrDefaultAsync(s => s.CaseId == operation.Id &&
             s.DepartmentCode == "COORDINACION_ORIGEN", ct);
         if (stage is null || stage.Status is not ("READY" or "IN_PROGRESS")) return;
-        var progress = await db.OriginProgress.SingleOrDefaultAsync(x => x.CaseStageId == stage.Id, ct);
-        var advanceBooking = OperationsOriginBookingPolicy.CanAdvance(progress?.StatusCode, progress?.ActualDepartureAtUtc is not null);
-        var advanceTerminal = progress?.ActualDepartureAtUtc is null && (advanceBooking || progress?.StatusCode == "BOOKING_READY") &&
+        // The same planning patch may already have created a tracked progress record.
+        var progress = db.OriginProgress.Local.SingleOrDefault(x => x.CaseStageId == stage.Id) ??
+            await db.OriginProgress.SingleOrDefaultAsync(x => x.CaseStageId == stage.Id, ct);
+        var advanceBooking = bookingReferenceSaved
+            ? OperationsOriginBookingPolicy.CanAdvanceOnReference(data["bookingNumber"]?.ToString(), progress?.StatusCode, progress?.ActualDepartureAtUtc is not null)
+            : OperationsOriginBookingPolicy.CanAdvance(progress?.StatusCode, progress?.ActualDepartureAtUtc is not null);
+        var advanceTerminal = !bookingReferenceSaved && progress?.ActualDepartureAtUtc is null && (advanceBooking || progress?.StatusCode == "BOOKING_READY") &&
             OperationsFclChecklistPolicy.Applies(operation.ModalityCode, data) && OperationsFclChecklistPolicy.TerminalDelivered(data, DateTimeOffset.UtcNow);
         if (!advanceBooking && !advanceTerminal) return;
-        var hasShippingOrder = incomingShippingOrder || await db.Documents.AsNoTracking().AnyAsync(d =>
+        var hasRequiredEvidence = bookingReferenceSaved || incomingShippingOrder || await db.Documents.AsNoTracking().AnyAsync(d =>
             d.Status != "REMOVED" && d.CaseId == operation.Id && d.OwnerStageId != null && d.OwnerStage != null &&
             d.OwnerStage.CaseId == operation.Id && d.AccessClass == OperationsDocumentPolicy.Operational &&
             (d.DocumentTypeCode == "SHIPPING_ORDER" || d.DocumentTypeCode == "GENERATED_SHIPPING_ORDER") &&
             (d.Status != "REMOVED" && d.Status != "ANNULLED") && d.Versions.Any(v => v.RemovedAtUtc == null && v.ReviewStatus != "ANNULLED"), ct);
-        if (!hasShippingOrder) return;
+        if (!hasRequiredEvidence) return;
         if (progress is null)
         {
             progress = new OperationsOriginProgress { CaseStageId = stage.Id, Version = 0 };
@@ -1516,7 +1533,7 @@ public static class OperationsCaseWorkspaceEndpoints
             stage.Version++;
         }
         OperationsAuditWriter.Case(db, operation.Id, stage.Id, actor, "operations.origin.status.changed",
-            new { status = before }, new { status = progress.StatusCode, progress.Version, source = advanceTerminal ? "TERMINAL_EVIDENCE" : "BOOKING_EVIDENCE" });
+            new { status = before }, new { status = progress.StatusCode, progress.Version, source = bookingReferenceSaved ? "BOOKING_REFERENCE_SAVED" : advanceTerminal ? "TERMINAL_EVIDENCE" : "BOOKING_EVIDENCE" });
         db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.origin.status-changed.v1",
             JsonSerializer.Serialize(new { caseId = operation.Id, stageId = stage.Id,
                 statusCode = progress.StatusCode, version = operation.Version })));

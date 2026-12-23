@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "1.27.2",
-  "ecosystemVersion": "7.28.2",
-  "releaseId": "DH-20261223-OPERATIONS-TRANSIT-HUBS-CHECKLIST-7282",
+  "version": "1.27.3",
+  "ecosystemVersion": "7.28.3",
+  "releaseId": "DH-20261223-OPERATIONS-BOOKING-READY-7283",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261223-OPERATIONS-TRANSIT-HUBS-CHECKLIST-7282"
+  "businessReleaseId": "DH-20261223-OPERATIONS-BOOKING-READY-7283"
 }
