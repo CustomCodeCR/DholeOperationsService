@@ -26,6 +26,28 @@ public sealed class OperationsConsolidationTransport20261223 : Migration
         );
         CREATE UNIQUE INDEX ux_operations_consolidation_equipment_active_number
             ON operations.operations_consolidation_equipment(schedule_id, lower(btrim(number))) WHERE active;
+        ALTER TABLE operations.operations_itinerary_legs
+            ADD CONSTRAINT uq_operations_itinerary_leg_id_case UNIQUE(id, case_id);
+        CREATE TABLE operations.operations_consolidation_equipment_assignments (
+            id uuid PRIMARY KEY,
+            schedule_id uuid NOT NULL,
+            equipment_id uuid NOT NULL,
+            case_id uuid NOT NULL REFERENCES operations.operations_cases(id) ON DELETE RESTRICT,
+            leg_id uuid NULL,
+            retired_at_utc timestamptz NULL,
+            FOREIGN KEY(schedule_id, equipment_id)
+                REFERENCES operations.operations_consolidation_equipment(schedule_id, id) ON DELETE RESTRICT,
+            FOREIGN KEY(leg_id, case_id)
+                REFERENCES operations.operations_itinerary_legs(id, case_id) ON DELETE RESTRICT
+        );
+        CREATE UNIQUE INDEX ux_operations_consolidation_equipment_assignment_origin
+            ON operations.operations_consolidation_equipment_assignments(schedule_id, equipment_id, case_id)
+            WHERE leg_id IS NULL AND retired_at_utc IS NULL;
+        CREATE UNIQUE INDEX ux_operations_consolidation_equipment_assignment_leg
+            ON operations.operations_consolidation_equipment_assignments(schedule_id, equipment_id, case_id, leg_id)
+            WHERE leg_id IS NOT NULL AND retired_at_utc IS NULL;
+        CREATE INDEX ix_operations_consolidation_equipment_assignment_case
+            ON operations.operations_consolidation_equipment_assignments(case_id, leg_id);
         """);
 
     protected override void Down(MigrationBuilder migrationBuilder) =>

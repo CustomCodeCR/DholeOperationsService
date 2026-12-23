@@ -51,6 +51,32 @@ public sealed class OperationsConsolidationTransportPolicyTests
     }
 
     [TestMethod]
+    public void AssignmentsAreScopedToTheExactLegAndCase()
+    {
+        var scheduleId = Guid.NewGuid();
+        var caseId = Guid.NewGuid();
+        var firstLeg = Guid.NewGuid();
+        var secondLeg = Guid.NewGuid();
+        var first = new OperationsConsolidationEquipment { ScheduleId = scheduleId, Number = "A" };
+        var second = new OperationsConsolidationEquipment { ScheduleId = scheduleId, Number = "B" };
+        var transport = new OperationsConsolidationTransport { ScheduleId = scheduleId, Equipment = [first, second] };
+        OperationsConsolidationEquipmentAssignment[] assignments =
+        [
+            new() { ScheduleId = scheduleId, CaseId = caseId, LegId = firstLeg, EquipmentId = first.Id },
+            new() { ScheduleId = scheduleId, CaseId = caseId, LegId = secondLeg, EquipmentId = second.Id }
+        ];
+        Assert.IsTrue(OperationsConsolidationTransportPolicy.TryResolveAssignedEquipment(transport, caseId, firstLeg, assignments, out var equipment));
+        Assert.AreEqual(first.Id, equipment.Single().Id);
+        Assert.IsTrue(OperationsConsolidationTransportPolicy.TryResolveAssignedEquipment(transport, caseId, secondLeg, assignments, out equipment));
+        Assert.AreEqual(second.Id, equipment.Single().Id);
+        Assert.IsFalse(OperationsConsolidationTransportPolicy.TryResolveAssignedEquipment(transport, caseId, null, assignments, out _));
+        Assert.IsFalse(OperationsConsolidationTransportPolicy.TryResolveAssignedEquipment(transport, Guid.NewGuid(), firstLeg, assignments, out _));
+        assignments[0].RetiredAtUtc = DateTimeOffset.UtcNow;
+        second.Active = false;
+        Assert.IsFalse(OperationsConsolidationTransportPolicy.TryResolveAssignedEquipment(transport, caseId, firstLeg, assignments, out _));
+    }
+
+    [TestMethod]
     public void SeparateRoadHubFromMaritimeOriginAndRejectUnrelatedLeg()
     {
         var company = Guid.NewGuid();

@@ -21,3 +21,15 @@ public sealed class OperationsConsolidationEquipment
     public string? Seal { get; set; }
     public bool Active { get; set; } = true;
 }
+
+/// <summary>Explicit allocation of an equipment to an original case or one distinct HUB leg.
+/// Retired rows retain the assignment history; identifiers are never recycled.</summary>
+public sealed class OperationsConsolidationEquipmentAssignment
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid ScheduleId { get; set; }
+    public Guid EquipmentId { get; set; }
+    public Guid CaseId { get; set; }
+    public Guid? LegId { get; set; }
+    public DateTimeOffset? RetiredAtUtc { get; set; }
+}

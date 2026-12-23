@@ -47,6 +47,21 @@ public static class OperationsConsolidationTransportPolicy
         return true;
     }
 
+    /// <summary>Resolve allocations only for the exact linked case/leg (null is the origin).
+    /// Retired allocations do not become an implicit allocation to a different equipment.</summary>
+    public static bool TryResolveAssignedEquipment(OperationsConsolidationTransport transport, Guid caseId,
+        Guid? legId, IEnumerable<OperationsConsolidationEquipmentAssignment> assignments,
+        out OperationsConsolidationEquipment[] equipment)
+    {
+        equipment = [];
+        if (caseId == Guid.Empty || legId == Guid.Empty) return false;
+        var relevant = assignments.Where(a => a.ScheduleId == transport.ScheduleId &&
+            a.CaseId == caseId && a.LegId == legId).ToArray();
+        var active = relevant.Where(a => a.RetiredAtUtc is null).Select(a => a.EquipmentId).ToArray();
+        if (active.Length == 0 && relevant.Length > 0) return false;
+        return TryResolveEquipment(transport, active, out equipment);
+    }
+
     /// <summary>Existing persisted links determine the scope, never a number/name or an unrelated HUB.
     /// Do not require a case's commercial modality to equal a downstream leg's transport mode.</summary>
     public static bool AppliesToLeg(OperationsConsolidationSchedule schedule, OperationsCase operation,
