@@ -9,7 +9,7 @@ public static class OperationsCargoDetail
 {
     public const decimal DefaultAirFactor = 6000m;
     public record Measurement(decimal Value, string Unit, bool IsTotal = false);
-    public record Dimensions(decimal Length, decimal Width, decimal Height, string Unit);
+    public record Dimensions(decimal? Length, decimal? Width, decimal? Height, string? Unit);
     public record Line(Guid Id, Guid? EquipmentId, string? CabysCode, string? CabysDescription,
         string? CommercialDescription, Guid? PackageTypeId, string? PackageCode, string? PackageName,
         int Quantity, Measurement? Gross, Measurement? Net, Measurement? Volume, Dimensions? Size, bool? Stackable);
@@ -180,8 +180,7 @@ public static class OperationsCargoDetail
             var full = IsFull(detail.Modality);
             if (line.Quantity <= 0 || line.Quantity > 1_000_000 ||
                 (full ? line.EquipmentId is not Guid id || !equipmentIds.Contains(id) : line.EquipmentId.HasValue) ||
-                (full && (line.Size is not null || line.Stackable.HasValue)) ||
-                (line.Size is not null && line.Volume is not null) ||
+                (full && line.Stackable.HasValue) ||
                 line.CommercialDescription?.Length > 4000 || line.PackageTypeId == Guid.Empty ||
                 (line.CabysCode != null && (line.CabysCode.Length != 13 || !line.CabysCode.All(c => c is >= '0' and <= '9'))))
                 throw new ArgumentException("Invalid cargo line.");
@@ -191,13 +190,17 @@ public static class OperationsCargoDetail
             var volume = Convert(line.Volume,line.Quantity,true);
             if (line.Size is { } s)
             {
-                if (new[]{s.Length,s.Width,s.Height}.Any(x => x <= 0 || x > 1_000_000m))
+                if (new[]{s.Length,s.Width,s.Height}.Any(x => x is <= 0 or > 1_000_000m))
                     throw new ArgumentException("Invalid cargo dimensions.");
-                var factor = s.Unit switch { "M" => 1m, "CM" => .01m, "MM" => .001m, "IN" => .0254m, "FT" => .3048m,
+                decimal? factor = s.Unit switch { null or "" => null, "M" => 1m, "CM" => .01m, "MM" => .001m, "IN" => .0254m, "FT" => .3048m,
                     _ => throw new ArgumentException("Invalid dimension unit.") };
-                var cbm = s.Length * factor * (s.Width * factor) * (s.Height * factor);
-                if (cbm * line.Quantity > 1_000_000_000_000m) throw new ArgumentException("Cargo volume exceeds allowed precision.");
-                volume = (cbm, cbm * line.Quantity);
+                // Calculate only with complete dimensions; retain the explicit measurement otherwise.
+                if (s.Length is decimal length && s.Width is decimal width && s.Height is decimal height && factor is decimal f)
+                {
+                    var cbm = length * f * (width * f) * (height * f);
+                    if (cbm * line.Quantity > 1_000_000_000_000m) throw new ArgumentException("Cargo volume exceeds allowed precision.");
+                    volume = (cbm, cbm * line.Quantity);
+                }
             }
             return new CalculatedLine(line,gross.Unit,gross.Total,net.Unit,net.Total,volume.Unit,volume.Total);
         }).ToArray();
@@ -247,7 +250,7 @@ public static class OperationsCargoDetail
             calculated.All(row => row.Line.PackageTypeId.HasValue &&
                 !string.IsNullOrWhiteSpace(row.Line.CommercialDescription) &&
                 row.GrossKg.HasValue && row.VolumeCbm.HasValue &&
-                (IsFull(detail.Modality) || (row.Line.Size != null && row.Line.Stackable.HasValue)));
+                (IsFull(detail.Modality) || row.Line.Stackable.HasValue));
     }
 
     public static Detail? Read(string? json) => json is null ? null : JsonSerializer.Deserialize<Detail>(json);
