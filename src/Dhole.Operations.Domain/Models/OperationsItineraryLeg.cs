@@ -25,6 +25,8 @@ public sealed class OperationsItineraryLeg
     public Guid? SrmProviderId { get; set; }
     public Guid? ConsolidationScheduleId { get; set; }
     public string? ConsolidationReferenceSnapshot { get; set; }
+    // Historical operational projection for this exact leg; dates remain calendar dates.
+    public string? ConsolidationTransportSnapshotJson { get; set; }
     public DateTimeOffset? PlannedDepartureAtUtc { get; set; }
     public DateTimeOffset? PlannedArrivalAtUtc { get; set; }
     public DateTimeOffset? EstimatedDepartureAtUtc { get; set; }

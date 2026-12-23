@@ -1,5 +1,6 @@
 using System.Data;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Dhole.Operations.Api.Integrations;
 using Dhole.Operations.Api.Security;
 using Dhole.Operations.Domain.Models;
@@ -82,7 +83,8 @@ public static class OperationsItineraryEndpoints
                     authorized.Add(stage.Id);
 
             var workflowEnabled = config.GetValue<bool>("OperationsWorkflow2027:Enabled");
-            var canPrepare = workflowEnabled && await OperationsWorkflow2027Endpoints.CanPlanAsync(http, db, operation, ct) && operation.Status is ("ACTIVE" or "OPEN" or "APERTURA_VALIDADA");
+            var sharedPlanner = workflowEnabled && await OperationsWorkflow2027Endpoints.CanPlanAsync(http, db, operation, ct);
+            var canPrepare = sharedPlanner && Has(http, "dhole.operations.workflow.prepare") && Has(http, "dhole.operations.itinerary.save-draft");
             var editableDestinations = new HashSet<Guid>();
             if (workflowEnabled && Has(http, "operations.destination.update"))
                 foreach (var stage in stages.Where(s => authorized.Contains(s.Id) && OperationsItineraryPolicy.DestinationCountry(s.DepartmentCode) != null && s.Status is ("READY" or "IN_PROGRESS")))
@@ -106,6 +108,7 @@ public static class OperationsItineraryEndpoints
                 stages.SingleOrDefault(s => s.Id == panamaRoute?.Entry.TransitStageId)?.Status,
                 stages.SingleOrDefault(s => s.Id == panamaRoute?.Entry.DestinationStageId && s.DepartmentCode == "PANAMA")?.Status, now);
             var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
+            OperationsItineraryCalendarPolicy.SeedMissing(opening, legs);
             var shipment = OperationsWorkflow2027Endpoints.Shipment(operation);
             var regionalHub = OperationsRegionalHubPolicy.IsRoute(legs, shipment);
             Guid OwnerId(OperationsItineraryLeg leg) => regionalHub ? OperationsRegionalHubPolicy.OwnerStageId(leg, legs, now) :
@@ -130,7 +133,7 @@ public static class OperationsItineraryEndpoints
                     previous?.ActualArrivalAtUtc, leg.Sequence == 1, previous?.DestinationKind == "NONE" || previous?.DestinationExecutionJson != null,
                     originCompleted, now, now);
             }
-            bool CanLinkConsolidation(OperationsItineraryLeg leg) => CanEditLeg(leg) &&
+            bool CanLinkConsolidation(OperationsItineraryLeg leg) => (CanEditLeg(leg) || sharedPlanner) &&
                 (Has(http, "dhole.operations.consolidation-itineraries.link-case") &&
                 Has(http, "dhole.operations.consolidation-itineraries.view")) &&
                 OperationsConsolidationSchedulePolicy.LegScheduleModality(shipment, leg) != null &&
@@ -138,13 +141,14 @@ public static class OperationsItineraryEndpoints
             // Panama receives only its road leg; no other country's destination profile is exposed.
             bool CanEditEstimate(OperationsItineraryLeg leg) =>
                 Has(http, "dhole.operations.itinerary.edit-estimates") &&
-                (CanEditLeg(leg) || canPrepare) && leg.Status is not ("COMPLETED" or "CANCELLED") &&
+                (CanEditLeg(leg) || sharedPlanner) && leg.Status is not ("COMPLETED" or "CANCELLED") &&
                 operation.Status is not ("COMPLETED" or "CANCELLED");
             object ProjectLeg(OperationsItineraryLeg x, bool execution) => new {
                     x.Id, x.Sequence, x.TransportCode, x.FromLocationId, x.ToLocationId, x.FromLabel, x.ToLabel,
                     x.FromCountryCode, x.ToCountryCode, x.Status, x.Version,
-                    consolidationScheduleId = execution ? x.ConsolidationScheduleId : null, consolidationReference = x.ConsolidationReferenceSnapshot,
-                    canLinkConsolidation = execution && CanLinkConsolidation(x),
+                    consolidationScheduleId = execution || sharedPlanner ? x.ConsolidationScheduleId : null, consolidationReference = x.ConsolidationReferenceSnapshot,
+                    sharedTransport = x.ConsolidationTransportSnapshotJson is null ? (JsonElement?)null : JsonSerializer.Deserialize<JsonElement>(x.ConsolidationTransportSnapshotJson),
+                    canLinkConsolidation = (execution || sharedPlanner) && CanLinkConsolidation(x),
                     x.PlannedDepartureAtUtc, x.PlannedArrivalAtUtc, x.EstimatedDepartureAtUtc, x.EstimatedArrivalAtUtc,
                     x.ActualDepartureAtUtc, x.ActualArrivalAtUtc,
                     x.EstimatedDepartureOffsetMinutes, x.EstimatedArrivalOffsetMinutes, x.EstimatedDepartureSource, x.EstimatedArrivalSource,
@@ -155,7 +159,8 @@ public static class OperationsItineraryEndpoints
                     canConfirmActuals = execution && ActualBlock(x) is null,
                     actualConfirmationBlockCode = execution && x.Status is ("DRAFT" or "IN_PROGRESS") ? ActualBlock(x) : null,
                     canEditEstimates = CanEditEstimate(x),
-                    estimatedTransit = OperationsOriginTransitDuration.Calculate(x.EstimatedDepartureAtUtc?.ToString("O"), x.EstimatedArrivalAtUtc?.ToString("O")),
+                    estimatedTransit = OperationsOriginTransitDuration.Calculate(OperationsItineraryCalendarPolicy.Text(OperationsItineraryCalendarPolicy.Date(x.EstimatedDepartureAtUtc, x.EstimatedDepartureOffsetMinutes)),
+                        OperationsItineraryCalendarPolicy.Text(OperationsItineraryCalendarPolicy.Date(x.EstimatedArrivalAtUtc, x.EstimatedArrivalOffsetMinutes))),
                     actualTransit = OperationsOriginTransitDuration.Calculate(x.ActualDepartureAtUtc?.ToString("O"), x.ActualArrivalAtUtc?.ToString("O")),
                     arrivalDeviationDays = OperationsTransitMetrics.ArrivalDeviationDays(x.PlannedArrivalAtUtc, x.ActualArrivalAtUtc, x.EstimatedArrivalAtUtc)
                 };
@@ -166,7 +171,7 @@ public static class OperationsItineraryEndpoints
                       authorized.Contains(x.TransitStageId) && stages.Any(s => s.Id == x.TransitStageId && s.DepartmentCode == "TRANSITO"))
                 .Select(x => ProjectLeg(x, true)).ToArray();
             // Separate shared planning projection: never grants movement, linking or profile access.
-            var sharedPlanningLegs = canPrepare ? legs.Where(CanEditEstimate).Select(x => ProjectLeg(x, false)).ToArray() : Array.Empty<object>();
+            var sharedPlanningLegs = sharedPlanner ? legs.Select(x => ProjectLeg(x, false)).ToArray() : Array.Empty<object>();
             // No full itinerary, other-country location, provider, price or task
             // data is included in the country-specific projection.
             var destinations = legs.Where(x => x.DestinationStageId.HasValue && (x.DestinationKind is "FINAL" or "ENTRY_TRANSFER") &&
@@ -176,7 +181,8 @@ public static class OperationsItineraryEndpoints
                 .Select(x => new { legId = x.Id, x.Sequence, countryCode = x.ToCountryCode, locationId = x.ToLocationId,
                     locationLabel = x.ToLabel, kind = x.DestinationKind, stageId = x.DestinationStageId,
                     stageStatus = stages.Single(s => s.Id == x.DestinationStageId).Status, x.Status, x.Version,
-                    x.EstimatedArrivalAtUtc, x.ActualArrivalAtUtc, x.TransportCode, x.DestinationDraftJson, destinationCompleted = x.DestinationExecutionJson != null, completedFields = CompletedFields(x.DestinationExecutionJson) }).ToArray();
+                    x.EstimatedDepartureAtUtc, x.EstimatedDepartureOffsetMinutes, x.EstimatedArrivalAtUtc, x.EstimatedArrivalOffsetMinutes, x.ActualArrivalAtUtc, x.TransportCode, x.DestinationDraftJson,
+                    sharedTransport = x.ConsolidationTransportSnapshotJson is null ? (JsonElement?)null : JsonSerializer.Deserialize<JsonElement>(x.ConsolidationTransportSnapshotJson), destinationCompleted = x.DestinationExecutionJson != null, completedFields = CompletedFields(x.DestinationExecutionJson) }).ToArray();
             var selections = destinations.Select(x => new OperationsItineraryCatalog.ProfileSelection(x.countryCode, x.kind)).Distinct().ToArray();
             var profiles = await catalog.ResolveProfilesAsync(selections, http.Request.Headers.Authorization.ToString(), ct);
             var sections = destinations.Select(x =>
@@ -186,7 +192,7 @@ public static class OperationsItineraryEndpoints
                 return new { x.legId, x.Sequence, x.countryCode, x.locationId, x.locationLabel, x.kind, x.stageId, x.stageStatus,
                     configurationState = profile?.State ?? "CONFIG_UNAVAILABLE", profileId = profile?.ProfileId,
                     profileVersion = profile?.Version, fields = profile?.Fields ?? Array.Empty<string>(),
-                    legStatus = x.Status, legVersion = x.Version, x.EstimatedArrivalAtUtc, x.ActualArrivalAtUtc, x.TransportCode, x.destinationCompleted, x.completedFields,
+                    legStatus = x.Status, legVersion = x.Version, x.EstimatedDepartureAtUtc, x.EstimatedDepartureOffsetMinutes, x.EstimatedArrivalAtUtc, x.EstimatedArrivalOffsetMinutes, x.ActualArrivalAtUtc, x.TransportCode, x.sharedTransport, x.destinationCompleted, x.completedFields,
                     draftFields = x.destinationCompleted ? new Dictionary<string,string>() : CurrentDraft(x.DestinationDraftJson, profile?.ProfileId, profile?.Version),
                     canComplete = workflowEnabled && editableDestinations.Contains(x.stageId!.Value) && Has(http, "operations.destination.update") &&
                         x.stageStatus is ("READY" or "IN_PROGRESS") && x.Status == "COMPLETED" && !x.destinationCompleted &&
@@ -195,7 +201,7 @@ public static class OperationsItineraryEndpoints
             // A case-authorized Transit reader needs route continuity even when
             // Panama owns an outgoing leg. This is a read-only summary, not a
             // grant to access destination profiles or mutate another stage.
-            var canReadRouteOverview =
+            var canReadRouteOverview = sharedPlanner ||
                 (Has(http, "operations.transit.read") && await access.CanReadTrackingStageAsync(id, "TRANSITO", http.User, ct)) ||
                 (Has(http, "operations.origin.read") && await access.CanReadTrackingStageAsync(id, "COORDINACION_ORIGEN", http.User, ct));
             if (!canReadRouteOverview && Has(http, "operations.destination.read"))
@@ -232,11 +238,15 @@ public static class OperationsItineraryEndpoints
                 toLocationId = canRevisePlan ? (Guid?)x.ToLocationId : null,
                 destinationServiceLineId = canRevisePlan ? x.DestinationServiceLineId : null,
                 consolidationReference = x.ConsolidationReferenceSnapshot,
+                sharedTransport = x.ConsolidationTransportSnapshotJson is null ? (JsonElement?)null : JsonSerializer.Deserialize<JsonElement>(x.ConsolidationTransportSnapshotJson),
                 mblReference = regionalFcl && x.Sequence == 2 ? opening["mblNumber"]?.ToString() : null,
-                x.EstimatedDepartureAtUtc, x.EstimatedArrivalAtUtc,
+                x.EstimatedDepartureAtUtc, x.EstimatedArrivalAtUtc, x.EstimatedDepartureOffsetMinutes, x.EstimatedArrivalOffsetMinutes,
                 x.ActualDepartureAtUtc, x.ActualArrivalAtUtc
             }).Cast<object>().ToArray() : Array.Empty<object>();
-            return Results.Ok(new { caseId = id, caseVersion = operation.Version, enabled = true, workflowEnabled, canPrepare,
+            var planningServices = sharedPlanner ? await db.CaseServiceLines.AsNoTracking()
+                .Where(s => s.CaseId == id && !s.RequiresPricingReview)
+                .Select(s => new { s.Id, s.ServiceCode, s.ServiceName }).ToArrayAsync(ct) : null;
+            return Results.Ok(new { caseId = id, caseVersion = operation.Version, enabled = true, workflowEnabled, canPrepare, planningServices,
                 canCompleteDocumentation, documentationStageVersion = canCompleteDocumentation ? documentation!.Version : (long?)null,
                 transit, sharedPlanningLegs, canRevisePlan, destinations = sections, panamaHandoff, regionalHub, routeOverview, expectedHubRoute });
         });
@@ -247,8 +257,7 @@ public static class OperationsItineraryEndpoints
             if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.itinerary.save-draft")) return Results.Forbid();
             if (!Enabled(config)) return Results.Conflict(new { code = "OPERATIONS_ITINERARY_DISABLED" });
             var actor = OperationsCaseAccess.UserId(http.User);
-            if (actor is null || !Has(http, "operations.itinerary.configure") ||
-                !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
+            if (actor is null || !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
             if (input.RequestId == Guid.Empty || input.ExpectedCaseVersion < 1 ||
                 input.Legs is null || input.Legs.Length is < 1 or > 20 || input.Legs.Any(x => x is null))
                 return Results.BadRequest(new { code = "OPERATIONS_ITINERARY_INVALID" });
@@ -311,6 +320,7 @@ public static class OperationsItineraryEndpoints
                 if (stages.Any(s => s.DepartmentCode == "TRANSITO" && TransitTracking.Read(s.TransitTrackingJson).LegacyArrivalAt.HasValue))
                     return Results.Conflict(new { code = "OPERATIONS_LEGACY_ARRIVAL_ALREADY_RECORDED" });
                 var sharedPlanner = await OperationsWorkflow2027Endpoints.CanPlanAsync(http, db, operation, ct);
+                if (!sharedPlanner) return Results.Forbid();
                 foreach (var leg in input.Legs)
                 {
                     if (!stages.Any(s => s.Id == leg.TransitStageId && s.DepartmentCode == "TRANSITO") ||
@@ -411,6 +421,7 @@ public static class OperationsItineraryEndpoints
                             new { legId = first.Id, actual = departure, source = "CONFIRMED_ORIGIN" });
                     }
                 }
+                OperationsItineraryCalendarPolicy.SeedMissing(opening, legs);
                 db.ItineraryLegs.AddRange(legs);
                 operation.Version++; operation.UpdatedAtUtc = now;
                 OperationsAuditWriter.Case(db, id, null, actor.Value, "operations.itinerary.draft.created", null,
@@ -470,26 +481,56 @@ public static class OperationsItineraryEndpoints
                 if (!ownsExecution && !sharedPlanner) return Results.Forbid();
                 if (leg.Version != input.ExpectedLegVersion || operation.Version != input.ExpectedCaseVersion)
                     return Results.Conflict(new { code = "OPERATIONS_ITINERARY_VERSION_CONFLICT" });
-                if (!TryEstimate(input.Etd, leg.EstimatedDepartureAtUtc, leg.EstimatedDepartureOffsetMinutes, out var etd, out var etdOffset) ||
-                    !TryEstimate(input.Eta, leg.EstimatedArrivalAtUtc, leg.EstimatedArrivalOffsetMinutes, out var eta, out var etaOffset) ||
-                    (etd.HasValue && eta.HasValue && eta.Value < etd.Value))
+                var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
+                // Hydrate legacy dates before validating an independently edited field.
+                // Only the selected leg is persisted by this command.
+                var (originDeparture, originArrival) = OperationsItineraryCalendarPolicy.OriginLegs(opening, allLegs);
+                var currentEtd = leg.EstimatedDepartureAtUtc ?? (originDeparture?.Id == leg.Id ? OperationsItineraryCalendarPolicy.Encode(OperationsItineraryCalendarPolicy.Date(opening["etm"]?.ToString())) : null);
+                var currentEta = leg.EstimatedArrivalAtUtc ?? (originArrival?.Id == leg.Id ? OperationsItineraryCalendarPolicy.Encode(OperationsItineraryCalendarPolicy.Date(opening["eta"]?.ToString())) : null);
+                if (!TryEstimate(input.Etd, currentEtd, leg.EstimatedDepartureOffsetMinutes, out var etd, out var etdOffset) ||
+                    !TryEstimate(input.Eta, currentEta, leg.EstimatedArrivalOffsetMinutes, out var eta, out var etaOffset) ||
+                    !OperationsItineraryCalendarPolicy.Valid(OperationsItineraryCalendarPolicy.Date(etd, etdOffset), OperationsItineraryCalendarPolicy.Date(eta, etaOffset)))
                     return Results.BadRequest(new { code = "OPERATIONS_ESTIMATES_INVALID" });
-                if (etd == leg.EstimatedDepartureAtUtc && eta == leg.EstimatedArrivalAtUtc &&
+                if (input.Etd is not null && originDeparture?.Id == leg.Id &&
+                    await OperationsItinerarySelection.ResolveAsync(db, opening, operation.ModalityCode, operation.CompanyId, ct) is { Etd: { } calendarEtd } &&
+                    OperationsItineraryCalendarPolicy.Date(etd, etdOffset) != calendarEtd)
+                    return Results.Conflict(new { code = "OPERATIONS_CONSOLIDATION_ETD_AUTHORITATIVE" });
+                // Consolidation-owned planned dates can only be edited on the shared calendar.
+                var legSnapshot = leg.ConsolidationTransportSnapshotJson is null ? null : JsonNode.Parse(leg.ConsolidationTransportSnapshotJson);
+                var originSnapshot = opening["sharedTransport"];
+                bool ConflictsWithSnapshot(JsonNode? snapshot, Guid? scheduleId, string field, DateOnly? requested)
+                    => scheduleId.HasValue && snapshot?["scheduleId"]?.ToString() == scheduleId.Value.ToString("D") &&
+                       OperationsItineraryCalendarPolicy.Date(snapshot?[field]?.ToString()) is { } owned && owned != requested;
+                var originSchedule = await OperationsItinerarySelection.ResolveAsync(db, opening, operation.ModalityCode, operation.CompanyId, ct);
+                if (input.Etd is not null && ConflictsWithSnapshot(legSnapshot, leg.ConsolidationScheduleId, "etd", OperationsItineraryCalendarPolicy.Date(etd, etdOffset)) ||
+                    input.Eta is not null && ConflictsWithSnapshot(legSnapshot, leg.ConsolidationScheduleId, "eta", OperationsItineraryCalendarPolicy.Date(eta, etaOffset)) ||
+                    input.Eta is not null && originArrival?.Id == leg.Id &&
+                        ConflictsWithSnapshot(originSnapshot, originSchedule?.Id, "eta", OperationsItineraryCalendarPolicy.Date(eta, etaOffset)))
+                    return Results.Conflict(new { code = "OPERATIONS_CONSOLIDATION_TRANSPORT_AUTHORITATIVE" });
+                var originChanged = (input.Etd is not null && originDeparture?.Id == leg.Id && OperationsItineraryCalendarPolicy.Date(opening["etm"]?.ToString()) != OperationsItineraryCalendarPolicy.Date(etd, etdOffset)) ||
+                    (input.Eta is not null && originArrival?.Id == leg.Id && OperationsItineraryCalendarPolicy.Date(opening["eta"]?.ToString()) != OperationsItineraryCalendarPolicy.Date(eta, etaOffset));
+                if (!originChanged && etd == leg.EstimatedDepartureAtUtc && eta == leg.EstimatedArrivalAtUtc &&
                     etdOffset == leg.EstimatedDepartureOffsetMinutes && etaOffset == leg.EstimatedArrivalOffsetMinutes)
                     return Results.Ok(new { caseId = id, legId, caseVersion = operation.Version, legVersion = leg.Version, changed = false });
                 var before = new { leg.EstimatedDepartureAtUtc, leg.EstimatedArrivalAtUtc,
                     leg.EstimatedDepartureOffsetMinutes, leg.EstimatedArrivalOffsetMinutes,
                     leg.EstimatedDepartureSource, leg.EstimatedArrivalSource, leg.Version };
-                if (input.Etd is not null)
+                if (input.Etd is not null || (leg.EstimatedDepartureAtUtc is null && etd.HasValue))
                 {
-                    leg.EstimatedDepartureAtUtc = etd; leg.EstimatedDepartureOffsetMinutes = etdOffset;
-                    leg.EstimatedDepartureSource = "MANUAL";
+                    leg.EstimatedDepartureAtUtc = etd; leg.EstimatedDepartureOffsetMinutes = etd.HasValue ? etdOffset ?? (short)0 : null;
+                    leg.EstimatedDepartureSource = etd.HasValue ? input.Etd is null ? "ORIGIN" : "MANUAL" : null;
                 }
-                if (input.Eta is not null)
+                if (input.Eta is not null || (leg.EstimatedArrivalAtUtc is null && eta.HasValue))
                 {
-                    leg.EstimatedArrivalAtUtc = eta; leg.EstimatedArrivalOffsetMinutes = etaOffset;
-                    leg.EstimatedArrivalSource = "MANUAL";
+                    leg.EstimatedArrivalAtUtc = eta; leg.EstimatedArrivalOffsetMinutes = eta.HasValue ? etaOffset ?? (short)0 : null;
+                    leg.EstimatedArrivalSource = eta.HasValue ? input.Eta is null ? "ORIGIN" : "MANUAL" : null;
                 }
+                if (originDeparture?.Id == leg.Id && input.Etd is not null)
+                    opening["etm"] = OperationsItineraryCalendarPolicy.Text(OperationsItineraryCalendarPolicy.Date(etd, etdOffset));
+                if (originArrival?.Id == leg.Id && input.Eta is not null)
+                    opening["eta"] = OperationsItineraryCalendarPolicy.Text(OperationsItineraryCalendarPolicy.Date(eta, etaOffset));
+                if (originDeparture?.Id == leg.Id && input.Etd is not null || originArrival?.Id == leg.Id && input.Eta is not null)
+                    operation.OpeningDataJson = opening.ToJsonString();
                 leg.Version++;
                 operation.Version++; operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
                 OperationsAuditWriter.Case(db, id, ownerId, actor.Value, "operations.itinerary.estimates.updated", before,
@@ -522,7 +563,12 @@ public static class OperationsItineraryEndpoints
     {
         value = current; offset = currentOffset;
         if (input is null) return true;
-        // Blank/unknown is not an instruction to erase a persisted estimate.
+        // Explicit empty clears an estimate; null leaves it untouched.
+        if (input.Length == 0) { value = null; offset = null; return true; }
+        if (input.Length == 10 && OperationsItineraryCalendarPolicy.Date(input) is { } day)
+        {
+            value = OperationsItineraryCalendarPolicy.Encode(day); offset = 0; return true;
+        }
         if (OperationsOriginTransitDuration.Calculate(input, input).Precision != "INSTANT" ||
             !DateTimeOffset.TryParse(input, System.Globalization.CultureInfo.InvariantCulture,
                 System.Globalization.DateTimeStyles.None, out var parsed)) return false;

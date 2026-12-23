@@ -89,6 +89,24 @@ public sealed class ConsolidationItineraryHttpPostgresTests
         var row = list.GetProperty("items").EnumerateArray().Single(x => x.GetProperty("id").GetGuid() == id);
         Assert.IsTrue(row.GetProperty("canEdit").GetBoolean());
         Assert.AreEqual(name + " edit", row.GetProperty("name").GetString());
+        var equipmentId = Guid.NewGuid();
+        var transportPath = path + "/" + id + "/transport";
+        var transportDraft = new { expectedScheduleVersion = version + 1, expectedTransportVersion = 0,
+            eta = "2027-01-15", vessel = "QA VESSEL", voyage = "001", booking = "QA-BOOKING",
+            equipment = new[] { new { id = equipmentId, number = "QA-CONTAINER", seal = "QA-SEAL" } } };
+        Grant(read);
+        using var deniedTransport = await client.PutAsJsonAsync(transportPath, transportDraft);
+        Assert.AreEqual(HttpStatusCode.Forbidden, deniedTransport.StatusCode);
+        Grant(write);
+        using var savedTransport = await client.PutAsJsonAsync(transportPath, transportDraft);
+        Assert.AreEqual(HttpStatusCode.OK, savedTransport.StatusCode, await savedTransport.Content.ReadAsStringAsync());
+        var transportDetails = await client.GetFromJsonAsync<JsonElement>(transportPath);
+        Assert.AreEqual(1L, transportDetails.GetProperty("transportVersion").GetInt64());
+        Assert.AreEqual(version + 1, transportDetails.GetProperty("scheduleVersion").GetInt64());
+        Assert.AreEqual("QA-BOOKING", transportDetails.GetProperty("booking").GetString());
+        Assert.AreEqual(equipmentId, transportDetails.GetProperty("equipment")[0].GetProperty("id").GetGuid());
+        using var staleTransport = await client.PutAsJsonAsync(transportPath, transportDraft);
+        Assert.AreEqual(HttpStatusCode.Conflict, staleTransport.StatusCode);
         using var linked = await client.PostAsJsonAsync(path + "/" + id + "/cases", new { idtra = operation.Idtra });
         Assert.AreEqual(HttpStatusCode.OK, linked.StatusCode, await linked.Content.ReadAsStringAsync());
         var cases = await client.GetFromJsonAsync<JsonElement>(path + "/" + id + "/cases");
@@ -108,7 +126,11 @@ public sealed class ConsolidationItineraryHttpPostgresTests
         await db.SaveChangesAsync();
         await db.Entry(operation).ReloadAsync();
         var originalOpening = operation.OpeningDataJson;
-        Grant(write + " operations.transit.read operations.transit.update");
+        // Origin-only planner can select and link a Transit-owned draft without execution privileges.
+        Grant(read + " " + ConsolidationItineraryAccess.Link + " operations.origin.read operations.origin.update");
+        var contextList = await client.GetFromJsonAsync<JsonElement>(path + "/?search=" +
+            Uri.EscapeDataString(name) + "&planningCaseId=" + operation.Id + "&planningLegId=" + leg.Id);
+        Assert.IsTrue(contextList.GetProperty("items").EnumerateArray().Single(x => x.GetProperty("id").GetGuid() == id).GetProperty("canLink").GetBoolean());
         using var legLinked = await client.PostAsJsonAsync(path + "/" + id + "/cases",
             new { idtra = operation.Idtra, legId = leg.Id, expectedCaseVersion = operation.Version, expectedLegVersion = leg.Version });
         Assert.AreEqual(HttpStatusCode.OK, legLinked.StatusCode, await legLinked.Content.ReadAsStringAsync());
@@ -120,6 +142,108 @@ public sealed class ConsolidationItineraryHttpPostgresTests
         Assert.AreEqual(id, leg.ConsolidationScheduleId);
         Assert.AreEqual(name + " edit", leg.ConsolidationReferenceSnapshot);
         Assert.AreEqual(originalOpening, operation.OpeningDataJson, "Leg linking must not change Origin.");
+        using (var originProjection = JsonDocument.Parse(operation.OpeningDataJson))
+        {
+            Assert.AreEqual("QA-BOOKING", originProjection.RootElement.GetProperty("bookingNumber").GetString());
+            Assert.AreEqual("2027-01-15", originProjection.RootElement.GetProperty("eta").GetString());
+            Assert.AreEqual("QA-CONTAINER", originProjection.RootElement.GetProperty("sharedTransport").GetProperty("equipment")[0].GetProperty("number").GetString());
+        }
+        Grant(write);
+        // A second associated IDTRA must inherit its own snapshot, and both
+        // cases must receive the next calendar revision without manual edits.
+        var secondCase = new OperationsCase { CompanyId = company, AccountId = Guid.NewGuid(), ExecutiveUserId = actor,
+            Idtra = "QA" + Guid.NewGuid().ToString("N")[..24].ToUpperInvariant(), SeriesCode = "IDTRA", ModalityCode = "LCL",
+            OriginCountryCode = "CN", DestinationCountryCode = "CR", Status = "ACTIVE", CreatedBy = actor };
+        var secondStage = new OperationsCaseStage { Case = secondCase, CaseId = secondCase.Id, TeamId = team.Id,
+            DepartmentCode = "COORDINACION_ORIGEN", Status = "IN_PROGRESS" };
+        var secondAssignment = new OperationsStageAssignment { CaseStage = secondStage, CaseStageId = secondStage.Id,
+            TeamId = team.Id, UserId = actor, AssignedBy = actor, AssignedPoints = 1m };
+        db.AddRange(secondCase, secondStage, secondAssignment);
+        await db.SaveChangesAsync();
+        using var secondLinked = await client.PostAsJsonAsync(path + "/" + id + "/cases", new { idtra = secondCase.Idtra });
+        Assert.AreEqual(HttpStatusCode.OK, secondLinked.StatusCode, await secondLinked.Content.ReadAsStringAsync());
+        await db.Entry(secondCase).ReloadAsync();
+        using (var secondProjection = JsonDocument.Parse(secondCase.OpeningDataJson))
+            Assert.AreEqual("QA-BOOKING", secondProjection.RootElement.GetProperty("bookingNumber").GetString());
+        Assert.AreEqual("BOOKING_READY", await db.OriginProgress.AsNoTracking().Where(p => p.CaseStageId == secondStage.Id)
+            .Select(p => p.StatusCode).SingleAsync());
+        Assert.AreEqual("BOOKING_READY", await db.OriginProgress.AsNoTracking().Where(p => p.CaseStageId == stage.Id)
+            .Select(p => p.StatusCode).SingleAsync());
+        using var renamedTransport = await client.PutAsJsonAsync(transportPath, new { expectedScheduleVersion = version + 1,
+            expectedTransportVersion = 1, eta = "2027-01-16", vessel = "QA VESSEL II", voyage = "002", booking = "QA-BOOKING-II",
+            equipment = new[] { new { id = equipmentId, number = "QA-CONTAINER-II", seal = "QA-SEAL-II" } } });
+        Assert.AreEqual(HttpStatusCode.OK, renamedTransport.StatusCode, await renamedTransport.Content.ReadAsStringAsync());
+        await db.Entry(operation).ReloadAsync();
+        await db.Entry(leg).ReloadAsync();
+        using (var originProjection = JsonDocument.Parse(operation.OpeningDataJson))
+        using (var legProjection = JsonDocument.Parse(leg.ConsolidationTransportSnapshotJson!))
+        {
+            Assert.AreEqual("QA-BOOKING-II", originProjection.RootElement.GetProperty("bookingNumber").GetString());
+            Assert.AreEqual("2027-01-16", originProjection.RootElement.GetProperty("eta").GetString());
+            Assert.AreEqual("QA-SEAL-II", legProjection.RootElement.GetProperty("equipment")[0].GetProperty("seal").GetString());
+            Assert.AreEqual("QA VESSEL II", legProjection.RootElement.GetProperty("vessel").GetString());
+            Assert.AreEqual(new DateOnly(2027, 1, 16), OperationsItineraryCalendarPolicy.Date(leg.EstimatedArrivalAtUtc, leg.EstimatedArrivalOffsetMinutes));
+            Assert.IsNull(leg.ActualDepartureAtUtc);
+        }
+
+        await db.Entry(secondCase).ReloadAsync();
+        using (var secondProjection = JsonDocument.Parse(secondCase.OpeningDataJson))
+        {
+            Assert.AreEqual("QA-BOOKING-II", secondProjection.RootElement.GetProperty("bookingNumber").GetString());
+            Assert.AreEqual("2027-01-16", secondProjection.RootElement.GetProperty("eta").GetString());
+            Assert.AreEqual("QA-CONTAINER-II", secondProjection.RootElement.GetProperty("sharedTransport").GetProperty("equipment")[0].GetProperty("number").GetString());
+        }
+        Assert.IsTrue(await db.CaseAuditEntries.AsNoTracking().AnyAsync(a => a.CaseId == secondCase.Id &&
+            a.ActionCode == "operations.origin.planning.updated"));
+        Assert.IsTrue(await db.CaseAuditEntries.AsNoTracking().AnyAsync(a => a.CaseId == secondCase.Id &&
+            a.ActionCode == "operations.origin.status.changed"));
+        var invalidations = await db.OutboxMessages.AsNoTracking().Where(o => o.EventName == "operations.case.updated.v1")
+            .Select(o => o.PayloadJson).ToListAsync();
+        Assert.IsTrue(invalidations.Any(json => json.Contains(secondCase.Id.ToString("D"))));
+
+        // Expand an existing consolidation without copying every equipment to every scope.
+        var secondEquipmentId = Guid.NewGuid();
+        using var expandedTransport = await client.PutAsJsonAsync(transportPath, new
+        {
+            expectedScheduleVersion = version + 1, expectedTransportVersion = 2,
+            eta = "2027-01-16", vessel = "QA VESSEL II", voyage = "002", booking = "QA-BOOKING-II",
+            equipment = new[] { new { id = equipmentId, number = "QA-CONTAINER-II", seal = "QA-SEAL-II" },
+                new { id = secondEquipmentId, number = "QA-CONTAINER-SECOND", seal = "QA-SEAL-SECOND" } }
+        });
+        Assert.AreEqual(HttpStatusCode.OK, expandedTransport.StatusCode, await expandedTransport.Content.ReadAsStringAsync());
+        var legAllocation = new { caseId = operation.Id, legId = leg.Id, expectedTransportVersion = 3,
+            equipmentIds = new[] { secondEquipmentId } };
+        Grant(read);
+        using var deniedAllocation = await client.PutAsJsonAsync(transportPath + "/assignments", legAllocation);
+        Assert.AreEqual(HttpStatusCode.Forbidden, deniedAllocation.StatusCode);
+        Grant(write);
+        using var assignedLeg = await client.PutAsJsonAsync(transportPath + "/assignments", legAllocation);
+        Assert.AreEqual(HttpStatusCode.OK, assignedLeg.StatusCode, await assignedLeg.Content.ReadAsStringAsync());
+        await db.Entry(operation).ReloadAsync();
+        await db.Entry(leg).ReloadAsync();
+        using (var originProjection = JsonDocument.Parse(operation.OpeningDataJson))
+        using (var legProjection = JsonDocument.Parse(leg.ConsolidationTransportSnapshotJson!))
+        {
+            Assert.AreEqual(equipmentId, originProjection.RootElement.GetProperty("sharedTransport").GetProperty("equipment")[0].GetProperty("id").GetGuid());
+            Assert.AreEqual(secondEquipmentId, legProjection.RootElement.GetProperty("equipment")[0].GetProperty("id").GetGuid());
+            Assert.AreEqual("QA-SEAL-SECOND", legProjection.RootElement.GetProperty("equipment")[0].GetProperty("seal").GetString());
+        }
+        using var assignedOrigin = await client.PutAsJsonAsync(transportPath + "/assignments", new
+        {
+            caseId = operation.Id, legId = (Guid?)null, expectedTransportVersion = 4,
+            equipmentIds = new[] { equipmentId, secondEquipmentId }
+        });
+        Assert.AreEqual(HttpStatusCode.OK, assignedOrigin.StatusCode, await assignedOrigin.Content.ReadAsStringAsync());
+        await db.Entry(operation).ReloadAsync();
+        await db.Entry(leg).ReloadAsync();
+        using (var originProjection = JsonDocument.Parse(operation.OpeningDataJson))
+        using (var legProjection = JsonDocument.Parse(leg.ConsolidationTransportSnapshotJson!))
+        {
+            Assert.AreEqual(2, originProjection.RootElement.GetProperty("sharedTransport").GetProperty("equipment").GetArrayLength());
+            Assert.AreEqual(1, legProjection.RootElement.GetProperty("equipment").GetArrayLength());
+            Assert.AreEqual(secondEquipmentId, legProjection.RootElement.GetProperty("equipment")[0].GetProperty("id").GetGuid());
+        }
+
         // Keep the original visibility assertions independent of the Transit assignment.
         transitAssignment.ReleasedAtUtc = DateTimeOffset.UtcNow;
         transit.Status = "COMPLETED";
