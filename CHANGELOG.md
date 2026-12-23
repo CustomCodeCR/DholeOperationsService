@@ -1,3 +1,7 @@
+## [1.26.4] - 2026-12-22 (candidato master, filtros exclusivamente)
+
+- Promoción selectiva de los filtros de trámites por Status vigente, operativo y QUO. Se excluyen los cambios de arquitectura y migraciones relacionales de develop. CI y despliegue de producción pendientes.
+
 ## [1.25.0] - 2026-12-22 (candidato)
 
 - Ampliación documental coordinada: contacto Shipper, formatos protegidos sin visor y comentarios por archivo y versión. CI y staging pendientes.
