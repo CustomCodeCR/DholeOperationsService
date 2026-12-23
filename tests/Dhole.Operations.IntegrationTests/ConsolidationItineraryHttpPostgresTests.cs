@@ -93,6 +93,36 @@ public sealed class ConsolidationItineraryHttpPostgresTests
         Assert.AreEqual(HttpStatusCode.OK, linked.StatusCode, await linked.Content.ReadAsStringAsync());
         var cases = await client.GetFromJsonAsync<JsonElement>(path + "/" + id + "/cases");
         Assert.AreEqual(1, cases.GetProperty("total").GetInt32());
+        // A leg link must write its own stable identity, not the Origin case-wide link.
+        var transitTeam = new OperationsTeam { CompanyId = company, DepartmentCode = "TRANSITO", Name = "QA transit" };
+        var transit = new OperationsCaseStage { Case = operation, CaseId = operation.Id, TeamId = transitTeam.Id,
+            DepartmentCode = "TRANSITO", Status = "IN_PROGRESS" };
+        var transitMember = new OperationsTeamMember { UserId = actor, TeamId = transitTeam.Id, Team = transitTeam, RoleCode = OperationsTeamResponsibility.Operator };
+        var transitAssignment = new OperationsStageAssignment { CaseStage = transit, CaseStageId = transit.Id,
+            TeamId = transitTeam.Id, UserId = actor, AssignedBy = actor, AssignedPoints = 1m };
+        var leg = new OperationsItineraryLeg { CaseId = operation.Id, PlanRequestId = Guid.NewGuid(), Sequence = 1,
+            FromLocationId = Guid.NewGuid(), ToLocationId = Guid.NewGuid(), FromLabel = "Shanghai, China",
+            ToLabel = "Limón, Costa Rica", FromCountryCode = "CN", ToCountryCode = "CR", TransportCode = "MARITIME",
+            TransitStageId = transit.Id, CreatedBy = actor, CreatedAtUtc = DateTimeOffset.UtcNow };
+        db.AddRange(transitTeam, transitMember, transit, transitAssignment, leg);
+        await db.SaveChangesAsync();
+        await db.Entry(operation).ReloadAsync();
+        var originalOpening = operation.OpeningDataJson;
+        Grant(write + " operations.transit.read operations.transit.update");
+        using var legLinked = await client.PostAsJsonAsync(path + "/" + id + "/cases",
+            new { idtra = operation.Idtra, legId = leg.Id, expectedCaseVersion = operation.Version, expectedLegVersion = leg.Version });
+        Assert.AreEqual(HttpStatusCode.OK, legLinked.StatusCode, await legLinked.Content.ReadAsStringAsync());
+        var legResponse = await legLinked.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.IsTrue(legResponse.TryGetProperty("legId", out var linkedLeg), "The command must return the linked leg, not only the case.");
+        Assert.AreEqual(leg.Id, linkedLeg.GetGuid());
+        await db.Entry(operation).ReloadAsync();
+        Assert.AreEqual(originalOpening, operation.OpeningDataJson, "Leg linking must not change Origin.");
+        // Keep the original visibility assertions independent of the Transit assignment.
+        transitAssignment.ReleasedAtUtc = DateTimeOffset.UtcNow;
+        transit.Status = "COMPLETED";
+        db.TeamMembers.Remove(transitMember);
+        await db.SaveChangesAsync();
+        Grant(write);
         // A Pricing-owned calendar is edited only through the restricted machine contract.
         var pricing = new OperationsConsolidationSchedule { Id = Guid.NewGuid(), Source = "PRICING",
             Name = name + " maritime", Modality = "LCL", Origin = "Shanghai, China",
