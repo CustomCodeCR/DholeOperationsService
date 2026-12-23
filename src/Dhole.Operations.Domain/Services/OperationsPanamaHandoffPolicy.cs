@@ -38,7 +38,7 @@ public static class OperationsPanamaHandoffPolicy
             entry.DestinationStageId == null && entry.DestinationServiceLineId == null &&
             road.TransportCode == "ROAD" && road.DestinationKind == "FINAL" &&
             entry.FromCountryCode != entry.ToCountryCode && entry.ToCountryCode == road.FromCountryCode &&
-            road.FromCountryCode == road.ToCountryCode && road.ToCountryCode is ("CR" or "PA") &&
+            road.FromCountryCode == road.ToCountryCode && OperationsWorkflow2027Policy.SupportedDestination(road.ToCountryCode) &&
             road.DestinationStageId is Guid destination && destination != Guid.Empty &&
             destination != road.TransitStageId && entry.TransitStageId != Guid.Empty &&
             entry.CaseId == road.CaseId && entry.TransitStageId == road.TransitStageId &&
@@ -56,7 +56,12 @@ public static class OperationsPanamaHandoffPolicy
     {
         if (LocalDelivery(legs) is { } local && local.Road.Id == leg.Id)
             return local.Road.DestinationStageId!.Value;
-        return regionalHub ? OperationsRegionalHubPolicy.OwnerStageId(leg, legs, now) : OwnerStageId(leg, Route(legs), now);
+        if (regionalHub && legs.FirstOrDefault(l => l.Status != "CANCELLED" && l.Sequence == leg.Sequence - 1) is { } previous &&
+            previous.DestinationStageId is Guid receiver)
+            return receiver;
+        if (Route(legs) is { } connection && connection.Road.Id == leg.Id)
+            return connection.Entry.DestinationStageId!.Value;
+        return leg.TransitStageId;
     }
 
     public static string EffectiveOwnerDepartment(OperationsItineraryLeg leg, IReadOnlyList<OperationsItineraryLeg> legs,

@@ -359,6 +359,121 @@ public sealed class ConsolidationItineraryHttpPostgresTests
         Assert.AreEqual(HttpStatusCode.Forbidden, removed.StatusCode);
     }
 
+    [TestMethod]
+    public async Task TransitOperatorCanReviewAndTransferDomesticFinalRoadWithoutExecutingIt()
+    {
+        var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
+        if (string.IsNullOrWhiteSpace(connection)) Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
+        await using var db = new OperationsDbContext(new DbContextOptionsBuilder<OperationsDbContext>().UseNpgsql(connection!).Options);
+        await db.Database.MigrateAsync();
+        var company = Guid.NewGuid(); var actor = Guid.NewGuid(); var destinationActor = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow;
+        var operation = new OperationsCase { CompanyId = company, AccountId = Guid.NewGuid(), ExecutiveUserId = actor,
+            Idtra = "QA" + Guid.NewGuid().ToString("N")[..24], SeriesCode = "IDTRA", ModalityCode = "FCL",
+            OriginCountryCode = "CN", DestinationCountryCode = "CR", Status = "ACTIVE", CreatedBy = actor,
+            OpeningDataJson = """{"shipmentType":"FCL","transportType":"MULTIMODAL","pol":"Shanghai","poe":"Caldera","pod":"San Jose"}""" };
+        var transitTeam = new OperationsTeam { CompanyId = company, DepartmentCode = "TRANSITO", Name = "QA Transit " + Guid.NewGuid() };
+        var destinationTeam = new OperationsTeam { CompanyId = company, DepartmentCode = "COSTA_RICA", Name = "QA Destination " + Guid.NewGuid() };
+        var origin = new OperationsCaseStage { CaseId = operation.Id, DepartmentCode = "COORDINACION_ORIGEN", Status = "COMPLETED" };
+        var transit = new OperationsCaseStage { CaseId = operation.Id, DepartmentCode = "TRANSITO", TeamId = transitTeam.Id, Status = "IN_PROGRESS" };
+        var destination = new OperationsCaseStage { CaseId = operation.Id, DepartmentCode = "COSTA_RICA", Status = "WAITING_ARRIVAL" };
+        var port = Guid.NewGuid(); var plan = Guid.NewGuid();
+        var sea = new OperationsItineraryLeg { CaseId = operation.Id, PlanRequestId = plan, Sequence = 1,
+            FromLocationId = Guid.NewGuid(), ToLocationId = port, FromLabel = "Shanghai", ToLabel = "Caldera",
+            FromCountryCode = "CN", ToCountryCode = "CR", TransportCode = "MARITIME", TransitStageId = transit.Id,
+            ActualDepartureAtUtc = now.AddDays(-10), ActualArrivalAtUtc = now.AddDays(-1), Status = "COMPLETED", CreatedBy = actor };
+        var road = new OperationsItineraryLeg { CaseId = operation.Id, PlanRequestId = plan, Sequence = 2,
+            FromLocationId = port, ToLocationId = Guid.NewGuid(), FromLabel = "Caldera", ToLabel = "San Jose",
+            FromCountryCode = "CR", ToCountryCode = "CR", TransportCode = "ROAD", TransitStageId = transit.Id,
+            DestinationKind = "FINAL", DestinationStageId = destination.Id, CreatedBy = actor };
+        db.AddRange(operation, transitTeam, destinationTeam, origin, transit, destination, sea, road,
+            new OperationsOriginProgress { CaseStageId = origin.Id, ActualDepartureAtUtc = sea.ActualDepartureAtUtc, DepartureSource = "MANUAL_DATE" },
+            new OperationsTeamMember { TeamId = transitTeam.Id, Team = transitTeam, UserId = actor, RoleCode = OperationsTeamResponsibility.Operator },
+            new OperationsTeamMember { TeamId = destinationTeam.Id, Team = destinationTeam, UserId = destinationActor, RoleCode = OperationsTeamResponsibility.Operator },
+            new OperationsStageAssignment { CaseStageId = transit.Id, TeamId = transitTeam.Id, UserId = actor, AssignedBy = actor, AssignedPoints = 1m });
+        await db.SaveChangesAsync();
+        async Task Reconcile()
+        {
+            await using var tx = await db.Database.BeginTransactionAsync();
+            await Dhole.Operations.Persistence.Cases.OperationsChecklistSynchronizer.ReconcileAsync(db, operation.Id, default);
+            await db.SaveChangesAsync();
+            await tx.CommitAsync();
+        }
+        await Reconcile();
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Configuration["OperationsWorkflow2027:Enabled"] = "true";
+        builder.Configuration["OperationsItinerary:Enabled"] = "true";
+        builder.Services.AddDbContext<OperationsDbContext>(o => o.UseNpgsql(connection!));
+        builder.Services.AddScoped<OperationsCaseAccess>();
+        builder.Services.AddScoped<OperationsAssignedUserLabels>();
+        builder.Services.AddScoped<OperationsItineraryCatalog>();
+        builder.Services.AddHttpClient();
+        builder.Services.AddAuthentication("test").AddScheme<AuthenticationSchemeOptions, TestAuth>("test", _ => {});
+        builder.Services.AddAuthorization();
+        await using var app = builder.Build();
+        app.UseAuthentication(); app.UseAuthorization();
+        OperationsTransitTrackingEndpoints.Map(app.MapGroup("/api/operations").RequireAuthorization());
+        app.MapOperationsCollaborationEndpoints(); app.MapOperationsWorkflow2027Endpoints();
+        await app.StartAsync();
+        using var client = app.GetTestClient();
+        client.DefaultRequestHeaders.Add("X-Actor", actor.ToString());
+        client.DefaultRequestHeaders.Add("X-Company", company.ToString());
+        client.DefaultRequestHeaders.Add("X-Scopes", "operations.case.read operations.transit.read operations.transit.update dhole.operations.transit.view-tracking dhole.operations.transit.handoff dhole.operations.transit.review-origin dhole.operations.collaboration.complete-task dhole.operations.collaboration.view dhole.operations.itinerary.confirm-actuals");
+        var path = "/api/operations/cases/" + operation.Id;
+        async Task<OperationsCaseTask> TaskRow(string code) => await db.CaseTasks.AsNoTracking().SingleAsync(t => t.CaseStageId == transit.Id && t.RuleCode == code);
+        async Task Complete(string code, bool completed = true)
+        {
+            var task = await TaskRow(code);
+            using var response = await client.PostAsJsonAsync(path + "/collaboration/tasks/" + task.Id + "/completion",
+                new { expectedVersion = task.Version, completed });
+            Assert.AreEqual(HttpStatusCode.OK, response.StatusCode, await response.Content.ReadAsStringAsync());
+        }
+        var tracking = await client.GetFromJsonAsync<JsonElement>(path + "/transit/tracking");
+        Assert.IsTrue(tracking.GetProperty("canHandoff").GetBoolean(), "The port arrival, not the final road delivery, enables the handoff command.");
+        Assert.IsTrue(tracking.GetProperty("canReviewOrigin").GetBoolean());
+        using (var denied = await client.PostAsJsonAsync(path + "/itinerary/" + road.Id + "/actuals",
+            new { expectedCaseVersion = operation.Version, expectedLegVersion = road.Version, kind = "DEPARTURE", actualAt = now, evidence = "QA road departure" }))
+            Assert.AreEqual(HttpStatusCode.Forbidden, denied.StatusCode);
+        await Complete("TRANSIT_TRACKING");
+        var follow = await TaskRow("TRANSIT_TRACKING");
+        Assert.AreEqual("COMPLETED", follow.Status); Assert.AreEqual("MANUAL", follow.CompletionSource); Assert.AreEqual(actor, follow.CompletedBy);
+        await Complete("TRANSIT_TRACKING", false);
+        Assert.AreEqual("PENDING", (await TaskRow("TRANSIT_TRACKING")).Status);
+        await Complete("TRANSIT_TRACKING");
+        await db.Entry(operation).ReloadAsync();
+        using (var reviewed = await client.PostAsJsonAsync(path + "/transit/origin-review", new { expectedCaseVersion = operation.Version }))
+            Assert.AreEqual(HttpStatusCode.OK, reviewed.StatusCode, await reviewed.Content.ReadAsStringAsync());
+        Assert.AreEqual("COMPLETED", (await TaskRow("TRANSIT_2027_ORIGIN_REVIEW")).Status);
+        Assert.AreEqual("PENDING", (await TaskRow("TRANSIT_2027_ARRIVAL_NOTICE")).Status);
+        // Persist a genuine operational document registration (synthetic file identity).
+        var notice = new OperationsDocument { CaseId = operation.Id, OwnerStageId = transit.Id,
+            AccessClass = OperationsDocumentPolicy.Operational, DocumentTypeCode = "CLIENT_ARRIVAL_NOTICE" };
+        var version = new OperationsDocumentVersion { DocumentId = notice.Id, StorageFileId = Guid.NewGuid(),
+            VersionNumber = 1, FileName = "qa-arrival.pdf", MimeType = "application/pdf", UploadedBy = actor };
+        db.AddRange(notice, version); await db.SaveChangesAsync();
+        notice.CurrentVersionId = version.Id; await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        await Reconcile();
+        Assert.AreEqual("COMPLETED", (await TaskRow("TRANSIT_2027_ARRIVAL_NOTICE")).Status);
+        var pending = await db.CaseTasks.AsNoTracking().Where(t => t.CaseStageId == transit.Id && t.Status == "PENDING" &&
+            t.RuleCode != "TRANSIT_2027_DESTINATION_HANDOVER").ToArrayAsync();
+        foreach (var task in pending) await Complete(task.RuleCode!);
+        Assert.AreEqual("PENDING", (await TaskRow("TRANSIT_2027_DESTINATION_HANDOVER")).Status);
+        var currentVersion = await db.Cases.AsNoTracking().Where(c => c.Id == operation.Id).Select(c => c.Version).SingleAsync();
+        using (var handed = await client.PostAsJsonAsync(path + "/transit/handoff", new { expectedCaseVersion = currentVersion }))
+            Assert.AreEqual(HttpStatusCode.OK, handed.StatusCode, await handed.Content.ReadAsStringAsync());
+        Assert.AreEqual("COMPLETED", (await db.CaseStages.AsNoTracking().SingleAsync(x => x.Id == transit.Id)).Status);
+        Assert.AreEqual("PENDING", (await db.CaseStages.AsNoTracking().SingleAsync(x => x.Id == destination.Id)).Status);
+        Assert.AreEqual("COMPLETED", (await TaskRow("TRANSIT_2027_DESTINATION_HANDOVER")).Status);
+        Assert.AreEqual("DRAFT", (await db.ItineraryLegs.AsNoTracking().SingleAsync(x => x.Id == road.Id)).Status);
+        Assert.IsNull((await db.ItineraryLegs.AsNoTracking().SingleAsync(x => x.Id == road.Id)).ActualDepartureAtUtc);
+        Assert.AreEqual(0, await db.StageAssignments.CountAsync(x => x.CaseStageId == transit.Id && x.ReleasedAtUtc == null));
+        using (var retry = await client.PostAsJsonAsync(path + "/transit/handoff", new { expectedCaseVersion = currentVersion }))
+            Assert.AreEqual(HttpStatusCode.OK, retry.StatusCode, await retry.Content.ReadAsStringAsync());
+        Assert.AreEqual(1, await db.CaseAuditEntries.CountAsync(x => x.CaseId == operation.Id && x.ActionCode == "operations.transit.destination.transferred"));
+    }
+
     private sealed class PricingHandler : HttpMessageHandler
     {
         public int Calls { get; private set; }

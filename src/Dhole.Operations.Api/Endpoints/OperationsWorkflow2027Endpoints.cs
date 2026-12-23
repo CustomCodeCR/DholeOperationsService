@@ -35,8 +35,8 @@ public static class OperationsWorkflow2027Endpoints
         Has(http, "operations.destination.update") && CountryGrant(http, "PA");
     internal static bool HasHubRoadAccess(HttpContext http, string department) =>
         department == "PANAMA" ? HasPanamaRoadAccess(http) :
-        department == "COSTA_RICA" && Has(http, "operations.destination.read") &&
-        Has(http, "operations.destination.update") && CountryGrant(http, "CR");
+        OperationsItineraryPolicy.DestinationCountry(department) is string country &&
+        Has(http, "operations.destination.read") && Has(http, "operations.destination.update") && CountryGrant(http, country);
     internal static string Shipment(OperationsCase operation) =>
         OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson))["shipmentType"]?.ToString()?.Trim().ToUpperInvariant() ?? operation.ModalityCode;
     private static bool Open(OperationsCase c) => c.Status is "ACTIVE" or "OPEN" or "APERTURA_VALIDADA";
