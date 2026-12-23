@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "1.28.1",
-  "ecosystemVersion": "7.29.1",
-  "releaseId": "DH-20261223-TRANSIT-HANDOFF-7291",
+  "version": "1.28.2",
+  "ecosystemVersion": "7.29.2",
+  "releaseId": "DH-20261223-AIR-OPENING-7292",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261223-TRANSIT-HANDOFF-7291"
+  "businessReleaseId": "DH-20261223-AIR-OPENING-7292"
 }

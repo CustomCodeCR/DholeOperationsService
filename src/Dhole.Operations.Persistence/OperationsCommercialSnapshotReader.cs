@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Dhole.Operations.Domain.Services;
 
 namespace Dhole.Operations.Persistence;
 
@@ -69,7 +70,9 @@ public static class OperationsCommercialSnapshotReader
         var delivery = InlandAddresses(inland, "deliveries", "delivery");
         return new {
             incoterm = Text(e, "incoterm"), incotermName = Text(e, "incotermName"),
-            provenance = Text(e, "operationType"), shipmentType = Text(e, "shipmentMode"),
+            provenance = Text(e, "operationType"),
+            shipmentType = OperationsOriginTransport.Normalize(OperationsOriginTransport.QuotedTransport(e), Text(e, "shipmentMode")) == "AIR" ? "AIR" : Text(e, "shipmentMode"),
+            transportType = OperationsOriginTransport.Normalize(OperationsOriginTransport.QuotedTransport(e), Text(e, "shipmentMode")),
             pol = Text(route, "polName"), poe = Text(route, "poeName"), pod = Text(route, "podName"),
             polId = Text(route, "polId"), poeId = Text(route, "poeId"), podId = Text(route, "podId"),
             carrierId = Text(providers, "carrierId"), agentId = Text(providers, "agentId"),
