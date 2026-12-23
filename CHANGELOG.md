@@ -1,3 +1,7 @@
+## [1.27.3] - 2026-12-23 (candidato)
+
+- Avanza a BOOKING_READY al guardar un número de booking válido en Origen, sin exigir fechas ni Shipping Order; conserva estados superiores, validaciones documentales, auditoría y Outbox transaccionales.
+
 ## [1.27.2] - 2026-12-23 (candidato de producción)
 
 - Separa navegación de Origen/Tránsito de la mera lectura del expediente. Verifica responsabilidad por etapa en consultas protegidas de Origen; preserva roles globales autorizados. Añade regresión PostgreSQL validada por CI. No modifica esquema ni Dynamics. Release coordinado 7.28.2 sujeto a staging.

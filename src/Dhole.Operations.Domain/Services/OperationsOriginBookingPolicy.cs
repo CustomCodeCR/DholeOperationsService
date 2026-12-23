@@ -11,6 +11,10 @@ public static class OperationsOriginBookingPolicy
             (string.IsNullOrEmpty(kind) || kind is "MARITIME" or "SEA" or "OCEAN");
     }
     public static bool ValidReference(string? number) => number is null || number.Trim().Length <= 250;
+    // A reference is enough for the operational status, not for documentary/checklist evidence.
+    public static bool HasValidReference(string? number) => !string.IsNullOrWhiteSpace(number) && ValidReference(number);
+    public static bool CanAdvanceOnReference(string? number, string? currentStatus, bool hasActualDeparture) =>
+        HasValidReference(number) && CanAdvance(currentStatus, hasActualDeparture);
     public static bool ValidOptionalDate(string? date) => string.IsNullOrWhiteSpace(date) || ValidDate(date);
     private static bool ValidDate(string? date) => DateOnly.TryParseExact(date?.Trim(), "yyyy-MM-dd",
         CultureInfo.InvariantCulture, DateTimeStyles.None, out _);
