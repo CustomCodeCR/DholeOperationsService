@@ -1,3 +1,7 @@
+## [1.28.6] - 2026-12-23 (PATCH P0; candidato)
+
+- Confirma la reserva QUO ↔ IDTRA en ambos servicios, reintentos idempotentes y diagnóstico específico de conflictos. Caso real QUO-00000-001025 / IDTRA13107 pendiente de validación autenticada. Sin Dynamics, F10 ni migración relacional.
+
 ## [1.28.5] - 2026-12-23 (PATCH P0; candidato)
 
 - Corrige búsqueda y reserva QUO ↔ IDTRA AIR/AirConsol, conserva LCL marítimo, evita aceptación con búsqueda pendiente. CI y validación real pendientes; sin Dynamics, F10 ni migración relacional.

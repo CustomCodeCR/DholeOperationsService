@@ -746,6 +746,47 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
     }
 
     [TestMethod]
+    public async Task SameAirReservationUpgradeThenAcceptanceDoesNotAllocateAnotherIdtra()
+    {
+        await using var db = Db();
+        await db.Database.MigrateAsync();
+        var ct = CancellationToken.None;
+        var input = Quote(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+            Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), []);
+        var store = new OperationsCaseStore(db);
+        var created = await store.CreateManualAsync(new CreateManualCaseCommand(input.CompanyId,
+            input.AccountId, input.ExecutiveUserId, "AIR", 1, 1m, input.ActorUserId, "US", "CR",
+            "{\"transportType\":\"AIR\",\"cargoDescription\":\"Reserved AIR\"}", SendDirectlyToOrigin: true), ct);
+        var prior = new Dhole.Operations.Domain.Models.OperationsCaseQuoteLink {
+            CaseId = created.Id, QuoteId = input.AcceptedOptionId, QuoteOptionId = input.AcceptedOptionId,
+            Status = "PENDING_LINK", LinkedBy = input.ActorUserId
+        };
+        var upgrade = new Dhole.Operations.Domain.Models.OperationsCaseQuoteLink {
+            CaseId = created.Id, QuoteId = input.AcceptedOptionId, QuoteOptionId = input.AcceptedOptionId,
+            Status = "PENDING_OPERATIONAL", LinkedBy = input.ActorUserId
+        };
+        db.CaseQuoteLinks.AddRange(prior, upgrade);
+        await db.SaveChangesAsync(ct);
+        await OperationsQuoteReservationReplacement.ConfirmOperationalAsync(db, upgrade, false, ct);
+        await db.SaveChangesAsync(ct);
+        Assert.AreEqual("REPLACED", prior.Status);
+        Assert.AreEqual("PENDING_LINK", upgrade.Status);
+        var payload = System.Text.Json.Nodes.JsonNode.Parse(input.CommercialSnapshotJson)!.AsObject();
+        payload["shipmentMode"] = "AirConsol";
+        payload["transportType"] = "AIR";
+        payload["equipment"] = new System.Text.Json.Nodes.JsonArray();
+        payload["historicalIdtra"] = created.Idtra;
+        payload["historicalIdtras"] = JsonSerializer.SerializeToNode(new[]{ created.Idtra });
+        var accepted = input with { ModalityCode = "AirConsol", CommercialSnapshotJson = payload.ToJsonString() };
+        var next = await OperationsCaseStore.ReadNextIdtraAsync(db, ct);
+        Assert.AreEqual(created.Id, (await store.CreateAcceptedQuoteAsync(accepted, ct)).Id);
+        Assert.AreEqual(created.Id, (await store.CreateAcceptedQuoteAsync(accepted with { SourceEventId = Guid.NewGuid() }, ct)).Id);
+        Assert.AreEqual(next, await OperationsCaseStore.ReadNextIdtraAsync(db, ct));
+        Assert.AreEqual("ACCEPTED", (await db.CaseQuoteLinks.SingleAsync(x => x.Id == upgrade.Id, ct)).Status);
+        Assert.AreEqual(1, await db.Cases.CountAsync(x => x.SourceQuoteOptionId == input.AcceptedOptionId, ct));
+    }
+
+    [TestMethod]
     public async Task ReplacementBeforeReservationAcknowledgementKeepsBothCasesAndAcceptsOnlyNewIdtra()
     {
         await using var db = Db();

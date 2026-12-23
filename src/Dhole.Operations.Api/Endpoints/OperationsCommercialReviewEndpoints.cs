@@ -96,6 +96,21 @@ public static class OperationsCommercialReviewEndpoints
                 .Select(c => new { c.Id, c.Idtra, c.ModalityCode, c.Version }).ToArrayAsync(ct));
         });
 
+        // Poll the durable request rather than treating a 202 as acceptance.
+        api.MapGet("/pricing/quote-links/{requestId:guid}", async (Guid requestId, Guid rateId,
+            HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
+        {
+            if (!OperationsCaseAccess.IsPricingActor(http.User) || !OperationsCaseAccess.HasScope(http.User, "pricing.idtra.search") ||
+                !OperationsCaseAccess.CanLinkQuote(http.User) || OperationsCaseAccess.UserId(http.User) is null)
+                return Results.Forbid();
+            var company = await access.ResolveCompanyIdAsync(http.User, ct);
+            if (company is null) return Results.Forbid();
+            var link = await db.CaseQuoteLinks.AsNoTracking().Where(l => l.Id == requestId &&
+                l.QuoteOptionId == rateId && l.Case.CompanyId == company.Value)
+                .Select(l => new { l.Id, l.Status }).SingleOrDefaultAsync(ct);
+            return link is null ? Results.NotFound() : Results.Ok(link);
+        });
+
         // The same command is used by both modules; no client-side dual write.
         api.MapPost("/cases/{caseId:guid}/quote-links", async (
             Guid caseId, LinkQuoteRequest input, HttpContext http, OperationsCaseAccess access,
@@ -120,7 +135,7 @@ public static class OperationsCommercialReviewEndpoints
             if (input.OperationalChange)
             {
                 if (input.Unlink && !OperationsCaseAccess.HasScope(http.User, "operations.quo.unlink") ||
-                    !input.Unlink && input.ExpectedPreviousCaseId.HasValue && !OperationsCaseAccess.HasScope(http.User, "operations.quo.replace"))
+                    !input.Unlink && input.ExpectedPreviousCaseId.HasValue && input.ExpectedPreviousCaseId != caseId && !OperationsCaseAccess.HasScope(http.User, "operations.quo.replace"))
                     return Results.Forbid();
                 // The same option lock serializes acceptance, reservation, rebind and unlink.
                 var active = await db.Cases.AsNoTracking().Where(c => c.CompanyId == operation.CompanyId &&
@@ -134,13 +149,21 @@ public static class OperationsCommercialReviewEndpoints
                 if (input.Unlink ? input.ExpectedPreviousCaseId != caseId : operation.SourceQuoteId.HasValue && operation.SourceQuoteOptionId != input.RateId)
                     return Results.Conflict(new { code = "IDTRA_ALREADY_LINKED" });
                 var outstanding = await db.CaseQuoteLinks.AsNoTracking()
-                    .Where(l => (l.CaseId == caseId || l.QuoteOptionId == input.RateId) &&
+                    .Where(l => (l.CaseId == caseId || (l.Case.CompanyId == operation.CompanyId && l.QuoteOptionId == input.RateId)) &&
                          (l.Status == "PENDING_REPLACEMENT" || l.Status == "PENDING_OPERATIONAL" || l.Status == "PENDING_OPERATIONAL_UNLINK" ||
                          (l.Status == "PENDING_LINK" && l.QuoteOptionId != input.RateId)))
                     .FirstOrDefaultAsync(ct);
                 if (outstanding is not null)
+                {
+                    // Retries of the exact request must not create another Outbox event.
+                    if (outstanding.CaseId == caseId && outstanding.QuoteOptionId == input.RateId &&
+                        outstanding.Status == (input.Unlink ? "PENDING_OPERATIONAL_UNLINK" : "PENDING_OPERATIONAL"))
+                        return Results.Ok(new { requestId = outstanding.Id, status = outstanding.Status, duplicate = true });
                     return Results.Conflict(new { code = "QUOTE_LINK_IN_PROGRESS" });
-                if (!input.Unlink && active.SingleOrDefault()?.Id == caseId)
+                }
+                // A legacy PENDING_LINK is not a Pricing operational override. Request
+                // confirmation again using a NEW request id; never report it accepted.
+                if (!input.Unlink && operation.SourceQuoteOptionId == input.RateId)
                     return Results.Ok(new { status = "ACCEPTED", duplicate = true });
                 if (!input.Unlink && (operation.Status is "CANCELLED" or "COMPLETED" ||
                     await db.AcceptedQuoteSnapshots.AnyAsync(x => x.CaseId == caseId && x.AcceptedOptionId != input.RateId, ct)))
@@ -162,7 +185,8 @@ public static class OperationsCommercialReviewEndpoints
                         operationalChange = true, expectedPreviousCaseId = input.ExpectedPreviousCaseId, unlink = input.Unlink })));
                 db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
                     JsonSerializer.Serialize(new { caseId, version = operation.Version })));
-                await db.SaveChangesAsync(ct);
+                try { await db.SaveChangesAsync(ct); }
+                catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" }); }
                 await tx.CommitAsync(ct);
                 return Results.Accepted($"/api/operations/cases/{caseId}/workspace", new { requestId = change.Id, status = change.Status, duplicate = false });
             }
