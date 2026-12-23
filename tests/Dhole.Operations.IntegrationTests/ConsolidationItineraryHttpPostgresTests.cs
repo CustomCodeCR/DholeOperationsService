@@ -148,6 +148,7 @@ public sealed class ConsolidationItineraryHttpPostgresTests
             Assert.AreEqual("2027-01-15", originProjection.RootElement.GetProperty("eta").GetString());
             Assert.AreEqual("QA-CONTAINER", originProjection.RootElement.GetProperty("sharedTransport").GetProperty("equipment")[0].GetProperty("number").GetString());
         }
+        Grant(write);
         using var renamedTransport = await client.PutAsJsonAsync(transportPath, new { expectedScheduleVersion = version + 1,
             expectedTransportVersion = 1, eta = "2027-01-16", vessel = "QA VESSEL II", voyage = "002", booking = "QA-BOOKING-II",
             equipment = new[] { new { id = equipmentId, number = "QA-CONTAINER-II", seal = "QA-SEAL-II" } } });
@@ -162,6 +163,49 @@ public sealed class ConsolidationItineraryHttpPostgresTests
             Assert.AreEqual("QA-SEAL-II", legProjection.RootElement.GetProperty("equipment")[0].GetProperty("seal").GetString());
             Assert.AreEqual("QA VESSEL II", legProjection.RootElement.GetProperty("vessel").GetString());
             Assert.IsNull(leg.ActualDepartureAtUtc);
+        }
+
+        // Expand an existing consolidation without copying every equipment to every scope.
+        var secondEquipmentId = Guid.NewGuid();
+        using var expandedTransport = await client.PutAsJsonAsync(transportPath, new
+        {
+            expectedScheduleVersion = version + 1, expectedTransportVersion = 2,
+            eta = "2027-01-16", vessel = "QA VESSEL II", voyage = "002", booking = "QA-BOOKING-II",
+            equipment = new[] { new { id = equipmentId, number = "QA-CONTAINER-II", seal = "QA-SEAL-II" },
+                new { id = secondEquipmentId, number = "QA-CONTAINER-SECOND", seal = "QA-SEAL-SECOND" } }
+        });
+        Assert.AreEqual(HttpStatusCode.OK, expandedTransport.StatusCode, await expandedTransport.Content.ReadAsStringAsync());
+        var legAllocation = new { caseId = operation.Id, legId = leg.Id, expectedTransportVersion = 3,
+            equipmentIds = new[] { secondEquipmentId } };
+        Grant(read);
+        using var deniedAllocation = await client.PutAsJsonAsync(transportPath + "/assignments", legAllocation);
+        Assert.AreEqual(HttpStatusCode.Forbidden, deniedAllocation.StatusCode);
+        Grant(write);
+        using var assignedLeg = await client.PutAsJsonAsync(transportPath + "/assignments", legAllocation);
+        Assert.AreEqual(HttpStatusCode.OK, assignedLeg.StatusCode, await assignedLeg.Content.ReadAsStringAsync());
+        await db.Entry(operation).ReloadAsync();
+        await db.Entry(leg).ReloadAsync();
+        using (var originProjection = JsonDocument.Parse(operation.OpeningDataJson))
+        using (var legProjection = JsonDocument.Parse(leg.ConsolidationTransportSnapshotJson!))
+        {
+            Assert.AreEqual(equipmentId, originProjection.RootElement.GetProperty("sharedTransport").GetProperty("equipment")[0].GetProperty("id").GetGuid());
+            Assert.AreEqual(secondEquipmentId, legProjection.RootElement.GetProperty("equipment")[0].GetProperty("id").GetGuid());
+            Assert.AreEqual("QA-SEAL-SECOND", legProjection.RootElement.GetProperty("equipment")[0].GetProperty("seal").GetString());
+        }
+        using var assignedOrigin = await client.PutAsJsonAsync(transportPath + "/assignments", new
+        {
+            caseId = operation.Id, legId = (Guid?)null, expectedTransportVersion = 4,
+            equipmentIds = new[] { equipmentId, secondEquipmentId }
+        });
+        Assert.AreEqual(HttpStatusCode.OK, assignedOrigin.StatusCode, await assignedOrigin.Content.ReadAsStringAsync());
+        await db.Entry(operation).ReloadAsync();
+        await db.Entry(leg).ReloadAsync();
+        using (var originProjection = JsonDocument.Parse(operation.OpeningDataJson))
+        using (var legProjection = JsonDocument.Parse(leg.ConsolidationTransportSnapshotJson!))
+        {
+            Assert.AreEqual(2, originProjection.RootElement.GetProperty("sharedTransport").GetProperty("equipment").GetArrayLength());
+            Assert.AreEqual(1, legProjection.RootElement.GetProperty("equipment").GetArrayLength());
+            Assert.AreEqual(secondEquipmentId, legProjection.RootElement.GetProperty("equipment")[0].GetProperty("id").GetGuid());
         }
 
         // Keep the original visibility assertions independent of the Transit assignment.
