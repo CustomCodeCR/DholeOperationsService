@@ -11,6 +11,8 @@ public sealed class OperationsConsolidationTransport20261223 : Migration
         CREATE TABLE operations.operations_consolidation_transport (
             schedule_id uuid PRIMARY KEY REFERENCES operations.operations_consolidation_schedules(id) ON DELETE RESTRICT,
             version bigint NOT NULL CHECK (version > 0),
+            updated_by uuid NOT NULL,
+            updated_at_utc timestamptz NOT NULL,
             eta date NULL,
             vessel varchar(250) NULL,
             voyage varchar(250) NULL,
@@ -27,6 +29,7 @@ public sealed class OperationsConsolidationTransport20261223 : Migration
         CREATE UNIQUE INDEX ux_operations_consolidation_equipment_active_number
             ON operations.operations_consolidation_equipment(schedule_id, lower(btrim(number))) WHERE active;
         ALTER TABLE operations.operations_itinerary_legs
+            ADD COLUMN consolidation_transport_snapshot_json jsonb NULL,
             ADD CONSTRAINT uq_operations_itinerary_leg_id_case UNIQUE(id, case_id);
         CREATE TABLE operations.operations_consolidation_equipment_assignments (
             id uuid PRIMARY KEY,

@@ -144,6 +144,7 @@ public static class OperationsItineraryEndpoints
                     x.Id, x.Sequence, x.TransportCode, x.FromLocationId, x.ToLocationId, x.FromLabel, x.ToLabel,
                     x.FromCountryCode, x.ToCountryCode, x.Status, x.Version,
                     consolidationScheduleId = execution ? x.ConsolidationScheduleId : null, consolidationReference = x.ConsolidationReferenceSnapshot,
+                    sharedTransport = x.ConsolidationTransportSnapshotJson is null ? (JsonElement?)null : JsonSerializer.Deserialize<JsonElement>(x.ConsolidationTransportSnapshotJson),
                     canLinkConsolidation = execution && CanLinkConsolidation(x),
                     x.PlannedDepartureAtUtc, x.PlannedArrivalAtUtc, x.EstimatedDepartureAtUtc, x.EstimatedArrivalAtUtc,
                     x.ActualDepartureAtUtc, x.ActualArrivalAtUtc,
@@ -181,7 +182,8 @@ public static class OperationsItineraryEndpoints
             var destinations = visibleDestinations.Select(x => new { legId = x.Id, x.Sequence, countryCode = x.ToCountryCode, locationId = x.ToLocationId,
                     locationLabel = x.ToLabel, kind = x.DestinationKind, stageId = x.DestinationStageId,
                     stageStatus = stages.Single(s => s.Id == x.DestinationStageId).Status, x.Status, x.Version,
-                    x.EstimatedArrivalAtUtc, x.ActualArrivalAtUtc, x.TransportCode, x.DestinationDraftJson, destinationCompleted = x.DestinationExecutionJson != null, completedFields = CompletedFields(x.DestinationExecutionJson) }).ToArray();
+                    x.EstimatedArrivalAtUtc, x.ActualArrivalAtUtc, x.TransportCode, x.DestinationDraftJson,
+                    sharedTransport = x.ConsolidationTransportSnapshotJson is null ? (JsonElement?)null : JsonSerializer.Deserialize<JsonElement>(x.ConsolidationTransportSnapshotJson), destinationCompleted = x.DestinationExecutionJson != null, completedFields = CompletedFields(x.DestinationExecutionJson) }).ToArray();
             var selections = destinations.Select(x => new OperationsItineraryCatalog.ProfileSelection(x.countryCode, x.kind)).Distinct().ToArray();
             var profiles = await catalog.ResolveProfilesAsync(selections, http.Request.Headers.Authorization.ToString(), ct);
             var sections = destinations.Select(x =>
@@ -191,7 +193,7 @@ public static class OperationsItineraryEndpoints
                 return new { x.legId, x.Sequence, x.countryCode, x.locationId, x.locationLabel, x.kind, x.stageId, x.stageStatus,
                     configurationState = profile?.State ?? "CONFIG_UNAVAILABLE", profileId = profile?.ProfileId,
                     profileVersion = profile?.Version, fields = profile?.Fields ?? Array.Empty<string>(),
-                    legStatus = x.Status, legVersion = x.Version, x.EstimatedArrivalAtUtc, x.ActualArrivalAtUtc, x.TransportCode, x.destinationCompleted, x.completedFields,
+                    legStatus = x.Status, legVersion = x.Version, x.EstimatedArrivalAtUtc, x.ActualArrivalAtUtc, x.TransportCode, x.sharedTransport, x.destinationCompleted, x.completedFields,
                     draftFields = x.destinationCompleted ? new Dictionary<string,string>() : CurrentDraft(x.DestinationDraftJson, profile?.ProfileId, profile?.Version),
                     canComplete = workflowEnabled && editableDestinations.Contains(x.stageId!.Value) && Has(http, "operations.destination.update") &&
                         x.stageStatus is ("READY" or "IN_PROGRESS") && x.Status == "COMPLETED" && !x.destinationCompleted &&
@@ -237,6 +239,7 @@ public static class OperationsItineraryEndpoints
                 toLocationId = canRevisePlan ? (Guid?)x.ToLocationId : null,
                 destinationServiceLineId = canRevisePlan ? x.DestinationServiceLineId : null,
                 consolidationReference = x.ConsolidationReferenceSnapshot,
+                sharedTransport = x.ConsolidationTransportSnapshotJson is null ? (JsonElement?)null : JsonSerializer.Deserialize<JsonElement>(x.ConsolidationTransportSnapshotJson),
                 mblReference = regionalFcl && x.Sequence == 2 ? opening["mblNumber"]?.ToString() : null,
                 x.EstimatedDepartureAtUtc, x.EstimatedArrivalAtUtc,
                 x.ActualDepartureAtUtc, x.ActualArrivalAtUtc

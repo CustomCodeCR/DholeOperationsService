@@ -1,0 +1,84 @@
+using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Dhole.Operations.Domain.Models;
+
+namespace Dhole.Operations.Domain.Services;
+
+/// <summary>Projection contains execution references, never cargo quantities or commercial fields.
+/// A historical snapshot is retained after unlinking; only the current link grants updates.</summary>
+public static class OperationsConsolidationTransportProjection
+{
+    public sealed record EquipmentReference(Guid Id, string Number, string? Seal);
+    public sealed record Snapshot(Guid ScheduleId, long ScheduleVersion, long TransportVersion, string Modality,
+        string? Etd, string? Eta, string? Vessel, string? Voyage, string? Booking,
+        bool EquipmentResolved, EquipmentReference[] Equipment);
+    private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web);
+
+    public static bool OwnsOrigin(OperationsConsolidationSchedule schedule, OperationsCase operation)
+    {
+        if (operation.Status is "COMPLETED" or "CANCELLED" or "CLOSED" ||
+            !OperationsConsolidationSchedulePolicy.CanLink(schedule, operation.ModalityCode, operation.CompanyId)) return false;
+        var data = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
+        return Guid.TryParse(data[schedule.Source == "PRICING" ? "consolidationId" : "sharedItineraryId"]?.ToString(), out var id)
+            && id == schedule.Id;
+    }
+
+    public static Snapshot Build(OperationsConsolidationSchedule schedule, OperationsConsolidationTransport transport,
+        Guid caseId, Guid? legId, IEnumerable<OperationsConsolidationEquipmentAssignment> assignments)
+    {
+        var resolved = OperationsConsolidationTransportPolicy.TryResolveAssignedEquipment(transport, caseId, legId, assignments, out var equipment);
+        return new(schedule.Id, schedule.Version, transport.Version, schedule.Modality,
+            schedule.Etd?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            transport.Eta?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            transport.Vessel, transport.Voyage, transport.Booking, resolved,
+            equipment.OrderBy(e => e.Id).Select(e => new EquipmentReference(e.Id, e.Number, e.Seal)).ToArray());
+    }
+
+    public static string Serialize(Snapshot snapshot) => JsonSerializer.Serialize(snapshot, Options);
+
+    public static bool ApplyOrigin(OperationsCase operation, Snapshot snapshot)
+    {
+        var data = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
+        var next = JsonSerializer.SerializeToNode(snapshot, Options)!;
+        var previous = data["sharedTransport"] as JsonObject;
+        var sameSchedule = previous?["scheduleId"]?.ToString() == snapshot.ScheduleId.ToString("D");
+        var changed = !JsonNode.DeepEquals(previous, next);
+        // Only owned fields are changed. Blank new data does not erase a pre-existing
+        // manual reference; clearing a previously inherited value clears that field.
+        void Assign(string key, string? value, string oldKey)
+        {
+            if (value is null && !(sameSchedule && previous?[oldKey] is not null)) return;
+            if (data[key]?.ToString() == value) return;
+            data[key] = value; changed = true;
+        }
+        Assign("etm", snapshot.Etd, "etd");
+        Assign("eta", snapshot.Eta, "eta");
+        if (snapshot.Modality == "LCL")
+        {
+            Assign("departureVessel", snapshot.Vessel, "vessel");
+            Assign("departureVoyage", snapshot.Voyage, "voyage");
+            Assign("bookingNumber", snapshot.Booking, "booking");
+        }
+        else
+        {
+            Assign("roadReservationReference", snapshot.Booking, "booking");
+        }
+        // Equipment stays in the distinct transport projection instead of creating
+        // fictitious cargo/equipment lines or altering shipments' measured quantities.
+        if (!changed) return false;
+        data["sharedTransport"] = next;
+        operation.OpeningDataJson = data.ToJsonString();
+        return true;
+    }
+
+    public static bool ApplyLeg(OperationsItineraryLeg leg, Snapshot snapshot)
+    {
+        var json = Serialize(snapshot);
+        if (leg.ConsolidationTransportSnapshotJson is not null &&
+            JsonNode.DeepEquals(JsonNode.Parse(leg.ConsolidationTransportSnapshotJson), JsonNode.Parse(json))) return false;
+        leg.ConsolidationTransportSnapshotJson = json;
+        // No fabricated UTC timestamps and never replace actual execution data.
+        return true;
+    }
+}

@@ -131,7 +131,13 @@ public static class OperationsConsolidationItineraryEndpoints
             Notify(db,row);
             OperationsAuditWriter.Entity(db,"OperationsConsolidationSchedule",row.Id,OperationsCaseAccess.UserId(http.User)!.Value,
                 "operations.consolidation-itinerary.updated",before,row);
-            try { await db.SaveChangesAsync(ct); }
+            try
+            {
+                await db.SaveChangesAsync(ct);
+                var transport = await db.ConsolidationTransport.AsNoTracking().Include(x => x.Equipment).SingleOrDefaultAsync(x => x.ScheduleId == id, ct);
+                if (transport is not null)
+                    await OperationsConsolidationTransportSynchronizer.SynchronizeAsync(db, row, transport, OperationsCaseAccess.UserId(http.User)!.Value, ct);
+            }
             catch (DbUpdateConcurrencyException) { return Results.Conflict(new {code="OPERATIONS_CONSOLIDATION_SCHEDULE_VERSION_CONFLICT"}); }
             await tx.CommitAsync(ct);
             return Results.Ok(new {row.Id,row.Version});
@@ -216,6 +222,7 @@ public static class OperationsConsolidationItineraryEndpoints
                 return Results.Conflict(new { code = "OPERATIONS_CONSOLIDATION_TRANSPORT_VERSION_CONFLICT" });
 
             var proposed = new OperationsConsolidationTransport { ScheduleId = id, Version = (row?.Version ?? 0) + 1,
+                UpdatedBy = OperationsCaseAccess.UserId(http.User)!.Value, UpdatedAtUtc = DateTimeOffset.UtcNow,
                 Eta = input.Eta, Vessel = NormalizeTransportText(input.Vessel), Voyage = NormalizeTransportText(input.Voyage),
                 Booking = NormalizeTransportText(input.Booking),
                 Equipment = input.Equipment.Select(e => new OperationsConsolidationEquipment
@@ -246,6 +253,7 @@ public static class OperationsConsolidationItineraryEndpoints
                 }
                 row.Eta = proposed.Eta; row.Vessel = proposed.Vessel; row.Voyage = proposed.Voyage;
                 row.Booking = proposed.Booking; row.Version = proposed.Version;
+                row.UpdatedBy = proposed.UpdatedBy; row.UpdatedAtUtc = proposed.UpdatedAtUtc;
             }
             var after = TransportResponse(schedule, row);
             OperationsAuditWriter.Entity(db, "OperationsConsolidationSchedule", id,
@@ -253,7 +261,11 @@ public static class OperationsConsolidationItineraryEndpoints
                 JsonSerializer.Deserialize<JsonElement>(before), after);
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.consolidation-itinerary.changed.v1",
                 JsonSerializer.Serialize(new { scheduleId = id, version = schedule.Version, transportVersion = row.Version })));
-            try { await db.SaveChangesAsync(ct); }
+            try
+            {
+                await db.SaveChangesAsync(ct);
+                await OperationsConsolidationTransportSynchronizer.SynchronizeAsync(db, schedule, row, proposed.UpdatedBy, ct);
+            }
             catch (DbUpdateConcurrencyException)
             { return Results.Conflict(new { code = "OPERATIONS_CONSOLIDATION_TRANSPORT_VERSION_CONFLICT" }); }
             await tx.CommitAsync(ct);
@@ -314,7 +326,13 @@ public static class OperationsConsolidationItineraryEndpoints
                     "operations.itinerary.consolidation.linked", before, new { legId = leg.Id, scheduleId = schedule.Id, schedule.Name, leg.Version });
                 db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.itinerary.changed.v1",
                     JsonSerializer.Serialize(new { caseId = operation.Id, version = operation.Version, legId = leg.Id })));
-                try { await db.SaveChangesAsync(ct); }
+                try
+                {
+                    await db.SaveChangesAsync(ct);
+                    var transport = await db.ConsolidationTransport.AsNoTracking().Include(x => x.Equipment).SingleOrDefaultAsync(x => x.ScheduleId == id, ct);
+                    if (transport is not null)
+                        await OperationsConsolidationTransportSynchronizer.SynchronizeAsync(db, schedule, transport, OperationsCaseAccess.UserId(http.User)!.Value, ct, operation.Id);
+                }
                 catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" }); }
                 await tx.CommitAsync(ct);
                 return Results.Ok(new { caseId = operation.Id, legId = leg.Id, caseVersion = operation.Version, legVersion = leg.Version });
@@ -355,7 +373,13 @@ public static class OperationsConsolidationItineraryEndpoints
             OperationsAuditWriter.Case(db,operation.Id,null,OperationsCaseAccess.UserId(http.User)!.Value,
                 "operations.consolidation-itinerary.linked",null,new {scheduleId=id});
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",JsonSerializer.Serialize(new {caseId=operation.Id,version=operation.Version})));
-            try { await db.SaveChangesAsync(ct); }
+            try
+            {
+                await db.SaveChangesAsync(ct);
+                var transport = await db.ConsolidationTransport.AsNoTracking().Include(x => x.Equipment).SingleOrDefaultAsync(x => x.ScheduleId == id, ct);
+                if (transport is not null)
+                    await OperationsConsolidationTransportSynchronizer.SynchronizeAsync(db, schedule, transport, OperationsCaseAccess.UserId(http.User)!.Value, ct, operation.Id);
+            }
             catch (DbUpdateConcurrencyException) { return Results.Conflict(new {code="OPERATIONS_CASE_VERSION_CONFLICT"}); }
             await tx.CommitAsync(ct);
             return Results.Ok(new {caseId=operation.Id});

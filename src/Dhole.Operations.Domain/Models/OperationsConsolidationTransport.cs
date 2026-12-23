@@ -6,6 +6,8 @@ public sealed class OperationsConsolidationTransport
 {
     public Guid ScheduleId { get; set; }
     public long Version { get; set; } = 1;
+    public Guid UpdatedBy { get; set; }
+    public DateTimeOffset UpdatedAtUtc { get; set; }
     public DateOnly? Eta { get; set; }
     public string? Vessel { get; set; }
     public string? Voyage { get; set; }

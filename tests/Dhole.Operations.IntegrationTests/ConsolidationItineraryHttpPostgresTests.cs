@@ -138,6 +138,28 @@ public sealed class ConsolidationItineraryHttpPostgresTests
         Assert.AreEqual(id, leg.ConsolidationScheduleId);
         Assert.AreEqual(name + " edit", leg.ConsolidationReferenceSnapshot);
         Assert.AreEqual(originalOpening, operation.OpeningDataJson, "Leg linking must not change Origin.");
+        using (var originProjection = JsonDocument.Parse(operation.OpeningDataJson))
+        {
+            Assert.AreEqual("QA-BOOKING", originProjection.RootElement.GetProperty("bookingNumber").GetString());
+            Assert.AreEqual("2027-01-15", originProjection.RootElement.GetProperty("eta").GetString());
+            Assert.AreEqual("QA-CONTAINER", originProjection.RootElement.GetProperty("sharedTransport").GetProperty("equipment")[0].GetProperty("number").GetString());
+        }
+        using var renamedTransport = await client.PutAsJsonAsync(transportPath, new { expectedScheduleVersion = version + 1,
+            expectedTransportVersion = 1, eta = "2027-01-16", vessel = "QA VESSEL II", voyage = "002", booking = "QA-BOOKING-II",
+            equipment = new[] { new { id = equipmentId, number = "QA-CONTAINER-II", seal = "QA-SEAL-II" } } });
+        Assert.AreEqual(HttpStatusCode.OK, renamedTransport.StatusCode, await renamedTransport.Content.ReadAsStringAsync());
+        await db.Entry(operation).ReloadAsync();
+        await db.Entry(leg).ReloadAsync();
+        using (var originProjection = JsonDocument.Parse(operation.OpeningDataJson))
+        using (var legProjection = JsonDocument.Parse(leg.ConsolidationTransportSnapshotJson!))
+        {
+            Assert.AreEqual("QA-BOOKING-II", originProjection.RootElement.GetProperty("bookingNumber").GetString());
+            Assert.AreEqual("2027-01-16", originProjection.RootElement.GetProperty("eta").GetString());
+            Assert.AreEqual("QA-SEAL-II", legProjection.RootElement.GetProperty("equipment")[0].GetProperty("seal").GetString());
+            Assert.AreEqual("QA VESSEL II", legProjection.RootElement.GetProperty("vessel").GetString());
+            Assert.IsNull(leg.ActualDepartureAtUtc);
+        }
+
         // Keep the original visibility assertions independent of the Transit assignment.
         transitAssignment.ReleasedAtUtc = DateTimeOffset.UtcNow;
         transit.Status = "COMPLETED";
