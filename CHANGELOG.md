@@ -1,3 +1,7 @@
+## [1.27.1] - 2026-12-22 (candidato)
+
+- PATCH del release 7.28.0: permite exclusivamente la migración aditiva de asociación HUB en staging, bloquea cualquier otra pendiente, verifica FK/columnas y ejecuta diagnóstico de solo lectura IDTRA13110.
+
 ## [1.27.0] - 2026-12-22 (borrador, no integrar)
 
 - Protege las mutaciones de planificación de Origen después del traspaso, añade resumen autorizado de tramos de Tránsito y clasificación diagnóstica de rutas HUB estándar. Pendientes rectificación auditada, generación/persistencia de asociaciones por tramo, ejecución HUB y validaciones.

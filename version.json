@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "1.27.0",
-  "ecosystemVersion": "7.28.0",
-  "releaseId": "DH-20261222-OPERATIONS-TRANSIT-HUBS-7280",
+  "version": "1.27.1",
+  "ecosystemVersion": "7.28.1",
+  "releaseId": "DH-20261222-OPERATIONS-HUB-MIGRATION-GATE-7281",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261222-OPERATIONS-TRANSIT-HUBS-7280"
+  "businessReleaseId": "DH-20261222-OPERATIONS-HUB-MIGRATION-GATE-7281"
 }

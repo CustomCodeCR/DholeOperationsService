@@ -17,11 +17,16 @@ mapfile -t expected < <(grep -rhoE '\[Migration\("[^"]+"\)\]' src/Dhole.Operatio
 [[ "${#expected[@]}" -gt 10 ]]
 for migration in "${expected[@]}"; do
   if ! grep -Fxq "$migration" <<< "$applied"; then
-    echo "::error::Pending Operations migration detected; refusing normal hotfix deployment."
-    exit 1
+    if [[ "$migration" == "202612220020_OperationsItineraryHubConsolidation" ]]; then
+      # Release 7.28.0 adds only nullable associations; no historical backfill.
+      echo "Approved additive HUB association pending; EF startup may apply this migration only."
+    else
+      echo "::error::Unexpected pending Operations migration: $migration; refusing deployment."
+      exit 1
+    fi
   fi
 done
-echo "All ${#expected[@]} existing Operations migrations already applied; no migration process executed."
+echo "Existing migrations verified; only the explicitly approved new HUB association may remain pending. No preflight writes executed."
 # Preserve staging's current read switches exactly; never enable new switches.
 mapfile -t api < <(docker ps -q --filter 'label=com.docker.compose.project=dhole-staging' --filter 'label=com.docker.compose.service=operations-api')
 [[ "${#api[@]}" == 1 ]]
