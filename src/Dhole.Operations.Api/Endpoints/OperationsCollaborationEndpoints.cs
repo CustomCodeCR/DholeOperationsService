@@ -224,7 +224,7 @@ public static class OperationsCollaborationEndpoints
                     : !liveStages.Any(s => followStages.Contains(s.Id)) ? "REFERENCE_ONLY"
                     : "REGISTERED_STAGE";
                 var applicable = OperationsChecklistPolicy.Rules(department,operation.ModalityCode,
-                    operation.DestinationCountryCode,operation.OpeningDataJson,services,operation.OriginCountryCode,transports, OriginTeam(liveStages.FirstOrDefault()?.TeamId));
+                    operation.DestinationCountryCode,operation.OpeningDataJson,services,operation.OriginCountryCode,OperationsPanamaHandoffPolicy.ChecklistTransports(department, itineraryLegs), OriginTeam(liveStages.FirstOrDefault()?.TeamId));
                 plans.Add(new(department,state,OperationsChecklistPolicy.UnregisteredRules(openCase,
                     stages.Select(s => s.Status).ToArray(),existingCodes,applicable)));
             }
@@ -253,12 +253,12 @@ public static class OperationsCollaborationEndpoints
                     if (documentOnly && department != "DOCUMENTACION") continue;
                     var existing = departmentStages.Where(s => s.DepartmentCode == department).ToArray();
                     var rules = OperationsChecklistPolicy.Rules(department,operation.ModalityCode,operation.DestinationCountryCode,
-                        operation.OpeningDataJson,services,operation.OriginCountryCode,transports);
+                        operation.OpeningDataJson,services,operation.OriginCountryCode,OperationsPanamaHandoffPolicy.ChecklistTransports(department, itineraryLegs));
                     if (existing.Length == 0)
                         summaryPlans.AddRange(rules.Select(rule => new OperationsSummaryChecklist.Planned(null,department,rule.Code,rule.Title)));
                     else
                         foreach (var stage in existing.Where(s => s.Status is not ("COMPLETED" or "SKIPPED")))
-                            summaryPlans.AddRange(OperationsChecklistPolicy.Rules(department, operation.ModalityCode, operation.DestinationCountryCode, operation.OpeningDataJson, services, operation.OriginCountryCode, transports, OriginTeam(stage.TeamId)).Select(rule => new OperationsSummaryChecklist.Planned(stage.Id,department,rule.Code,rule.Title)));
+                            summaryPlans.AddRange(OperationsChecklistPolicy.Rules(department, operation.ModalityCode, operation.DestinationCountryCode, operation.OpeningDataJson, services, operation.OriginCountryCode, OperationsPanamaHandoffPolicy.ChecklistTransports(department, itineraryLegs), OriginTeam(stage.TeamId)).Select(rule => new OperationsSummaryChecklist.Planned(stage.Id,department,rule.Code,rule.Title)));
                 }
             }
             if(openCase && !documentOnly)
@@ -299,7 +299,7 @@ public static class OperationsCollaborationEndpoints
                 var transitionRule = stage.DepartmentCode == "APERTURAS" ? "OPENING_REVIEW" :
                     stage.DepartmentCode == "TRANSITO" ? "TRANSIT_2027_DESTINATION_HANDOVER" : null;
                 var pending = await OperationsStageChecklistGate.PendingAsync(db, operation, stage, transitionRule, ct);
-                stageChecklistGates.Add(new { stageId = stage.Id, pendingCount = pending.Length, canAdvance = pending.Length == 0 });
+                stageChecklistGates.Add(new { stageId = stage.Id, pendingCount = pending.Length, pendingCodes = pending, canAdvance = pending.Length == 0 });
             }
             var customerStatusHistory = await db.CaseAuditEntries.AsNoTracking().Where(a => a.CaseId == id && !documentOnly && a.ActionCode == "operations.customer-status.updated").OrderByDescending(a => a.OccurredAtUtc).Select(a => new { a.Id, a.ActorUserId, a.OccurredAtUtc, a.AfterJson }).ToArrayAsync(ct);
             var taskMembers = await db.TeamMembers.AsNoTracking().Where(m => followTeams.Contains(m.TeamId) && m.Team.IsActive && m.IsAvailable).Select(m => new { m.TeamId, m.UserId }).Distinct().ToArrayAsync(ct);
