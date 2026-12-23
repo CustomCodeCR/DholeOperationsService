@@ -5,6 +5,6 @@
   "version": "1.28.0",
   "ecosystemVersion": "7.29.0",
   "releaseId": "DH-20261223-CONSOLIDATION-TRANSPORT-7290",
-  "releaseStatus": "draft-not-for-integration",
+  "releaseStatus": "candidate-ci-staging-pending",
   "businessReleaseId": "DH-20261223-CONSOLIDATION-TRANSPORT-7290"
 }

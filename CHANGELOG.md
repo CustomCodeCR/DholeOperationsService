@@ -1,6 +1,6 @@
-## [1.28.0] - 2026-12-23 (borrador, no integrar)
+## [1.28.0] - 2026-12-23 (candidato CI/staging)
 
-- Base de transporte de consolidados LCL/LTL: entidad y revisión operacional independientes del calendario Pricing, ETA, buque, viaje, booking, equipos con marchamo e identidad estable. Migración aditiva específica y validaciones de selección de equipo por tramo. Añade asignaciones persistentes por caso y tramo y contrato GET/PUT de transporte con revisión optimista, permisos, auditoría e invalidación Outbox. Añade comandos de asignación, sincronización a casos, Booking Listo, protección de campos heredados y regresiones; integra los cambios de planificación HUB de 1.27.4. CI y staging pendientes; no desplegar.
+- Base de transporte de consolidados LCL/LTL: entidad y revisión operacional independientes del calendario Pricing, ETA, buque, viaje, booking, equipos con marchamo e identidad estable. Migración aditiva específica y validaciones de selección de equipo por tramo. Añade asignaciones persistentes por caso y tramo y contrato GET/PUT de transporte con revisión optimista, permisos, auditoría e invalidación Outbox. Añade comandos de asignación, sincronización a casos, Booking Listo, protección de campos heredados y regresiones; integra los cambios de planificación HUB de 1.27.4. Promoción condicionada al CI y staging verificados.
 
 ## [1.27.5] - 2026-12-23 (candidato)
 
