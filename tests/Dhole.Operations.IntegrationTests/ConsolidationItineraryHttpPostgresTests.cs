@@ -116,6 +116,9 @@ public sealed class ConsolidationItineraryHttpPostgresTests
         Assert.IsTrue(legResponse.TryGetProperty("legId", out var linkedLeg), "The command must return the linked leg, not only the case.");
         Assert.AreEqual(leg.Id, linkedLeg.GetGuid());
         await db.Entry(operation).ReloadAsync();
+        await db.Entry(leg).ReloadAsync();
+        Assert.AreEqual(id, leg.ConsolidationScheduleId);
+        Assert.AreEqual(name + " edit", leg.ConsolidationReferenceSnapshot);
         Assert.AreEqual(originalOpening, operation.OpeningDataJson, "Leg linking must not change Origin.");
         // Keep the original visibility assertions independent of the Transit assignment.
         transitAssignment.ReleasedAtUtc = DateTimeOffset.UtcNow;

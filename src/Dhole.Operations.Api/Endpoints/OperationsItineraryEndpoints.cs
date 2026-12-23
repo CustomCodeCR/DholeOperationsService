@@ -122,6 +122,13 @@ public static class OperationsItineraryEndpoints
                     previous?.ActualArrivalAtUtc, leg.Sequence == 1, previous?.DestinationKind == "NONE" || previous?.DestinationExecutionJson != null,
                     originCompleted, now, now);
             }
+            var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
+            var shipment = opening["shipmentType"]?.ToString()?.Trim().ToUpperInvariant() ?? operation.ModalityCode;
+            bool CanLinkConsolidation(OperationsItineraryLeg leg) => CanEditLeg(leg) &&
+                (Has(http, "dhole.operations.consolidation-itineraries.link-case") &&
+                Has(http, "dhole.operations.consolidation-itineraries.view")) &&
+                OperationsConsolidationSchedulePolicy.LegScheduleModality(shipment, leg) != null &&
+                leg.Status == "DRAFT" && !leg.ActualDepartureAtUtc.HasValue && !leg.ActualArrivalAtUtc.HasValue;
             // Panama receives only its road leg; no other country's destination profile is exposed.
             var transit = legs.Where(x => IsPanamaLeg(x)
                     ? Has(http, "operations.destination.read") && CountryGrant(http, "PA") &&
@@ -131,6 +138,8 @@ public static class OperationsItineraryEndpoints
                 .Select(x => new {
                     x.Id, x.Sequence, x.TransportCode, x.FromLocationId, x.ToLocationId, x.FromLabel, x.ToLabel,
                     x.FromCountryCode, x.ToCountryCode, x.Status, x.Version,
+                    x.ConsolidationScheduleId, consolidationReference = x.ConsolidationReferenceSnapshot,
+                    canLinkConsolidation = CanLinkConsolidation(x),
                     x.PlannedDepartureAtUtc, x.PlannedArrivalAtUtc, x.EstimatedDepartureAtUtc, x.EstimatedArrivalAtUtc,
                     x.ActualDepartureAtUtc, x.ActualArrivalAtUtc,
                     x.EstimatedDepartureOffsetMinutes, x.EstimatedArrivalOffsetMinutes, x.EstimatedDepartureSource, x.EstimatedArrivalSource,
@@ -181,16 +190,20 @@ public static class OperationsItineraryEndpoints
             // grant to access destination profiles or mutate another stage.
             var canReadRouteOverview = Has(http, "operations.transit.read") &&
                 stages.Any(s => s.DepartmentCode == "TRANSITO" && authorized.Contains(s.Id));
+            var expectedHubRoute = canReadRouteOverview ? OperationsItineraryPolicy.StandardHubCountries(shipment,
+                operation.OriginCountryCode, opening["entryCountryCode"]?.ToString(), operation.DestinationCountryCode) : null;
+            var regionalFcl = shipment == "FCL" && operation.DestinationCountryCode != "CR" &&
+                expectedHubRoute is { Length: 3 } && legs.Length == 2 &&
+                legs[0].ToCountryCode == "PA" && legs[1].FromCountryCode == "PA" &&
+                legs[0].TransportCode == "MARITIME" && legs[1].TransportCode == "ROAD";
             var routeOverview = canReadRouteOverview ? legs.Select(x => new {
                 x.Id, x.Sequence, x.TransportCode, x.FromLabel, x.ToLabel,
                 x.FromCountryCode, x.ToCountryCode, x.Status,
+                consolidationReference = x.ConsolidationReferenceSnapshot,
+                mblReference = regionalFcl && x.Sequence == 2 ? opening["mblNumber"]?.ToString() : null,
                 x.EstimatedDepartureAtUtc, x.EstimatedArrivalAtUtc,
                 x.ActualDepartureAtUtc, x.ActualArrivalAtUtc
             }).Cast<object>().ToArray() : Array.Empty<object>();
-            var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
-            var shipment = opening["shipmentType"]?.ToString()?.Trim().ToUpperInvariant() ?? operation.ModalityCode;
-            var expectedHubRoute = canReadRouteOverview ? OperationsItineraryPolicy.StandardHubCountries(shipment,
-                operation.OriginCountryCode, opening["entryCountryCode"]?.ToString(), operation.DestinationCountryCode) : null;
             return Results.Ok(new { caseId = id, caseVersion = operation.Version, enabled = true, workflowEnabled, canPrepare,
                 canCompleteDocumentation, documentationStageVersion = canCompleteDocumentation ? documentation!.Version : (long?)null,
                 transit, destinations = sections, panamaHandoff, routeOverview, expectedHubRoute });

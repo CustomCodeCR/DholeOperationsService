@@ -15,7 +15,7 @@ namespace Dhole.Operations.Api.Endpoints;
 public static class OperationsConsolidationItineraryEndpoints
 {
     public sealed record SaveSchedule(string Name,string Modality,string Origin,string Destination,DateOnly? Cutoff,DateOnly? Etd,long? ExpectedVersion,string? CargoCutoffAt=null,string? DocumentCutoffAt=null);
-    public sealed record LinkCase(string Idtra);
+    public sealed record LinkCase(string Idtra, Guid? LegId = null, long? ExpectedCaseVersion = null, long? ExpectedLegVersion = null);
     [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
     public sealed record ChangeDates(long ExpectedVersion, DateOnly? Cutoff, DateOnly? Etd);
     
@@ -176,6 +176,52 @@ public static class OperationsConsolidationItineraryEndpoints
             await using var tx=await db.Database.BeginTransactionAsync(ct);
             var operation=await access.FilterVisibleCases(db.Cases,http.User,company).SingleOrDefaultAsync(c=>c.CompanyId==company && c.Idtra==code,ct);
             if (operation is null) return Results.NotFound();
+            await OperationsStageChecklistGate.LockAsync(db, operation.Id, ct);
+            await db.Entry(operation).ReloadAsync(ct);
+            if (operation.Status is "COMPLETED" or "CANCELLED" or "CLOSED") return Results.Forbid();
+            if (input.LegId.HasValue)
+            {
+                if (input.LegId == Guid.Empty || !input.ExpectedCaseVersion.HasValue || !input.ExpectedLegVersion.HasValue)
+                    return Results.BadRequest(new { code = "OPERATIONS_HUB_LINK_VERSION_REQUIRED" });
+                if (operation.Version != input.ExpectedCaseVersion) return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" });
+                var legs = await db.ItineraryLegs.Where(l => l.CaseId == operation.Id && l.Status != "CANCELLED")
+                    .OrderBy(l => l.Sequence).ToArrayAsync(ct);
+                var leg = legs.SingleOrDefault(l => l.Id == input.LegId);
+                if (leg is null) return Results.NotFound();
+                if (leg.Version != input.ExpectedLegVersion) return Results.Conflict(new { code = "OPERATIONS_LEG_VERSION_CONFLICT" });
+                var owner = OperationsPanamaHandoffPolicy.OwnerStageId(leg, OperationsPanamaHandoffPolicy.Route(legs), DateTimeOffset.UtcNow);
+                var ownerStage = await db.CaseStages.AsNoTracking().SingleOrDefaultAsync(s => s.Id == owner && s.CaseId == operation.Id, ct);
+                if (ownerStage is null || ownerStage.Status is not ("READY" or "IN_PROGRESS") ||
+                    !await access.CanEditAssignedStageAsync(owner, http.User, ct) ||
+                    (ownerStage.DepartmentCode == "PANAMA" ? !OperationsWorkflow2027Endpoints.HasPanamaRoadAccess(http) :
+                        ownerStage.DepartmentCode != "TRANSITO" || !OperationsCaseAccess.HasScope(http.User, "operations.transit.update")))
+                    return Results.Forbid();
+                var shared = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
+                var shipment = shared["shipmentType"]?.ToString()?.Trim().ToUpperInvariant() ?? operation.ModalityCode;
+                if (!OperationsConsolidationSchedulePolicy.CanLinkLeg(schedule, operation, shipment, leg))
+                    return Results.Conflict(new { code = "OPERATIONS_HUB_CONSOLIDATION_ROUTE_MISMATCH" });
+                if (leg.ConsolidationScheduleId == schedule.Id)
+                    return Results.Ok(new { caseId = operation.Id, legId = leg.Id, caseVersion = operation.Version, legVersion = leg.Version });
+                var before = new { leg.ConsolidationScheduleId, leg.ConsolidationReferenceSnapshot };
+                leg.ConsolidationScheduleId = schedule.Id;
+                leg.ConsolidationReferenceSnapshot = schedule.Name;
+                leg.Version++;
+                operation.Version++; operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
+                OperationsAuditWriter.Case(db, operation.Id, owner, OperationsCaseAccess.UserId(http.User)!.Value,
+                    "operations.itinerary.consolidation.linked", before, new { legId = leg.Id, scheduleId = schedule.Id, schedule.Name, leg.Version });
+                db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.itinerary.changed.v1",
+                    JsonSerializer.Serialize(new { caseId = operation.Id, version = operation.Version, legId = leg.Id })));
+                try { await db.SaveChangesAsync(ct); }
+                catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" }); }
+                await tx.CommitAsync(ct);
+                return Results.Ok(new { caseId = operation.Id, legId = leg.Id, caseVersion = operation.Version, legVersion = leg.Version });
+            }
+            // Calendar editing is independent, but changing the inherited
+            // Origin association is an edit to the transferred expediente.
+            var originTransferred = await db.CaseStages.AnyAsync(s => s.CaseId == operation.Id &&
+                s.DepartmentCode == "COORDINACION_ORIGEN" && s.Status == "COMPLETED", ct) ||
+                await db.OriginTransfers.AnyAsync(t => t.CaseId == operation.Id, ct);
+            if (originTransferred && !OperationsCaseAccess.HasTransferredOriginCorrectionRole(http.User)) return Results.Forbid();
             if (!policy.HasGlobalResourceAccess)
             {
                 // Linking writes the case; visibility alone (e.g. a supporting team) is not editing authority.
@@ -220,7 +266,10 @@ public static class OperationsConsolidationItineraryEndpoints
             var admin=OperationsCaseAccess.IsSystemAdministrator(http.User);
             if (!admin && !company.HasValue) return Results.Forbid();
             if (!await db.ConsolidationSchedules.AnyAsync(s=>s.Id==id && (s.Source=="PRICING" || admin || s.CompanyId==company),ct)) return Results.NotFound();
-            var visible=access.FilterVisibleCases(db.Cases.AsNoTracking(),http.User,company).ForConsolidation(id);
+            var accessible = access.FilterVisibleCases(db.Cases.AsNoTracking(),http.User,company);
+            var originalCaseIds = accessible.ForConsolidation(id).Select(c => c.Id);
+            var visible = accessible.Where(c => originalCaseIds.Contains(c.Id) ||
+                db.ItineraryLegs.Any(l => l.CaseId == c.Id && l.Status != "CANCELLED" && l.ConsolidationScheduleId == id));
             var country=countryCode?.Trim().ToUpperInvariant();
             if (!string.IsNullOrEmpty(country) && country!="UNSPECIFIED" && (country.Length!=2 || country.Any(x=>x<'A'||x>'Z'))) return Results.BadRequest();
             var countries=await visible.GroupBy(c=>c.DestinationCountryCode).Select(g=>new {countryCode=g.Key,count=g.Count()})
