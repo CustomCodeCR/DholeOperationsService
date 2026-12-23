@@ -1,3 +1,7 @@
+## [1.28.7] - 2026-12-23 (PATCH P0)
+
+- Promoción selectiva del hotfix de reserva y aceptación QUO ↔ IDTRA; confirmación durable en ambos servicios, reintentos idempotentes y motivo de rechazo. CI y staging aprobados; prueba autenticada del caso FERHER pendiente. Excluye cambios independientes de dimensiones, Dynamics, F10 y migración relacional.
+
 ## [1.28.5] - 2026-12-23 (PATCH P0; candidato)
 
 - Corrige búsqueda y reserva QUO ↔ IDTRA AIR/AirConsol, conserva LCL marítimo, evita aceptación con búsqueda pendiente. CI y validación real pendientes; sin Dynamics, F10 ni migración relacional.
