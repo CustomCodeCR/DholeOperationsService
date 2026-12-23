@@ -2,6 +2,7 @@
 
 - Protege las mutaciones de planificación de Origen después del traspaso, añade resumen autorizado de tramos de Tránsito y clasificación diagnóstica de rutas HUB estándar. Pendientes rectificación auditada, generación/persistencia de asociaciones por tramo, ejecución HUB y validaciones.
 - Valida la secuencia de nuevos itinerarios FCL/LCL/LTL, persiste el consolidado de cada tramo con FK y referencia histórica, aplica permisos por etapa y revisiones optimistas, audita y emite evento. Protege también la asociación de Origen al expediente después del traspaso. Prueba de integración de asociación aprobada.
+- Rectificación POL documentada por Jefe Operaciones/SuperAdmin, mismo país y terminal verificados, conserva actuals y referencias, activa conciliación comercial. Transferencia regional encadenada por arribo real y servicio aprobado, cierra únicamente la etapa propietaria y activa la siguiente. CI pendiente del nuevo candidato.
 
 ## [1.26.5] - 2026-12-22 (candidato)
 

@@ -189,11 +189,14 @@ public static class OperationsConsolidationItineraryEndpoints
                 var leg = legs.SingleOrDefault(l => l.Id == input.LegId);
                 if (leg is null) return Results.NotFound();
                 if (leg.Version != input.ExpectedLegVersion) return Results.Conflict(new { code = "OPERATIONS_LEG_VERSION_CONFLICT" });
-                var owner = OperationsPanamaHandoffPolicy.OwnerStageId(leg, OperationsPanamaHandoffPolicy.Route(legs), DateTimeOffset.UtcNow);
+                var now = DateTimeOffset.UtcNow;
+                var regionalHub = OperationsRegionalHubPolicy.IsRoute(legs, OperationsWorkflow2027Endpoints.Shipment(operation));
+                var owner = regionalHub ? OperationsRegionalHubPolicy.OwnerStageId(leg, legs, now) :
+                    OperationsPanamaHandoffPolicy.OwnerStageId(leg, OperationsPanamaHandoffPolicy.Route(legs), now);
                 var ownerStage = await db.CaseStages.AsNoTracking().SingleOrDefaultAsync(s => s.Id == owner && s.CaseId == operation.Id, ct);
                 if (ownerStage is null || ownerStage.Status is not ("READY" or "IN_PROGRESS") ||
                     !await access.CanEditAssignedStageAsync(owner, http.User, ct) ||
-                    (ownerStage.DepartmentCode == "PANAMA" ? !OperationsWorkflow2027Endpoints.HasPanamaRoadAccess(http) :
+                    (ownerStage.DepartmentCode is "PANAMA" or "COSTA_RICA" ? !OperationsWorkflow2027Endpoints.HasHubRoadAccess(http, ownerStage.DepartmentCode) :
                         ownerStage.DepartmentCode != "TRANSITO" || !OperationsCaseAccess.HasScope(http.User, "operations.transit.update")))
                     return Results.Forbid();
                 var shared = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));

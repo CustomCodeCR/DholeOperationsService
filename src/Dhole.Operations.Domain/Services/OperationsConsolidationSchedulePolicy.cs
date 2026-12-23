@@ -32,11 +32,11 @@ public static class OperationsConsolidationSchedulePolicy
             operation.Id == leg.CaseId && leg.Status == "DRAFT" &&
             !leg.ActualDepartureAtUtc.HasValue && !leg.ActualArrivalAtUtc.HasValue &&
             !string.IsNullOrWhiteSpace(schedule.Name) && schedule.Name.Length <= 200 &&
-            Matches(schedule.Origin, leg.FromLabel, leg.FromCountryCode) &&
-            Matches(schedule.Destination, leg.ToLabel, leg.ToCountryCode);
+            MatchesEndpoint(schedule.Origin, leg.FromLabel, leg.FromCountryCode) &&
+            MatchesEndpoint(schedule.Destination, leg.ToLabel, leg.ToCountryCode);
     }
 
-    private static bool Matches(string? endpoint, string label, string country)
+    public static bool MatchesEndpoint(string? endpoint, string label, string country)
     {
         if (string.IsNullOrWhiteSpace(endpoint)) return false;
         var value = endpoint.Trim();

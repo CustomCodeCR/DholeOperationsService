@@ -103,11 +103,17 @@ public static class OperationsItineraryEndpoints
             var panamaHandoff = OperationsPanamaHandoffPolicy.TransferRecorded(panamaRoute,
                 stages.SingleOrDefault(s => s.Id == panamaRoute?.Entry.TransitStageId)?.Status,
                 stages.SingleOrDefault(s => s.Id == panamaRoute?.Entry.DestinationStageId && s.DepartmentCode == "PANAMA")?.Status, now);
-            bool IsPanamaLeg(OperationsItineraryLeg leg) => OperationsPanamaHandoffPolicy.PanamaOwns(leg, panamaRoute, now);
-            Guid OwnerId(OperationsItineraryLeg leg) => OperationsPanamaHandoffPolicy.OwnerStageId(leg, panamaRoute, now);
-            bool CanEditLeg(OperationsItineraryLeg leg) => IsPanamaLeg(leg)
-                ? workflowEnabled && OperationsWorkflow2027Endpoints.HasPanamaRoadAccess(http) &&
-                  editableDestinations.Contains(OwnerId(leg)) && stages.Any(s => s.Id == OwnerId(leg) && s.DepartmentCode == "PANAMA")
+            var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
+            var shipment = OperationsWorkflow2027Endpoints.Shipment(operation);
+            var regionalHub = OperationsRegionalHubPolicy.IsRoute(legs, shipment);
+            Guid OwnerId(OperationsItineraryLeg leg) => regionalHub ? OperationsRegionalHubPolicy.OwnerStageId(leg, legs, now) :
+                OperationsPanamaHandoffPolicy.OwnerStageId(leg, panamaRoute, now);
+            string OwnerDepartment(OperationsItineraryLeg leg) => regionalHub ? OperationsRegionalHubPolicy.OwnerDepartment(leg, legs, now) :
+                OperationsPanamaHandoffPolicy.PanamaOwns(leg, panamaRoute, now) ? "PANAMA" : "TRANSITO";
+            bool HubOwns(OperationsItineraryLeg leg) => OwnerDepartment(leg) != "TRANSITO";
+            bool CanEditLeg(OperationsItineraryLeg leg) => HubOwns(leg)
+                ? workflowEnabled && OperationsWorkflow2027Endpoints.HasHubRoadAccess(http, OwnerDepartment(leg)) &&
+                  editableDestinations.Contains(OwnerId(leg)) && stages.Any(s => s.Id == OwnerId(leg) && s.DepartmentCode == OwnerDepartment(leg))
                 : editableTransit.Contains(leg.TransitStageId);
             string? ActualBlock(OperationsItineraryLeg leg)
             {
@@ -122,17 +128,15 @@ public static class OperationsItineraryEndpoints
                     previous?.ActualArrivalAtUtc, leg.Sequence == 1, previous?.DestinationKind == "NONE" || previous?.DestinationExecutionJson != null,
                     originCompleted, now, now);
             }
-            var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
-            var shipment = opening["shipmentType"]?.ToString()?.Trim().ToUpperInvariant() ?? operation.ModalityCode;
             bool CanLinkConsolidation(OperationsItineraryLeg leg) => CanEditLeg(leg) &&
                 (Has(http, "dhole.operations.consolidation-itineraries.link-case") &&
                 Has(http, "dhole.operations.consolidation-itineraries.view")) &&
                 OperationsConsolidationSchedulePolicy.LegScheduleModality(shipment, leg) != null &&
                 leg.Status == "DRAFT" && !leg.ActualDepartureAtUtc.HasValue && !leg.ActualArrivalAtUtc.HasValue;
             // Panama receives only its road leg; no other country's destination profile is exposed.
-            var transit = legs.Where(x => IsPanamaLeg(x)
-                    ? Has(http, "operations.destination.read") && CountryGrant(http, "PA") &&
-                      authorized.Contains(OwnerId(x)) && stages.Any(s => s.Id == OwnerId(x) && s.DepartmentCode == "PANAMA")
+            var transit = legs.Where(x => HubOwns(x)
+                    ? Has(http, "operations.destination.read") && CountryGrant(http, x.FromCountryCode) &&
+                      authorized.Contains(OwnerId(x)) && stages.Any(s => s.Id == OwnerId(x) && s.DepartmentCode == OwnerDepartment(x))
                     : (Has(http, "operations.transit.read") || Has(http, "operations.transit.manage")) &&
                       authorized.Contains(x.TransitStageId) && stages.Any(s => s.Id == x.TransitStageId && s.DepartmentCode == "TRANSITO"))
                 .Select(x => new {
@@ -145,11 +149,11 @@ public static class OperationsItineraryEndpoints
                     x.EstimatedDepartureOffsetMinutes, x.EstimatedArrivalOffsetMinutes, x.EstimatedDepartureSource, x.EstimatedArrivalSource,
                     x.TransitStageId,
                     ownerStageId = OwnerId(x),
-                    ownerDepartment = IsPanamaLeg(x) ? "PANAMA" : "TRANSITO",
-                    checklistHandoffRequired = !(panamaRoute != null && (panamaRoute.Entry.Id == x.Id || IsPanamaLeg(x))) && x.DestinationKind != "FINAL" && legs.Where(l => l.TransitStageId == x.TransitStageId && l.Id != x.Id).All(l => l.Status == "COMPLETED"),
+                    ownerDepartment = OwnerDepartment(x),
+                    checklistHandoffRequired = !regionalHub && !(panamaRoute != null && (panamaRoute.Entry.Id == x.Id || HubOwns(x))) && x.DestinationKind != "FINAL" && legs.Where(l => l.TransitStageId == x.TransitStageId && l.Id != x.Id).All(l => l.Status == "COMPLETED"),
                     canConfirmActuals = ActualBlock(x) is null,
                     actualConfirmationBlockCode = x.Status is ("DRAFT" or "IN_PROGRESS") ? ActualBlock(x) : null,
-                    canEditEstimates = CanEditLeg(x) && (!IsPanamaLeg(x) || Has(http, "dhole.operations.itinerary.edit-estimates")) && x.Status is not ("COMPLETED" or "CANCELLED") &&
+                    canEditEstimates = CanEditLeg(x) && (!HubOwns(x) || Has(http, "dhole.operations.itinerary.edit-estimates")) && x.Status is not ("COMPLETED" or "CANCELLED") &&
                         operation.Status is not ("COMPLETED" or "CANCELLED"),
                     estimatedTransit = OperationsOriginTransitDuration.Calculate(x.EstimatedDepartureAtUtc?.ToString("O"), x.EstimatedArrivalAtUtc?.ToString("O")),
                     actualTransit = OperationsOriginTransitDuration.Calculate(x.ActualDepartureAtUtc?.ToString("O"), x.ActualArrivalAtUtc?.ToString("O")),
@@ -206,7 +210,7 @@ public static class OperationsItineraryEndpoints
             }).Cast<object>().ToArray() : Array.Empty<object>();
             return Results.Ok(new { caseId = id, caseVersion = operation.Version, enabled = true, workflowEnabled, canPrepare,
                 canCompleteDocumentation, documentationStageVersion = canCompleteDocumentation ? documentation!.Version : (long?)null,
-                transit, destinations = sections, panamaHandoff, routeOverview, expectedHubRoute });
+                transit, destinations = sections, panamaHandoff, regionalHub, routeOverview, expectedHubRoute });
         });
 
         api.MapPost("/cases/{id:guid}/itinerary/draft", async (Guid id, CreateDraft input, HttpContext http,
@@ -389,12 +393,15 @@ public static class OperationsItineraryEndpoints
                     leg.Status is "COMPLETED" or "CANCELLED") return Results.Forbid();
                 var route = OperationsPanamaHandoffPolicy.Route(allLegs);
                 var now = DateTimeOffset.UtcNow;
-                var panamaOwns = OperationsPanamaHandoffPolicy.PanamaOwns(leg, route, now);
-                var ownerId = OperationsPanamaHandoffPolicy.OwnerStageId(leg, route, now);
-                if (!(panamaOwns ? config.GetValue<bool>("OperationsWorkflow2027:Enabled") && OperationsWorkflow2027Endpoints.HasPanamaRoadAccess(http) :
+                var ordered = allLegs.OrderBy(l=>l.Sequence).ToArray();
+                var regionalHub = OperationsRegionalHubPolicy.IsRoute(ordered, OperationsWorkflow2027Endpoints.Shipment(operation));
+                var ownerId = regionalHub ? OperationsRegionalHubPolicy.OwnerStageId(leg, ordered, now) : OperationsPanamaHandoffPolicy.OwnerStageId(leg, route, now);
+                var ownerDepartment = regionalHub ? OperationsRegionalHubPolicy.OwnerDepartment(leg, ordered, now) :
+                    OperationsPanamaHandoffPolicy.PanamaOwns(leg, route, now) ? "PANAMA" : "TRANSITO";
+                if (!(ownerDepartment != "TRANSITO" ? config.GetValue<bool>("OperationsWorkflow2027:Enabled") && OperationsWorkflow2027Endpoints.HasHubRoadAccess(http, ownerDepartment) :
                     Has(http, "operations.transit.read") && Has(http, "operations.transit.update")) ||
                     !await db.CaseStages.AsNoTracking().AnyAsync(s => s.Id == ownerId && s.CaseId == id &&
-                    s.DepartmentCode == (panamaOwns ? "PANAMA" : "TRANSITO") && (s.Status == "READY" || s.Status == "IN_PROGRESS"), ct) ||
+                    s.DepartmentCode == ownerDepartment && (s.Status == "READY" || s.Status == "IN_PROGRESS"), ct) ||
                     !await access.CanEditAssignedStageAsync(ownerId, http.User, ct)) return Results.Forbid();
                 if (leg.Version != input.ExpectedLegVersion || operation.Version != input.ExpectedCaseVersion)
                     return Results.Conflict(new { code = "OPERATIONS_ITINERARY_VERSION_CONFLICT" });
@@ -431,7 +438,7 @@ public static class OperationsItineraryEndpoints
                         before.EstimatedDepartureAtUtc?.ToString("O"), leg.EstimatedDepartureAtUtc?.ToString("O"), "Itinerario · tramo", ct, leg.Id);
                 if (before.EstimatedArrivalAtUtc != leg.EstimatedArrivalAtUtc)
                     await OperationsOutboxFactory.QueueScheduleChangeAsync(db, operation, "ETA",
-                        before.EstimatedArrivalAtUtc?.ToString("O"), leg.EstimatedArrivalAtUtc?.ToString("O"), panamaOwns ? "Panamá · tramo" : "Tránsito · tramo", ct, leg.Id);
+                        before.EstimatedArrivalAtUtc?.ToString("O"), leg.EstimatedArrivalAtUtc?.ToString("O"), ownerDepartment == "PANAMA" ? "Panamá · tramo" : ownerDepartment == "COSTA_RICA" ? "Costa Rica · tramo" : "Tránsito · tramo", ct, leg.Id);
                 await db.SaveChangesAsync(ct);
                 await tx.CommitAsync(ct);
                 return Results.Ok(new { caseId = id, legId, caseVersion = operation.Version, legVersion = leg.Version, changed = true });

@@ -48,7 +48,7 @@ public sealed class OperationsItineraryPolicyTests
             new(Balboa, honduras, "ROAD", Transit, "FINAL", regional, null)
         ];
         LegInput[] lcl = [
-            fcl[0], new(Balboa, SanJose, "ROAD", Transit, "NONE", null, null),
+            fcl[0], new(Balboa, SanJose, "ROAD", Transit, "ENTRY_TRANSFER", CostaRica, Guid.NewGuid()),
             new(SanJose, honduras, "ROAD", Transit, "FINAL", regional, null)
         ];
         Assert.IsNull(ValidateStandardHubPlan(fcl, locations, "FCL", "CN", "PA", "HN"));

@@ -50,6 +50,9 @@ public static class OperationsItineraryPolicy
                 from.CountryCode != expected[i] || to.CountryCode != expected[i + 1] ||
                 leg.TransportCode != mode)
                 return "OPERATIONS_HUB_ROUTE_MISMATCH";
+            if (i == legs.Count-1 ? leg.DestinationKind != "FINAL" :
+                leg.DestinationKind != "ENTRY_TRANSFER" || !leg.DestinationStageId.HasValue || !leg.DestinationServiceLineId.HasValue)
+                return "OPERATIONS_HUB_TRANSFER_REQUIRED";
         }
         return null;
     }
