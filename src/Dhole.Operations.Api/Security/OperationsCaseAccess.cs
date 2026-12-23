@@ -47,6 +47,15 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
             .SelectMany(c => c.Value.Split([',', ';'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
             .Any(role => role is "Jefe Operaciones" or "Jefe de Operaciones" or "Supervisor Operaciones" or "Supervisor Operativo");
 
+    // Protected Origin data is distinct from broad case/team editing. A signed
+    // supervisor or manager role must not inherit correction authority.
+    public static bool HasTransferredOriginCorrectionRole(ClaimsPrincipal user) =>
+        user.Identity?.IsAuthenticated == true &&
+        user.Claims.Where(c => c.Type is ClaimTypes.Role or "role" or "roles")
+            .SelectMany(c => c.Value.Split([',', ';'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+            .Any(role => role.Equals("SuperAdmin", StringComparison.OrdinalIgnoreCase) ||
+                         role is "Jefe Operaciones" or "Jefe de Operaciones");
+
     public static bool CanCancelCase(ClaimsPrincipal user) =>
         UserId(user).HasValue && HasScope(user, "operations.cases.cancel") &&
         (IsSystemAdministrator(user) || user.Claims.Where(c => c.Type is ClaimTypes.Role or "role" or "roles")

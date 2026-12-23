@@ -15,6 +15,38 @@ public static class OperationsConsolidationSchedulePolicy
         (schedule.Source == "PRICING" && modality == "LCL" ||
          schedule.Source == "OPERATIONS" && schedule.CompanyId == companyId);
 
+    // A road leg of a shared LCL itinerary requires its own LTL schedule.
+    public static string? LegScheduleModality(string? shipment, OperationsItineraryLeg leg) =>
+        shipment is "LCL" or "LTL" ? leg.TransportCode switch
+        {
+            "MARITIME" when shipment == "LCL" => "LCL",
+            "ROAD" => "LTL",
+            _ => null
+        } : null;
+
+    public static bool CanLinkLeg(OperationsConsolidationSchedule schedule, OperationsCase operation,
+        string? shipment, OperationsItineraryLeg leg)
+    {
+        var mode = LegScheduleModality(shipment, leg);
+        return mode is not null && CanLink(schedule, mode, operation.CompanyId) &&
+            operation.Id == leg.CaseId && leg.Status == "DRAFT" &&
+            !leg.ActualDepartureAtUtc.HasValue && !leg.ActualArrivalAtUtc.HasValue &&
+            !string.IsNullOrWhiteSpace(schedule.Name) && schedule.Name.Length <= 200 &&
+            MatchesEndpoint(schedule.Origin, leg.FromLabel, leg.FromCountryCode) &&
+            MatchesEndpoint(schedule.Destination, leg.ToLabel, leg.ToCountryCode);
+    }
+
+    public static bool MatchesEndpoint(string? endpoint, string label, string country)
+    {
+        if (string.IsNullOrWhiteSpace(endpoint)) return false;
+        var value = endpoint.Trim();
+        if (string.Equals(value, label.Trim(), StringComparison.OrdinalIgnoreCase)) return true;
+        // A country-level schedule may serve the verified country. Do not equate
+        // two different terminal labels just because their countries match.
+        return !value.Contains(',') &&
+            (OperationsOriginRouting.Country(value, null) ?? OperationsOriginRouting.Country(null, "country, " + value)) == country;
+    }
+
     public static void ClearLink(JsonObject data)
     {
         foreach (var key in new[] { "consolidationId", "consolidationNumber", "consolidationReference",

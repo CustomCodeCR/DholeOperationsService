@@ -97,6 +97,9 @@ internal static class OperationsItineraryRouteEdit
             var from = Replace(leg.FromLocationId);
             var to = Replace(leg.ToLocationId);
             var mode = oldTransport != newTransport && newTransport != "MULTIMODAL" ? newTransport : leg.TransportCode;
+            if (leg.ConsolidationScheduleId.HasValue &&
+                (leg.FromLocationId != Canonical(from) || leg.ToLocationId != Canonical(to) || leg.TransportCode != mode))
+                return "OPERATIONS_HUB_CONSOLIDATION_REVIEW_REQUIRED";
             if (Canonical(from) == Canonical(to) || !OperationsItineraryEditPolicy.CanRevise(leg, Canonical(from), Canonical(to), mode))
                 return await SupersedeUnexecutedAsync("OPERATIONS_ORIGIN_ROUTE_ITINERARY_REVIEW_REQUIRED");
             var destinationStage = leg.DestinationStageId;

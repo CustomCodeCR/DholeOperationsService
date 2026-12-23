@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "1.26.5",
-  "ecosystemVersion": "7.27.5",
-  "releaseId": "DH-20261222-OPERATIONS-CURRENT-QUOTES-7275",
-  "releaseStatus": "candidate-ci-production-pending",
-  "businessReleaseId": "DH-20261222-OPERATIONS-CURRENT-QUOTES-7275"
+  "version": "1.27.0",
+  "ecosystemVersion": "7.28.0",
+  "releaseId": "DH-20261222-OPERATIONS-TRANSIT-HUBS-7280",
+  "releaseStatus": "candidate-ci-staging-pending",
+  "businessReleaseId": "DH-20261222-OPERATIONS-TRANSIT-HUBS-7280"
 }
