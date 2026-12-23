@@ -1,9 +1,20 @@
+using Dhole.Operations.Domain.Models;
 using Microsoft.EntityFrameworkCore;
 namespace Dhole.Operations.Persistence.Relational;
 
 public sealed class RelationalCaseOpeningExtensions
 {
     public Guid CaseId { get; set; }
+    public string? AccountId { get; set; }
+    public string? AirConnectionAirportName { get; set; }
+    public string? SharedScheduleCargoCutoffAt { get; set; }
+    public string? SharedScheduleDocumentCutoffAt { get; set; }
+    public bool BaselinePresent { get; set; }
+    public string[] BaselineKeys { get; set; } = [];
+    public string? BaselineAccountId { get; set; }
+    public string? BaselineAccountName { get; set; }
+    public string? BaselineDivisionId { get; set; }
+    public string? BaselineDivisionName { get; set; }
     public string[] PresentKeys { get; set; } = [];
     public string[] ArrayKeys { get; set; } = [];
     public string[] NullKeys { get; set; } = [];
@@ -98,9 +109,21 @@ internal static partial class OperationsRelationalReadMapping
     {
         model.Entity<RelationalCaseOpeningExtensions>(e =>
         {
-            e.HasNoKey();
-            e.ToView("operations_case_opening_extensions", "operations");
+            e.HasKey(x => x.CaseId);
+            e.ToTable("operations_case_opening_extensions", "operations", table => table.ExcludeFromMigrations());
+            e.HasOne<RelationalCaseOpeningDetails>().WithMany().HasForeignKey(x => x.CaseId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.CaseId).ValueGeneratedNever();
             e.Property(x => x.CaseId).HasColumnName("case_id").HasColumnType("uuid");
+            e.Property(x => x.AccountId).HasColumnName("f_account_id").HasColumnType("text");
+            e.Property(x => x.AirConnectionAirportName).HasColumnName("f_air_connection_airport_name").HasColumnType("text");
+            e.Property(x => x.SharedScheduleCargoCutoffAt).HasColumnName("f_shared_schedule_cargo_cutoff_at").HasColumnType("text");
+            e.Property(x => x.SharedScheduleDocumentCutoffAt).HasColumnName("f_shared_schedule_document_cutoff_at").HasColumnType("text");
+            e.Property(x => x.BaselinePresent).HasColumnName("baseline_present").HasColumnType("boolean");
+            e.Property(x => x.BaselineKeys).HasColumnName("baseline_keys").HasColumnType("text[]");
+            e.Property(x => x.BaselineAccountId).HasColumnName("baseline_account_id").HasColumnType("text");
+            e.Property(x => x.BaselineAccountName).HasColumnName("baseline_account_name").HasColumnType("text");
+            e.Property(x => x.BaselineDivisionId).HasColumnName("baseline_division_id").HasColumnType("text");
+            e.Property(x => x.BaselineDivisionName).HasColumnName("baseline_division_name").HasColumnType("text");
             e.Property(x => x.PresentKeys).HasColumnName("present_keys").HasColumnType("text[]");
             e.Property(x => x.ArrayKeys).HasColumnName("array_keys").HasColumnType("text[]");
             e.Property(x => x.NullKeys).HasColumnName("null_keys").HasColumnType("text[]");
@@ -120,8 +143,12 @@ internal static partial class OperationsRelationalReadMapping
         });
         model.Entity<RelationalCaseOpeningEquipmentExtensions>(e =>
         {
-            e.HasNoKey();
-            e.ToView("operations_case_opening_equipment_extensions", "operations");
+            e.HasKey(x => new { x.CaseId, x.SourceKey, x.EquipmentOrdinal });
+            e.ToTable("operations_case_opening_equipment_extensions", "operations", table => table.ExcludeFromMigrations());
+            e.HasOne<RelationalCaseOpeningEquipment>().WithMany().HasForeignKey(x => new { x.CaseId, x.SourceKey, x.EquipmentOrdinal }).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.CaseId).ValueGeneratedNever();
+            e.Property(x => x.SourceKey).ValueGeneratedNever();
+            e.Property(x => x.EquipmentOrdinal).ValueGeneratedNever();
             e.Property(x => x.CaseId).HasColumnName("case_id").HasColumnType("uuid");
             e.Property(x => x.SourceKey).HasColumnName("source_key").HasColumnType("text");
             e.Property(x => x.EquipmentOrdinal).HasColumnName("equipment_ordinal").HasColumnType("bigint");
@@ -132,8 +159,13 @@ internal static partial class OperationsRelationalReadMapping
         });
         model.Entity<RelationalCaseOpeningEquipmentConditions>(e =>
         {
-            e.HasNoKey();
-            e.ToView("operations_case_opening_equipment_conditions", "operations");
+            e.HasKey(x => new { x.CaseId, x.SourceKey, x.EquipmentOrdinal, x.Ordinal });
+            e.ToTable("operations_case_opening_equipment_conditions", "operations", table => table.ExcludeFromMigrations());
+            e.HasOne<RelationalCaseOpeningEquipmentExtensions>().WithMany().HasForeignKey(x => new { x.CaseId, x.SourceKey, x.EquipmentOrdinal }).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.CaseId).ValueGeneratedNever();
+            e.Property(x => x.SourceKey).ValueGeneratedNever();
+            e.Property(x => x.EquipmentOrdinal).ValueGeneratedNever();
+            e.Property(x => x.Ordinal).ValueGeneratedNever();
             e.Property(x => x.CaseId).HasColumnName("case_id").HasColumnType("uuid");
             e.Property(x => x.SourceKey).HasColumnName("source_key").HasColumnType("text");
             e.Property(x => x.EquipmentOrdinal).HasColumnName("equipment_ordinal").HasColumnType("bigint");
@@ -148,8 +180,12 @@ internal static partial class OperationsRelationalReadMapping
         });
         model.Entity<RelationalCaseOpeningServices>(e =>
         {
-            e.HasNoKey();
-            e.ToView("operations_case_opening_services", "operations");
+            e.HasKey(x => new { x.CaseId, x.SourceKey, x.Ordinal });
+            e.ToTable("operations_case_opening_services", "operations", table => table.ExcludeFromMigrations());
+            e.HasOne<RelationalCaseOpeningExtensions>().WithMany().HasForeignKey(x => x.CaseId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.CaseId).ValueGeneratedNever();
+            e.Property(x => x.SourceKey).ValueGeneratedNever();
+            e.Property(x => x.Ordinal).ValueGeneratedNever();
             e.Property(x => x.CaseId).HasColumnName("case_id").HasColumnType("uuid");
             e.Property(x => x.SourceKey).HasColumnName("source_key").HasColumnType("text");
             e.Property(x => x.Ordinal).HasColumnName("ordinal").HasColumnType("bigint");
@@ -168,8 +204,12 @@ internal static partial class OperationsRelationalReadMapping
         });
         model.Entity<RelationalCaseOpeningReferences>(e =>
         {
-            e.HasNoKey();
-            e.ToView("operations_case_opening_references", "operations");
+            e.HasKey(x => new { x.CaseId, x.SourceKey, x.Ordinal });
+            e.ToTable("operations_case_opening_references", "operations", table => table.ExcludeFromMigrations());
+            e.HasOne<RelationalCaseOpeningExtensions>().WithMany().HasForeignKey(x => x.CaseId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.CaseId).ValueGeneratedNever();
+            e.Property(x => x.SourceKey).ValueGeneratedNever();
+            e.Property(x => x.Ordinal).ValueGeneratedNever();
             e.Property(x => x.CaseId).HasColumnName("case_id").HasColumnType("uuid");
             e.Property(x => x.SourceKey).HasColumnName("source_key").HasColumnType("text");
             e.Property(x => x.Ordinal).HasColumnName("ordinal").HasColumnType("bigint");
@@ -179,8 +219,12 @@ internal static partial class OperationsRelationalReadMapping
         });
         model.Entity<RelationalCaseOpeningSupportDocuments>(e =>
         {
-            e.HasNoKey();
-            e.ToView("operations_case_opening_support_documents", "operations");
+            e.HasKey(x => new { x.CaseId, x.SourceKey, x.Ordinal });
+            e.ToTable("operations_case_opening_support_documents", "operations", table => table.ExcludeFromMigrations());
+            e.HasOne<RelationalCaseOpeningExtensions>().WithMany().HasForeignKey(x => x.CaseId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.CaseId).ValueGeneratedNever();
+            e.Property(x => x.SourceKey).ValueGeneratedNever();
+            e.Property(x => x.Ordinal).ValueGeneratedNever();
             e.Property(x => x.CaseId).HasColumnName("case_id").HasColumnType("uuid");
             e.Property(x => x.SourceKey).HasColumnName("source_key").HasColumnType("text");
             e.Property(x => x.Ordinal).HasColumnName("ordinal").HasColumnType("bigint");

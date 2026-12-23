@@ -15,7 +15,7 @@ public static class OperationsGcfReadQuery
     // explicit key, never by searching unrelated confidential opening fields.
     // Caller intersects this subquery with FilterVisibleCases BEFORE pagination.
     public static IQueryable<Guid> MatchingCaseIds(OperationsDbContext db, string pattern) =>
-        db.Cases.FromSqlInterpolated($"SELECT c.* FROM operations.operations_cases c WHERE coalesce(jsonb_extract_path_text(c.opening_data_json, 'originDetails', 'gcf'), c.opening_data_json ->> 'gcf', '') ILIKE {pattern} OR EXISTS (SELECT 1 FROM operations.operations_gcf_references r WHERE r.owner_key = 'case:' || c.id::text AND r.code ILIKE {pattern})")
+        db.Cases.FromSqlInterpolated($"SELECT c.* FROM operations.relational_read_operations_cases c WHERE coalesce(jsonb_extract_path_text(c.opening_data_json, 'originDetails', 'gcf'), c.opening_data_json ->> 'gcf', '') ILIKE {pattern} OR EXISTS (SELECT 1 FROM operations.operations_gcf_references r WHERE r.owner_key = 'case:' || c.id::text AND r.code ILIKE {pattern})")
             .AsNoTracking().Select(c => c.Id);
 
     public static IQueryable<OperationsGcfReference> Visible(OperationsDbContext db,

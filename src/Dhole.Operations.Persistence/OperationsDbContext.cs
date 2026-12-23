@@ -8,8 +8,9 @@ using Microsoft.Extensions.Configuration;
 
 namespace Dhole.Operations.Persistence;
 
-public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> options, IConfiguration? configuration = null) : AppDbContextBase(options)
+public sealed partial class OperationsDbContext(DbContextOptions<OperationsDbContext> options, IConfiguration? configuration = null) : AppDbContextBase(options)
 {
+    public bool RelationalAuthorityEnabled => bool.TryParse(configuration?["OperationsRelational:AuthorityEnabled"], out var enabled) && enabled;
     // Read on each evaluation so reloadable configuration can restore the gate. Missing/invalid configuration fails closed.
     public bool BlockOperationalTransferForCommercialReview =>
         !bool.TryParse(configuration?["Operations:CommercialReconciliation:BlockOperationalTransfer"], out var block) || block;
@@ -102,6 +103,7 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
         m.Entity<OperationsManualOpeningDraft>(e =>
         {
             e.ToTable("operations_manual_opening_drafts");
+            e.ToView("relational_read_operations_manual_opening_drafts", "operations");
             e.HasKey(x => x.Id);
             e.Property(x => x.PayloadJson).HasColumnName("payload_json")
                 .HasColumnType("jsonb").IsRequired();
@@ -135,6 +137,7 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
         m.Entity<OperationsRoadDocumentDraft>(e =>
         {
             e.ToTable("operations_road_document_drafts");
+            e.ToView("relational_read_operations_road_document_drafts", "operations");
             e.HasKey(x => x.CaseId);
             e.Property(x => x.CaseId).ValueGeneratedNever();
             e.Property(x => x.PayloadJson).HasColumnType("jsonb").IsRequired();
@@ -144,6 +147,7 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
         m.Entity<OperationsHouseBillDraft>(e =>
         {
             e.ToTable("operations_house_bill_drafts");
+            e.ToView("relational_read_operations_house_bill_drafts", "operations");
             e.HasKey(x => x.CaseId);
             e.Property(x => x.CaseId).ValueGeneratedNever();
             e.Property(x => x.PayloadJson).HasColumnType("jsonb").IsRequired();
@@ -153,6 +157,7 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
         m.Entity<OperationsCase>(e =>
         {
             e.ToTable("operations_cases", t => t.HasCheckConstraint("ck_operations_case_points", "complexity_points > 0 AND priority BETWEEN 1 AND 5"));
+            e.ToView("relational_read_operations_cases", "operations");
             e.HasKey(x => x.Id);
             e.Property(x => x.Idtra).HasMaxLength(32).IsRequired();
             e.Property(x => x.CustomerStatusNotes).HasColumnName("customer_status_notes").HasColumnType("text").IsRequired();
@@ -198,6 +203,7 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
         m.Entity<OperationsItineraryLeg>(e =>
         {
             e.ToTable("operations_itinerary_legs");
+            e.ToView("relational_read_operations_itinerary_legs", "operations");
             e.HasKey(x => x.Id);
             e.HasIndex(x => new { x.CaseId, x.Sequence }).IsUnique().HasFilter("status <> 'CANCELLED'")
                 .HasDatabaseName("ux_operations_active_itinerary_sequence");
@@ -239,6 +245,7 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
         m.Entity<OperationsCaseStage>(e =>
         {
             e.ToTable("operations_case_stages");
+            e.ToView("relational_read_operations_case_stages", "operations");
             e.Property(x => x.TransitTrackingJson).HasColumnType("jsonb");
             e.Property(x => x.DestinationCommonJson).HasColumnType("jsonb");
             e.HasKey(x => x.Id);
@@ -408,6 +415,7 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
         m.Entity<OperationsCaseEquipmentLine>(e =>
         {
             e.ToTable("operations_case_equipment_lines");
+            e.ToView("relational_read_operations_case_equipment_lines", "operations");
             e.HasKey(x => x.Id);
             e.HasOne(x => x.Case).WithMany().HasForeignKey(x => x.CaseId)
                 .OnDelete(DeleteBehavior.Cascade);
@@ -449,6 +457,7 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
         m.Entity<OperationsQuoteDiscrepancyReview>(e =>
         {
             e.ToTable("operations_quote_discrepancy_reviews");
+            e.ToView("relational_read_operations_quote_discrepancy_reviews", "operations");
             e.HasKey(x => x.Id);
             e.Property(x => x.Fingerprint).HasMaxLength(64).IsRequired();
             e.Property(x => x.DifferencesJson).HasColumnType("jsonb").IsRequired();

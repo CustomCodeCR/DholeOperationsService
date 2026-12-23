@@ -23,7 +23,7 @@ public static class OperationsCancellationEndpoints
             var actorName = http.User.FindFirst("name")?.Value ?? http.User.FindFirst(ClaimTypes.Name)?.Value
                 ?? http.User.FindFirst("preferred_username")?.Value ?? actor.ToString();
             await using var tx = await db.Database.BeginTransactionAsync(ct);
-            var cases = await db.Cases.FromSqlInterpolated($"SELECT * FROM operations.operations_cases WHERE id = {id} FOR UPDATE").ToListAsync(ct);
+            var cases = await db.Cases.FromSqlInterpolated($"SELECT * FROM operations.relational_read_operations_cases WHERE id = {id} FOR UPDATE").ToListAsync(ct);
             var record = cases.SingleOrDefault();
             if (record is null) return Results.NotFound();
             if (!OperationsCaseAccess.IsSystemAdministrator(http.User) &&

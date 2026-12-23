@@ -1,3 +1,4 @@
+using Dhole.Operations.Domain.Models;
 using Microsoft.EntityFrameworkCore;
 namespace Dhole.Operations.Persistence.Relational;
 
@@ -194,7 +195,10 @@ internal static partial class OperationsRelationalReadMapping
     {
         model.Entity<RelationalCaseLegacyOriginDetails>(e =>
         {
-            e.HasNoKey(); e.ToView("operations_case_legacy_origin_details","operations");
+            e.HasKey(x => x.CaseId);
+            e.ToTable("operations_case_legacy_origin_details", "operations", table => table.ExcludeFromMigrations());
+            e.HasOne<RelationalCaseOpeningDetails>().WithMany().HasForeignKey(x => x.CaseId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.CaseId).ValueGeneratedNever();
             e.Property(x=>x.CaseId).HasColumnName("case_id").HasColumnType("uuid");
             e.Property(x=>x.PresentKeys).HasColumnName("present_keys").HasColumnType("text[]");
             e.Property(x=>x.ShippersArray).HasColumnName("shippers_array").HasColumnType("boolean");
@@ -342,7 +346,11 @@ internal static partial class OperationsRelationalReadMapping
         });
         model.Entity<RelationalCaseLegacyOriginEquipment>(e =>
         {
-            e.HasNoKey(); e.ToView("operations_case_legacy_origin_equipment","operations");
+            e.HasKey(x => new { x.CaseId, x.Ordinal });
+            e.ToTable("operations_case_legacy_origin_equipment", "operations", table => table.ExcludeFromMigrations());
+            e.HasOne<RelationalCaseLegacyOriginDetails>().WithMany().HasForeignKey(x => x.CaseId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.CaseId).ValueGeneratedNever();
+            e.Property(x => x.Ordinal).ValueGeneratedNever();
             e.Property(x=>x.CaseId).HasColumnName("case_id").HasColumnType("uuid");
             e.Property(x=>x.Ordinal).HasColumnName("ordinal").HasColumnType("bigint");
             e.Property(x=>x.PresentKeys).HasColumnName("present_keys").HasColumnType("text[]");
@@ -375,7 +383,11 @@ internal static partial class OperationsRelationalReadMapping
         });
         model.Entity<RelationalCaseLegacyOriginShippers>(e =>
         {
-            e.HasNoKey(); e.ToView("operations_case_legacy_origin_shippers","operations");
+            e.HasKey(x => new { x.CaseId, x.Ordinal });
+            e.ToTable("operations_case_legacy_origin_shippers", "operations", table => table.ExcludeFromMigrations());
+            e.HasOne<RelationalCaseLegacyOriginDetails>().WithMany().HasForeignKey(x => x.CaseId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.CaseId).ValueGeneratedNever();
+            e.Property(x => x.Ordinal).ValueGeneratedNever();
             e.Property(x=>x.CaseId).HasColumnName("case_id").HasColumnType("uuid");
             e.Property(x=>x.Ordinal).HasColumnName("ordinal").HasColumnType("bigint");
             e.Property(x=>x.Reference).HasColumnName("reference").HasColumnType("text");

@@ -344,7 +344,9 @@ public static class OperationsEndpoints
                 var lookup = q.Trim();
                 var hasGuid = Guid.TryParse(lookup, out var guid);
                 var gcfMatches = Dhole.Operations.Persistence.Cases.OperationsGcfReadQuery.MatchingCaseIds(db, pattern);
-                var customerMatches = db.Cases.FromSqlInterpolated($"SELECT c.* FROM operations.operations_cases c WHERE (c.opening_data_json->>'clientName') ILIKE {pattern} OR (c.opening_data_json->>'crmDivisionName') ILIKE {pattern}").Select(c => c.Id);
+                var customerMatches = db.RelationalAuthorityEnabled
+                    ? db.Cases.FromSqlInterpolated($"SELECT c.* FROM operations.relational_read_operations_cases c JOIN operations.operations_case_opening_details d ON d.case_id=c.id LEFT JOIN operations.operations_case_opening_extensions e ON e.case_id=c.id WHERE e.f_client_name ILIKE {pattern} OR d.crm_division_name ILIKE {pattern}").Select(c => c.Id)
+                    : db.Cases.FromSqlInterpolated($"SELECT c.* FROM operations.relational_read_operations_cases c WHERE (c.opening_data_json->>'clientName') ILIKE {pattern} OR (c.opening_data_json->>'crmDivisionName') ILIKE {pattern}").Select(c => c.Id);
                 query = query.Where(c =>
                     gcfMatches.Contains(c.Id) || customerMatches.Contains(c.Id) ||
                     EF.Functions.ILike(c.Idtra, pattern, @"\") ||

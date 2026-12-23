@@ -123,7 +123,7 @@ public static class OperationsCargoDetailEndpoints
             }
             var json = JsonSerializer.Serialize(next);
             if (json == operation.CargoDetailJson) return (false,null);
-            if (bool.TryParse(config["OperationsRelational:CargoRelationalFirstWriteEnabled"],out var relationalFirst) && relationalFirst)
+            if (!db.RelationalAuthorityEnabled && bool.TryParse(config["OperationsRelational:CargoRelationalFirstWriteEnabled"],out var relationalFirst) && relationalFirst)
             {
                 var projected = await OperationsRelationalCargoWrite.PrepareAsync(db,operation.Id,operation.Version,operation.CargoDetailJson,json,ct);
                 if (projected is null)

@@ -478,7 +478,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             var existingCaseLock = "operations-quote-link:" + previous.Id.ToString("N");
             await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({existingCaseLock}, 0));", ct);
             var existingCase = (await db.Cases.FromSqlInterpolated(
-                $"SELECT * FROM operations.operations_cases WHERE id={previous.Id} FOR UPDATE").ToListAsync(ct)).Single();
+                $"SELECT * FROM operations.relational_read_operations_cases WHERE id={previous.Id} FOR UPDATE").ToListAsync(ct)).Single();
             if (existingCase.SourceQuoteId != input.QuoteId || existingCase.SourceQuoteOptionId != input.AcceptedOptionId ||
                 existingCase.CompanyId != input.CompanyId || existingCase.AccountId != input.AccountId)
                 throw new InvalidOperationException("Existing QUO binding changed concurrently.");

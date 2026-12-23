@@ -1,7 +1,8 @@
+using Dhole.Operations.Domain.Models;
 using Microsoft.EntityFrameworkCore;
 namespace Dhole.Operations.Persistence.Relational;
 
-// Read-only keyless query models for SQL-owned shadow tables.
+// Persistent relational entities mapped to existing SQL-managed tables.
 public sealed class RelationalStageTransitDetails
 {
     public Guid StageId { get; set; }
@@ -50,8 +51,10 @@ internal static partial class OperationsRelationalReadMapping
     {
         model.Entity<RelationalStageTransitDetails>(e =>
         {
-            e.HasNoKey();
-            e.ToView("operations_stage_transit_details", "operations");
+            e.HasKey(x => x.StageId);
+            e.ToTable("operations_stage_transit_details", "operations", table => table.ExcludeFromMigrations());
+            e.HasOne<OperationsCaseStage>().WithMany().HasForeignKey(x => x.StageId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.StageId).ValueGeneratedNever();
             e.Property(x => x.StageId).HasColumnName("stage_id").HasColumnType("uuid");
             e.Property(x => x.PresentKeys).HasColumnName("present_keys").HasColumnType("text[]");
             e.Property(x => x.ArrivalEvidence).HasColumnName("arrival_evidence").HasColumnType("text");
@@ -62,8 +65,11 @@ internal static partial class OperationsRelationalReadMapping
         });
         model.Entity<RelationalStageTransitObservations>(e =>
         {
-            e.HasNoKey();
-            e.ToView("operations_stage_transit_observations", "operations");
+            e.HasKey(x => new { x.StageId, x.RequestId });
+            e.ToTable("operations_stage_transit_observations", "operations", table => table.ExcludeFromMigrations());
+            e.HasOne<RelationalStageTransitDetails>().WithMany().HasForeignKey(x => x.StageId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.StageId).ValueGeneratedNever();
+            e.Property(x => x.RequestId).ValueGeneratedNever();
             e.Property(x => x.StageId).HasColumnName("stage_id").HasColumnType("uuid");
             e.Property(x => x.Ordinal).HasColumnName("ordinal").HasColumnType("bigint");
             e.Property(x => x.PresentKeys).HasColumnName("present_keys").HasColumnType("text[]");
@@ -83,8 +89,10 @@ internal static partial class OperationsRelationalReadMapping
         });
         model.Entity<RelationalStageTransitOriginReview>(e =>
         {
-            e.HasNoKey();
-            e.ToView("operations_stage_transit_origin_review", "operations");
+            e.HasKey(x => x.StageId);
+            e.ToTable("operations_stage_transit_origin_review", "operations", table => table.ExcludeFromMigrations());
+            e.HasOne<RelationalStageTransitDetails>().WithMany().HasForeignKey(x => x.StageId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.StageId).ValueGeneratedNever();
             e.Property(x => x.StageId).HasColumnName("stage_id").HasColumnType("uuid");
             e.Property(x => x.PresentKeys).HasColumnName("present_keys").HasColumnType("text[]");
             e.Property(x => x.Fingerprint).HasColumnName("fingerprint").HasColumnType("text");

@@ -1,3 +1,7 @@
+## [1.26.4] - 2026-12-22 (relational authority candidate, staging only)
+
+- Map existing relational tables as persistent keyed EF Core entities with their actual foreign keys. Add explicit transactional relational write path for the ten operational payload areas and relational read views over their typed tables. Preserve historic columns; authority disabled until the cutover gate. Normalize customer change and shared schedule writer fields.
+
 ## [1.26.3] - 2026-12-22 (candidato exclusivo staging)
 
 - Normaliza los campos históricos de Aperturas observados en 109 expedientes de staging: servicios y selecciones ordenadas, referencias compartidas, campos de cuenta y cronograma, documentos de soporte y condiciones unitarias de equipo. Conserva tipos, presencia, orden y duplicados; las formas no reconocidas siguen bloqueando conciliación. JSONB y fuentes operativas intactas.

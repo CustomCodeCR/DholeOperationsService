@@ -70,7 +70,7 @@ public sealed class OperationsOutboxPublisher(
                                 (payload["entityType"]?.ToString() == "OperationsCase" ? payload["entityId"]?.ToString() : null), out var notificationCaseId))
                             {
                                 var owner = (await entryDb.Cases.FromSqlInterpolated(
-                                    $"SELECT * FROM operations.operations_cases WHERE id = {notificationCaseId} FOR UPDATE")
+                                    $"SELECT * FROM operations.relational_read_operations_cases WHERE id = {notificationCaseId} FOR UPDATE")
                                     .AsNoTracking().ToListAsync(stoppingToken)).SingleOrDefault();
                                 if (owner?.Status == "CANCELLED")
                                 {

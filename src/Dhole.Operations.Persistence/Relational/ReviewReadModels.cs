@@ -1,7 +1,8 @@
+using Dhole.Operations.Domain.Models;
 using Microsoft.EntityFrameworkCore;
 namespace Dhole.Operations.Persistence.Relational;
 
-// Read-only keyless query models for SQL-owned shadow tables.
+// Persistent relational entities mapped to existing SQL-managed tables.
 public sealed class RelationalReviewRelationalHeaders
 {
     public Guid ReviewId { get; set; }
@@ -98,14 +99,19 @@ internal static partial class OperationsRelationalReadMapping
     {
         model.Entity<RelationalReviewRelationalHeaders>(e =>
         {
-            e.HasNoKey();
-            e.ToView("review_relational_headers", "operations");
+            e.HasKey(x => x.ReviewId);
+            e.ToTable("review_relational_headers", "operations", table => table.ExcludeFromMigrations());
+            e.HasOne<OperationsQuoteDiscrepancyReview>().WithMany().HasForeignKey(x => x.ReviewId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.ReviewId).ValueGeneratedNever();
             e.Property(x => x.ReviewId).HasColumnName("review_id").HasColumnType("uuid");
         });
         model.Entity<RelationalReviewRelationalRows>(e =>
         {
-            e.HasNoKey();
-            e.ToView("review_relational_rows", "operations");
+            e.HasKey(x => new { x.ReviewId, x.Ordinal });
+            e.ToTable("review_relational_rows", "operations", table => table.ExcludeFromMigrations());
+            e.HasOne<RelationalReviewRelationalHeaders>().WithMany().HasForeignKey(x => x.ReviewId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.ReviewId).ValueGeneratedNever();
+            e.Property(x => x.Ordinal).ValueGeneratedNever();
             e.Property(x => x.ReviewId).HasColumnName("review_id").HasColumnType("uuid");
             e.Property(x => x.Ordinal).HasColumnName("ordinal").HasColumnType("bigint");
             e.Property(x => x.PresentKeys).HasColumnName("present_keys").HasColumnType("text[]");
@@ -123,8 +129,11 @@ internal static partial class OperationsRelationalReadMapping
         });
         model.Entity<RelationalReviewRelationalCost>(e =>
         {
-            e.HasNoKey();
-            e.ToView("review_relational_cost", "operations");
+            e.HasKey(x => new { x.ReviewId, x.Ordinal });
+            e.ToTable("review_relational_cost", "operations", table => table.ExcludeFromMigrations());
+            e.HasOne<RelationalReviewRelationalRows>().WithMany().HasForeignKey(x => new { x.ReviewId, x.Ordinal }).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.ReviewId).ValueGeneratedNever();
+            e.Property(x => x.Ordinal).ValueGeneratedNever();
             e.Property(x => x.ReviewId).HasColumnName("review_id").HasColumnType("uuid");
             e.Property(x => x.Ordinal).HasColumnName("ordinal").HasColumnType("bigint");
             e.Property(x => x.PresentKeys).HasColumnName("present_keys").HasColumnType("text[]");
@@ -139,8 +148,11 @@ internal static partial class OperationsRelationalReadMapping
         });
         model.Entity<RelationalReviewRelationalCatalog>(e =>
         {
-            e.HasNoKey();
-            e.ToView("review_relational_catalog", "operations");
+            e.HasKey(x => new { x.ReviewId, x.Ordinal });
+            e.ToTable("review_relational_catalog", "operations", table => table.ExcludeFromMigrations());
+            e.HasOne<RelationalReviewRelationalRows>().WithMany().HasForeignKey(x => new { x.ReviewId, x.Ordinal }).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.ReviewId).ValueGeneratedNever();
+            e.Property(x => x.Ordinal).ValueGeneratedNever();
             e.Property(x => x.ReviewId).HasColumnName("review_id").HasColumnType("uuid");
             e.Property(x => x.Ordinal).HasColumnName("ordinal").HasColumnType("bigint");
             e.Property(x => x.PresentKeys).HasColumnName("present_keys").HasColumnType("text[]");
@@ -149,8 +161,12 @@ internal static partial class OperationsRelationalReadMapping
         });
         model.Entity<RelationalReviewRelationalConfirmedCosts>(e =>
         {
-            e.HasNoKey();
-            e.ToView("review_relational_confirmed_costs", "operations");
+            e.HasKey(x => new { x.ReviewId, x.Ordinal, x.ItemOrdinal });
+            e.ToTable("review_relational_confirmed_costs", "operations", table => table.ExcludeFromMigrations());
+            e.HasOne<RelationalReviewRelationalRows>().WithMany().HasForeignKey(x => new { x.ReviewId, x.Ordinal }).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.ReviewId).ValueGeneratedNever();
+            e.Property(x => x.Ordinal).ValueGeneratedNever();
+            e.Property(x => x.ItemOrdinal).ValueGeneratedNever();
             e.Property(x => x.ReviewId).HasColumnName("review_id").HasColumnType("uuid");
             e.Property(x => x.Ordinal).HasColumnName("ordinal").HasColumnType("bigint");
             e.Property(x => x.ItemOrdinal).HasColumnName("item_ordinal").HasColumnType("bigint");
@@ -158,8 +174,12 @@ internal static partial class OperationsRelationalReadMapping
         });
         model.Entity<RelationalReviewRelationalCargo>(e =>
         {
-            e.HasNoKey();
-            e.ToView("review_relational_cargo", "operations");
+            e.HasKey(x => new { x.ReviewId, x.Ordinal, x.ItemOrdinal });
+            e.ToTable("review_relational_cargo", "operations", table => table.ExcludeFromMigrations());
+            e.HasOne<RelationalReviewRelationalRows>().WithMany().HasForeignKey(x => new { x.ReviewId, x.Ordinal }).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.ReviewId).ValueGeneratedNever();
+            e.Property(x => x.Ordinal).ValueGeneratedNever();
+            e.Property(x => x.ItemOrdinal).ValueGeneratedNever();
             e.Property(x => x.ReviewId).HasColumnName("review_id").HasColumnType("uuid");
             e.Property(x => x.Ordinal).HasColumnName("ordinal").HasColumnType("bigint");
             e.Property(x => x.ItemOrdinal).HasColumnName("item_ordinal").HasColumnType("bigint");
@@ -175,8 +195,12 @@ internal static partial class OperationsRelationalReadMapping
         });
         model.Entity<RelationalReviewRelationalEquipment>(e =>
         {
-            e.HasNoKey();
-            e.ToView("review_relational_equipment", "operations");
+            e.HasKey(x => new { x.ReviewId, x.Ordinal, x.ItemOrdinal });
+            e.ToTable("review_relational_equipment", "operations", table => table.ExcludeFromMigrations());
+            e.HasOne<RelationalReviewRelationalRows>().WithMany().HasForeignKey(x => new { x.ReviewId, x.Ordinal }).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.ReviewId).ValueGeneratedNever();
+            e.Property(x => x.Ordinal).ValueGeneratedNever();
+            e.Property(x => x.ItemOrdinal).ValueGeneratedNever();
             e.Property(x => x.ReviewId).HasColumnName("review_id").HasColumnType("uuid");
             e.Property(x => x.Ordinal).HasColumnName("ordinal").HasColumnType("bigint");
             e.Property(x => x.ItemOrdinal).HasColumnName("item_ordinal").HasColumnType("bigint");
@@ -186,8 +210,13 @@ internal static partial class OperationsRelationalReadMapping
         });
         model.Entity<RelationalReviewRelationalWeights>(e =>
         {
-            e.HasNoKey();
-            e.ToView("review_relational_weights", "operations");
+            e.HasKey(x => new { x.ReviewId, x.Ordinal, x.ItemOrdinal, x.WeightOrdinal });
+            e.ToTable("review_relational_weights", "operations", table => table.ExcludeFromMigrations());
+            e.HasOne<RelationalReviewRelationalEquipment>().WithMany().HasForeignKey(x => new { x.ReviewId, x.Ordinal, x.ItemOrdinal }).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.ReviewId).ValueGeneratedNever();
+            e.Property(x => x.Ordinal).ValueGeneratedNever();
+            e.Property(x => x.ItemOrdinal).ValueGeneratedNever();
+            e.Property(x => x.WeightOrdinal).ValueGeneratedNever();
             e.Property(x => x.ReviewId).HasColumnName("review_id").HasColumnType("uuid");
             e.Property(x => x.Ordinal).HasColumnName("ordinal").HasColumnType("bigint");
             e.Property(x => x.ItemOrdinal).HasColumnName("item_ordinal").HasColumnType("bigint");

@@ -8,7 +8,7 @@ namespace Dhole.Operations.IntegrationTests;
 public sealed class OperationsRelationalModelsPostgresTests
 {
     [TestMethod]
-    public async Task EveryShadowModelIsQueryableAndReadOnly()
+    public async Task EveryRelationalModelHasRealIdentityAndRelationship()
     {
         var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
         if (string.IsNullOrWhiteSpace(connection)) Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
@@ -16,7 +16,7 @@ public sealed class OperationsRelationalModelsPostgresTests
         await db.Database.MigrateAsync();
         var models = db.Model.GetEntityTypes().Where(e => e.ClrType.Namespace == typeof(RelationalCaseCargoDetails).Namespace).ToArray();
         Assert.HasCount(52, models);
-        Assert.IsTrue(models.All(e => e.FindPrimaryKey() is null && e.GetViewSchema() == "operations" && e.GetTableName() is null));
+        Assert.IsTrue(models.All(e => e.FindPrimaryKey() is not null && e.GetSchema() == "operations" && e.GetTableName() is not null && e.GetForeignKeys().Count() == 1));
         await db.Set<RelationalCaseLegacyOriginDetails>().Take(1).ToListAsync();
         await db.Set<RelationalCaseLegacyOriginEquipment>().Take(1).ToListAsync();
         await db.Set<RelationalCaseLegacyOriginShippers>().Take(1).ToListAsync();

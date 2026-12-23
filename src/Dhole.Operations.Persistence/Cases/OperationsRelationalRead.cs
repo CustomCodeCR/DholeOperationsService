@@ -20,6 +20,8 @@ public static class OperationsRelationalRead
     public static async Task<Result> CargoAsync(OperationsDbContext db, Guid caseId, long version,
         string? source, bool enabled, CancellationToken ct)
     {
+        
+        if (db.RelationalAuthorityEnabled) return new(source, false, "authority-wire");
         if (!enabled || source is null) return new(source, false, enabled ? "absent" : "disabled");
         if (db.Database.CurrentTransaction is not null) return new(source, false, "transaction-legacy");
         try
@@ -73,6 +75,8 @@ public static class OperationsRelationalRead
     public static async Task<Result> OpeningAsync(OperationsDbContext db, Guid caseId, long version,
         string? source, bool enabled, CancellationToken ct)
     {
+        
+        if (db.RelationalAuthorityEnabled) return new(source, false, "authority-wire");
         if (!enabled || source is null) return new(source, false, enabled ? "absent" : "disabled");
         if (db.Database.CurrentTransaction is not null) return new(source, false, "transaction-legacy");
         try
@@ -191,6 +195,8 @@ public static class OperationsRelationalRead
     private static async Task<Result> ReadMatchedAsync(OperationsDbContext db, string? source, bool enabled,
         FormattableString query, CancellationToken ct, bool allowExistingReadTransaction = false)
     {
+        
+        if (db.RelationalAuthorityEnabled) return new(source, false, "authority-wire");
         if (!enabled || source is null) return new(source, false, enabled ? "absent" : "disabled");
         var tx = db.Database.CurrentTransaction;
         if (tx is not null && (!allowExistingReadTransaction || !tx.SupportsSavepoints))

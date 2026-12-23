@@ -1,7 +1,8 @@
+using Dhole.Operations.Domain.Models;
 using Microsoft.EntityFrameworkCore;
 namespace Dhole.Operations.Persistence.Relational;
 
-// Read-only keyless query models for SQL-owned shadow tables.
+// Persistent relational entities mapped to existing SQL-managed tables.
 public sealed class RelationalStageDestinationHeaders
 {
     public Guid StageId { get; set; }
@@ -262,14 +263,19 @@ internal static partial class OperationsRelationalReadMapping
     {
         model.Entity<RelationalStageDestinationHeaders>(e =>
         {
-            e.HasNoKey();
-            e.ToView("operations_stage_destination_headers", "operations");
+            e.HasKey(x => x.StageId);
+            e.ToTable("operations_stage_destination_headers", "operations", table => table.ExcludeFromMigrations());
+            e.HasOne<OperationsCaseStage>().WithMany().HasForeignKey(x => x.StageId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.StageId).ValueGeneratedNever();
             e.Property(x => x.StageId).HasColumnName("stage_id").HasColumnType("uuid");
         });
         model.Entity<RelationalStageDestinationScopes>(e =>
         {
-            e.HasNoKey();
-            e.ToView("operations_stage_destination_scopes", "operations");
+            e.HasKey(x => new { x.StageId, x.ScopeKey });
+            e.ToTable("operations_stage_destination_scopes", "operations", table => table.ExcludeFromMigrations());
+            e.HasOne<RelationalStageDestinationHeaders>().WithMany().HasForeignKey(x => x.StageId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.StageId).ValueGeneratedNever();
+            e.Property(x => x.ScopeKey).ValueGeneratedNever();
             e.Property(x => x.StageId).HasColumnName("stage_id").HasColumnType("uuid");
             e.Property(x => x.ScopeKey).HasColumnName("scope_key").HasColumnType("text");
             e.Property(x => x.PresentKeys).HasColumnName("present_keys").HasColumnType("text[]");
@@ -443,8 +449,12 @@ internal static partial class OperationsRelationalReadMapping
         });
         model.Entity<RelationalStageDestinationUnits>(e =>
         {
-            e.HasNoKey();
-            e.ToView("operations_stage_destination_units", "operations");
+            e.HasKey(x => new { x.StageId, x.ScopeKey, x.Ordinal });
+            e.ToTable("operations_stage_destination_units", "operations", table => table.ExcludeFromMigrations());
+            e.HasOne<RelationalStageDestinationScopes>().WithMany().HasForeignKey(x => new { x.StageId, x.ScopeKey }).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.StageId).ValueGeneratedNever();
+            e.Property(x => x.ScopeKey).ValueGeneratedNever();
+            e.Property(x => x.Ordinal).ValueGeneratedNever();
             e.Property(x => x.StageId).HasColumnName("stage_id").HasColumnType("uuid");
             e.Property(x => x.ScopeKey).HasColumnName("scope_key").HasColumnType("text");
             e.Property(x => x.Ordinal).HasColumnName("ordinal").HasColumnType("bigint");
@@ -461,8 +471,11 @@ internal static partial class OperationsRelationalReadMapping
         });
         model.Entity<RelationalStageDestinationTaxes>(e =>
         {
-            e.HasNoKey();
-            e.ToView("operations_stage_destination_taxes", "operations");
+            e.HasKey(x => new { x.StageId, x.ScopeKey });
+            e.ToTable("operations_stage_destination_taxes", "operations", table => table.ExcludeFromMigrations());
+            e.HasOne<RelationalStageDestinationScopes>().WithMany().HasForeignKey(x => new { x.StageId, x.ScopeKey }).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.StageId).ValueGeneratedNever();
+            e.Property(x => x.ScopeKey).ValueGeneratedNever();
             e.Property(x => x.StageId).HasColumnName("stage_id").HasColumnType("uuid");
             e.Property(x => x.ScopeKey).HasColumnName("scope_key").HasColumnType("text");
             e.Property(x => x.PresentKeys).HasColumnName("present_keys").HasColumnType("text[]");
@@ -479,8 +492,12 @@ internal static partial class OperationsRelationalReadMapping
         });
         model.Entity<RelationalStageDestinationLabels>(e =>
         {
-            e.HasNoKey();
-            e.ToView("operations_stage_destination_labels", "operations");
+            e.HasKey(x => new { x.StageId, x.ScopeKey, x.FieldCode });
+            e.ToTable("operations_stage_destination_labels", "operations", table => table.ExcludeFromMigrations());
+            e.HasOne<RelationalStageDestinationScopes>().WithMany().HasForeignKey(x => new { x.StageId, x.ScopeKey }).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.StageId).ValueGeneratedNever();
+            e.Property(x => x.ScopeKey).ValueGeneratedNever();
+            e.Property(x => x.FieldCode).ValueGeneratedNever();
             e.Property(x => x.StageId).HasColumnName("stage_id").HasColumnType("uuid");
             e.Property(x => x.ScopeKey).HasColumnName("scope_key").HasColumnType("text");
             e.Property(x => x.FieldCode).HasColumnName("field_code").HasColumnType("text");
@@ -488,8 +505,11 @@ internal static partial class OperationsRelationalReadMapping
         });
         model.Entity<RelationalLegDestinationDetails>(e =>
         {
-            e.HasNoKey();
-            e.ToView("operations_leg_destination_details", "operations");
+            e.HasKey(x => new { x.LegId, x.Kind });
+            e.ToTable("operations_leg_destination_details", "operations", table => table.ExcludeFromMigrations());
+            e.HasOne<OperationsItineraryLeg>().WithMany().HasForeignKey(x => x.LegId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.LegId).ValueGeneratedNever();
+            e.Property(x => x.Kind).ValueGeneratedNever();
             e.Property(x => x.LegId).HasColumnName("leg_id").HasColumnType("uuid");
             e.Property(x => x.Kind).HasColumnName("kind").HasColumnType("text");
             e.Property(x => x.PresentKeys).HasColumnName("present_keys").HasColumnType("text[]");
@@ -502,8 +522,12 @@ internal static partial class OperationsRelationalReadMapping
         });
         model.Entity<RelationalLegDestinationFields>(e =>
         {
-            e.HasNoKey();
-            e.ToView("operations_leg_destination_fields", "operations");
+            e.HasKey(x => new { x.LegId, x.Kind, x.FieldCode });
+            e.ToTable("operations_leg_destination_fields", "operations", table => table.ExcludeFromMigrations());
+            e.HasOne<RelationalLegDestinationDetails>().WithMany().HasForeignKey(x => new { x.LegId, x.Kind }).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.LegId).ValueGeneratedNever();
+            e.Property(x => x.Kind).ValueGeneratedNever();
+            e.Property(x => x.FieldCode).ValueGeneratedNever();
             e.Property(x => x.LegId).HasColumnName("leg_id").HasColumnType("uuid");
             e.Property(x => x.Kind).HasColumnName("kind").HasColumnType("text");
             e.Property(x => x.FieldCode).HasColumnName("field_code").HasColumnType("text");
@@ -511,14 +535,19 @@ internal static partial class OperationsRelationalReadMapping
         });
         model.Entity<RelationalCaseEquipmentWeightHeaders>(e =>
         {
-            e.HasNoKey();
-            e.ToView("operations_case_equipment_weight_headers", "operations");
+            e.HasKey(x => x.EquipmentLineId);
+            e.ToTable("operations_case_equipment_weight_headers", "operations", table => table.ExcludeFromMigrations());
+            e.HasOne<OperationsCaseEquipmentLine>().WithMany().HasForeignKey(x => x.EquipmentLineId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.EquipmentLineId).ValueGeneratedNever();
             e.Property(x => x.EquipmentLineId).HasColumnName("equipment_line_id").HasColumnType("uuid");
         });
         model.Entity<RelationalCaseEquipmentUnitWeights>(e =>
         {
-            e.HasNoKey();
-            e.ToView("operations_case_equipment_unit_weights", "operations");
+            e.HasKey(x => new { x.EquipmentLineId, x.Ordinal });
+            e.ToTable("operations_case_equipment_unit_weights", "operations", table => table.ExcludeFromMigrations());
+            e.HasOne<RelationalCaseEquipmentWeightHeaders>().WithMany().HasForeignKey(x => x.EquipmentLineId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.EquipmentLineId).ValueGeneratedNever();
+            e.Property(x => x.Ordinal).ValueGeneratedNever();
             e.Property(x => x.EquipmentLineId).HasColumnName("equipment_line_id").HasColumnType("uuid");
             e.Property(x => x.Ordinal).HasColumnName("ordinal").HasColumnType("bigint");
             e.Property(x => x.WeightKg).HasColumnName("weight_kg").HasColumnType("numeric");

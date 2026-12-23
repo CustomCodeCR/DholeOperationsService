@@ -252,7 +252,7 @@ public static class OperationsDocumentEndpoints
         foreach (var id in ids)
         {
             // Serialize with cancellation/completion before deciding whether this linked case may be mutated.
-            var locked = await db.Cases.FromSqlInterpolated($"SELECT * FROM operations.operations_cases WHERE id = {id} FOR UPDATE")
+            var locked = await db.Cases.FromSqlInterpolated($"SELECT * FROM operations.relational_read_operations_cases WHERE id = {id} FOR UPDATE")
                 .AsNoTracking().ToListAsync(ct);
             if (locked.Count == 0) continue;
             if (IsTerminalCase(locked[0].Status))
@@ -837,7 +837,7 @@ public static class OperationsDocumentEndpoints
             return Results.Forbid();
         var cases = new List<OperationsCase>();
         foreach (var caseId in new[] { sourceId, input.LinkedCaseId }.Order())
-            cases.AddRange(await db.Cases.FromSqlInterpolated($"SELECT * FROM operations.operations_cases WHERE id = {caseId} FOR UPDATE").ToListAsync(ct));
+            cases.AddRange(await db.Cases.FromSqlInterpolated($"SELECT * FROM operations.relational_read_operations_cases WHERE id = {caseId} FOR UPDATE").ToListAsync(ct));
         var source = cases.SingleOrDefault(c => c.Id == sourceId);
         var linked = cases.SingleOrDefault(c => c.Id == input.LinkedCaseId);
         if (source is null || linked is null || source.CompanyId != linked.CompanyId ||
