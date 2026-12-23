@@ -24,7 +24,7 @@ WITH evidence AS (
  SELECT *, CASE
  WHEN explicit_transport IN ('AIR','AÉREO','AEREO') OR shipment_mode IN ('AIR','AIRCONSOL') THEN 'AIR'
  WHEN coalesce(explicit_transport,'')='' AND shipment_mode='LCL' AND NOT own_maritime
-  AND pol ~ '\\([A-Z]{3}\\)[[:space:]]*$' AND poe ~ '\\([A-Z]{3}\\)[[:space:]]*$'
+  AND pol ~ '[(][A-Z]{3}[)][[:space:]]*$' AND poe ~ '[(][A-Z]{3}[)][[:space:]]*$'
   AND freight_count > 0 AND freight_count=weight_freight_count THEN 'AIR_LEGACY_EVIDENCE'
  ELSE 'OTHER_OR_UNCONFIRMED' END AS expected_profile
  FROM evidence
