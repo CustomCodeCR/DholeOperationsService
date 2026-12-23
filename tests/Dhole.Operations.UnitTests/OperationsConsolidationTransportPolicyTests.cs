@@ -38,7 +38,7 @@ public sealed class OperationsConsolidationTransportPolicyTests
         Assert.AreEqual(first.Id, only.Single().Id);
         transport.Equipment.Add(second);
         Assert.IsFalse(OperationsConsolidationTransportPolicy.TryResolveEquipment(transport, [], out var unresolved));
-        Assert.AreEqual(0, unresolved.Length);
+        Assert.IsEmpty(unresolved);
         Assert.IsTrue(OperationsConsolidationTransportPolicy.Valid(schedule, transport));
         second.Number = first.Number.ToLowerInvariant();
         Assert.IsFalse(OperationsConsolidationTransportPolicy.Valid(schedule, transport));
