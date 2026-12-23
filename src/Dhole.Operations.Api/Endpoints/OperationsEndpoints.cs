@@ -305,6 +305,7 @@ public static class OperationsEndpoints
             int? page, int? pageSize, string? q, string? status, string? apertureType, Guid? accountId, bool? unassigned, Guid? teamId,
             DateOnly? createdFrom, DateOnly? createdTo, string? createdSort,
             string? accountIds, DateOnly? updatedFrom, DateOnly? updatedTo, string? updatedSort,
+            string? stageStatuses, string? operatorIds, bool? withoutOperator, string? quotePresence, bool? includeFilterOptions,
             HttpContext http, OperationsCaseAccess access,
             OperationsDbContext db, OperationsAssignedUserLabels labels, CancellationToken ct) =>
         {
@@ -319,7 +320,8 @@ public static class OperationsEndpoints
                 (updatedSort is not null && updatedSort is not ("asc" or "desc")) ||
                 (createdSort is not null && updatedSort is not null) ||
                 (createdSort is not null && createdSort is not ("asc" or "desc")) ||
-                q is { Length: > 120 } || status is { Length: > 40 } ||
+                q is { Length: > 120 } || status is { Length: > 40 } || stageStatuses is { Length: > 2000 } || operatorIds is { Length: > 4000 } ||
+                (quotePresence is not null && quotePresence is not ("" or "with" or "without")) ||
                 (apertureType is not null && apertureType is not ("" or "MANUAL" or "AUTOMATIC")))
                 return Results.BadRequest(new { code = "OPERATIONS_CASE_FILTER_INVALID" });
 
@@ -335,9 +337,39 @@ public static class OperationsEndpoints
                     selectedAccounts.Add(selectedAccount);
                 }
             }
+            var selectedStatuses = (stageStatuses ?? "").Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Distinct().ToArray();
+            var selectedOperators = new HashSet<Guid>();
+            foreach (var token in (operatorIds ?? "").Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (!Guid.TryParse(token, out var id) || id == Guid.Empty)
+                    return Results.BadRequest(new { code = "OPERATIONS_CASE_FILTER_INVALID" });
+                selectedOperators.Add(id);
+            }
+            var operatorArray = selectedOperators.ToArray();
             var size = Math.Clamp(pageSize ?? 25, 1, 100);
             var currentPage = Math.Max(1, page ?? 1);
             var query = access.FilterVisibleCases(db.Cases.AsNoTracking(), http.User, company, teamId, includeDocumentation: true);
+            var facets = OperationsCaseListFilters.Project(query, db);
+            string[]? availableStatuses = null;
+            Dictionary<Guid, string>? availableOperators = null;
+            if (includeFilterOptions == true)
+            {
+                availableStatuses = await facets.Select(f => f.StatusCode).Distinct().OrderBy(s => s).ToArrayAsync(ct);
+                var ids = await facets.Where(f => f.OperatorId.HasValue).Select(f => f.OperatorId!.Value).Distinct().ToArrayAsync(ct);
+                availableOperators = await labels.ReadDocumentActorsAsync(ids, ct);
+                foreach (var id in ids)
+                    availableOperators.TryAdd(id, "Nombre pendiente de consulta");
+            }
+            if (selectedStatuses.Length > 0 || operatorArray.Length > 0 || withoutOperator == true)
+            {
+                var matches = facets;
+                if (selectedStatuses.Length > 0) matches = matches.Where(f => selectedStatuses.Contains(f.StatusCode));
+                if (operatorArray.Length > 0 || withoutOperator == true)
+                    matches = matches.Where(f => (f.OperatorId.HasValue && operatorArray.Contains(f.OperatorId.Value)) ||
+                        (withoutOperator == true && f.OperatorId == null));
+                query = query.Where(c => matches.Select(f => f.CaseId).Contains(c.Id));
+            }
+            query = OperationsCaseListFilters.FilterQuote(query, db, quotePresence);
             if (!string.IsNullOrWhiteSpace(q))
             {
                 var pattern = Dhole.Operations.Persistence.Cases.OperationsGcfReadQuery.Pattern(q.Trim());
@@ -392,6 +424,12 @@ public static class OperationsEndpoints
                     c.Id, c.Idtra, c.AccountId, c.ExecutiveUserId, c.ModalityCode,
                     c.OriginCountryCode, c.DestinationCountryCode,
                     c.ApertureType, c.SourceQuoteId, c.SourceQuoteOptionId,
+                    CurrentQuoteId = db.CaseQuoteLinks.Where(q => q.CaseId == c.Id && q.Status == "LINKED")
+                        .OrderByDescending(q => q.IsPrimary).ThenByDescending(q => q.LinkedAtUtc).ThenBy(q => q.Id).Select(q => (Guid?)q.QuoteId).FirstOrDefault(),
+                    CurrentQuoteOptionId = db.CaseQuoteLinks.Where(q => q.CaseId == c.Id && q.Status == "LINKED")
+                        .OrderByDescending(q => q.IsPrimary).ThenByDescending(q => q.LinkedAtUtc).ThenBy(q => q.Id).Select(q => q.QuoteOptionId).FirstOrDefault(),
+                    CurrentQuoteNumber = db.CaseQuoteLinks.Where(q => q.CaseId == c.Id && q.Status == "LINKED")
+                        .OrderByDescending(q => q.IsPrimary).ThenByDescending(q => q.LinkedAtUtc).ThenBy(q => q.Id).Select(q => q.QuoteNumber).FirstOrDefault(),
                     QuoteNumber = db.CaseQuoteLinks.Where(q => q.CaseId == c.Id && q.IsPrimary)
                         .OrderByDescending(q => q.SnapshotVersion).Select(q => q.QuoteNumber).FirstOrDefault(),
                     c.Status, c.Priority, c.CreatedAtUtc, c.UpdatedAtUtc,
@@ -425,7 +463,7 @@ public static class OperationsEndpoints
                 {
                     c.Id, c.Idtra, c.AccountId, c.ExecutiveUserId, c.ModalityCode,
                     c.OriginCountryCode, c.DestinationCountryCode, c.ApertureType, c.SourceQuoteId,
-                    c.SourceQuoteOptionId, c.QuoteNumber, c.Status, c.Priority, c.CreatedAtUtc, c.UpdatedAtUtc,
+                    c.SourceQuoteOptionId, c.QuoteNumber, c.CurrentQuoteId, c.CurrentQuoteOptionId, c.CurrentQuoteNumber, c.Status, c.Priority, c.CreatedAtUtc, c.UpdatedAtUtc,
                     c.UnassignedDepartments, c.PendingValidatorIds, CurrentStageId = currentStageId,
                     DepartmentCode = stage?.DepartmentCode, DepartmentStatus = stage?.Status, TeamName = stage?.TeamName,
                     AssignedUserId = stage?.AssignedUserId ?? (stage?.DepartmentCode == "APERTURAS"
@@ -474,7 +512,7 @@ public static class OperationsEndpoints
                 var data = OperationsCargoMeasurements.Parse(c.OpeningDataJson);
                 return new { id = OperationsCustomerChangePolicy.Division(data), name = data["crmDivisionName"]?.ToString() };
             });
-            return Results.Ok(new { page = currentPage, pageSize = size, total, items, clientNames, people, gcfByCase, divisionsByCase });
+            return Results.Ok(new { page = currentPage, pageSize = size, total, items, clientNames, people, gcfByCase, divisionsByCase, availableStatuses, availableOperators });
         });
 
         api.MapPost("/cases/{id:guid}/stages/{stageId:guid}/assign", async (

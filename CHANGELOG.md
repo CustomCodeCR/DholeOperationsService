@@ -1,3 +1,7 @@
+## [1.26.4] - 2026-12-22 (candidato)
+
+- Filtros de trámites por Status operativo vigente, operativo responsable y vínculo QUO vigente. Respeta el alcance autorizado, la paginación y reconciliación realtime. CI y staging pendientes.
+
 ## [1.26.3] - 2026-12-22 (candidato exclusivo staging)
 
 - Normaliza los campos históricos de Aperturas observados en 109 expedientes de staging: servicios y selecciones ordenadas, referencias compartidas, campos de cuenta y cronograma, documentos de soporte y condiciones unitarias de equipo. Conserva tipos, presencia, orden y duplicados; las formas no reconocidas siguen bloqueando conciliación. JSONB y fuentes operativas intactas.
