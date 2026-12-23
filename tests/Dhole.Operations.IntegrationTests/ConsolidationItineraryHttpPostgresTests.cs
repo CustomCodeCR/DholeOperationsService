@@ -89,6 +89,24 @@ public sealed class ConsolidationItineraryHttpPostgresTests
         var row = list.GetProperty("items").EnumerateArray().Single(x => x.GetProperty("id").GetGuid() == id);
         Assert.IsTrue(row.GetProperty("canEdit").GetBoolean());
         Assert.AreEqual(name + " edit", row.GetProperty("name").GetString());
+        var equipmentId = Guid.NewGuid();
+        var transportPath = path + "/" + id + "/transport";
+        var transportDraft = new { expectedScheduleVersion = version + 1, expectedTransportVersion = 0,
+            eta = "2027-01-15", vessel = "QA VESSEL", voyage = "001", booking = "QA-BOOKING",
+            equipment = new[] { new { id = equipmentId, number = "QA-CONTAINER", seal = "QA-SEAL" } } };
+        Grant(read);
+        using var deniedTransport = await client.PutAsJsonAsync(transportPath, transportDraft);
+        Assert.AreEqual(HttpStatusCode.Forbidden, deniedTransport.StatusCode);
+        Grant(write);
+        using var savedTransport = await client.PutAsJsonAsync(transportPath, transportDraft);
+        Assert.AreEqual(HttpStatusCode.OK, savedTransport.StatusCode, await savedTransport.Content.ReadAsStringAsync());
+        var transportDetails = await client.GetFromJsonAsync<JsonElement>(transportPath);
+        Assert.AreEqual(1L, transportDetails.GetProperty("transportVersion").GetInt64());
+        Assert.AreEqual(version + 1, transportDetails.GetProperty("scheduleVersion").GetInt64());
+        Assert.AreEqual("QA-BOOKING", transportDetails.GetProperty("booking").GetString());
+        Assert.AreEqual(equipmentId, transportDetails.GetProperty("equipment")[0].GetProperty("id").GetGuid());
+        using var staleTransport = await client.PutAsJsonAsync(transportPath, transportDraft);
+        Assert.AreEqual(HttpStatusCode.Conflict, staleTransport.StatusCode);
         using var linked = await client.PostAsJsonAsync(path + "/" + id + "/cases", new { idtra = operation.Idtra });
         Assert.AreEqual(HttpStatusCode.OK, linked.StatusCode, await linked.Content.ReadAsStringAsync());
         var cases = await client.GetFromJsonAsync<JsonElement>(path + "/" + id + "/cases");

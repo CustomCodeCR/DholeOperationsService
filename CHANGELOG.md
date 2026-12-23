@@ -1,6 +1,6 @@
 ## [1.28.0] - 2026-12-23 (borrador, no integrar)
 
-- Base de transporte de consolidados LCL/LTL: entidad y revisión operacional independientes del calendario Pricing, ETA, buque, viaje, booking, equipos con marchamo e identidad estable. Migración aditiva específica y validaciones de selección de equipo por tramo. Pendientes API, asignaciones persistentes por trámite, sincronización, UI y pruebas integrales; no desplegar.
+- Base de transporte de consolidados LCL/LTL: entidad y revisión operacional independientes del calendario Pricing, ETA, buque, viaje, booking, equipos con marchamo e identidad estable. Migración aditiva específica y validaciones de selección de equipo por tramo. Añade asignaciones persistentes por caso y tramo y contrato GET/PUT de transporte con revisión optimista, permisos, auditoría e invalidación Outbox. Pendientes comandos de asignación, sincronización a casos, UI y pruebas integrales; no desplegar.
 
 ## [1.27.3] - 2026-12-23 (candidato)
 
