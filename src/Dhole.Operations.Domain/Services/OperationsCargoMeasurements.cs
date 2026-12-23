@@ -22,11 +22,22 @@ public static class OperationsCargoMeasurements
         : throw new ArgumentException("Invalid weight.");
 
     private static void Normalize(JsonObject data, string valueKey, string unitKey, string normalizedKey,
-        IReadOnlyDictionary<string, decimal> factors)
+        IReadOnlyDictionary<string, decimal> factors, bool optionalUnit = false)
     {
-        if (string.IsNullOrWhiteSpace(Text(data[valueKey]))) return;
+        if (string.IsNullOrWhiteSpace(Text(data[valueKey])))
+        {
+            if (optionalUnit && data.ContainsKey(valueKey)) data[valueKey] = null;
+            if (optionalUnit && data.ContainsKey(unitKey) && string.IsNullOrWhiteSpace(Text(data[unitKey]))) data[unitKey] = null;
+            return;
+        }
         var value = Positive(data[valueKey]) ?? throw new ArgumentException("Invalid measurement: " + valueKey);
         var unit = Text(data[unitKey])?.ToUpperInvariant() ?? "";
+        if (optionalUnit && unit.Length == 0)
+        {
+            data[unitKey] = null;
+            data[normalizedKey] = null;
+            return;
+        }
         if (!factors.TryGetValue(unit, out var factor)) throw new ArgumentException("Invalid measurement unit: " + unitKey);
         data[unitKey] = unit;
         data[normalizedKey] = value * factor;
@@ -56,7 +67,7 @@ public static class OperationsCargoMeasurements
         foreach (var axis in new[] { "length", "width", "height" })
             if (Changed(axis + "Value",axis + "Unit",axis + "Cm"))
             Normalize(data, axis + "Value", axis + "Unit", axis + "Cm",
-                new Dictionary<string, decimal> { ["CM"] = 1, ["M"] = 100, ["IN"] = 2.54m });
+                new Dictionary<string, decimal> { ["CM"] = 1, ["M"] = 100, ["IN"] = 2.54m }, optionalUnit: true);
     }
 
     public static void RejectOriginOnCreate(JsonObject data)

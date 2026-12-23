@@ -6,6 +6,21 @@ namespace Dhole.Operations.UnitTests;
 public sealed class OperationsCargoMeasurementsTests
 {
     [TestMethod]
+    public void OptionalOpeningDimensionUnitDoesNotAssumeCentimetres()
+    {
+        var data = OperationsCargoMeasurements.Parse("""{"lengthValue":"120","lengthUnit":"","lengthCm":120,"widthValue":"","heightValue":null,"volumeValue":"10.35","volumeUnit":"CBM"}""");
+        OperationsCargoMeasurements.NormalizeOpening(data);
+        Assert.AreEqual("120", data["lengthValue"]!.GetValue<string>());
+        Assert.IsNull(data["lengthUnit"]);
+        Assert.IsNull(data["lengthCm"]);
+        Assert.IsNull(data["widthValue"]);
+        Assert.IsNull(data["heightValue"]);
+        Assert.AreEqual(10.35m,data["volumeCbm"]!.GetValue<decimal>());
+        data["lengthValue"] = -1;
+        Assert.ThrowsExactly<ArgumentException>(()=>OperationsCargoMeasurements.NormalizeOpening(data));
+    }
+
+    [TestMethod]
     public void CorrectsOnlyExplicitInvoiceReferenceAndKeepsUnrelatedReferences()
     {
         var data = OperationsCargoMeasurements.Parse("""{"invoiceReference":"001-A","invoiceReferences":["001-A","002","HIST"]}""");
