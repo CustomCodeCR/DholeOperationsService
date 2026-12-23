@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "1.27.4",
-  "ecosystemVersion": "7.28.4",
-  "releaseId": "DH-20261223-OPERATIONS-SHARED-HUB-PLANNING-7284",
+  "version": "1.27.5",
+  "ecosystemVersion": "7.28.5",
+  "releaseId": "DH-20261223-OPERATIONS-ITINERARY-CALENDAR-DATES-7285",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261223-OPERATIONS-SHARED-HUB-PLANNING-7284"
+  "businessReleaseId": "DH-20261223-OPERATIONS-ITINERARY-CALENDAR-DATES-7285"
 }
