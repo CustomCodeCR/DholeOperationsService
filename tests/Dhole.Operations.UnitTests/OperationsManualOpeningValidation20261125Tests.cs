@@ -32,11 +32,12 @@ public sealed class OperationsManualOpeningValidation20261125Tests
     }
 
     [TestMethod]
-    public void NewAirOpeningRequiresEstimatedWeightVolumeAndDimensions()
+    public void NewAirOpeningRequiresEstimatedWeightAndVolumeButNotDimensions()
     {
         var missing = Missing(Air.Replace("\"100\"", "\"0\"").Replace("\"50\"", "\"0\"").Replace("\"1\"", "\"0\""));
         CollectionAssert.Contains(missing, "estimatedWeight");
-        CollectionAssert.Contains(missing, "dimensions");
+        CollectionAssert.DoesNotContain(missing, "dimensions");
+        CollectionAssert.AreEqual(Array.Empty<string>(), Missing(Air.Replace("\"lengthCm\":\"50\",\"widthCm\":\"40\",\"heightCm\":\"30\",", "")));
         CollectionAssert.Contains(missing, "volume");
     }
 

@@ -126,11 +126,7 @@ public static class OperationsOpeningDraftPolicy
                 if (manualOpening && !HasValue("estimatedWeightValue"))
                     Deferred("estimatedWeight", false, "Origin can confirm weight");
                 else Required("estimatedWeight", Positive("estimatedWeightValue") && Text("estimatedWeightUnit") is "KG" or "LB");
-                if (shipment == "AIR" && basicManual)
-                    Deferred("dimensions", Positive("lengthCm") && Positive("widthCm") && Positive("heightCm"), "Origin confirms dimensions");
-                else if (shipment == "AIR")
-                    Required("dimensions", Positive("lengthCm") && Positive("widthCm") && Positive("heightCm"));
-                else NotApplicable("dimensions", "Air cargo dimensions are not required for this shipment");
+                NotApplicable("dimensions", "Cargo dimensions are optional; record volume independently");
                 if (transport == "MARITIME") Deferred("portHandlingMode", HasValue("portHandlingMode"), "Origin can confirm port handling");
                 else if (HasValue("portHandlingMode")) Required("portHandlingMode", false, "Port handling is not applicable to this transport");
                 else NotApplicable("portHandlingMode", "Not a maritime shipment");
