@@ -1,4 +1,4 @@
-## [1.28.2] - 2026-12-23 (PATCH P0)
+## [1.28.3] - 2026-12-23 (PATCH P0)
 
 - Aviso de arribo opcional, no bloqueante; revisión de Origen coherente con la confirmación registrada y reparación idempotente del checklist. Regresión de transferencia sin aviso, sin alterar permisos ni historial. CI y staging obligatorios.
 
