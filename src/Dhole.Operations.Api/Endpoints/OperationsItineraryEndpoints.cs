@@ -176,9 +176,24 @@ public static class OperationsItineraryEndpoints
                         x.stageStatus is ("READY" or "IN_PROGRESS") && x.Status == "COMPLETED" && !x.destinationCompleted &&
                         profile?.State == "APPROVED_METADATA" };
             }).ToArray();
+            // A case-authorized Transit reader needs route continuity even when
+            // Panama owns an outgoing leg. This is a read-only summary, not a
+            // grant to access destination profiles or mutate another stage.
+            var canReadRouteOverview = Has(http, "operations.transit.read") &&
+                stages.Any(s => s.DepartmentCode == "TRANSITO" && authorized.Contains(s.Id));
+            var routeOverview = canReadRouteOverview ? legs.Select(x => new {
+                x.Id, x.Sequence, x.TransportCode, x.FromLabel, x.ToLabel,
+                x.FromCountryCode, x.ToCountryCode, x.Status,
+                x.EstimatedDepartureAtUtc, x.EstimatedArrivalAtUtc,
+                x.ActualDepartureAtUtc, x.ActualArrivalAtUtc
+            }).Cast<object>().ToArray() : Array.Empty<object>();
+            var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
+            var shipment = opening["shipmentType"]?.ToString()?.Trim().ToUpperInvariant() ?? operation.ModalityCode;
+            var expectedHubRoute = canReadRouteOverview ? OperationsItineraryPolicy.StandardHubCountries(shipment,
+                operation.OriginCountryCode, opening["entryCountryCode"]?.ToString(), operation.DestinationCountryCode) : null;
             return Results.Ok(new { caseId = id, caseVersion = operation.Version, enabled = true, workflowEnabled, canPrepare,
                 canCompleteDocumentation, documentationStageVersion = canCompleteDocumentation ? documentation!.Version : (long?)null,
-                transit, destinations = sections, panamaHandoff });
+                transit, destinations = sections, panamaHandoff, routeOverview, expectedHubRoute });
         });
 
         api.MapPost("/cases/{id:guid}/itinerary/draft", async (Guid id, CreateDraft input, HttpContext http,

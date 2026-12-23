@@ -737,6 +737,13 @@ public static class OperationsCaseWorkspaceEndpoints
                 x.CaseId == id && x.DepartmentCode == "COORDINACION_ORIGEN", ct);
             if (operation is null || stage is null) return Results.NotFound();
             if (operation.Status is "CANCELLED" or "COMPLETED") return Results.Forbid();
+            // A persisted handoff is authoritative even if a legacy stage has
+            // an inconsistent status. Do not rely on client flags or general
+            // case-edit permission to rewrite transferred Origin information.
+            var originTransferred = stage.Status == "COMPLETED" ||
+                await db.OriginTransfers.AnyAsync(t => t.CaseId == id && t.OriginStageId == stage.Id, ct);
+            if (originTransferred && !OperationsCaseAccess.HasTransferredOriginCorrectionRole(http.User))
+                return Results.Forbid();
             if (input.GeneralEdit)
             {
                 if (!await access.CanEditGeneralCaseAsync(id, http.User, ct)) return Results.Forbid();

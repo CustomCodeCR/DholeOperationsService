@@ -1,3 +1,7 @@
+## [1.27.0] - 2026-12-22 (borrador, no integrar)
+
+- Protege las mutaciones de planificación de Origen después del traspaso, añade resumen autorizado de tramos de Tránsito y clasificación diagnóstica de rutas HUB estándar. Pendientes rectificación auditada, generación/persistencia de asociaciones por tramo, ejecución HUB y validaciones.
+
 ## [1.26.5] - 2026-12-22 (candidato)
 
 - Corrige la presencia de QUO confirmadas (ACCEPTED y LINKED), múltiples asociaciones vigentes, búsqueda y reconciliación realtime del listado. Sin migraciones, cambios comerciales, permisos, Dynamics ni F10. CI y staging pendientes.

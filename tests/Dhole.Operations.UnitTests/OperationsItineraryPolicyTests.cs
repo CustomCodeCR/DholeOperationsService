@@ -20,6 +20,21 @@ public sealed class OperationsItineraryPolicyTests
     ];
 
     [TestMethod]
+    public void StandardHubsFollowShipmentAndFinalCountry()
+    {
+        CollectionAssert.AreEqual(new[] { "CN", "PA", "CR" }, StandardHubCountries("FCL", "CN", "PA", "CR")!);
+        CollectionAssert.AreEqual(new[] { "CN", "PA", "HN" }, StandardHubCountries("FCL", "CN", "PA", "HN")!);
+        CollectionAssert.AreEqual(new[] { "CN", "PA", "CR", "HN" }, StandardHubCountries("LCL", "CN", "PA", "HN")!);
+        CollectionAssert.AreEqual(new[] { "CN", "PA", "CR", "GT" }, StandardHubCountries("LCL", "CN", "PA", "GT")!);
+        CollectionAssert.AreEqual(new[] { "CN", "PA", "CR" }, StandardHubCountries("LCL", "CN", "PA", "CR")!);
+        CollectionAssert.AreEqual(new[] { "PA", "CR", "HN" }, StandardHubCountries("LTL", "PA", "HN", "HN")!);
+        CollectionAssert.AreEqual(new[] { "PA", "CR" }, StandardHubCountries("LTL", "PA", "CR", "CR")!);
+        Assert.IsNull(StandardHubCountries("FCL", "CN", "PA", "PA"));
+        Assert.IsNull(StandardHubCountries("LCL", "CN", "CR", "CR"));
+        Assert.IsNull(StandardHubCountries("AIR", "CN", "PA", "HN"));
+    }
+
+    [TestMethod]
     public void MultimodalUsesExplicitEntryAndFinalResponsibilities()
     {
         Assert.IsNull(Validate(Multimodal(), Locations, "CN", "CR"));

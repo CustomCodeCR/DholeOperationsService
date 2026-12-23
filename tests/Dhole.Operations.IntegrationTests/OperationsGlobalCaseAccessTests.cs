@@ -18,6 +18,17 @@ public sealed class OperationsGlobalCaseAccessTests
                 (global ? " operations.case.edit-all" : "")) }, "test"));
 
     [TestMethod]
+    public void ProtectedOriginCorrectionRejectsGeneralEditorRoles()
+    {
+        var company = Guid.NewGuid();
+        foreach (var role in new[] { "Jefe Operaciones", "Jefe de Operaciones", "SuperAdmin" })
+            Assert.IsTrue(OperationsCaseAccess.HasTransferredOriginCorrectionRole(User(role, company)));
+        foreach (var role in new[] { "Operativo", "Supervisor Operaciones", "Supervisor Operativo", "Gerente Logística", "Pricing" })
+            Assert.IsFalse(OperationsCaseAccess.HasTransferredOriginCorrectionRole(User(role, company)));
+        Assert.IsFalse(OperationsCaseAccess.HasTransferredOriginCorrectionRole(new ClaimsPrincipal()));
+    }
+
+    [TestMethod]
     public async Task LeadershipWithoutMembershipCanReadAndEditAcrossStagesButNotOtherCompaniesOrClosedCases()
     {
         var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");

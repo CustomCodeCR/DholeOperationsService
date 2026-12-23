@@ -10,6 +10,27 @@ public static class OperationsItineraryPolicy
     public sealed record LegInput(Guid FromLocationId, Guid ToLocationId, string TransportCode,
         Guid TransitStageId, string DestinationKind, Guid? DestinationStageId, Guid? DestinationServiceLineId);
 
+    /// <summary>Expected country sequence for the standard Panama hub flows.
+    /// Null means this policy does not classify the itinerary (direct and special routes
+    /// continue through the existing verified catalog planning path).</summary>
+    public static string[]? StandardHubCountries(string? shipment, string? origin, string? entry, string? destination)
+    {
+        if (!Country(origin) || !Country(destination) || origin == destination) return null;
+        if (origin != "PA" && entry == "PA" && destination != "PA")
+        {
+            if (shipment == "FCL") return [origin!, "PA", destination!];
+            if (shipment == "LCL" && destination == "CR") return [origin!, "PA", "CR"];
+            if (shipment == "LCL" && OperationsDestinationCommonPolicy.RegionalCountry(destination))
+                return [origin!, "PA", "CR", destination!];
+        }
+        if (origin == "PA" && shipment == "LTL")
+        {
+            if (destination == "CR") return ["PA", "CR"];
+            if (OperationsDestinationCommonPolicy.RegionalCountry(destination)) return ["PA", "CR", destination!];
+        }
+        return null;
+    }
+
     public static string DestinationDepartment(string country) => country switch
     {
         "PA" => "PANAMA", "CR" => "COSTA_RICA", _ => "DESTINO_" + country
