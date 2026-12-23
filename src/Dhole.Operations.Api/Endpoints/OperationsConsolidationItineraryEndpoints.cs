@@ -116,7 +116,7 @@ public static class OperationsConsolidationItineraryEndpoints
     public static IEndpointRouteBuilder MapOperationsConsolidationItineraryEndpoints(this IEndpointRouteBuilder app)
     {
         var api=app.MapGroup("/api/operations/consolidation-itineraries").RequireAuthorization();
-        api.MapGet("/",async (int? page,int? pageSize,string? search,string? modality,HttpContext http,
+        api.MapGet("/",async (int? page,int? pageSize,string? search,string? modality,Guid? planningCaseId,Guid? planningLegId,HttpContext http,
             OperationsCaseAccess access,OperationsDbContext db,CancellationToken ct) =>
         {
             if (!ConsolidationItineraryAccess.HasAction(http.User, ConsolidationItineraryAccess.View)) return Results.Forbid();
@@ -124,6 +124,17 @@ public static class OperationsConsolidationItineraryEndpoints
             var admin=OperationsCaseAccess.IsSystemAdministrator(http.User);
             var company=await access.ResolveCompanyIdAsync(http.User,ct);
             if (!admin && !company.HasValue) return Results.Forbid();
+            OperationsCase? planningCase = null;
+            OperationsItineraryLeg? planningLeg = null;
+            if (planningCaseId.HasValue || planningLegId.HasValue)
+            {
+                if (!planningCaseId.HasValue || !planningLegId.HasValue ||
+                    !ConsolidationItineraryAccess.HasAction(http.User, ConsolidationItineraryAccess.Link)) return Results.Forbid();
+                planningCase = await db.Cases.AsNoTracking().SingleOrDefaultAsync(c => c.Id == planningCaseId, ct);
+                if (planningCase is null || !await OperationsWorkflow2027Endpoints.CanPlanAsync(http, db, planningCase, ct)) return Results.Forbid();
+                planningLeg = await db.ItineraryLegs.AsNoTracking().SingleOrDefaultAsync(l => l.Id == planningLegId && l.CaseId == planningCaseId, ct);
+                if (planningLeg is null) return Results.NotFound();
+            }
             var query=db.ConsolidationSchedules.AsNoTracking().Where(s=>s.Active &&
                 (s.Source=="PRICING" || admin || s.CompanyId==company));
             if (!string.IsNullOrWhiteSpace(modality))
@@ -149,7 +160,12 @@ public static class OperationsConsolidationItineraryEndpoints
             var capabilities = items.Select(s => new {s.Id,s.Name,s.Modality,s.Origin,s.Destination,s.Cutoff,s.Etd,s.Version,s.Source,s.CargoCutoffAt,s.DocumentCutoffAt,s.gcfMaster,
                 canEdit = s.Source == "PRICING" ? policy?.AllowsPricingEdit(s.CompanyId) == true :
                     s.CompanyId.HasValue && policy?.Allows(ConsolidationItineraryAccess.Edit, s.CompanyId.Value, s.Modality, s.Origin, s.Destination) == true,
-                canLink = s.Source == "PRICING"
+                canLink = planningCase != null && planningLeg != null
+                    ? OperationsConsolidationSchedulePolicy.CanLinkLeg(new OperationsConsolidationSchedule
+                        { Id = s.Id, CompanyId = s.CompanyId, Source = s.Source, Active = true, Modality = s.Modality, Name = s.Name,
+                            Origin = s.Origin, Destination = s.Destination }, planningCase,
+                            OperationsWorkflow2027Endpoints.Shipment(planningCase), planningLeg)
+                    : s.Source == "PRICING"
                     ? policy?.AllowsPricing(ConsolidationItineraryAccess.Link, s.Origin, s.Destination) == true
                     : s.CompanyId.HasValue && policy?.Allows(ConsolidationItineraryAccess.Link, s.CompanyId.Value, s.Modality, s.Origin, s.Destination) == true
             });
@@ -388,9 +404,9 @@ public static class OperationsConsolidationItineraryEndpoints
                 (s.Source=="PRICING" || s.CompanyId==company),ct);
             if (schedule is null) return Results.NotFound();
             var policy = await ConsolidationItineraryAccess.LoadAsync(http.User, db, company.Value, ct);
-            if (schedule.Source == "PRICING"
+            if (!input.LegId.HasValue && (schedule.Source == "PRICING"
                 ? !policy.AllowsPricing(ConsolidationItineraryAccess.Link, schedule.Origin, schedule.Destination)
-                : !policy.Allows(ConsolidationItineraryAccess.Link, company.Value, schedule.Modality, schedule.Origin, schedule.Destination)) return Results.Forbid();
+                : !policy.Allows(ConsolidationItineraryAccess.Link, company.Value, schedule.Modality, schedule.Origin, schedule.Destination))) return Results.Forbid();
             var code=input.Idtra?.Trim().ToUpperInvariant();
             if (string.IsNullOrWhiteSpace(code) || code.Length>32) return Results.BadRequest();
             await using var tx=await db.Database.BeginTransactionAsync(ct);
@@ -414,11 +430,10 @@ public static class OperationsConsolidationItineraryEndpoints
                 var owner = regionalHub ? OperationsRegionalHubPolicy.OwnerStageId(leg, legs, now) :
                     OperationsPanamaHandoffPolicy.OwnerStageId(leg, OperationsPanamaHandoffPolicy.Route(legs), now);
                 var ownerStage = await db.CaseStages.AsNoTracking().SingleOrDefaultAsync(s => s.Id == owner && s.CaseId == operation.Id, ct);
-                if (ownerStage is null || ownerStage.Status is not ("READY" or "IN_PROGRESS") ||
-                    !await access.CanEditAssignedStageAsync(owner, http.User, ct) ||
-                    (ownerStage.DepartmentCode is "PANAMA" or "COSTA_RICA" ? !OperationsWorkflow2027Endpoints.HasHubRoadAccess(http, ownerStage.DepartmentCode) :
-                        ownerStage.DepartmentCode != "TRANSITO" || !OperationsCaseAccess.HasScope(http.User, "operations.transit.update")))
+                if (ownerStage is null || !await OperationsWorkflow2027Endpoints.CanPlanAsync(http, db, operation, ct))
                     return Results.Forbid();
+                // Route compatibility and draft-only protection below apply to every planner,
+                // regardless of which department owns the eventual execution.
                 var shared = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
                 var shipment = shared["shipmentType"]?.ToString()?.Trim().ToUpperInvariant() ?? operation.ModalityCode;
                 if (!OperationsConsolidationSchedulePolicy.CanLinkLeg(schedule, operation, shipment, leg))
@@ -440,6 +455,11 @@ public static class OperationsConsolidationItineraryEndpoints
                     var transport = await db.ConsolidationTransport.AsNoTracking().Include(x => x.Equipment).SingleOrDefaultAsync(x => x.ScheduleId == id, ct);
                     if (transport is not null)
                         await OperationsConsolidationTransportSynchronizer.SynchronizeAsync(db, schedule, transport, OperationsCaseAccess.UserId(http.User)!.Value, ct, operation.Id);
+                    else
+                    {
+                        await OperationsChecklistSynchronizer.ReconcileAsync(db, operation.Id, ct);
+                        await db.SaveChangesAsync(ct);
+                    }
                 }
                 catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" }); }
                 await tx.CommitAsync(ct);

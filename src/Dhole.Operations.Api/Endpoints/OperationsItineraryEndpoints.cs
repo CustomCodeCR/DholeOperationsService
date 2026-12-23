@@ -82,7 +82,8 @@ public static class OperationsItineraryEndpoints
                     authorized.Add(stage.Id);
 
             var workflowEnabled = config.GetValue<bool>("OperationsWorkflow2027:Enabled");
-            var canPrepare = workflowEnabled && await OperationsWorkflow2027Endpoints.CanPlanAsync(http, db, operation, ct) && operation.Status is ("ACTIVE" or "OPEN" or "APERTURA_VALIDADA");
+            var sharedPlanner = workflowEnabled && await OperationsWorkflow2027Endpoints.CanPlanAsync(http, db, operation, ct);
+            var canPrepare = sharedPlanner && Has(http, "dhole.operations.workflow.prepare") && Has(http, "dhole.operations.itinerary.save-draft");
             var editableDestinations = new HashSet<Guid>();
             if (workflowEnabled && Has(http, "operations.destination.update"))
                 foreach (var stage in stages.Where(s => authorized.Contains(s.Id) && OperationsItineraryPolicy.DestinationCountry(s.DepartmentCode) != null && s.Status is ("READY" or "IN_PROGRESS")))
@@ -130,7 +131,7 @@ public static class OperationsItineraryEndpoints
                     previous?.ActualArrivalAtUtc, leg.Sequence == 1, previous?.DestinationKind == "NONE" || previous?.DestinationExecutionJson != null,
                     originCompleted, now, now);
             }
-            bool CanLinkConsolidation(OperationsItineraryLeg leg) => CanEditLeg(leg) &&
+            bool CanLinkConsolidation(OperationsItineraryLeg leg) => (CanEditLeg(leg) || sharedPlanner) &&
                 (Has(http, "dhole.operations.consolidation-itineraries.link-case") &&
                 Has(http, "dhole.operations.consolidation-itineraries.view")) &&
                 OperationsConsolidationSchedulePolicy.LegScheduleModality(shipment, leg) != null &&
@@ -138,14 +139,14 @@ public static class OperationsItineraryEndpoints
             // Panama receives only its road leg; no other country's destination profile is exposed.
             bool CanEditEstimate(OperationsItineraryLeg leg) =>
                 Has(http, "dhole.operations.itinerary.edit-estimates") &&
-                (CanEditLeg(leg) || canPrepare) && leg.Status is not ("COMPLETED" or "CANCELLED") &&
+                (CanEditLeg(leg) || sharedPlanner) && leg.Status is not ("COMPLETED" or "CANCELLED") &&
                 operation.Status is not ("COMPLETED" or "CANCELLED");
             object ProjectLeg(OperationsItineraryLeg x, bool execution) => new {
                     x.Id, x.Sequence, x.TransportCode, x.FromLocationId, x.ToLocationId, x.FromLabel, x.ToLabel,
                     x.FromCountryCode, x.ToCountryCode, x.Status, x.Version,
-                    consolidationScheduleId = execution ? x.ConsolidationScheduleId : null, consolidationReference = x.ConsolidationReferenceSnapshot,
+                    consolidationScheduleId = execution || sharedPlanner ? x.ConsolidationScheduleId : null, consolidationReference = x.ConsolidationReferenceSnapshot,
                     sharedTransport = x.ConsolidationTransportSnapshotJson is null ? (JsonElement?)null : JsonSerializer.Deserialize<JsonElement>(x.ConsolidationTransportSnapshotJson),
-                    canLinkConsolidation = execution && CanLinkConsolidation(x),
+                    canLinkConsolidation = (execution || sharedPlanner) && CanLinkConsolidation(x),
                     x.PlannedDepartureAtUtc, x.PlannedArrivalAtUtc, x.EstimatedDepartureAtUtc, x.EstimatedArrivalAtUtc,
                     x.ActualDepartureAtUtc, x.ActualArrivalAtUtc,
                     x.EstimatedDepartureOffsetMinutes, x.EstimatedArrivalOffsetMinutes, x.EstimatedDepartureSource, x.EstimatedArrivalSource,
@@ -167,7 +168,7 @@ public static class OperationsItineraryEndpoints
                       authorized.Contains(x.TransitStageId) && stages.Any(s => s.Id == x.TransitStageId && s.DepartmentCode == "TRANSITO"))
                 .Select(x => ProjectLeg(x, true)).ToArray();
             // Separate shared planning projection: never grants movement, linking or profile access.
-            var sharedPlanningLegs = canPrepare ? legs.Where(CanEditEstimate).Select(x => ProjectLeg(x, false)).ToArray() : Array.Empty<object>();
+            var sharedPlanningLegs = sharedPlanner ? legs.Select(x => ProjectLeg(x, false)).ToArray() : Array.Empty<object>();
             // No full itinerary, other-country location, provider, price or task
             // data is included in the country-specific projection.
             var visibleDestinations = legs.Where(x => x.DestinationStageId.HasValue && (x.DestinationKind is "FINAL" or "ENTRY_TRANSFER") &&
@@ -202,7 +203,7 @@ public static class OperationsItineraryEndpoints
             // A case-authorized Transit reader needs route continuity even when
             // Panama owns an outgoing leg. This is a read-only summary, not a
             // grant to access destination profiles or mutate another stage.
-            var canReadRouteOverview =
+            var canReadRouteOverview = sharedPlanner ||
                 (Has(http, "operations.transit.read") && await access.CanReadTrackingStageAsync(id, "TRANSITO", http.User, ct)) ||
                 (Has(http, "operations.origin.read") && await access.CanReadTrackingStageAsync(id, "COORDINACION_ORIGEN", http.User, ct));
             if (!canReadRouteOverview && Has(http, "operations.destination.read"))
@@ -244,7 +245,10 @@ public static class OperationsItineraryEndpoints
                 x.EstimatedDepartureAtUtc, x.EstimatedArrivalAtUtc,
                 x.ActualDepartureAtUtc, x.ActualArrivalAtUtc
             }).Cast<object>().ToArray() : Array.Empty<object>();
-            return Results.Ok(new { caseId = id, caseVersion = operation.Version, enabled = true, workflowEnabled, canPrepare,
+            var planningServices = sharedPlanner ? await db.CaseServiceLines.AsNoTracking()
+                .Where(s => s.CaseId == id && !s.RequiresPricingReview)
+                .Select(s => new { s.Id, s.ServiceCode, s.ServiceName }).ToArrayAsync(ct) : null;
+            return Results.Ok(new { caseId = id, caseVersion = operation.Version, enabled = true, workflowEnabled, canPrepare, planningServices,
                 canCompleteDocumentation, documentationStageVersion = canCompleteDocumentation ? documentation!.Version : (long?)null,
                 transit, sharedPlanningLegs, canRevisePlan, destinations = sections, panamaHandoff, regionalHub, routeOverview, expectedHubRoute });
         });
@@ -255,8 +259,7 @@ public static class OperationsItineraryEndpoints
             if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.itinerary.save-draft")) return Results.Forbid();
             if (!Enabled(config)) return Results.Conflict(new { code = "OPERATIONS_ITINERARY_DISABLED" });
             var actor = OperationsCaseAccess.UserId(http.User);
-            if (actor is null || !Has(http, "operations.itinerary.configure") ||
-                !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
+            if (actor is null || !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
             if (input.RequestId == Guid.Empty || input.ExpectedCaseVersion < 1 ||
                 input.Legs is null || input.Legs.Length is < 1 or > 20 || input.Legs.Any(x => x is null))
                 return Results.BadRequest(new { code = "OPERATIONS_ITINERARY_INVALID" });
@@ -319,6 +322,7 @@ public static class OperationsItineraryEndpoints
                 if (stages.Any(s => s.DepartmentCode == "TRANSITO" && TransitTracking.Read(s.TransitTrackingJson).LegacyArrivalAt.HasValue))
                     return Results.Conflict(new { code = "OPERATIONS_LEGACY_ARRIVAL_ALREADY_RECORDED" });
                 var sharedPlanner = await OperationsWorkflow2027Endpoints.CanPlanAsync(http, db, operation, ct);
+                if (!sharedPlanner) return Results.Forbid();
                 foreach (var leg in input.Legs)
                 {
                     if (!stages.Any(s => s.Id == leg.TransitStageId && s.DepartmentCode == "TRANSITO") ||
