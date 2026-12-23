@@ -54,4 +54,18 @@ public sealed class OperationsItineraryEditPolicyTests
         leg.Status = "IN_PROGRESS";
         Assert.IsFalse(OperationsItineraryEditPolicy.CanSupersedeDraft(leg));
     }
+    [TestMethod]
+    public void SharedPlanningNeverRewritesLinkedOrExecutedLegs()
+    {
+        var leg = new OperationsItineraryLeg();
+        Assert.IsTrue(OperationsItineraryEditPolicy.CanReviseSharedDraft(leg));
+        leg.ConsolidationScheduleId = Guid.NewGuid();
+        Assert.IsFalse(OperationsItineraryEditPolicy.CanReviseSharedDraft(leg));
+        leg.ConsolidationScheduleId = null;
+        leg.SrmProviderId = Guid.NewGuid();
+        Assert.IsFalse(OperationsItineraryEditPolicy.CanReviseSharedDraft(leg));
+        leg.SrmProviderId = null;
+        leg.ActualDepartureAtUtc = DateTimeOffset.UtcNow;
+        Assert.IsFalse(OperationsItineraryEditPolicy.CanReviseSharedDraft(leg));
+    }
 }

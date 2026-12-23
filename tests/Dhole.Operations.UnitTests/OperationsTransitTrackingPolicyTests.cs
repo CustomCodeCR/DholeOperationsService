@@ -71,7 +71,7 @@ public sealed class OperationsTransitTrackingPolicyTests
         Assert.IsFalse(OperationsTransitTrackingPolicy.OriginReceived(true, null, now));
         Assert.IsFalse(OperationsTransitTrackingPolicy.OriginReceived(true, now.AddDays(1), now));
         Assert.IsTrue(OperationsTransitTrackingPolicy.FactManaged("TRANSIT_2027_DESTINATION_HANDOVER"));
-        Assert.IsFalse(OperationsTransitTrackingPolicy.FactManaged("TRANSIT_TRACKING"));
+        Assert.IsTrue(OperationsTransitTrackingPolicy.FactManaged("TRANSIT_TRACKING"));
     }
     [TestMethod]
     public void DirectArrivalRequiresRealDepartureAndNoLegs()
@@ -150,5 +150,25 @@ public sealed class OperationsTransitTrackingPolicyTests
         Assert.IsTrue(OperationsTransitTrackingPolicy.Valid("ROAD","IN_TRANSIT","TRACKING","","Observación",null,now,null,now));
         Assert.IsTrue(OperationsTransitTrackingPolicy.Valid("AIR","IN_TRANSIT","TRACKING","","",null,now,null,now,independentChange:true));
         Assert.IsFalse(OperationsTransitTrackingPolicy.Valid("ROAD","AT_BORDER","BORDER","Lugar","",null,now,null,now));
+    }
+    [TestMethod]
+    public void PersistedRouteAndTrackingCompleteDataTasksNotMovementOrHandoff()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var operation = new Dhole.Operations.Domain.Models.OperationsCase();
+        var leg = new Dhole.Operations.Domain.Models.OperationsItineraryLeg {
+            Sequence = 1, FromLocationId = Guid.NewGuid(), ToLocationId = Guid.NewGuid(), TransportCode = "MARITIME"
+        };
+        var tracking = new TransitTracking([new(Guid.NewGuid(),"IN_TRANSIT","",now,null,"TRACKING","",null,Guid.NewGuid())]);
+        bool Fact(string rule, TransitTracking data) => OperationsTransitTrackingPolicy.CurrentChecklistFact(rule, operation,
+            new System.Text.Json.Nodes.JsonObject(), data, false, null, [leg], [], now);
+        Assert.IsTrue(Fact("TRANSIT_2027_ITINERARY", new TransitTracking([])));
+        Assert.IsTrue(Fact("TRANSIT_TRACKING", tracking));
+        Assert.IsFalse(Fact("TRANSIT_TRACKING", new TransitTracking([])));
+        Assert.IsFalse(Fact("TRANSIT_2027_DESTINATION_HANDOVER", tracking));
+        Assert.IsNull(leg.ActualDepartureAtUtc);
+        Assert.IsNull(leg.ActualArrivalAtUtc);
+        leg.ToLocationId = leg.FromLocationId;
+        Assert.IsFalse(Fact("TRANSIT_2027_ITINERARY", new TransitTracking([])));
     }
 }
