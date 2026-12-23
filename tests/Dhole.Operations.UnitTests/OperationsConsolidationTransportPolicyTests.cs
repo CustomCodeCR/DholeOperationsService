@@ -92,4 +92,33 @@ public sealed class OperationsConsolidationTransportPolicyTests
         operation.Status = "CLOSED";
         Assert.IsFalse(OperationsConsolidationTransportPolicy.AppliesToLeg(road, operation, leg, "LCL"));
     }
+    [TestMethod]
+    public void CaseEditsCannotOverwriteOrForgeLinkedTransport()
+    {
+        var owning = Guid.NewGuid();
+        var previous = new System.Text.Json.Nodes.JsonObject
+        {
+            ["sharedItineraryId"] = owning.ToString(),
+            ["sharedTransport"] = new System.Text.Json.Nodes.JsonObject
+            {
+                ["scheduleId"] = owning.ToString(), ["modality"] = "LCL",
+                ["booking"] = "SHARED-BK", ["eta"] = "2027-01-10", ["vessel"] = "Shared vessel"
+            }
+        };
+        var data = new System.Text.Json.Nodes.JsonObject
+        {
+            ["sharedItineraryId"] = owning.ToString(), ["bookingNumber"] = "manual",
+            ["eta"] = "2027-01-20", ["sharedTransport"] = "forged", ["clientPoReference"] = "PO-123"
+        };
+        OperationsConsolidationTransportProjection.PreserveInheritedOrigin(data, previous);
+        Assert.AreEqual("SHARED-BK", data["bookingNumber"]?.ToString());
+        Assert.AreEqual("2027-01-10", data["eta"]?.ToString());
+        Assert.AreEqual("Shared vessel", data["departureVessel"]?.ToString());
+        Assert.AreEqual("PO-123", data["clientPoReference"]?.ToString());
+        data["sharedItineraryId"] = Guid.NewGuid().ToString();
+        data["bookingNumber"] = "NEW";
+        OperationsConsolidationTransportProjection.PreserveInheritedOrigin(data, previous);
+        Assert.AreEqual("NEW", data["bookingNumber"]?.ToString());
+        Assert.AreEqual(owning.ToString(), data["sharedTransport"]?["scheduleId"]?.ToString());
+    }
 }
