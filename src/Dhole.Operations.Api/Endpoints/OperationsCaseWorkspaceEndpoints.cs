@@ -34,7 +34,7 @@ public static class OperationsCaseWorkspaceEndpoints
 
     public sealed record UpdateOriginStatusRequest(long ExpectedVersion, string StatusCode);
     public sealed record ConfirmOriginWeightRequest(long ExpectedVersion, decimal Value, string Unit);
-    public sealed record UpdateOriginPlanningRequest(long ExpectedVersion, string? Etd, string? Eta, string? ConsolidationReference, string? ClientPoReference = null, string? InvoiceReference = null, string? ConsolidationId = null, int? ConsolidationNumber = null, string? BookingNumber = null, string? BookingConfirmedDate = null, string? ShippingOrderDate = null, Dictionary<string, JsonElement>? OriginDetails = null, Dictionary<string, OperationsOpeningCatalogValidator.OriginRouteSelection>? Route = null, string? Incoterm = null, decimal? ActualWeightValue = null, string? ActualWeightUnit = null, string? ShipmentType = null, string? TransportType = null, Guid? CarrierId = null, Guid? AgentId = null, string? Airline = null, string? ItineraryId = null, string? GcfMode = null, string? GcfValue = null, JsonElement? PickupLocations = null, Guid? PickupServiceId = null, Guid? OriginTeamId = null, Guid? OriginUserId = null, PlannedEquipment[]? Equipment = null, bool GeneralEdit = false, Guid? AssignmentStageId = null, Guid? AssignmentTeamId = null, Guid? AssignmentUserId = null, OperationsCargoDetailEndpoints.Edit? Cargo = null, UpdateOriginStatusRequest? Status = null, string? PreviousInvoiceReference = null);
+    public sealed record UpdateOriginPlanningRequest(long ExpectedVersion, string? Etd, string? Eta, string? ConsolidationReference, string? ClientPoReference = null, string? InvoiceReference = null, string? ConsolidationId = null, int? ConsolidationNumber = null, string? BookingNumber = null, string? BookingConfirmedDate = null, string? ShippingOrderDate = null, Dictionary<string, JsonElement>? OriginDetails = null, Dictionary<string, OperationsOpeningCatalogValidator.OriginRouteSelection>? Route = null, string? Incoterm = null, decimal? ActualWeightValue = null, string? ActualWeightUnit = null, string? ShipmentType = null, string? TransportType = null, Guid? CarrierId = null, Guid? AgentId = null, string? Airline = null, string? ItineraryId = null, string? GcfMode = null, string? GcfValue = null, JsonElement? PickupLocations = null, Guid? PickupServiceId = null, Guid? OriginTeamId = null, Guid? OriginUserId = null, PlannedEquipment[]? Equipment = null, bool GeneralEdit = false, Guid? AssignmentStageId = null, Guid? AssignmentTeamId = null, Guid? AssignmentUserId = null, OperationsCargoDetailEndpoints.Edit? Cargo = null, UpdateOriginStatusRequest? Status = null, string? PreviousInvoiceReference = null, string? RouteCorrectionReason = null);
     public sealed record PlannedEquipment(Guid EquipmentCatalogId, int Quantity);
 
     public static bool TryExwPickupLocations(JsonElement input, out JsonArray? points)
@@ -737,6 +737,13 @@ public static class OperationsCaseWorkspaceEndpoints
                 x.CaseId == id && x.DepartmentCode == "COORDINACION_ORIGEN", ct);
             if (operation is null || stage is null) return Results.NotFound();
             if (operation.Status is "CANCELLED" or "COMPLETED") return Results.Forbid();
+            // A persisted handoff is authoritative even if a legacy stage has
+            // an inconsistent status. Do not rely on client flags or general
+            // case-edit permission to rewrite transferred Origin information.
+            var originTransferred = stage.Status == "COMPLETED" ||
+                await db.OriginTransfers.AnyAsync(t => t.CaseId == id && t.OriginStageId == stage.Id, ct);
+            if (originTransferred && !OperationsCaseAccess.HasTransferredOriginCorrectionRole(http.User))
+                return Results.Forbid();
             if (input.GeneralEdit)
             {
                 if (!await access.CanEditGeneralCaseAsync(id, http.User, ct)) return Results.Forbid();
@@ -745,6 +752,42 @@ public static class OperationsCaseWorkspaceEndpoints
                 !await access.CanEditAssignedStageAsync(stage.Id, http.User, ct)) return Results.Forbid();
             if (operation.Version != input.ExpectedVersion)
                 return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT", currentVersion = operation.Version });
+            // A documentary rectification is a separate, narrow action. It must
+            // never fall through to the legacy general replan/unlink logic.
+            if (input.RouteCorrectionReason is not null)
+            {
+                if (!input.GeneralEdit || !OperationsCaseAccess.HasTransferredOriginCorrectionRole(http.User))
+                    return Results.Forbid();
+                if (input.Route is not { Count: 1 } || !input.Route.TryGetValue("pol", out var correctedPol) || correctedPol is null ||
+                    input != new UpdateOriginPlanningRequest(input.ExpectedVersion, null, null, null,
+                        Route: input.Route, GeneralEdit: true, RouteCorrectionReason: input.RouteCorrectionReason))
+                    return Results.BadRequest(new { code = "OPERATIONS_POL_CORRECTION_INVALID" });
+                var correctionOpening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
+                var correctionTransport = OperationsOriginTransport.Terminal(OperationsOriginTransport.Normalize(
+                    correctionOpening["transportType"]?.ToString(), operation.ModalityCode));
+                var verified = await catalog.ValidateOriginRouteAsync("pol", correctedPol, correctionTransport,
+                    http.Request.Headers.Authorization.ToString(), ct);
+                if (verified.ErrorCode is not null) return Results.Json(new { code = verified.ErrorCode }, statusCode: verified.StatusCode);
+                if (verified.CountryCode is null) return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_ROUTE_COUNTRY_UNVERIFIED" });
+                var previousOpening = operation.OpeningDataJson;
+                var correctionVersion = operation.Version;
+                var error = await OperationsPolCorrection.ApplyAsync(db, operation, stage, actor.Value,
+                    correctedPol.Id, correctedPol.Code, correctedPol.Label, verified.CountryCode, correctionTransport,
+                    input.RouteCorrectionReason, ct);
+                if (error is not null) return Results.Conflict(new { code = error });
+                if (operation.Version == correctionVersion) return Results.Ok(new { operation.Id, operation.Version });
+                await OperationsCommercialReviewEndpoints.TryQueueRouteCommercialReviewAsync(operation, previousOpening,
+                    operation.ModalityCode, actor.Value, http, access, db, configuration, ct, operation.Version);
+                try
+                {
+                    await db.SaveChangesAsync(ct);
+                    await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);
+                    await db.SaveChangesAsync(ct);
+                    await tx.CommitAsync(ct);
+                }
+                catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" }); }
+                return Results.Ok(new { operation.Id, operation.Version });
+            }
             var data = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
             var previousGcf = data["gcf"]?.ToString();
             var previousData = (JsonObject)data.DeepClone();

@@ -23,6 +23,8 @@ public sealed class OperationsItineraryLeg
     public string? DestinationExecutionJson { get; set; }
     public string? DestinationDraftJson { get; set; }
     public Guid? SrmProviderId { get; set; }
+    public Guid? ConsolidationScheduleId { get; set; }
+    public string? ConsolidationReferenceSnapshot { get; set; }
     public DateTimeOffset? PlannedDepartureAtUtc { get; set; }
     public DateTimeOffset? PlannedArrivalAtUtc { get; set; }
     public DateTimeOffset? EstimatedDepartureAtUtc { get; set; }
