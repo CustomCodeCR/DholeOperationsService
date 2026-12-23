@@ -207,6 +207,9 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
             e.Property(x => x.FromCountryCode).HasMaxLength(2).IsRequired();
             e.Property(x => x.ToCountryCode).HasMaxLength(2).IsRequired();
             e.Property(x => x.DestinationKind).HasMaxLength(20).IsRequired();
+            e.Property(x => x.ConsolidationReferenceSnapshot).HasMaxLength(200);
+            e.HasIndex(x => x.ConsolidationScheduleId);
+            e.HasOne<OperationsConsolidationSchedule>().WithMany().HasForeignKey(x => x.ConsolidationScheduleId).OnDelete(DeleteBehavior.Restrict);
             e.Property(x => x.DestinationExecutionJson).HasColumnType("jsonb");
             e.Property(x => x.DestinationDraftJson).HasColumnType("jsonb");
             e.Property(x => x.EstimatedDepartureSource).HasMaxLength(30);

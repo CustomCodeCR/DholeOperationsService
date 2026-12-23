@@ -33,6 +33,12 @@ public static class OperationsWorkflow2027Endpoints
     internal static bool HasPanamaRoadAccess(HttpContext http) =>
         Has(http, "operations.panama.manage") && Has(http, "operations.destination.read") &&
         Has(http, "operations.destination.update") && CountryGrant(http, "PA");
+    internal static bool HasHubRoadAccess(HttpContext http, string department) =>
+        department == "PANAMA" ? HasPanamaRoadAccess(http) :
+        department == "COSTA_RICA" && Has(http, "operations.destination.read") &&
+        Has(http, "operations.destination.update") && CountryGrant(http, "CR");
+    internal static string Shipment(OperationsCase operation) =>
+        OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson))["shipmentType"]?.ToString()?.Trim().ToUpperInvariant() ?? operation.ModalityCode;
     private static bool Open(OperationsCase c) => c.Status is "ACTIVE" or "OPEN" or "APERTURA_VALIDADA";
     public static async Task<bool> CanPlanAsync(HttpContext http, OperationsDbContext db, OperationsCase operation, CancellationToken ct)
     {
@@ -139,14 +145,17 @@ public static class OperationsWorkflow2027Endpoints
                 var stages = await db.CaseStages.Where(s => s.CaseId == id).ToListAsync(ct);
                 var route = OperationsPanamaHandoffPolicy.Route(legs);
                 var now = DateTimeOffset.UtcNow;
-                var panamaOwns = OperationsPanamaHandoffPolicy.PanamaOwns(leg, route, now);
-                var ownerId = OperationsPanamaHandoffPolicy.OwnerStageId(leg, route, now);
-                var transit = stages.SingleOrDefault(s => s.Id == ownerId && s.DepartmentCode == (panamaOwns ? "PANAMA" : "TRANSITO"));
-                if (!(panamaOwns ? HasPanamaRoadAccess(http) : Has(http, "operations.transit.read") && Has(http, "operations.transit.update")) ||
+                var regionalHub = OperationsRegionalHubPolicy.IsRoute(legs, Shipment(operation));
+                var ownerId = regionalHub ? OperationsRegionalHubPolicy.OwnerStageId(leg, legs, now) : OperationsPanamaHandoffPolicy.OwnerStageId(leg, route, now);
+                var ownerDepartment = regionalHub ? OperationsRegionalHubPolicy.OwnerDepartment(leg, legs, now) :
+                    OperationsPanamaHandoffPolicy.PanamaOwns(leg, route, now) ? "PANAMA" : "TRANSITO";
+                var transit = stages.SingleOrDefault(s => s.Id == ownerId && s.DepartmentCode == ownerDepartment);
+                if (!(ownerDepartment != "TRANSITO" ? HasHubRoadAccess(http, ownerDepartment) : Has(http, "operations.transit.read") && Has(http, "operations.transit.update")) ||
                     !await access.CanEditAssignedStageAsync(ownerId, http.User, ct)) return Results.Forbid();
                 if (transit is null || transit.Status is not ("READY" or "IN_PROGRESS"))
                     return Results.Conflict(new { code = "OPERATIONS_TRANSIT_NOT_ASSIGNED" });
-                var panamaHandoff = route != null && (route.Entry.Id == leg.Id || panamaOwns);
+                var panamaHandoff = route != null && (route.Entry.Id == leg.Id || ownerDepartment == "PANAMA");
+                var automaticHandoff = regionalHub || panamaHandoff;
                 var actual = input.ActualAt.ToUniversalTime();
                 var existing = input.Kind == "DEPARTURE" ? leg.ActualDepartureAtUtc : leg.ActualArrivalAtUtc;
                 if (existing.HasValue)
@@ -173,7 +182,7 @@ public static class OperationsWorkflow2027Endpoints
                     // Final arrival is a physical fact, not the administrative handoff.
                     // The independent handoff command verifies the checklist and queues Destination.
                     var finalArrival = leg.DestinationKind == "FINAL" && legs.Where(x => x.TransitStageId == transit.Id && x.Id != leg.Id).All(x => x.Status == "COMPLETED");
-                    if (!panamaHandoff && !finalArrival && legs.Where(x => x.TransitStageId == transit.Id && x.Id != leg.Id).All(x => x.Status == "COMPLETED"))
+                    if (!automaticHandoff && !finalArrival && legs.Where(x => x.TransitStageId == transit.Id && x.Id != leg.Id).All(x => x.Status == "COMPLETED"))
                     {
                         var checklistBlocked = await OperationsStageChecklistGate.CheckAsync(db, operation, transit, actor.Value, null, ct);
                         if (checklistBlocked is not null) return checklistBlocked;
@@ -187,24 +196,27 @@ public static class OperationsWorkflow2027Endpoints
                             (leg.DestinationKind == "ENTRY_TRANSFER" && (!leg.DestinationServiceLineId.HasValue ||
                                 !await db.CaseServiceLines.AnyAsync(x => x.Id == leg.DestinationServiceLineId && x.CaseId == id && !x.RequiresPricingReview, ct))))
                             return Results.Conflict(new { code = "OPERATIONS_DESTINATION_UNVERIFIED" });
-                        if (!panamaHandoff && !finalArrival && destination.Status == "WAITING_ARRIVAL")
+                        if (!automaticHandoff && !finalArrival && destination.Status == "WAITING_ARRIVAL")
                             Queue(db, operation, destination, actor.Value, leg.Id);
                     }
                     leg.ActualArrivalAtUtc = actual; leg.Status = "COMPLETED";
-                    if (!panamaHandoff && !finalArrival && legs.Where(x => x.TransitStageId == transit.Id).All(x => x.Status == "COMPLETED"))
+                    if (!automaticHandoff && !finalArrival && legs.Where(x => x.TransitStageId == transit.Id).All(x => x.Status == "COMPLETED"))
                         await Complete(db, transit, now, ct);
                 }
                 leg.Version++;
                 OperationsAuditWriter.Case(db, id, transit.Id, actor.Value, "operations.itinerary.actual.confirmed", null,
                     new { legId, input.Kind, actual, evidence = input.Evidence.Trim(), leg.Version });
-                if (panamaHandoff && input.Kind == "ARRIVAL")
+                if (automaticHandoff && input.Kind == "ARRIVAL")
                 {
                     // The actual event and transfer are one transaction. Reconcile real
                     // checklist facts first; do not require future road dates or mark unrelated tasks complete.
                     await db.SaveChangesAsync(ct);
                     await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);
                     await db.SaveChangesAsync(ct);
-                    if (!await OperationsPanamaHandoff.ApplyAsync(db, operation, route!, stages, actor.Value, now, ct))
+                    var handoffDone = regionalHub
+                        ? await OperationsRegionalHubHandoff.ApplyAsync(db, operation, legs, leg, stages, actor.Value, now, ct)
+                        : await OperationsPanamaHandoff.ApplyAsync(db, operation, route!, stages, actor.Value, now, ct);
+                    if (!handoffDone)
                         return Results.Conflict(new { code = "OPERATIONS_DESTINATION_UNVERIFIED" });
                 }
                 await Changed(db, operation, ct);
@@ -324,8 +336,11 @@ public static class OperationsWorkflow2027Endpoints
                     fields = input.Fields.ToDictionary(x => x.Key, x => x.Value.Trim()), evidence = input.Evidence.Trim(), completedBy = actor.Value, completedAtUtc = now });
                 leg.Version++;
                 var panamaRoute = OperationsPanamaHandoffPolicy.Route(legs);
-                var keepsRoadResponsibility = panamaRoute != null && panamaRoute.Entry.Id == leg.Id &&
-                    !OperationsPanamaHandoffPolicy.Arrived(panamaRoute.Road, now);
+                var regionalHub = OperationsRegionalHubPolicy.IsRoute(legs.OrderBy(l=>l.Sequence).ToArray(), Shipment(operation));
+                var nextHubLeg = regionalHub ? legs.FirstOrDefault(l=>l.Sequence==leg.Sequence+1 && l.Status!="CANCELLED") : null;
+                var keepsRoadResponsibility = (panamaRoute != null && panamaRoute.Entry.Id == leg.Id &&
+                    !OperationsPanamaHandoffPolicy.Arrived(panamaRoute.Road, now)) ||
+                    (nextHubLeg != null && !OperationsPanamaHandoffPolicy.Arrived(nextHubLeg, now));
                 if (!keepsRoadResponsibility && legs.Where(l => l.DestinationStageId == stage.Id && l.Status != "CANCELLED").All(l => l.DestinationExecutionJson != null))
                     await Complete(db, stage, now, ct);
                 else if (keepsRoadResponsibility && stage.Status == "READY")

@@ -813,7 +813,7 @@ public static class OperationsCommercialReviewEndpoints
     // command's durable business identity and lock, never a second Pricing API.
     internal static async Task TryQueueRouteCommercialReviewAsync(OperationsCase operation,
         string previousOpeningJson, string previousModality, Guid actor, HttpContext http,
-        OperationsCaseAccess access, OperationsDbContext db, IConfiguration configuration, CancellationToken ct)
+        OperationsCaseAccess access, OperationsDbContext db, IConfiguration configuration, CancellationToken ct, long? eventVersion = null)
     {
         if (operation.SourceQuoteId is null || operation.SourceQuoteOptionId is null ||
             !(await CanRequestDiscrepancyAsync(operation, http, access, db, ct) ||
@@ -859,7 +859,7 @@ public static class OperationsCommercialReviewEndpoints
         db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.discrepancy.detected.v1",
             JsonSerializer.Serialize(new { caseId = operation.Id, reviewRequestId = review.Id,
                 severity = OperationsQuoteComparison.RequiresFullRequotation(current, CostThreshold(configuration)) ? "RED" : "YELLOW",
-                version = operation.Version + 1 })));
+                version = eventVersion ?? operation.Version + 1 })));
     }
 
     // Reuse the same durable quote-discrepancy queue and identity. Do not edit
