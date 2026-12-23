@@ -26,6 +26,7 @@ SHADOW_TABLES = [
     "manual_draft_relational_exceptions",
     "manual_draft_relational_settings",
     "opening_relational_settings",
+    "operations_relational_authority_settings",
     "operations_case_cargo_details",
     "operations_case_cargo_lines",
     "operations_case_equipment_unit_weights",
@@ -86,7 +87,7 @@ SHADOW_TABLES = [
     "transit_relational_settings"
 ]
 AREAS = {area: ("review" if area == "commercial_review" else area) for area in evidence.VIEWS}
-MIGRATIONS = ["202612220950_OperationsRelationalCargoShadow","202612220951_OperationsRelationalOpeningShadow","202612220952_OperationsRelationalTransitShadow","202612220953_OperationsRelationalDestinationShadow","202612220954_OperationsRelationalDraftShadow","202612220955_OperationsRelationalReviewShadow","202612220956_OperationsRelationalCargoAuthority","202612220957_OperationsRelationalLegacyOrigin","202612221000_OperationsRelationalManualDraftForm","202612221001_OperationsRelationalOpeningExtensions"]
+MIGRATIONS = ["202612220950_OperationsRelationalCargoShadow","202612220951_OperationsRelationalOpeningShadow","202612220952_OperationsRelationalTransitShadow","202612220953_OperationsRelationalDestinationShadow","202612220954_OperationsRelationalDraftShadow","202612220955_OperationsRelationalReviewShadow","202612220956_OperationsRelationalCargoAuthority","202612220957_OperationsRelationalLegacyOrigin","202612221000_OperationsRelationalManualDraftForm","202612221001_OperationsRelationalOpeningExtensions","202612221002_OperationsRelationalAuthority","202612221003_OperationsRelationalOpeningWriterFields"]
 READ_FLAGS = ("Cargo", "Opening", "Transit", "Destination", "Itinerary", "RoadDraft", "ManualDraft", "HouseBill", "Review")
 IDENTITY_SQL = """SELECT system_identifier::text || '|' ||
   (SELECT oid::text FROM pg_database WHERE datname=current_database()) || '|' ||
@@ -281,9 +282,29 @@ def main():
                 cmd(docker+["pg_restore","--exit-on-error","--file=/dev/null"],stdin=f,stdout=log,stderr=log,text=False)
             if archive_hash(archive)!=checksum or evidence.digest(tables,psql=psql,stderr=log)!=expected:
                 raise RuntimeError("Backup or source changed during paused backup.")
+            # Restore to a uniquely named temporary logical database on the existing staging
+            # instance. No VM, cluster, service or external transfer. Never target the source.
+            clone="operations_restore_"+os.environ["GITHUB_RUN_ID"]+"_"+os.environ.get("GITHUB_RUN_ATTEMPT","1")
+            if not re.fullmatch(r"operations_restore_[0-9]+_[0-9]+",clone) or clone==database or len(clone)>63:
+                raise RuntimeError("Unsafe temporary restore database name.")
+            created=False
+            try:
+                cmd(docker+["createdb","-w","-U",user,"--template=template0",clone],stdout=log,stderr=log)
+                created=True
+                with archive.open("rb") as src:
+                    cmd(docker+["pg_restore","-w","-U",user,"-d",clone,"--exit-on-error","--single-transaction","--no-owner","--no-privileges"],stdin=src,stdout=log,stderr=log,text=False)
+                clone_psql=docker+["psql","-X","-w","-qAt","-v","ON_ERROR_STOP=1","-U",user,"-d",clone]
+                if cmd(clone_psql+["-c","SELECT current_database()"],stderr=log).stdout.strip()!=clone:
+                    raise RuntimeError("Restore identity mismatch.")
+                if evidence.digest(tables,psql=clone_psql,stderr=log)!=expected:
+                    raise RuntimeError("Temporary restored database differs from backup source.")
+                print("Temporary PostgreSQL restore verified: original row hashes and cardinality identical.",flush=True)
+            finally:
+                if created:
+                    cmd(docker+["dropdb","-w","-U",user,clone],stdout=log,stderr=log)
             save(root/"backup-proof.json",{"sha256":checksum,"bytes":archive.stat().st_size,
                 "original_tables":len(tables),"original_rows":sum(x["count"] for x in expected.values()),
-                "archive_verified_readable":True,"restore_tested":False})
+                "archive_verified_readable":True,"restore_tested":True})
             print(json.dumps({"backup_verified":True,"bytes":archive.stat().st_size,"original_tables":len(tables),
                               "original_rows":sum(x["count"] for x in expected.values())}),flush=True)
             sessions(log)

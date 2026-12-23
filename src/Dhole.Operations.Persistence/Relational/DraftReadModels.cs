@@ -1,7 +1,8 @@
+using Dhole.Operations.Domain.Models;
 using Microsoft.EntityFrameworkCore;
 namespace Dhole.Operations.Persistence.Relational;
 
-// Read-only keyless query models for SQL-owned shadow tables.
+// Persistent relational entities mapped to existing SQL-managed tables.
 public sealed class RelationalHouseBillDraftDetails
 {
     public Guid CaseId { get; set; }
@@ -108,8 +109,10 @@ internal static partial class OperationsRelationalReadMapping
     {
         model.Entity<RelationalHouseBillDraftDetails>(e =>
         {
-            e.HasNoKey();
-            e.ToView("operations_house_bill_draft_details", "operations");
+            e.HasKey(x => x.CaseId);
+            e.ToTable("operations_house_bill_draft_details", "operations", table => table.ExcludeFromMigrations());
+            e.HasOne<OperationsHouseBillDraft>().WithMany().HasForeignKey(x => x.CaseId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.CaseId).ValueGeneratedNever();
             e.Property(x => x.CaseId).HasColumnName("case_id").HasColumnType("uuid");
             e.Property(x => x.PresentKeys).HasColumnName("present_keys").HasColumnType("text[]");
             e.Property(x => x.ForwardingAgent).HasColumnName("forwarding_agent").HasColumnType("text");
@@ -125,8 +128,10 @@ internal static partial class OperationsRelationalReadMapping
         });
         model.Entity<RelationalRoadDraftDetails>(e =>
         {
-            e.HasNoKey();
-            e.ToView("operations_road_draft_details", "operations");
+            e.HasKey(x => x.CaseId);
+            e.ToTable("operations_road_draft_details", "operations", table => table.ExcludeFromMigrations());
+            e.HasOne<OperationsRoadDocumentDraft>().WithMany().HasForeignKey(x => x.CaseId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.CaseId).ValueGeneratedNever();
             e.Property(x => x.CaseId).HasColumnName("case_id").HasColumnType("uuid");
             e.Property(x => x.PresentKeys).HasColumnName("present_keys").HasColumnType("text[]");
             e.Property(x => x.Issuer).HasColumnName("issuer").HasColumnType("text");
@@ -140,8 +145,11 @@ internal static partial class OperationsRelationalReadMapping
         });
         model.Entity<RelationalRoadDraftCargoLines>(e =>
         {
-            e.HasNoKey();
-            e.ToView("operations_road_draft_cargo_lines", "operations");
+            e.HasKey(x => new { x.CaseId, x.Ordinal });
+            e.ToTable("operations_road_draft_cargo_lines", "operations", table => table.ExcludeFromMigrations());
+            e.HasOne<RelationalRoadDraftDetails>().WithMany().HasForeignKey(x => x.CaseId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.CaseId).ValueGeneratedNever();
+            e.Property(x => x.Ordinal).ValueGeneratedNever();
             e.Property(x => x.CaseId).HasColumnName("case_id").HasColumnType("uuid");
             e.Property(x => x.Ordinal).HasColumnName("ordinal").HasColumnType("bigint");
             e.Property(x => x.PresentKeys).HasColumnName("present_keys").HasColumnType("text[]");
@@ -151,8 +159,10 @@ internal static partial class OperationsRelationalReadMapping
         });
         model.Entity<RelationalRoadDraftReview>(e =>
         {
-            e.HasNoKey();
-            e.ToView("operations_road_draft_review", "operations");
+            e.HasKey(x => x.CaseId);
+            e.ToTable("operations_road_draft_review", "operations", table => table.ExcludeFromMigrations());
+            e.HasOne<RelationalRoadDraftDetails>().WithMany().HasForeignKey(x => x.CaseId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.CaseId).ValueGeneratedNever();
             e.Property(x => x.CaseId).HasColumnName("case_id").HasColumnType("uuid");
             e.Property(x => x.PresentKeys).HasColumnName("present_keys").HasColumnType("text[]");
             e.Property(x => x.InvoiceNumber).HasColumnName("invoice_number").HasColumnType("text");
@@ -184,16 +194,21 @@ internal static partial class OperationsRelationalReadMapping
         });
         model.Entity<RelationalRoadDraftOcrSources>(e =>
         {
-            e.HasNoKey();
-            e.ToView("operations_road_draft_ocr_sources", "operations");
+            e.HasKey(x => new { x.CaseId, x.Ordinal });
+            e.ToTable("operations_road_draft_ocr_sources", "operations", table => table.ExcludeFromMigrations());
+            e.HasOne<RelationalRoadDraftDetails>().WithMany().HasForeignKey(x => x.CaseId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.CaseId).ValueGeneratedNever();
+            e.Property(x => x.Ordinal).ValueGeneratedNever();
             e.Property(x => x.CaseId).HasColumnName("case_id").HasColumnType("uuid");
             e.Property(x => x.Ordinal).HasColumnName("ordinal").HasColumnType("bigint");
             e.Property(x => x.SourceVersionId).HasColumnName("source_version_id").HasColumnType("uuid");
         });
         model.Entity<RelationalManualDraftDetails>(e =>
         {
-            e.HasNoKey();
-            e.ToView("operations_manual_draft_details", "operations");
+            e.HasKey(x => x.DraftId);
+            e.ToTable("operations_manual_draft_details", "operations", table => table.ExcludeFromMigrations());
+            e.HasOne<OperationsManualOpeningDraft>().WithMany().HasForeignKey(x => x.DraftId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.DraftId).ValueGeneratedNever();
             e.Property(x => x.DraftId).HasColumnName("draft_id").HasColumnType("uuid");
             e.Property(x => x.PresentKeys).HasColumnName("present_keys").HasColumnType("text[]");
             e.Property(x => x.SavedAt).HasColumnName("saved_at").HasColumnType("bigint");

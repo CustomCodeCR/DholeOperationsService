@@ -113,7 +113,7 @@ public sealed class OperationsConsolidationScheduleWorker(IServiceScopeFactory s
         // Bounded SQL scan of links whose current projection has not yet been applied.
         // No date/time zone is fabricated for timestamp-based transit legs.
         var cases=await db.Cases.FromSqlRaw("""
-            SELECT c.* FROM operations.operations_cases c
+            SELECT c.* FROM operations.relational_read_operations_cases c
             JOIN operations.operations_consolidation_schedules s ON
               ((s.source='PRICING' AND c.opening_data_json->>'consolidationId'=s.id::text) OR
                (s.source='OPERATIONS' AND c.opening_data_json->>'sharedItineraryId'=s.id::text AND c.company_id=s.company_id))

@@ -1,3 +1,4 @@
+using Dhole.Operations.Domain.Models;
 using Microsoft.EntityFrameworkCore;
 namespace Dhole.Operations.Persistence.Relational;
 // Read-only manual opening form v2 projections.
@@ -184,8 +185,10 @@ internal static partial class OperationsRelationalReadMapping
     {
         model.Entity<RelationalManualDraftForm>(e =>
         {
-            e.HasNoKey();
-            e.ToView("operations_manual_draft_form", "operations");
+            e.HasKey(x => x.DraftId);
+            e.ToTable("operations_manual_draft_form", "operations", table => table.ExcludeFromMigrations());
+            e.HasOne<RelationalManualDraftDetails>().WithMany().HasForeignKey(x => x.DraftId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.DraftId).ValueGeneratedNever();
             e.Property(x => x.DraftId).HasColumnName("draft_id").HasColumnType("uuid");
             e.Property(x => x.PresentKeys).HasColumnName("present_keys").HasColumnType("text[]");
             e.Property(x => x.Provenance).HasColumnName("f_provenance").HasColumnType("text");
@@ -277,8 +280,10 @@ internal static partial class OperationsRelationalReadMapping
         });
         model.Entity<RelationalManualDraftRoute>(e =>
         {
-            e.HasNoKey();
-            e.ToView("operations_manual_draft_route", "operations");
+            e.HasKey(x => x.DraftId);
+            e.ToTable("operations_manual_draft_route", "operations", table => table.ExcludeFromMigrations());
+            e.HasOne<RelationalManualDraftDetails>().WithMany().HasForeignKey(x => x.DraftId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.DraftId).ValueGeneratedNever();
             e.Property(x => x.DraftId).HasColumnName("draft_id").HasColumnType("uuid");
             e.Property(x => x.PresentKeys).HasColumnName("present_keys").HasColumnType("text[]");
             e.Property(x => x.Pol).HasColumnName("f_pol").HasColumnType("text");
@@ -287,8 +292,10 @@ internal static partial class OperationsRelationalReadMapping
         });
         model.Entity<RelationalManualDraftLegacyConditions>(e =>
         {
-            e.HasNoKey();
-            e.ToView("operations_manual_draft_legacy_conditions", "operations");
+            e.HasKey(x => x.DraftId);
+            e.ToTable("operations_manual_draft_legacy_conditions", "operations", table => table.ExcludeFromMigrations());
+            e.HasOne<RelationalManualDraftForm>().WithMany().HasForeignKey(x => x.DraftId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.DraftId).ValueGeneratedNever();
             e.Property(x => x.DraftId).HasColumnName("draft_id").HasColumnType("uuid");
             e.Property(x => x.PresentKeys).HasColumnName("present_keys").HasColumnType("text[]");
             e.Property(x => x.IsImo).HasColumnName("f_is_imo").HasColumnType("boolean");
@@ -296,8 +303,12 @@ internal static partial class OperationsRelationalReadMapping
         });
         model.Entity<RelationalManualDraftStrings>(e =>
         {
-            e.HasNoKey();
-            e.ToView("operations_manual_draft_strings", "operations");
+            e.HasKey(x => new { x.DraftId, x.Kind, x.Ordinal });
+            e.ToTable("operations_manual_draft_strings", "operations", table => table.ExcludeFromMigrations());
+            e.HasOne<RelationalManualDraftForm>().WithMany().HasForeignKey(x => x.DraftId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.DraftId).ValueGeneratedNever();
+            e.Property(x => x.Kind).ValueGeneratedNever();
+            e.Property(x => x.Ordinal).ValueGeneratedNever();
             e.Property(x => x.DraftId).HasColumnName("draft_id").HasColumnType("uuid");
             e.Property(x => x.Kind).HasColumnName("kind").HasColumnType("text");
             e.Property(x => x.Ordinal).HasColumnName("ordinal").HasColumnType("bigint");
@@ -305,8 +316,12 @@ internal static partial class OperationsRelationalReadMapping
         });
         model.Entity<RelationalManualDraftPoints>(e =>
         {
-            e.HasNoKey();
-            e.ToView("operations_manual_draft_points", "operations");
+            e.HasKey(x => new { x.DraftId, x.Kind, x.Ordinal });
+            e.ToTable("operations_manual_draft_points", "operations", table => table.ExcludeFromMigrations());
+            e.HasOne<RelationalManualDraftForm>().WithMany().HasForeignKey(x => x.DraftId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.DraftId).ValueGeneratedNever();
+            e.Property(x => x.Kind).ValueGeneratedNever();
+            e.Property(x => x.Ordinal).ValueGeneratedNever();
             e.Property(x => x.DraftId).HasColumnName("draft_id").HasColumnType("uuid");
             e.Property(x => x.PresentKeys).HasColumnName("present_keys").HasColumnType("text[]");
             e.Property(x => x.Kind).HasColumnName("kind").HasColumnType("text");
@@ -319,8 +334,11 @@ internal static partial class OperationsRelationalReadMapping
         });
         model.Entity<RelationalManualDraftEquipment>(e =>
         {
-            e.HasNoKey();
-            e.ToView("operations_manual_draft_equipment", "operations");
+            e.HasKey(x => new { x.DraftId, x.Ordinal });
+            e.ToTable("operations_manual_draft_equipment", "operations", table => table.ExcludeFromMigrations());
+            e.HasOne<RelationalManualDraftForm>().WithMany().HasForeignKey(x => x.DraftId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.DraftId).ValueGeneratedNever();
+            e.Property(x => x.Ordinal).ValueGeneratedNever();
             e.Property(x => x.DraftId).HasColumnName("draft_id").HasColumnType("uuid");
             e.Property(x => x.PresentKeys).HasColumnName("present_keys").HasColumnType("text[]");
             e.Property(x => x.Ordinal).HasColumnName("ordinal").HasColumnType("bigint");
@@ -332,8 +350,12 @@ internal static partial class OperationsRelationalReadMapping
         });
         model.Entity<RelationalManualDraftEquipmentConditions>(e =>
         {
-            e.HasNoKey();
-            e.ToView("operations_manual_draft_equipment_conditions", "operations");
+            e.HasKey(x => new { x.DraftId, x.EquipmentOrdinal, x.Ordinal });
+            e.ToTable("operations_manual_draft_equipment_conditions", "operations", table => table.ExcludeFromMigrations());
+            e.HasOne<RelationalManualDraftEquipment>().WithMany().HasForeignKey(x => new { x.DraftId, x.EquipmentOrdinal }).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.DraftId).ValueGeneratedNever();
+            e.Property(x => x.EquipmentOrdinal).ValueGeneratedNever();
+            e.Property(x => x.Ordinal).ValueGeneratedNever();
             e.Property(x => x.DraftId).HasColumnName("draft_id").HasColumnType("uuid");
             e.Property(x => x.PresentKeys).HasColumnName("present_keys").HasColumnType("text[]");
             e.Property(x => x.Ordinal).HasColumnName("ordinal").HasColumnType("bigint");
@@ -347,8 +369,11 @@ internal static partial class OperationsRelationalReadMapping
         });
         model.Entity<RelationalManualDraftServices>(e =>
         {
-            e.HasNoKey();
-            e.ToView("operations_manual_draft_services", "operations");
+            e.HasKey(x => new { x.DraftId, x.Ordinal });
+            e.ToTable("operations_manual_draft_services", "operations", table => table.ExcludeFromMigrations());
+            e.HasOne<RelationalManualDraftForm>().WithMany().HasForeignKey(x => x.DraftId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.DraftId).ValueGeneratedNever();
+            e.Property(x => x.Ordinal).ValueGeneratedNever();
             e.Property(x => x.DraftId).HasColumnName("draft_id").HasColumnType("uuid");
             e.Property(x => x.PresentKeys).HasColumnName("present_keys").HasColumnType("text[]");
             e.Property(x => x.Ordinal).HasColumnName("ordinal").HasColumnType("bigint");
@@ -358,8 +383,11 @@ internal static partial class OperationsRelationalReadMapping
         });
         model.Entity<RelationalManualDraftDocuments>(e =>
         {
-            e.HasNoKey();
-            e.ToView("operations_manual_draft_documents", "operations");
+            e.HasKey(x => new { x.DraftId, x.Ordinal });
+            e.ToTable("operations_manual_draft_documents", "operations", table => table.ExcludeFromMigrations());
+            e.HasOne<RelationalManualDraftForm>().WithMany().HasForeignKey(x => x.DraftId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.DraftId).ValueGeneratedNever();
+            e.Property(x => x.Ordinal).ValueGeneratedNever();
             e.Property(x => x.DraftId).HasColumnName("draft_id").HasColumnType("uuid");
             e.Property(x => x.PresentKeys).HasColumnName("present_keys").HasColumnType("text[]");
             e.Property(x => x.Ordinal).HasColumnName("ordinal").HasColumnType("bigint");

@@ -1,7 +1,8 @@
+using Dhole.Operations.Domain.Models;
 using Microsoft.EntityFrameworkCore;
 namespace Dhole.Operations.Persistence.Relational;
 
-// Read-only keyless query models for SQL-owned shadow tables.
+// Persistent relational entities mapped to existing SQL-managed tables.
 public sealed class RelationalCaseOpeningDetails
 {
     public Guid CaseId { get; set; }
@@ -310,8 +311,10 @@ internal static partial class OperationsRelationalReadMapping
     {
         model.Entity<RelationalCaseOpeningDetails>(e =>
         {
-            e.HasNoKey();
-            e.ToView("operations_case_opening_details", "operations");
+            e.HasKey(x => x.CaseId);
+            e.ToTable("operations_case_opening_details", "operations", table => table.ExcludeFromMigrations());
+            e.HasOne<OperationsCase>().WithMany().HasForeignKey(x => x.CaseId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.CaseId).ValueGeneratedNever();
             e.Property(x => x.CaseId).HasColumnName("case_id").HasColumnType("uuid");
             e.Property(x => x.RootObject).HasColumnName("root_object").HasColumnType("boolean");
             e.Property(x => x.PresentKeys).HasColumnName("present_keys").HasColumnType("text[]");
@@ -537,8 +540,11 @@ internal static partial class OperationsRelationalReadMapping
         });
         model.Entity<RelationalCaseOpeningRoutes>(e =>
         {
-            e.HasNoKey();
-            e.ToView("operations_case_opening_routes", "operations");
+            e.HasKey(x => new { x.CaseId, x.Role });
+            e.ToTable("operations_case_opening_routes", "operations", table => table.ExcludeFromMigrations());
+            e.HasOne<RelationalCaseOpeningDetails>().WithMany().HasForeignKey(x => x.CaseId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.CaseId).ValueGeneratedNever();
+            e.Property(x => x.Role).ValueGeneratedNever();
             e.Property(x => x.CaseId).HasColumnName("case_id").HasColumnType("uuid");
             e.Property(x => x.Role).HasColumnName("role").HasColumnType("text");
             e.Property(x => x.PresentKeys).HasColumnName("present_keys").HasColumnType("text[]");
@@ -549,8 +555,12 @@ internal static partial class OperationsRelationalReadMapping
         });
         model.Entity<RelationalCaseOpeningParties>(e =>
         {
-            e.HasNoKey();
-            e.ToView("operations_case_opening_parties", "operations");
+            e.HasKey(x => new { x.CaseId, x.SourceKey, x.Ordinal });
+            e.ToTable("operations_case_opening_parties", "operations", table => table.ExcludeFromMigrations());
+            e.HasOne<RelationalCaseOpeningDetails>().WithMany().HasForeignKey(x => x.CaseId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.CaseId).ValueGeneratedNever();
+            e.Property(x => x.SourceKey).ValueGeneratedNever();
+            e.Property(x => x.Ordinal).ValueGeneratedNever();
             e.Property(x => x.CaseId).HasColumnName("case_id").HasColumnType("uuid");
             e.Property(x => x.SourceKey).HasColumnName("source_key").HasColumnType("text");
             e.Property(x => x.Ordinal).HasColumnName("ordinal").HasColumnType("bigint");
@@ -558,16 +568,23 @@ internal static partial class OperationsRelationalReadMapping
         });
         model.Entity<RelationalCaseOpeningInvoiceReferences>(e =>
         {
-            e.HasNoKey();
-            e.ToView("operations_case_opening_invoice_references", "operations");
+            e.HasKey(x => new { x.CaseId, x.Ordinal });
+            e.ToTable("operations_case_opening_invoice_references", "operations", table => table.ExcludeFromMigrations());
+            e.HasOne<RelationalCaseOpeningDetails>().WithMany().HasForeignKey(x => x.CaseId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.CaseId).ValueGeneratedNever();
+            e.Property(x => x.Ordinal).ValueGeneratedNever();
             e.Property(x => x.CaseId).HasColumnName("case_id").HasColumnType("uuid");
             e.Property(x => x.Ordinal).HasColumnName("ordinal").HasColumnType("bigint");
             e.Property(x => x.Reference).HasColumnName("reference").HasColumnType("text");
         });
         model.Entity<RelationalCaseOpeningEquipment>(e =>
         {
-            e.HasNoKey();
-            e.ToView("operations_case_opening_equipment", "operations");
+            e.HasKey(x => new { x.CaseId, x.SourceKey, x.Ordinal });
+            e.ToTable("operations_case_opening_equipment", "operations", table => table.ExcludeFromMigrations());
+            e.HasOne<RelationalCaseOpeningDetails>().WithMany().HasForeignKey(x => x.CaseId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.CaseId).ValueGeneratedNever();
+            e.Property(x => x.SourceKey).ValueGeneratedNever();
+            e.Property(x => x.Ordinal).ValueGeneratedNever();
             e.Property(x => x.CaseId).HasColumnName("case_id").HasColumnType("uuid");
             e.Property(x => x.SourceKey).HasColumnName("source_key").HasColumnType("text");
             e.Property(x => x.Ordinal).HasColumnName("ordinal").HasColumnType("bigint");
@@ -601,8 +618,12 @@ internal static partial class OperationsRelationalReadMapping
         });
         model.Entity<RelationalCaseOpeningPoints>(e =>
         {
-            e.HasNoKey();
-            e.ToView("operations_case_opening_points", "operations");
+            e.HasKey(x => new { x.CaseId, x.SourceKey, x.Ordinal });
+            e.ToTable("operations_case_opening_points", "operations", table => table.ExcludeFromMigrations());
+            e.HasOne<RelationalCaseOpeningDetails>().WithMany().HasForeignKey(x => x.CaseId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.CaseId).ValueGeneratedNever();
+            e.Property(x => x.SourceKey).ValueGeneratedNever();
+            e.Property(x => x.Ordinal).ValueGeneratedNever();
             e.Property(x => x.CaseId).HasColumnName("case_id").HasColumnType("uuid");
             e.Property(x => x.SourceKey).HasColumnName("source_key").HasColumnType("text");
             e.Property(x => x.Ordinal).HasColumnName("ordinal").HasColumnType("bigint");

@@ -1,7 +1,8 @@
+using Dhole.Operations.Domain.Models;
 using Microsoft.EntityFrameworkCore;
 namespace Dhole.Operations.Persistence.Relational;
 
-// Read-only keyless query models for SQL-owned shadow tables.
+// Persistent relational entities mapped to existing SQL-managed tables.
 public sealed class RelationalCaseCargoDetails
 {
     public Guid CaseId { get; set; }
@@ -47,8 +48,10 @@ internal static partial class OperationsRelationalReadMapping
     {
         model.Entity<RelationalCaseCargoDetails>(e =>
         {
-            e.HasNoKey();
-            e.ToView("operations_case_cargo_details", "operations");
+            e.HasKey(x => x.CaseId);
+            e.ToTable("operations_case_cargo_details", "operations", table => table.ExcludeFromMigrations());
+            e.HasOne<OperationsCase>().WithMany().HasForeignKey(x => x.CaseId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.CaseId).ValueGeneratedNever();
             e.Property(x => x.CaseId).HasColumnName("case_id").HasColumnType("uuid");
             e.Property(x => x.Modality).HasColumnName("modality").HasColumnType("text");
             e.Property(x => x.AirFactor).HasColumnName("air_factor").HasColumnType("numeric");
@@ -58,8 +61,11 @@ internal static partial class OperationsRelationalReadMapping
         });
         model.Entity<RelationalCaseCargoLines>(e =>
         {
-            e.HasNoKey();
-            e.ToView("operations_case_cargo_lines", "operations");
+            e.HasKey(x => new { x.CaseId, x.Id });
+            e.ToTable("operations_case_cargo_lines", "operations", table => table.ExcludeFromMigrations());
+            e.HasOne<RelationalCaseCargoDetails>().WithMany().HasForeignKey(x => x.CaseId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.CaseId).ValueGeneratedNever();
+            e.Property(x => x.Id).ValueGeneratedNever();
             e.Property(x => x.CaseId).HasColumnName("case_id").HasColumnType("uuid");
             e.Property(x => x.Ordinal).HasColumnName("ordinal").HasColumnType("bigint");
             e.Property(x => x.Id).HasColumnName("id").HasColumnType("uuid");
