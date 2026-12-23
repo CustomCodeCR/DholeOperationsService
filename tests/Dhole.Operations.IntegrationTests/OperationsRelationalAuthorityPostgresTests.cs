@@ -48,7 +48,6 @@ public sealed class OperationsRelationalAuthorityPostgresTests
         const string road = """{"issuer":"Own","payment":"Collect","currency":"USD","internationalFreight":23.45,"lines":[],"reviewedFields":{},"ocrSourceVersionIds":[]}""";
         const string hbl = """{"forwardingAgent":"A","thcAmount":23.45}""";
         const string manual = """{"version":2,"step":3}""";
-        const string partial = """{"version":2,"form":{"future":"preserve"}}""";
         const string legDraft = """{"ProfileId":"00000000-0000-0000-0000-000000000041","ProfileVersion":7,"fields":{"CUSTOM_DEFINED_1":"draft"}}""";
         const string legExecution = """{"ProfileId":"00000000-0000-0000-0000-000000000041","ProfileVersion":7,"fields":{"CUSTOM_DEFINED_1":"completed"},"evidence":"receipt","completedBy":"00000000-0000-0000-0000-000000000032","completedAtUtc":"2026-12-22T09:00:00-06:00"}""";
         var stage = new OperationsCaseStage { CaseId=c.Id, DepartmentCode="TRANSITO", Status="IN_PROGRESS", TransitTrackingJson=transit, DestinationCommonJson=destination };
