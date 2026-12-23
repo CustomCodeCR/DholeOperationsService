@@ -66,7 +66,7 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
             quoteId,optionId,"QUO-00000-000672",7,DateTimeOffset.UtcNow,eventId,payload,"Fcl");
     }
 
-    [DataTestMethod]
+    [TestMethod]
     [DataRow("AirConsol")]
     [DataRow("Lcl")]
     public async Task AirAcceptedFromMiamiUsesAirExecutionAndVerifiedUsOriginPoolWithoutAnOperator(string mode)
