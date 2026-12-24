@@ -223,7 +223,11 @@ public sealed class OperationsCargoRealtimePostgresTests
             var token=Request.Headers.Authorization.ToString().Replace("Bearer ","");
             var allowed=Guid.TryParse(token,out var id);
             var claims=new List<Claim>{new("sub",allowed?id.ToString():"8bee8cbf-e2f8-41ff-9b11-90ebf42a09b6"),new("scope","operations.realtime.read operations.case.read")};
-            if(allowed) claims.Add(new("role","SuperAdmin"));
+            if (allowed)
+            {
+                claims.Add(new("role", "SuperAdmin"));
+                claims.Add(new("scope", "dhole.operations.cases.manage-urgency"));
+            }
             return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(new ClaimsIdentity(claims,Scheme.Name)),Scheme.Name)));
         }
     }
