@@ -367,7 +367,7 @@ public static class OperationsWorkflow2027Endpoints
                     stage.Status = "IN_PROGRESS"; stage.StartedAtUtc ??= now; stage.Version++;
                 }
                 OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.destination.completed", null,
-                    new { legId, input.ProfileId, input.ProfileVersion, leg.Version });
+                    new { legId, input.ProfileId, input.ProfileVersion, leg.Version, operationalStatusCode=leg.DestinationKind=="FINAL"?"DEST_OPERATION_COMPLETED":"DEST_READY_TO_TRANSFER" });
                 QueueFinanceIfReady(db, operation, stages, actor.Value);
                 await Changed(db, operation, ct); await tx.CommitAsync(ct);
                 return Results.Ok(new { caseId = id, caseVersion = operation.Version, legVersion = leg.Version });

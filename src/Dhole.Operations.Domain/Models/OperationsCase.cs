@@ -12,6 +12,7 @@ public sealed class OperationsCase
     public long TrackingNumberVersion { get; set; }
     public string? CargoDetailJson { get; set; }
     public bool IsUrgent { get; set; }
+    public string? FinancialStatusCode { get; set; }
     public string OpeningDataJson { get; set; } = "{}";
     public string SeriesCode { get; set; } = string.Empty;
     public long SequenceNumber { get; set; }
@@ -52,6 +53,7 @@ public sealed class OperationsCaseStage
     public OperationsCase Case { get; set; } = null!;
     public string? TransitTrackingJson { get; set; }
     public string? DestinationCommonJson { get; set; }
+    public bool ManagementValidationPending { get; set; }
     public string DepartmentCode { get; set; } = "APERTURAS";
     public string Status { get; set; } = "PENDING";
     public Guid? TeamId { get; set; }
