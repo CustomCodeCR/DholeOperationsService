@@ -74,12 +74,10 @@ public static class OperationsItineraryEndpoints
             if (!Enabled(config)) return Results.Ok(new { caseId = id, caseVersion = operation.Version, enabled = false,
                 transit = Array.Empty<object>(), destinations = Array.Empty<object>() });
 
-            var company = OperationsCaseAccess.IsSystemAdministrator(http.User) ? null : await access.ResolveCompanyIdAsync(http.User, ct);
-            var visible = db.Cases.AsNoTracking().Where(c => c.Id == id);
             var stages = await db.CaseStages.AsNoTracking().Where(s => s.CaseId == id && s.Status != "SKIPPED").ToArrayAsync(ct);
             var authorized = new HashSet<Guid>();
             foreach (var stage in stages)
-                if (await access.FilterVisibleCases(visible, http.User, company, department: stage.DepartmentCode).AnyAsync(ct))
+                if (await access.CanReadStageInstanceAsync(id, stage.Id, http.User, ct))
                     authorized.Add(stage.Id);
 
             var workflowEnabled = config.GetValue<bool>("OperationsWorkflow2027:Enabled");

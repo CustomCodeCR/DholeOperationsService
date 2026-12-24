@@ -38,8 +38,7 @@ public static class OperationsDestinationCommonEndpoints
         if(OperationsItineraryPolicy.DestinationCountry(stage.DepartmentCode) is not { } country) return false;
         if (OperationsCaseAccess.IsSystemAdministrator(http.User) || OperationsCaseAccess.HasGlobalCaseAccess(http.User)) return true; // caller already verified case ACL
         if (!Permitted(http,country,false,stage.DepartmentCode)) return false;
-        var company=OperationsCaseAccess.IsSystemAdministrator(http.User)?null:await access.ResolveCompanyIdAsync(http.User,ct);
-        return await access.FilterVisibleCases(db.Cases.AsNoTracking().Where(c=>c.Id==operation.Id),http.User,company,department:stage.DepartmentCode).AnyAsync(ct);
+        return await access.CanReadStageInstanceAsync(operation.Id,stage.Id,http.User,ct);
     }
     private static async Task<bool> CanEdit(OperationsCase operation,OperationsCaseStage stage,HttpContext http,OperationsCaseAccess access,CancellationToken ct)=>
         Open(operation) && stage.Status is ("READY" or "IN_PROGRESS") &&

@@ -19,7 +19,10 @@ public static class OperationsChecklistSynchronizer
         if (operation is null) return;
         var allStages = await db.CaseStages.AsNoTracking().Where(s => s.CaseId == caseId && s.Status != "SKIPPED").ToArrayAsync(ct);
         var stages = allStages.Where(s => s.TeamId.HasValue || (s.DepartmentCode == "DOCUMENTACION" || OperationsItineraryPolicy.DestinationCountry(s.DepartmentCode) != null) && s.Status != "CANCELLED").ToArray();
-        var tasks = await db.CaseTasks.Where(t => t.CaseId == caseId && (t.CaseStageId != null || t.OwnerTeamId != null)).ToListAsync(ct);
+        var retired = OperationsChecklistPolicy.RetiredRuleCodes;
+        // Exclude retired historical records from reconciliation without deleting or rewriting their evidence.
+        var tasks = await db.CaseTasks.Where(t => t.CaseId == caseId && (t.CaseStageId != null || t.OwnerTeamId != null) &&
+            (t.RuleCode == null || !retired.Contains(t.RuleCode))).ToListAsync(ct);
         var serviceEntities = await db.CaseServiceLines.AsNoTracking().Where(s => s.CaseId == caseId).ToArrayAsync(ct);
         var serviceRows = serviceEntities.Select(s=>new OperationsChecklistPolicy.Service(s.ServiceCode,s.ServiceName)).ToArray();
         var evidence = await db.CaseAuditEntries.AsNoTracking().Where(a => a.CaseId == caseId && a.ActorUserId != null &&

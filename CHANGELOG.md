@@ -1,3 +1,12 @@
+## [1.30.0] - 2026-12-24 (MINOR; DHOLE 7.31.0 WIP)
+
+- Retire the twenty generated checklist rule codes from rule generation, scoped projections and summary counts, preserving historical task rows and operational facts.
+- Prevent direct collaboration mutation of retired rows; add policy regression tests.
+- Enforce resource-level ACL for stages, scoped tasks, destination data and itinerary legs. Add private stage notes and attachment authorization on the existing data model; preserve historical notes without reassignment.
+- Expose authorized stage note access and safe route summary. Add PostgreSQL regressions for cross-case, cross-company and cross-stage denial.
+- Candidate remains gated on complete operational parity, CI and staging; no schema migration.
+
+
 ## [1.29.1] - 2026-12-24 (PATCH P0; candidato master DHOLE 7.30.2)
 
 - Backport selectivo del PR #438: confirmación sin dimensiones, incluso parciales; volumen manual, checklist y transferencia. Conserva persistencia JSONB, sin proyecciones ni migraciones relacionales. QA autenticada y CI del candidato master requeridos.

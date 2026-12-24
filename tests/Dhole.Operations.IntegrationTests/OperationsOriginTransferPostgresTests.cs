@@ -189,7 +189,7 @@ public sealed class OperationsOriginTransferPostgresTests
             await repair.SaveChangesAsync(); await tx.CommitAsync();
         }
         await using var final = Db();
-        Assert.AreEqual(2, await final.CaseTasks.CountAsync(x => x.CaseStageId == origin.Id && (x.RuleCode == "ORIGIN_2027_PREALERT" || x.RuleCode == "ORIGIN_2027_HANDOVER") && x.Status == "COMPLETED"));
+        Assert.AreEqual(0, await final.CaseTasks.CountAsync(x => x.CaseStageId == origin.Id && (x.RuleCode == "ORIGIN_2027_PREALERT" || x.RuleCode == "ORIGIN_2027_HANDOVER")));
         Assert.AreEqual(0,await final.StageAssignments.CountAsync(x => x.CaseStageId == origin.Id && x.ReleasedAtUtc == null));
         Assert.AreEqual(1,await final.StageAssignments.CountAsync(x => x.CaseStageId == transit.Id && x.ReleasedAtUtc == null));
         var activeTransit = await final.CaseStages.SingleAsync(x => x.Id == transit.Id);
@@ -267,7 +267,8 @@ public sealed class OperationsOriginTransferPostgresTests
         await using var verify = Db();
         Assert.AreEqual("READY", (await verify.CaseStages.SingleAsync(x => x.Id == stage.Id)).Status);
         Assert.AreEqual(1, await verify.StageAssignments.CountAsync(x => x.CaseStageId == stage.Id && x.ReleasedAtUtc == null));
-        Assert.IsTrue(await verify.CaseTasks.AnyAsync(x => x.CaseStageId == stage.Id && x.RuleCode != null));
+        var retired = Dhole.Operations.Domain.Services.OperationsChecklistPolicy.RetiredRuleCodes;
+        Assert.IsFalse(await verify.CaseTasks.AnyAsync(x => x.CaseStageId == stage.Id && x.RuleCode != null && retired.Contains(x.RuleCode)));
         Assert.AreEqual(1, await verify.CaseAuditEntries.CountAsync(x => x.CaseStageId == stage.Id && x.ActionCode == "operations.origin.team.assigned"));
     }
 
@@ -352,17 +353,14 @@ public sealed class OperationsOriginTransferPostgresTests
         await using (var verify = Db())
         {
             Assert.AreEqual("IN_PROGRESS", await verify.CaseStages.Where(x => x.Id == origin.Id).Select(x => x.Status).SingleAsync());
-            Assert.AreEqual("COMPLETED", await verify.CaseTasks.Where(x => x.CaseStageId == origin.Id && x.RuleCode == "ORIGIN_DEPARTURE").Select(x => x.Status).SingleAsync());
+            Assert.IsFalse(await verify.CaseTasks.AnyAsync(x => x.CaseStageId == origin.Id && x.RuleCode == "ORIGIN_DEPARTURE"));
+            Assert.IsTrue(await verify.OriginProgress.AnyAsync(x => x.CaseStageId == origin.Id && x.ActualDepartureAtUtc != null));
             if (mode == "AIR")
             {
                 var task = await verify.CaseTasks.SingleAsync(x => x.CaseStageId == origin.Id && x.RuleCode == blockedCode);
                 task.Status = "COMPLETED"; task.CompletedAtUtc = DateTimeOffset.UtcNow; task.Details = "Documentos verificados";
             }
-            else
-            {
-                data["roadDocumentsSentDate"] = "2020-01-01";
-                (await verify.Cases.SingleAsync(x => x.Id == created.Id)).OpeningDataJson = data.ToJsonString();
-            }
+            // Road document-sending checklist requirement is retired; leave its date unset.
             await verify.SaveChangesAsync();
         }
         await Reconcile(); await Reconcile();
@@ -380,7 +378,7 @@ public sealed class OperationsOriginTransferPostgresTests
         Assert.AreEqual("COMPLETED", await final.CaseStages.Where(x => x.Id == origin.Id).Select(x => x.Status).SingleAsync());
         Assert.IsFalse(await final.CaseStages.AnyAsync(x => x.CaseId == created.Id && x.DepartmentCode == "TRANSITO"));
         Assert.AreEqual("PENDING", await final.CaseStages.Where(x => x.CaseId == created.Id && x.DepartmentCode == "DESTINO_GT").Select(x => x.Status).SingleAsync());
-        Assert.AreEqual("COMPLETED", await final.CaseTasks.Where(x => x.CaseStageId == origin.Id && x.RuleCode == "ORIGIN_2027_HANDOVER").Select(x => x.Status).SingleAsync());
+        Assert.IsFalse(await final.CaseTasks.AnyAsync(x => x.CaseStageId == origin.Id && x.RuleCode == "ORIGIN_2027_HANDOVER"));
         Assert.AreEqual(0, await final.StageAssignments.CountAsync(x => x.CaseStageId == origin.Id && x.ReleasedAtUtc == null));
         var notifications = await final.OutboxMessages.Where(x => x.EventName == "notifications.notification.requested").Select(x => x.PayloadJson).ToArrayAsync();
         Assert.AreEqual(2, notifications.Count(json => { using var doc = System.Text.Json.JsonDocument.Parse(json); var root = doc.RootElement; return root.GetProperty("entityId").GetString() == created.Id.ToString("D") && root.GetProperty("notificationType").GetString() == "operations.origin.prealert"; }));
