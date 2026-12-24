@@ -1,3 +1,7 @@
+## [1.31.2] - 2026-12-24
+
+- Valida y guarda el identificador SRM de las aerolíneas en el expediente y en cada tramo aéreo.
+
 ## [1.31.1] - 2026-12-24
 
 - Autoriza en el preflight de staging la migración aditiva de urgencia por su ID exacto y verifica la columna y su registro de migración después del arranque.

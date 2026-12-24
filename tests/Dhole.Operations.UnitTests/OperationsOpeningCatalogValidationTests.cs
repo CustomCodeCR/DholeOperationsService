@@ -43,6 +43,34 @@ public sealed class OperationsOpeningCatalogValidationTests
             });
         }
     }
+    private sealed class AirlineHandler(HttpStatusCode status) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Assert.AreEqual($"/api/config/srm/operations-airlines?supplierId={OriginId}", request.RequestUri!.PathAndQuery);
+            Assert.AreEqual("Bearer test", request.Headers.Authorization?.ToString());
+            return Task.FromResult(new HttpResponseMessage(status)
+            {
+                Content = new StringContent(status == HttpStatusCode.OK
+                    ? JsonSerializer.Serialize(new[] { new { supplierId = OriginId, supplierName = "Regional Air" } })
+                    : "[]", Encoding.UTF8, "application/json")
+            });
+        }
+    }
+
+    [TestMethod]
+    [DataRow(200, 200, "Regional Air")]
+    [DataRow(403, 403, null)]
+    [DataRow(503, 503, null)]
+    public async Task ValidatesAirlineAgainstSrm(int upstream, int expected, string? label)
+    {
+        using var client = new HttpClient(new AirlineHandler((HttpStatusCode)upstream));
+        var validator = new OperationsOpeningCatalogValidator(new Factory(client), Config());
+        var result = await validator.ValidateOriginReferenceAsync("airlineId", Guid.Parse(OriginId), "Bearer test", CancellationToken.None);
+        Assert.AreEqual(expected, result.StatusCode);
+        Assert.AreEqual(label, result.Label);
+    }
+
     private sealed class Factory(HttpClient client) : IHttpClientFactory
     {
         public HttpClient CreateClient(string name) => client;
