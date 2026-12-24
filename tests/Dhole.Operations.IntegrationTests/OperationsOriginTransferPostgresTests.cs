@@ -145,13 +145,13 @@ public sealed class OperationsOriginTransferPostgresTests
         if (ambiguous)
         {
             Assert.IsNull(persisted.TeamId);
-            Assert.AreEqual(0, assignments.Count);
+            Assert.IsEmpty(assignments);
         }
         else
         {
             Assert.AreEqual(team.Id, persisted.TeamId);
             Assert.AreEqual("READY", persisted.Status);
-            Assert.AreEqual(1, assignments.Count);
+            Assert.HasCount(1, assignments);
             Assert.AreEqual(operatorId, assignments[0].UserId);
             Assert.IsTrue((await verify.CaseAuditEntries.Where(a => a.CaseStageId == origin.Id &&
                 a.ActionCode == "operations.stage.assigned").Select(a => a.AfterJson).ToListAsync()).Any(a => a?.Contains("HistoricalValidatedWildcardRule") == true));
