@@ -1,3 +1,7 @@
+## [1.36.0] - 2026-12-24 (MINOR; candidato Fase 3)
+
+- Persistencia aditiva y ciclo de ejecución dinámico opt-in; apertura, revisión de modificaciones, responsable por instancia, checklist, transferencia auditada y conciliación comercial. No migración de expedientes históricos ni despliegue.
+
 ## [1.35.0] - 2026-12-24 (MINOR; candidato Fase 2)
 
 - Plan de itinerario dinámico de solo lectura: tramos verificados, múltiples HUB explícitos, asignación de equipos por empresa, matriz regional, identidad estable y vista previa autorizada. Sin activación ni persistencia del flujo.

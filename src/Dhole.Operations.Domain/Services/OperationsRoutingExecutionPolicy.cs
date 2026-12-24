@@ -1,0 +1,66 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Dhole.Operations.Domain.Models;
+
+namespace Dhole.Operations.Domain.Services;
+
+public sealed record RoutingExecutionCheck(string Code, string Title, bool Blocking, bool TransitionOnly,
+    bool RequiresActual, string? Evidence = null, Guid? CompletedBy = null, DateTimeOffset? CompletedAt = null,
+    DateTimeOffset? ActualAt = null);
+
+public static class OperationsRoutingExecutionPolicy
+{
+    public const string Handoff = "ROUTING_HANDOFF";
+    private static readonly string[] RouteFields = ["pol","poe","pod","polCatalogId","poeCatalogId","podCatalogId",
+        "incoterm","shipmentType","transportType","services","pickupAddress","inlandLocations"];
+    public static string Fingerprint(OperationsCase operation, Guid snapshotId)
+    {
+        var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
+        var facts = new JsonObject();
+        foreach (var field in RouteFields) facts[field] = opening[field]?.DeepClone();
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new {
+            operation.SourceQuoteId,operation.SourceQuoteOptionId,operation.CompanyId,operation.ModalityCode,
+            operation.OriginCountryCode,operation.DestinationCountryCode,snapshotId,facts
+        }))));
+    }
+    public static RoutingExecutionCheck[] Checklist(DynamicRoutingStage stage, QuotedRoutingScope commercial,
+        IEnumerable<OperationsChecklistPolicy.Service> services)
+    {
+        var data = new JsonObject { ["shipmentType"] = stage.Shipment, ["transportType"] = stage.Transport,
+            ["incoterm"] = commercial.Pickup ? commercial.Incoterm : null };
+        var selected = services.Where(s => commercial.Pickup || !OperationsOpeningDraftPolicy.IsPickupService(s.Code,s.Name)).ToArray();
+        var department = stage.Kind == "ORIGIN" ? "COORDINACION_ORIGEN" :
+            stage.Kind is "TRANSIT" or "REGIONAL" ? "TRANSITO" : OperationsItineraryPolicy.DestinationDepartment(stage.Country);
+        var rules = OperationsChecklistPolicy.Rules(department,stage.Shipment ?? commercial.ShipmentMode,
+            stage.Country,data.ToJsonString(),selected,commercial.Pol.Country,[stage.Transport],stage.TeamName)
+            .Where(r => r.Code != "TRANSIT_2027_DESTINATION_HANDOVER" && !OperationsChecklistPolicy.IsRetiredRule(r.Code))
+            .Select(r => new RoutingExecutionCheck(r.Code,r.Title,OperationsChecklistPolicy.IsBlockingRule(r.Code),
+                false,r.Code == "ORIGIN_DEPARTURE")).ToList();
+        if (stage.Kind is "TRANSIT" or "REGIONAL")
+        {
+            if (!rules.Any(r => r.Code == "TRANSIT_TRACKING"))
+                rules.Add(new("TRANSIT_TRACKING","Verificar seguimiento y novedades del tránsito",true,false,false));
+            rules.Add(new("ROUTE_ARRIVAL","Confirmar arribo efectivo del tramo",true,false,true));
+        }
+        if (stage.Kind is "HUB" or "DESTINATION")
+            rules.Add(new("ROUTE_LOCAL_EXECUTION",stage.Kind == "HUB" ? "Confirmar operación contratada y condiciones de conexión" :
+                "Confirmar atención operativa contratada en destino",true,false,false));
+        rules.Add(new(Handoff,"Completar etapa y avanzar al siguiente responsable",false,true,false));
+        return rules.DistinctBy(r => r.Code).ToArray();
+    }
+    public static string[] Pending(IEnumerable<RoutingExecutionCheck> checks) =>
+        checks.Where(c => c.Blocking && !c.TransitionOnly && c.CompletedBy is null).Select(c => c.Code).ToArray();
+    public static bool PrefixPreserved(IEnumerable<OperationsRoutingExecutionStage> current, DynamicRoutingPlan proposal)
+    {
+        // Never discard a completed or activated instance, its owner, or its checklist evidence.
+        var prefix = current.Where(s => s.State is "COMPLETED" or "READY").OrderBy(s => s.Sequence).ToArray();
+        return prefix.All(s => {
+            var old = JsonSerializer.Deserialize<DynamicRoutingStage>(s.PlanJson);
+            return old is not null && proposal.Stages.Any(p => p.Sequence == s.Sequence && p.Id == s.PlanStageId &&
+                p.TeamId == s.TeamId && p.Kind == s.Kind && p.Department == s.Department && p.Transport == old.Transport &&
+                p.Shipment == old.Shipment && p.LocationId == old.LocationId && p.HubServiceLineId == old.HubServiceLineId);
+        });
+    }
+}

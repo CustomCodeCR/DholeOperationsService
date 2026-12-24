@@ -3,6 +3,7 @@ using Dhole.Operations.Api.Security;
 using Dhole.Operations.Domain.Models;
 using Dhole.Operations.Domain.Services;
 using Dhole.Operations.Persistence;
+using Dhole.Operations.Persistence.Cases;
 using Microsoft.EntityFrameworkCore;
 
 namespace Dhole.Operations.Api.Endpoints;
@@ -21,10 +22,15 @@ public static class OperationsDynamicRoutingEndpoints
         api.MapPost("/cases/{id:guid}/routing-plan/preview", (Guid id, PreviewRequest request, HttpContext http,
             OperationsDbContext db, OperationsCaseAccess access, OperationsItineraryCatalog catalog, CancellationToken ct) =>
             Preview(id,request,http,db,access,catalog,ct));
+        api.MapPost("/cases/{id:guid}/routing-plan/prepare", (Guid id, PreviewRequest request, HttpContext http, OperationsDbContext db,
+            OperationsCaseAccess access, OperationsItineraryCatalog catalog, IConfiguration configuration, CancellationToken ct) =>
+            configuration.GetValue<bool>("OperationsRoutingExecution:Enabled") && OperationsCaseAccess.HasScope(http.User,"dhole.operations.workflow.prepare")
+                ? Preview(id,request,http,db,access,catalog,ct,true) : Task.FromResult<IResult>(Results.Forbid()));
+        OperationsRoutingExecutionEndpoints.Map(api);
     }
 
     private static async Task<IResult> Preview(Guid id, PreviewRequest? request, HttpContext http,
-        OperationsDbContext db, OperationsCaseAccess access, OperationsItineraryCatalog catalog, CancellationToken ct)
+        OperationsDbContext db, OperationsCaseAccess access, OperationsItineraryCatalog catalog, CancellationToken ct, bool persist = false)
     {
         if (!OperationsCaseAccess.HasScope(http.User,"dhole.operations.itinerary.view") ||
             !(OperationsCaseAccess.HasScope(http.User,"dhole.operations.itinerary.save-draft") ||
@@ -32,7 +38,7 @@ public static class OperationsDynamicRoutingEndpoints
             !await access.CanReadAsync(id,http.User,ct)) return Results.Forbid();
         var operation = await db.Cases.AsNoTracking().SingleOrDefaultAsync(c => c.Id == id,ct);
         if (operation is null) return Results.NotFound();
-        if (!await OperationsWorkflow2027Endpoints.CanPlanAsync(http,db,operation,ct)) return Results.Forbid();
+        if (!await OperationsRoutingExecutionEndpoints.CanPlanAsync(http,db,operation,access,ct)) return Results.Forbid();
         http.Response.Headers.CacheControl = "private, no-store";
         if (request is not null && request.ExpectedCaseVersion != operation.Version)
             return Results.Conflict(new { code = "CASE_VERSION_CONFLICT" });
@@ -45,7 +51,7 @@ public static class OperationsDynamicRoutingEndpoints
         var snapshots = await db.AcceptedQuoteSnapshots.AsNoTracking().Where(s => s.CaseId == id &&
             s.QuoteId == operation.SourceQuoteId && s.AcceptedOptionId == operation.SourceQuoteOptionId &&
             db.CaseQuoteLinks.Any(q => q.CaseId == id && q.QuoteId == s.QuoteId &&
-                q.IsPrimary && q.Status == "ACCEPTED"))
+                q.QuoteOptionId == s.AcceptedOptionId && q.IsPrimary && q.Status == "ACCEPTED"))
             .OrderByDescending(s => s.CommercialRevision).Take(2).ToArrayAsync(ct);
         if (snapshots.Length == 0 || snapshots.Length == 2 && snapshots[0].CommercialRevision == snapshots[1].CommercialRevision)
             return Results.Ok(new DynamicRoutingPlan(id,operation.Version,[],[],["ACCEPTED_SCOPE_UNRESOLVED"]));
@@ -84,6 +90,12 @@ public static class OperationsDynamicRoutingEndpoints
         var serviceIds = await db.CaseServiceLines.AsNoTracking().Where(s => s.CaseId == id && !s.RequiresPricingReview)
             .Select(s => s.Id).ToArrayAsync(ct);
         var plan = OperationsDynamicRoutingPlan.Build(operation,scope,legs,locations,teams,rules,serviceIds.ToHashSet(),shipment,request?.EntryHubServiceLineId);
+        if (persist)
+        {
+            var actor = OperationsCaseAccess.UserId(http.User);
+            if (actor is null) return Results.Forbid();
+            return await OperationsRoutingExecutionEndpoints.PrepareAsync(db,operation,plan,snapshots[0].Id,commercial,actor.Value,ct);
+        }
         // Only expose existing execution ownership for the exact authorized legacy stage; never copy it
         // into multiple hypothetical HUB instances or overwrite its assignment.
         var assignments = await db.StageAssignments.AsNoTracking().Where(a => visible.Contains(a.CaseStageId) &&
