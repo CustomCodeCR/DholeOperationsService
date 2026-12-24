@@ -20,7 +20,7 @@ public sealed class OperationsStatusNormalizationDiagnosticTests
         Assert.AreEqual(raw,finding.RawCode);
         Assert.AreEqual(category,finding.Classification);
         Assert.IsTrue(finding.RequiresReview);
-        Assert.AreEqual(count,finding.CandidateCodes.Length);
+        Assert.HasCount(count,finding.CandidateCodes);
         foreach (var code in finding.CandidateCodes)
             Assert.IsTrue(OperationsOperationalStatusCatalog.All.Any(d=>d.Code==code));
     }
@@ -36,9 +36,9 @@ public sealed class OperationsStatusNormalizationDiagnosticTests
     [TestMethod]
     public void Filter_catalog_is_official_ordered_and_responsibility_aware()
     {
-        Assert.AreEqual(33, OperationsOperationalStatusCatalog.FilterOptions(true,[],true).Length);
+        Assert.HasCount(33, OperationsOperationalStatusCatalog.FilterOptions(true,[],true));
         var team=OperationsOperationalStatusCatalog.FilterOptions(false,["Destino / HUB"],false);
-        Assert.AreEqual(15,team.Length);
+        Assert.HasCount(15,team);
         Assert.AreEqual("DEST_ARRIVAL_COORDINATION",team.First().Code);
         Assert.AreEqual("CANCELLED",team.Last().Code);
         Assert.IsFalse(team.Any(x=>x.Stage=="Finanzas" || x.Stage=="Origen"));
