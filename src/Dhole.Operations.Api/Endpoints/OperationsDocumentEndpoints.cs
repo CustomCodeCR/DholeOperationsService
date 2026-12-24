@@ -27,7 +27,7 @@ public static class OperationsDocumentEndpoints
     public sealed record CommentRequest(long ExpectedVersion, string Comment, Guid RequestId);
     internal sealed record StorageMetadata(Guid Id, string FileName, string MimeType, string? Sha256, long SizeInBytes, Guid? UploadedByUserId = null, DateTimeOffset? CreatedAtUtc = null, Guid? StorageArtifactVersionId = null, bool? ImmutableArtifact = null);
 
-    private static bool Enabled(IConfiguration config) =>
+    internal static bool Enabled(IConfiguration config) =>
         bool.TryParse(config["OperationsDocuments:Enabled"], out var enabled) && enabled;
 
     internal static async Task<bool> CanUpload(Guid stageId, HttpContext http, OperationsCaseAccess access,
@@ -66,14 +66,18 @@ public static class OperationsDocumentEndpoints
     private static bool CanRemove(HttpContext http) => OperationsCaseAccess.HasScope(http.User, "operations.document.delete");
 
     // Filter is built from persisted document ownership, not a caller's department.
-    private static IQueryable<OperationsDocument> Transversal(OperationsDbContext db, Guid caseId) =>
-        db.Documents.AsNoTracking().Where(d => (d.CaseId == caseId || db.DocumentCaseLinks.Any(l => l.CaseId == caseId && l.DocumentId == d.Id && l.Case.CompanyId == d.Case.CompanyId)) && d.OwnerStageId != null &&
+    internal static IQueryable<OperationsDocument> Transversal(OperationsDbContext db) =>
+        db.Documents.AsNoTracking().Where(d => d.OwnerStageId != null &&
             d.OwnerStage != null && d.OwnerStage.CaseId == d.CaseId && d.AccessClass == "OPERATIONAL" &&
             OperationsDocumentPolicy.DocumentTypes.Contains(d.DocumentTypeCode) &&
             (d.OwnerStage.DepartmentCode == "APERTURAS" || d.OwnerStage.DepartmentCode == "COORDINACION_ORIGEN" ||
              d.OwnerStage.DepartmentCode == "TRANSITO" || d.OwnerStage.DepartmentCode == "PANAMA" ||
              d.OwnerStage.DepartmentCode == "COSTA_RICA" || d.OwnerStage.DepartmentCode == "DOCUMENTACION" ||
              (d.OwnerStage.DepartmentCode.StartsWith("DESTINO_") && d.OwnerStage.DepartmentCode.Length == 10)));
+
+    private static IQueryable<OperationsDocument> Transversal(OperationsDbContext db, Guid caseId) =>
+        Transversal(db).Where(d => d.CaseId == caseId || db.DocumentCaseLinks.Any(l =>
+            l.CaseId == caseId && l.DocumentId == d.Id && l.Case.CompanyId == d.Case.CompanyId));
 
     private static async Task<string[]> CaseDocumentDepartments(OperationsDbContext db, Guid id, CancellationToken ct)
     {

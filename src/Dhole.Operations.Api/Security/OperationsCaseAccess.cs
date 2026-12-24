@@ -272,29 +272,44 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
     /// Completed stages remain readable by their actual team/assignee; no new write permission.</summary>
     public async Task<bool> CanReadStageInstanceAsync(Guid caseId, Guid stageId, ClaimsPrincipal user, CancellationToken ct)
     {
+        var company = IsSystemAdministrator(user) ? null : await ResolveCompanyIdAsync(user, ct);
+        return await FilterReadableStageInstances(user, company).AnyAsync(s => s.CaseId == caseId && s.Id == stageId, ct);
+    }
+
+    internal IQueryable<OperationsCaseStage> FilterReadableStageInstances(ClaimsPrincipal user, Guid? company)
+    {
         var actor = UserId(user);
-        if (!actor.HasValue || !HasScope(user, "operations.case.read")) return false;
-        var stage = await db.CaseStages.AsNoTracking().Where(s => s.Id == stageId && s.CaseId == caseId && s.Status != "SKIPPED")
-            .Select(s => new { s.Id, s.TeamId, s.DepartmentCode, s.Status, s.Case.CompanyId }).SingleOrDefaultAsync(ct);
-        if (stage is null) return false;
-        var documentation = stage.DepartmentCode == "DOCUMENTACION";
-        if (!(documentation ? await CanReadDocumentAsync(caseId, user, ct) : await CanReadAsync(caseId, user, ct))) return false;
-        if (IsSystemAdministrator(user) || await IsCaseLeadershipAsync(caseId, user, ct)) return true;
-        if (!stage.TeamId.HasValue) return false;
-        var owner = stage.TeamId.Value;
-        var member = db.TeamMembers.AsNoTracking().Where(m => m.UserId == actor.Value && m.Team.IsActive &&
-            m.Team.CompanyId == stage.CompanyId);
-        // Existing explicit Origin supervisory grant remains valid.
-        if (stage.DepartmentCode == "COORDINACION_ORIGEN" && HasScope(user, "operations.origin.read-all") &&
-            await member.AnyAsync(m => m.Team.DepartmentCode == "COORDINACION_ORIGEN" &&
-                m.RoleCode == OperationsTeamResponsibility.OriginSupervisor, ct)) return true;
-        if (!await member.AnyAsync(m => m.TeamId == owner, ct)) return false;
-        if (await member.AnyAsync(m => m.TeamId == owner && m.IsSupervisor, ct)) return true;
-        if (documentation && await IsDocumentationMemberAsync(caseId, user, ct)) return true;
-        if (stage.DepartmentCode == "APERTURAS" &&
-            await db.ApertureValidations.AnyAsync(v => v.CaseStageId == stageId && v.TeamId == owner && v.UserId == actor.Value, ct)) return true;
-        return await db.StageAssignments.AnyAsync(a => a.CaseStageId == stageId && a.TeamId == owner &&
-            a.UserId == actor.Value && (stage.Status == "COMPLETED" || stage.Status == "CANCELLED" || a.ReleasedAtUtc == null), ct);
+        var stages = db.CaseStages.AsNoTracking();
+        if (!actor.HasValue || !HasScope(user, "operations.case.read")) return stages.Where(s => false);
+
+        var visibleCases = FilterVisibleCases(db.Cases, user, company);
+        var documentCases = FilterVisibleCases(db.Cases, user, company, includeDocumentation: true);
+        stages = stages.Where(s => s.Status != "SKIPPED" && (s.DepartmentCode == "DOCUMENTACION"
+            ? documentCases.Any(c => c.Id == s.CaseId)
+            : visibleCases.Any(c => c.Id == s.CaseId)));
+        if (IsSystemAdministrator(user)) return stages;
+
+        var global = HasGlobalCaseAccess(user);
+        var readAll = HasScope(user, "operations.case.read-all");
+        var originReadAll = HasScope(user, "operations.origin.read-all");
+        var documentManage = HasScope(user, "operations.document.manage");
+        var memberships = db.TeamMembers.Where(m => m.UserId == actor.Value && m.Team.IsActive);
+        return stages.Where(s =>
+            ((global || (readAll && memberships.Any(m => m.Team.CompanyId == s.Case.CompanyId &&
+                (m.RoleCode == OperationsTeamResponsibility.LogisticsManager ||
+                 m.RoleCode == OperationsTeamResponsibility.OperationsHead)))) && visibleCases.Any(c => c.Id == s.CaseId)) ||
+            (s.TeamId != null && (
+                (s.DepartmentCode == "COORDINACION_ORIGEN" && originReadAll &&
+                    memberships.Any(m => m.Team.CompanyId == s.Case.CompanyId && m.Team.DepartmentCode == "COORDINACION_ORIGEN" &&
+                        m.RoleCode == OperationsTeamResponsibility.OriginSupervisor)) ||
+                memberships.Any(m => m.TeamId == s.TeamId && m.Team.CompanyId == s.Case.CompanyId &&
+                    (m.IsSupervisor ||
+                     (s.DepartmentCode == "DOCUMENTACION" && documentManage &&
+                        (global || memberships.Any(d => d.Team.CompanyId == s.Case.CompanyId && d.Team.DepartmentCode == "DOCUMENTACION"))) ||
+                     (s.DepartmentCode == "APERTURAS" && db.ApertureValidations.Any(v =>
+                        v.CaseStageId == s.Id && v.TeamId == s.TeamId && v.UserId == actor.Value)) ||
+                     db.StageAssignments.Any(a => a.CaseStageId == s.Id && a.TeamId == s.TeamId &&
+                        a.UserId == actor.Value && (s.Status == "COMPLETED" || s.Status == "CANCELLED" || a.ReleasedAtUtc == null)))))));
     }
 
     /// <summary>Tracking history is readable after the responsible stage completes.

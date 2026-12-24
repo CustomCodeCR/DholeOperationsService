@@ -95,6 +95,10 @@ public sealed class OperationsCargoRealtimePostgresTests
             var context = scope.ServiceProvider.GetRequiredService<OperationsDbContext>();
             var operation=await context.Cases.SingleAsync(x=>x.Id==caseId,ct);
             operation.Version=version;
+            operation.OpeningDataJson = JsonSerializer.Serialize(new
+            {
+                equipmentUnits = new[] { new { containerNumber = $"REALTIME-CONT-{version}" } }
+            });
             context.OutboxMessages.Add(OperationsOutboxFactory.Create(type,JsonSerializer.Serialize(new {caseId,version})));
             await context.SaveChangesAsync(ct);
         }
@@ -198,6 +202,15 @@ public sealed class OperationsCargoRealtimePostgresTests
                     await receiptContext.OutboxMessages.CountAsync(x=>x.EventName==type && x.Status==OutboxMessageStatus.Processed,ct)==3;
             });
             Assert.AreEqual(1,received.Count(x=>x==2));
+            if (!urgency)
+            {
+                using var http = app.GetTestClient();
+                http.DefaultRequestHeaders.Authorization = new("Bearer", actor.ToString());
+                var current = await http.GetFromJsonAsync<JsonElement>("/api/operations/cases?includeOperationalReferences=true&q=realtime-cont-4", ct);
+                Assert.AreEqual(caseId, current.GetProperty("items").EnumerateArray().Single().GetProperty("id").GetGuid());
+                var previous = await http.GetFromJsonAsync<JsonElement>("/api/operations/cases?includeOperationalReferences=true&q=realtime-cont-3", ct);
+                Assert.AreEqual(0, previous.GetProperty("total").GetInt32());
+            }
             await using var verify = services.CreateAsyncScope();
             var context = verify.ServiceProvider.GetRequiredService<OperationsDbContext>();
             Assert.HasCount(3,await context.OutboxMessages.Where(x=>x.EventName==type && x.Status==OutboxMessageStatus.Processed).ToArrayAsync(ct));
