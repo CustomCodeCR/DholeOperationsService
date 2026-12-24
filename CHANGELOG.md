@@ -1,3 +1,7 @@
+## [1.36.1] - 2026-12-24 (PATCH; Fase 5)
+
+- Habilitación opt-in exclusivamente staging, allowlist de la migración aditiva de ejecución, diagnóstico PostgreSQL de solo lectura y regresión que verifica preservación de etapas y asignaciones históricas. No se habilita el piloto relacional ni se reescriben snapshots.
+
 ## [1.36.0] - 2026-12-24 (MINOR; candidato Fase 3)
 
 - Persistencia aditiva y ciclo de ejecución dinámico opt-in; apertura, revisión de modificaciones, responsable por instancia, checklist, transferencia auditada y conciliación comercial. No migración de expedientes históricos ni despliegue.

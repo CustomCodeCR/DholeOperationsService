@@ -75,4 +75,49 @@ public sealed class OperationsRoutingExecutionPostgresTests
         Assert.IsFalse(await db.CaseStages.AnyAsync(s=>s.CaseId==operation.Id && s.DepartmentCode=="PANAMA"));
         Assert.IsTrue(await db.CaseAuditEntries.AnyAsync(a=>a.CaseId==operation.Id && a.ActionCode=="operations.routing.stage.advance"));
     }
+
+    [TestMethod]
+    [DataRow("DRAFT")]
+    [DataRow("ACTIVE")]
+    public async Task LegacyOperationalStageAndAssignmentArePreservedWhenDynamicPreparationIsRejected(string status)
+    {
+        var connection=Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
+        if(string.IsNullOrWhiteSpace(connection)) Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
+        await using var db=new OperationsDbContext(new DbContextOptionsBuilder<OperationsDbContext>().UseNpgsql(connection!).Options,
+            new ConfigurationBuilder().Build());
+        await db.Database.MigrateAsync();
+        var actor=Guid.NewGuid(); var company=Guid.NewGuid(); var quote=Guid.NewGuid(); var option=Guid.NewGuid();
+        var team=new OperationsTeam {CompanyId=company,DepartmentCode="PANAMA",Name="QA legacy "+Guid.NewGuid(),
+            Members=[new OperationsTeamMember {UserId=actor}]};
+        var operation=new OperationsCase {CompanyId=company,AccountId=Guid.NewGuid(),ExecutiveUserId=actor,
+            CreatedBy=actor,Idtra="QA"+Guid.NewGuid().ToString("N")[..24],SeriesCode="IDTRA",
+            ModalityCode="FTL",OriginCountryCode="PA",DestinationCountryCode="CR",Status=status,
+            SourceQuoteId=quote,SourceQuoteOptionId=option};
+        var legacy=new OperationsCaseStage {CaseId=operation.Id,DepartmentCode="PANAMA",Status="READY",TeamId=team.Id};
+        var assignment=new OperationsStageAssignment {CaseStageId=legacy.Id,TeamId=team.Id,UserId=actor,AssignedBy=actor,AssignedPoints=1m};
+        var snapshot=new OperationsAcceptedQuoteSnapshot {CaseId=operation.Id,QuoteId=quote,AcceptedOptionId=option,
+            CommercialRevision=1,EventId=Guid.NewGuid()};
+        db.AddRange(team,operation,legacy,assignment,snapshot,new OperationsCaseQuoteLink{
+            CaseId=operation.Id,QuoteId=quote,QuoteOptionId=option,QuoteNumber="QA",IsPrimary=true,Status="ACCEPTED",
+            SnapshotVersion=1,LinkedBy=actor});
+        await db.SaveChangesAsync();
+        var point=new RoutingScopePoint(Guid.NewGuid(),"QA terminal","QA","PA");
+        var scope=new QuotedRoutingScope(1,"CPT",null,"EXPORT","FTL","ROAD",point,point,point,null,null,null,null,[],[],
+            false,true,true,true,false,false,false,[]);
+        var stage=new DynamicRoutingStage(Guid.NewGuid(),1,"HUB",point.Id,point.Name,"PA",Guid.NewGuid(),"ROAD","FTL",
+            "PANAMA",team.Id,team.Name,"PLANNED",null,null,null,null,null,false,null);
+        var plan=new DynamicRoutingPlan(operation.Id,operation.Version,[stage],[team.Id],[]);
+        var result=await OperationsRoutingExecutionEndpoints.PrepareAsync(db,operation,plan,snapshot.Id,scope,actor,CancellationToken.None);
+        Assert.AreEqual(409,((IStatusCodeHttpResult)result).StatusCode);
+        db.ChangeTracker.Clear();
+        Assert.IsFalse(await db.RoutingExecutions.AnyAsync(r=>r.CaseId==operation.Id));
+        Assert.IsFalse(await db.RoutingExecutionStages.AnyAsync(s=>s.CaseId==operation.Id));
+        var persisted=await db.CaseStages.SingleAsync(s=>s.Id==legacy.Id);
+        Assert.AreEqual("READY",persisted.Status);
+        Assert.AreEqual(team.Id,persisted.TeamId);
+        Assert.AreEqual(legacy.Version,persisted.Version);
+        var owner=await db.StageAssignments.SingleAsync(a=>a.Id==assignment.Id);
+        Assert.AreEqual(actor,owner.UserId);
+        Assert.IsNull(owner.ReleasedAtUtc);
+    }
 }
