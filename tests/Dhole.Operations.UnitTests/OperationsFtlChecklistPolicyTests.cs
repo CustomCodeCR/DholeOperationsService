@@ -52,6 +52,17 @@ public sealed class OperationsFtlChecklistPolicyTests
     }
 
     [TestMethod]
+    public void ActualLtlDepartureDoesNotRequireRetiredWarehouseAndConsolidationChecklist()
+    {
+        var sparse = new JsonObject { ["shipmentType"] = "LTL" };
+        Assert.IsFalse(OperationsFtlChecklistPolicy.ConsolidationReady(sparse));
+        Assert.IsTrue(OperationsFtlChecklistPolicy.DepartureCommandReady("LTL", sparse));
+        Assert.IsTrue(OperationsFtlChecklistPolicy.DepartureCommandReady("LTL", new JsonObject()));
+        Assert.IsFalse(OperationsFtlChecklistPolicy.DepartureCommandReady("FTL", new JsonObject()));
+        Assert.IsTrue(OperationsFtlChecklistPolicy.DepartureCommandReady("FTL", new JsonObject { ["actualLoadingDate"] = "2026-12-01" }));
+    }
+
+    [TestMethod]
     public void LtlMeasurementsIgnoreMissingAndHistoricalPartialDimensions()
     {
         var data = JsonNode.Parse("""{"shipmentType":"LTL","actualWeightKg":185.5,"volumeValue":2.07,"volumeUnit":"CBM","packageCount":1,"cargoDescription":"Carga","stackable":true,"isImo":false}""")!.AsObject();

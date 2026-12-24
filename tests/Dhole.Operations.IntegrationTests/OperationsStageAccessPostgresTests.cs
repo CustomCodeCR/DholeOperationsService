@@ -88,6 +88,12 @@ public sealed class OperationsStageAccessPostgresTests
         Assert.IsTrue(await access.CanReadAsync(operation.Id, user, ct));
         Assert.IsTrue(await access.CanReadTrackingStageAsync(operation.Id, "TRANSITO", user, ct));
         Assert.IsFalse(await access.CanReadTrackingStageAsync(operation.Id, "COORDINACION_ORIGEN", user, ct));
+        // Being the case executive/creator (without read-all) must not leak an
+        // unrelated department's tracking history through the case-list authorization.
+        var ordinary = User(actor, company, "operations.case.read operations.origin.read operations.transit.read");
+        Assert.IsTrue(await access.CanReadAsync(operation.Id, ordinary, ct));
+        Assert.IsTrue(await access.CanReadTrackingStageAsync(operation.Id, "TRANSITO", ordinary, ct));
+        Assert.IsFalse(await access.CanReadTrackingStageAsync(operation.Id, "COORDINACION_ORIGEN", ordinary, ct));
         Assert.IsTrue(await access.CanReadStageInstanceAsync(operation.Id, transit.Id, user, ct));
         Assert.IsFalse(await access.CanReadStageInstanceAsync(operation.Id, origin.Id, user, ct));
         Assert.IsFalse(await access.CanReadStageInstanceAsync(Guid.NewGuid(), transit.Id, user, ct));

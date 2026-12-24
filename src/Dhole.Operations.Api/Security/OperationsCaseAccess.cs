@@ -297,16 +297,12 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
         var actor = UserId(user);
         if (actor is null) return false;
         var admin = IsSystemAdministrator(user);
-        var company = admin ? null : await ResolveCompanyIdAsync(user, ct);
         var cases = db.Cases.AsNoTracking().Where(c => c.Id == caseId);
         var stages = db.CaseStages.AsNoTracking().Where(s => s.CaseId == caseId &&
             s.DepartmentCode == department && s.Status != "SKIPPED");
         if (!await stages.AnyAsync(ct)) return false;
         if (admin || await IsCaseLeadershipAsync(caseId, user, ct)) return true;
-        // Case-wide list visibility is not authorization for a protected department.
-        if (!HasScope(user, "operations.case.read-all") &&
-            await FilterVisibleCases(cases, user, company, department: department).AnyAsync(ct))
-            return true;
+        // Visibility of the case list never grants access to another stage's tracking.
         if (department == "COORDINACION_ORIGEN" && HasScope(user, "operations.origin.read-all") &&
             await cases.AnyAsync(c => db.TeamMembers.Any(m => m.UserId == actor.Value && m.Team.IsActive &&
                 m.Team.CompanyId == c.CompanyId && m.Team.DepartmentCode == department &&
