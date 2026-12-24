@@ -22,6 +22,16 @@ public class OperationsMaritimeChecklistPolicyTests
         Assert.IsFalse(OperationsMaritimeChecklistPolicy.CurrentFacts("ORIGIN_2027_CONSOLIDATION_CLOSE", "LCL", data, Now));
     }
     [TestMethod]
+    public void AirMeasurementsAcceptManualVolumeWithoutDimensions()
+    {
+        var data = JsonNode.Parse("""{"shipmentType":"AIR","transportType":"AIR","actualWeightKg":2368,"volumeCbm":10.35,"packageCount":2}""")!.AsObject();
+        Assert.IsTrue(OperationsAirChecklistPolicy.CurrentFacts("ORIGIN_2027_MEASUREMENTS", data, []));
+        data["cargoLengthCm"] = 100;
+        Assert.IsTrue(OperationsAirChecklistPolicy.CurrentFacts("ORIGIN_2027_MEASUREMENTS", data, []));
+        data.Remove("volumeCbm");
+        Assert.IsFalse(OperationsAirChecklistPolicy.CurrentFacts("ORIGIN_2027_MEASUREMENTS", data, []));
+    }
+    [TestMethod]
     public void BookingReferenceDoesNotInventConfirmationOrDeparture()
     {
         var data = JsonNode.Parse("""{"shipmentType":"LCL","bookingNumber":"99912893","etm":"2026-11-27"}""")!.AsObject();

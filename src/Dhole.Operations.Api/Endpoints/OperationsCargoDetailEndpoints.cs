@@ -116,8 +116,9 @@ public static class OperationsCargoDetailEndpoints
                 next = next with { ConfirmedAtUtc = before.ConfirmedAtUtc, ConfirmedBy = before.ConfirmedBy };
             if (input.Confirm)
             {
-                if (!CanConfirm(next,equipment.Select(x => x.Id).ToHashSet()))
-                    return (false,Results.BadRequest(new { code = "OPERATIONS_CARGO_INCOMPLETE" }));
+                var issues = ConfirmationIssues(next,equipment.Select(x => x.Id).ToHashSet());
+                if (issues.Length > 0)
+                    return (false,Results.BadRequest(new { code = "OPERATIONS_CARGO_INCOMPLETE", issues }));
                 if (!next.ConfirmedAtUtc.HasValue)
                     next = next with { ConfirmedAtUtc = DateTimeOffset.UtcNow, ConfirmedBy = actor };
             }
