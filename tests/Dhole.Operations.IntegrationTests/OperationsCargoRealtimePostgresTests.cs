@@ -2,6 +2,7 @@ using System.Security.Claims;
 using System.Text.Encodings.Web;
 using System.Net.Http.Json;
 using Dhole.Operations.Application.Cases;
+using Dhole.Operations.Application.DependencyInjection;
 using Dhole.Operations.Persistence.Cases;
 using Dhole.Operations.Api.Hubs;
 using Dhole.Operations.Api.Realtime;
@@ -36,7 +37,9 @@ namespace Dhole.Operations.IntegrationTests;
 public sealed class OperationsCargoRealtimePostgresTests
 {
     [TestMethod]
-    public async Task CargoInvalidationSurvivesWorkerRestartAndDuplicateRedisDelivery()
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task CaseInvalidationSurvivesWorkerRestartAndDuplicateRedisDelivery(bool urgency)
     {
         var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
         var redisPort = Environment.GetEnvironmentVariable("DHOLE_TEST_REDIS_PORT");
@@ -59,7 +62,8 @@ public sealed class OperationsCargoRealtimePostgresTests
         var scopes = services.GetRequiredService<IServiceScopeFactory>();
         var caseId = Guid.Empty;
         var actor=Guid.NewGuid();
-        const string type = "operations.case.cargo.changed.v1";
+        var type = urgency ? "operations.case.updated.v1" : "operations.case.cargo.changed.v1";
+        WebApplication? app = null;
         var published = new ConcurrentQueue<Guid>();
         var channel = RedisChannel.Literal("dhole.operations.realtime");
         var subscription = await redis.GetSubscriber().SubscribeAsync(channel);
@@ -77,6 +81,16 @@ public sealed class OperationsCargoRealtimePostgresTests
         var db = redis.GetDatabase();
         async Task Add(long version)
         {
+            if (urgency)
+            {
+                using var http = app!.GetTestClient();
+                http.DefaultRequestHeaders.Authorization = new("Bearer", actor.ToString());
+                using var response = await http.PatchAsJsonAsync($"/api/operations/cases/{caseId}/urgency",
+                    new { isUrgent = version % 2 == 0, expectedVersion = version - 1 }, ct);
+                response.EnsureSuccessStatusCode();
+                return;
+            }
+
             await using var scope = services.CreateAsyncScope();
             var context = scope.ServiceProvider.GetRequiredService<OperationsDbContext>();
             var operation=await context.Cases.SingleAsync(x=>x.Id==caseId,ct);
@@ -96,7 +110,6 @@ public sealed class OperationsCargoRealtimePostgresTests
         }
         var publisher = new OperationsOutboxPublisher(scopes,redis,config,NullLogger<OperationsOutboxPublisher>.Instance);
         var consumer = new OperationsInboxConsumer(scopes,redis,config,NullLogger<OperationsInboxConsumer>.Instance);
-        WebApplication? app=null;
         HubConnection? client=null;
         try
         {
@@ -112,6 +125,10 @@ public sealed class OperationsCargoRealtimePostgresTests
             builder.Services.AddDbContext<OperationsDbContext>(o=>o.UseNpgsql(connectionBuilder.ConnectionString));
             builder.Services.AddScoped<OperationsCaseAccess>();
             builder.Services.AddScoped<OperationsOpeningCatalogValidator>();
+            builder.Services.AddOperationsApplication();
+            builder.Services.AddScoped<OperationsAssignedUserLabels>();
+            builder.Services.AddScoped<OperationsAuthUserVerifier>();
+            builder.Services.AddScoped<OperationsCrmAccountResolver>();
             builder.Services.AddHttpClient();
             builder.Services.AddSingleton<IConnectionMultiplexer>(redis);
             builder.Services.AddSingleton<OperationsRealtimeSubscriptions>();
@@ -123,6 +140,7 @@ public sealed class OperationsCargoRealtimePostgresTests
             app.UseAuthentication();app.UseAuthorization();
             app.MapHub<OperationsHub>("/hub");
             app.MapOperationsCargoDetailEndpoints();
+            app.MapOperationsEndpoints();
             await app.StartAsync(ct);
             HubConnection Connect(string token) => new HubConnectionBuilder().WithUrl("http://localhost/hub",o=>{
                 o.Transports=HttpTransportType.LongPolling;
@@ -167,8 +185,10 @@ public sealed class OperationsCargoRealtimePostgresTests
             using (var http=app.GetTestClient())
             {
                 http.DefaultRequestHeaders.Authorization=new("Bearer",actor.ToString());
-                var snapshot=await http.GetFromJsonAsync<JsonElement>($"/api/operations/cases/{caseId}/cargo-detail/",ct);
-                Assert.AreEqual(3L,snapshot.GetProperty("version").GetInt64());
+                var path = urgency ? $"/api/operations/cases/{caseId}" : $"/api/operations/cases/{caseId}/cargo-detail/";
+                var snapshot = await http.GetFromJsonAsync<JsonElement>(path, ct);
+                Assert.AreEqual(3L, snapshot.GetProperty("version").GetInt64());
+                if (urgency) Assert.IsFalse(snapshot.GetProperty("isUrgent").GetBoolean());
             }
             await Add(4);
             await Until(async ()=>{
@@ -203,7 +223,11 @@ public sealed class OperationsCargoRealtimePostgresTests
             var token=Request.Headers.Authorization.ToString().Replace("Bearer ","");
             var allowed=Guid.TryParse(token,out var id);
             var claims=new List<Claim>{new("sub",allowed?id.ToString():"8bee8cbf-e2f8-41ff-9b11-90ebf42a09b6"),new("scope","operations.realtime.read operations.case.read")};
-            if(allowed) claims.Add(new("role","SuperAdmin"));
+            if (allowed)
+            {
+                claims.Add(new("role", "SuperAdmin"));
+                claims.Add(new("scope", "dhole.operations.cases.manage-urgency"));
+            }
             return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(new ClaimsIdentity(claims,Scheme.Name)),Scheme.Name)));
         }
     }
