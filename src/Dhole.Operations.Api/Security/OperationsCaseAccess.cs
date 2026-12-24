@@ -124,6 +124,8 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
             // Company filtering above remains mandatory for every non-admin reader.
             if (teamId is null && department is null) return query;
             return query.Where(c =>
+                db.RoutingExecutionStages.Any(s=>s.CaseId==c.Id && s.State!="SUPERSEDED" &&
+                    (!teamId.HasValue || s.TeamId==teamId) && (department==null || s.Department==department)) ||
                 c.Stages.Any(s => (!teamId.HasValue || s.TeamId == teamId) &&
                     (department == null || s.DepartmentCode == department)) ||
                 (department == null && db.CaseTeamAssociations.Any(a => a.CaseId == c.Id &&
@@ -137,6 +139,10 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
         var documentScope = includeDocumentation && HasScope(user, "operations.document.manage") &&
             (department == null || department == "DOCUMENTACION");
         return query.Where(c =>
+            db.RoutingExecutionStages.Any(s=>s.CaseId==c.Id && s.State=="READY" && c.Status!="CANCELLED" && c.Status!="COMPLETED" &&
+                (!teamId.HasValue || s.TeamId==teamId) && (department==null || s.Department==department) &&
+                (admin || db.TeamMembers.Any(m=>m.TeamId==s.TeamId && m.UserId==actor.Value && m.Team.IsActive &&
+                    m.Team.CompanyId==c.CompanyId && (m.IsSupervisor || s.AssigneeId==actor.Value)))) ||
             (c.Status == "CANCELLED" && c.Stages.Any(s =>
                 (!teamId.HasValue || s.TeamId == teamId) && (department == null || s.DepartmentCode == department) &&
                 s.TeamId.HasValue && db.TeamMembers.Any(m => m.UserId == actor.Value && m.TeamId == s.TeamId &&

@@ -26,6 +26,8 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
     public DbSet<OperationsInventoryItem> InventoryItems => Set<OperationsInventoryItem>();
     public DbSet<OperationsInventoryMovement> InventoryMovements => Set<OperationsInventoryMovement>();
     public DbSet<OperationsInventoryCount> InventoryCounts => Set<OperationsInventoryCount>();
+    public DbSet<OperationsRoutingExecution> RoutingExecutions => Set<OperationsRoutingExecution>();
+    public DbSet<OperationsRoutingExecutionStage> RoutingExecutionStages => Set<OperationsRoutingExecutionStage>();
     public DbSet<OperationsCase> Cases => Set<OperationsCase>();
     public DbSet<OperationsClosureApproval> ClosureApprovals => Set<OperationsClosureApproval>();
     public DbSet<OperationsManualOpeningDraft> ManualOpeningDrafts => Set<OperationsManualOpeningDraft>();
@@ -286,6 +288,27 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
             e.HasOne<OperationsCase>().WithMany().HasForeignKey(x => x.CaseId).OnDelete(DeleteBehavior.Restrict);
             e.HasOne<OperationsCaseStage>().WithMany().HasForeignKey(x => x.OriginStageId).OnDelete(DeleteBehavior.Restrict);
             e.HasOne<OperationsCaseStage>().WithMany().HasForeignKey(x => x.TransitStageId).OnDelete(DeleteBehavior.Restrict);
+        });
+        m.Entity<OperationsRoutingExecution>(e =>
+        {
+            e.ToTable("operations_routing_executions");
+            e.HasKey(x => x.CaseId);
+            e.Property(x => x.PlanJson).HasColumnType("jsonb");
+            e.Property(x => x.Version).IsConcurrencyToken();
+            e.HasOne<OperationsCase>().WithMany().HasForeignKey(x => x.CaseId).OnDelete(DeleteBehavior.Restrict);
+        });
+        m.Entity<OperationsRoutingExecutionStage>(e =>
+        {
+            e.ToTable("operations_routing_execution_stages");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.PlanJson).HasColumnType("jsonb");
+            e.Property(x => x.ChecklistJson).HasColumnType("jsonb");
+            e.Property(x => x.Version).IsConcurrencyToken();
+            e.HasOne<OperationsRoutingExecution>().WithMany().HasForeignKey(x => x.CaseId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<OperationsTeam>().WithMany().HasForeignKey(x => x.TeamId).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x => new { x.CaseId, x.Sequence }).IsUnique().HasFilter("state <> 'SUPERSEDED'").HasDatabaseName("ux_routing_stage_sequence_live");
+            e.HasIndex(x => new { x.TeamId, x.State }).HasDatabaseName("ix_routing_stage_owner");
+            e.HasIndex(x => x.TransferRequestId).IsUnique().HasFilter("transfer_request_id IS NOT NULL").HasDatabaseName("ux_routing_transfer_request");
         });
         m.Entity<OperationsCaseStage>(e =>
         {

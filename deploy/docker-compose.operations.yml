@@ -17,6 +17,7 @@ services:
       PricingDynamicsBinding__InternalServiceKey: ${DHOLE_PRICING_OPERATIONS_BINDING_KEY:-}
       OperationsItinerary__Enabled: ${OPERATIONS_ITINERARY_ENABLED:-false}
       OperationsWorkflow2027__Enabled: ${OPERATIONS_WORKFLOW_2027_ENABLED:-false}
+      OperationsRoutingExecution__Enabled: ${OPERATIONS_ROUTING_EXECUTION_ENABLED:-false}
       OperationsRelational__CargoReadEnabled: ${OPERATIONS_RELATIONAL_CARGO_READ:-false}
       OperationsRelational__OpeningReadEnabled: ${OPERATIONS_RELATIONAL_OPENING_READ:-false}
       OperationsRelational__TransitReadEnabled: ${OPERATIONS_RELATIONAL_TRANSIT_READ:-false}
