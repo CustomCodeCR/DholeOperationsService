@@ -96,7 +96,7 @@ public sealed class OperationsStageAccessPostgresTests
             "operations.case.read operations.case.read-all operations.internal-note.read operations.internal-note.create dhole.operations.collaboration.create-note operations.transit.update") };
         var teams = await OperationsCollaborationEndpoints.Permissions(operation.Id, noteUser, access, db, ct);
         var notes = await OperationsCollaborationEndpoints.NoteStagesAsync(operation.Id, noteUser, access, db, teams, ct);
-        Assert.AreEqual(1, notes.Length);
+        Assert.HasCount(1, notes);
         Assert.AreEqual(transit.Id, notes[0].StageId);
         Assert.IsTrue(notes[0].CanCreate);
         var originNote = new OperationsInternalNote { CaseId = operation.Id, CaseStageId = origin.Id, OwnerTeamId = originTeam.Id, CreatedBy = actor, Body = "private" };
