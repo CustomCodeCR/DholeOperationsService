@@ -313,6 +313,7 @@ public static class OperationsEndpoints
             DateOnly? createdFrom, DateOnly? createdTo, string? createdSort,
             string? accountIds, DateOnly? updatedFrom, DateOnly? updatedTo, string? updatedSort,
             string? stageStatuses, string? operatorIds, bool? withoutOperator, string? quotePresence, bool? includeFilterOptions,
+            DateOnly? etdFrom, DateOnly? etdTo, string? etdSort, DateOnly? etaFrom, DateOnly? etaTo, string? etaSort,
             HttpContext http, OperationsCaseAccess access,
             OperationsDbContext db, OperationsAssignedUserLabels labels, CancellationToken ct) =>
         {
@@ -322,7 +323,11 @@ public static class OperationsEndpoints
             var isAdmin = OperationsCaseAccess.IsSystemAdministrator(http.User);
             var company = await access.ResolveCompanyIdAsync(http.User, ct);
             if (!isAdmin && company is null) return Results.Forbid();
-            if (createdFrom > createdTo || createdFrom == DateOnly.MaxValue || createdTo == DateOnly.MaxValue ||
+            if (etdFrom > etdTo || etaFrom > etaTo ||
+                (etdSort is not null && etdSort is not ("asc" or "desc")) ||
+                (etaSort is not null && etaSort is not ("asc" or "desc")) ||
+                new[] { createdSort, updatedSort, etdSort, etaSort }.Count(x => x != null) > 1 ||
+                createdFrom > createdTo || createdFrom == DateOnly.MaxValue || createdTo == DateOnly.MaxValue ||
                 updatedFrom > updatedTo || updatedFrom == DateOnly.MaxValue || updatedTo == DateOnly.MaxValue ||
                 (updatedSort is not null && updatedSort is not ("asc" or "desc")) ||
                 (createdSort is not null && updatedSort is not null) ||
@@ -410,6 +415,12 @@ public static class OperationsEndpoints
                         (s.Status == "PENDING" || s.Status == "READY" || s.Status == "IN_PROGRESS") &&
                         !db.StageAssignments.Any(a => a.CaseStageId == s.Id && a.ReleasedAtUtc == null)));
             query = query.FilterCreatedDates(createdFrom, createdTo).FilterUpdatedDates(updatedFrom, updatedTo);
+            var scheduleDates = OperationsCaseScheduleDates.Project(db);
+            if (etdFrom.HasValue || etdTo.HasValue || etaFrom.HasValue || etaTo.HasValue)
+            {
+                var matchingDates = OperationsCaseScheduleDates.Filter(scheduleDates, etdFrom, etdTo, etaFrom, etaTo);
+                query = query.Where(c => matchingDates.Any(d => d.CaseId == c.Id));
+            }
             var total = await query.CountAsync(ct);
             var ordered = query.OrderByIdtraDescending();
             if (!string.IsNullOrWhiteSpace(q))
@@ -426,6 +437,22 @@ public static class OperationsEndpoints
                 ordered = query.OrderByCreation(descending: true);
             else if (updatedSort is not null)
                 ordered = query.OrderByUpdate(descending: updatedSort == "desc");
+            else if (etdSort is not null)
+            {
+                ordered = query.OrderBy(c => scheduleDates.Where(d => d.CaseId == c.Id).Select(d => d.Etd).FirstOrDefault() == null);
+                ordered = (etdSort == "desc"
+                    ? ordered.ThenByDescending(c => scheduleDates.Where(d => d.CaseId == c.Id).Select(d => d.Etd).FirstOrDefault())
+                    : ordered.ThenBy(c => scheduleDates.Where(d => d.CaseId == c.Id).Select(d => d.Etd).FirstOrDefault()))
+                    .ThenByDescending(c => c.SequenceNumber).ThenBy(c => c.Id);
+            }
+            else if (etaSort is not null)
+            {
+                ordered = query.OrderBy(c => scheduleDates.Where(d => d.CaseId == c.Id).Select(d => d.Eta).FirstOrDefault() == null);
+                ordered = (etaSort == "desc"
+                    ? ordered.ThenByDescending(c => scheduleDates.Where(d => d.CaseId == c.Id).Select(d => d.Eta).FirstOrDefault())
+                    : ordered.ThenBy(c => scheduleDates.Where(d => d.CaseId == c.Id).Select(d => d.Eta).FirstOrDefault()))
+                    .ThenByDescending(c => c.SequenceNumber).ThenBy(c => c.Id);
+            }
             var rawItems = await ordered
                 .Skip((currentPage - 1) * size).Take(size).Select(c => new
                 {
@@ -438,6 +465,8 @@ public static class OperationsEndpoints
                     QuoteNumber = db.CaseQuoteLinks.Where(q => q.CaseId == c.Id && q.IsPrimary)
                         .OrderByDescending(q => q.SnapshotVersion).Select(q => q.QuoteNumber).FirstOrDefault(),
                     c.Status, c.Priority, c.CreatedAtUtc, c.UpdatedAtUtc,
+                    Etd = scheduleDates.Where(d => d.CaseId == c.Id).Select(d => d.Etd).FirstOrDefault(),
+                    Eta = scheduleDates.Where(d => d.CaseId == c.Id).Select(d => d.Eta).FirstOrDefault(),
                     UnassignedDepartments = c.Stages.Where(s =>
                         (c.Status == "ACTIVE" || c.Status == "OPEN" || c.Status == "APERTURA_VALIDADA") &&
                         s.DepartmentCode != "APERTURAS" && s.DepartmentCode != "DOCUMENTACION" &&
@@ -473,7 +502,7 @@ public static class OperationsEndpoints
                     c.SourceQuoteOptionId, c.QuoteNumber, CurrentQuotes = currentQuotes,
                     CurrentQuoteId = primaryQuote?.QuoteId, CurrentQuoteOptionId = primaryQuote?.QuoteOptionId,
                     CurrentQuoteNumber = primaryQuote?.QuoteNumber, c.Status, c.Priority, c.CreatedAtUtc, c.UpdatedAtUtc,
-                    c.UnassignedDepartments, c.PendingValidatorIds, CurrentStageId = currentStageId,
+                    c.Etd, c.Eta, c.UnassignedDepartments, c.PendingValidatorIds, CurrentStageId = currentStageId,
                     DepartmentCode = stage?.DepartmentCode, DepartmentStatus = stage?.Status, TeamName = stage?.TeamName,
                     AssignedUserId = stage?.AssignedUserId ?? (stage?.DepartmentCode == "APERTURAS"
                         ? c.PendingValidatorIds.Select(x => (Guid?)x).FirstOrDefault() : null),
@@ -854,3 +883,4 @@ public static class OperationsEndpoints
         return app;
     }
 }
+
