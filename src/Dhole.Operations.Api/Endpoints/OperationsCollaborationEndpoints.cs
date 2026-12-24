@@ -87,13 +87,13 @@ public static class OperationsCollaborationEndpoints
         foreach (var stage in stages)
         {
             var team = permissions.SingleOrDefault(t => t.Id == stage.TeamId);
-            if (team is null || !(canRead || team.CanNote) ||
+            if (team is null || !(canRead || team.CanNote || team.CanCreateNote) ||
                 !await access.CanReadStageInstanceAsync(caseId, stage.Id, http.User, ct)) continue;
             var stageWritable = writable && stage.Status is not ("COMPLETED" or "CANCELLED" or "SKIPPED" or "WAITING_ARRIVAL") &&
                 (await access.CanEditAssignedStageAsync(stage.Id, http.User, ct) ||
                  stage.DepartmentCode == "DOCUMENTACION" && await access.CanWorkDocumentationAsync(caseId, http.User, ct));
             authorized.Add(new(stage.Id, team.Id, stage.DepartmentCode, team.Name,
-                canCreate && (createLegacyScope || team.CanNote) && stageWritable));
+                canCreate && (createLegacyScope || team.CanCreateNote) && stageWritable));
         }
         return authorized.ToArray();
     }
@@ -167,11 +167,12 @@ public static class OperationsCollaborationEndpoints
             .Select(n => new { n.CaseId, n.OwnerTeamId, n.CaseStageId }).SingleOrDefaultAsync(ct);
         if (note?.OwnerTeamId is not Guid teamId) return false;
         var permissions = await Permissions(note.CaseId,http,access,db,ct);
-        if (!permissions.Any(t => t.Id == teamId && t.CanNote)) return false;
-        if (note.CaseStageId is Guid stageId &&
-            (!await access.CanReadStageInstanceAsync(note.CaseId, stageId, http.User, ct) ||
-             !await db.CaseStages.AnyAsync(s => s.Id == stageId && s.CaseId == note.CaseId && s.TeamId == teamId, ct) &&
-             !await access.IsCaseLeadershipAsync(note.CaseId, http.User, ct))) return false;
+        var stages = await NoteStagesAsync(note.CaseId, http, access, db, permissions, ct);
+        if (note.CaseStageId is Guid stageId)
+        {
+            if (!stages.Any(s => s.StageId == stageId && s.TeamId == teamId && (!write || s.CanCreate))) return false;
+        }
+        else if (!stages.Any(s => s.TeamId == teamId && (!write || s.CanCreate))) return false;
         if (write && !await Writable(db,note.CaseId,ct)) return false;
         return !fileId.HasValue || await db.NoteAttachments.AsNoTracking().AnyAsync(a => a.NoteId == noteId && a.StorageFileId == fileId.Value,ct);
     }
@@ -184,7 +185,6 @@ public static class OperationsCollaborationEndpoints
             if (!await access.CanReadDocumentAsync(id, http.User, ct)) return Results.Forbid();
             var documentOnly = !await access.CanReadAsync(id, http.User, ct);
             var permissions = await Permissions(id, http, access, db, ct);
-            var noteTeams = permissions.Where(t => t.CanNote).Select(t => t.Id).ToArray();
             var followTeams = permissions.Where(t => t.CanFollow).Select(t => t.Id).ToArray();
             var manageStages = permissions.Where(t => t.CanManage).SelectMany(t => t.StageIds).ToArray();
             var followStages = new List<Guid>();
@@ -201,7 +201,9 @@ public static class OperationsCollaborationEndpoints
             var legacy = await access.CanAccessLegacyOriginNotesAsync(id,http.User,ct);
             var stageNoteAccess = await NoteStagesAsync(id,http,access,db,permissions,ct);
             var noteStageIds = stageNoteAccess.Select(s => s.StageId).ToArray();
-            var legacyTeams = noteTeams.Concat(stageNoteAccess.Select(s => s.TeamId)).Distinct().ToArray();
+            var writableNoteStages = stageNoteAccess.Where(s => s.CanCreate).Select(s => s.StageId).ToArray();
+            var writableNoteTeams = stageNoteAccess.Where(s => s.CanCreate).Select(s => s.TeamId).ToArray();
+            var legacyTeams = stageNoteAccess.Select(s => s.TeamId).Distinct().ToArray();
             var leadership = await access.IsCaseLeadershipAsync(id,http.User,ct);
             var canReadInternalLog = stageNoteAccess.Length > 0 || legacy;
             // Stage-scoped notes never use a case-wide read grant. Ambiguous historical notes
@@ -213,8 +215,9 @@ public static class OperationsCollaborationEndpoints
                      legacy && n.OwnerTeamId == null && (n.CaseStageId == null || noteStageIds.Contains(n.CaseStageId.Value))))
                 .OrderByDescending(n => n.CreatedAtUtc).ThenByDescending(n => n.Id).Select(n => new { n.Id, n.CaseStageId, n.OwnerTeamId, n.Body, n.CreatedBy, n.CreatedAtUtc,
                     OwnerTeamName = db.Teams.Where(t => t.Id == n.OwnerTeamId).Select(t => t.Name).FirstOrDefault(),
-                    CanAccessAttachments = n.OwnerTeamId.HasValue && noteTeams.Contains(n.OwnerTeamId.Value),
-                    Attachments = n.Attachments.Where(a => n.OwnerTeamId.HasValue && noteTeams.Contains(n.OwnerTeamId.Value)).OrderBy(a => a.UploadedAtUtc).Select(a => new { a.Id,a.StorageFileId,a.FileName,a.UploadedBy,a.UploadedAtUtc }).ToArray() }).ToArrayAsync(ct);
+                    CanAccessAttachments = n.OwnerTeamId.HasValue && legacyTeams.Contains(n.OwnerTeamId.Value),
+                    CanAttach = n.OwnerTeamId.HasValue && (n.CaseStageId.HasValue ? writableNoteStages.Contains(n.CaseStageId.Value) : writableNoteTeams.Contains(n.OwnerTeamId.Value)),
+                    Attachments = n.Attachments.Where(a => n.OwnerTeamId.HasValue && legacyTeams.Contains(n.OwnerTeamId.Value)).OrderBy(a => a.UploadedAtUtc).Select(a => new { a.Id,a.StorageFileId,a.FileName,a.UploadedBy,a.UploadedAtUtc }).ToArray() }).ToArrayAsync(ct);
             var instructionManagers = permissions.Where(t => t.CanManage).Select(t => t.Id).ToArray();
             var canManageInstructions = CanManageInstructions(http);
             var globalInstructionManager = !documentOnly && HasGlobalInstructionManagement(http);

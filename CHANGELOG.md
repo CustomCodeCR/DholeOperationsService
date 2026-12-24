@@ -2,7 +2,9 @@
 
 - Retire the twenty generated checklist rule codes from rule generation, scoped projections and summary counts, preserving historical task rows and operational facts.
 - Prevent direct collaboration mutation of retired rows; add policy regression tests.
-- Establish permanent shared workspace and stage ACL requirements. This candidate is partial: private stage logs, navigation and complete handoff audit, UI and release manifest remain pending; do not merge until verified.
+- Enforce resource-level ACL for stages, scoped tasks, destination data and itinerary legs. Add private stage notes and attachment authorization on the existing data model; preserve historical notes without reassignment.
+- Expose authorized stage note access and safe route summary. Add PostgreSQL regressions for cross-case, cross-company and cross-stage denial.
+- Candidate remains gated on complete operational parity, CI and staging; no schema migration.
 
 ## [1.29.1] - 2026-12-23 (PATCH P0; candidato)
 

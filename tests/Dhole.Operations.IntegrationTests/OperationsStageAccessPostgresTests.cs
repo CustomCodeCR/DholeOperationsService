@@ -92,6 +92,19 @@ public sealed class OperationsStageAccessPostgresTests
         Assert.IsFalse(await access.CanReadStageInstanceAsync(operation.Id, origin.Id, user, ct));
         Assert.IsFalse(await access.CanReadStageInstanceAsync(Guid.NewGuid(), transit.Id, user, ct));
         Assert.IsFalse(await access.CanReadStageInstanceAsync(operation.Id, transit.Id, User(actor, Guid.NewGuid()), ct));
+        var noteUser = new DefaultHttpContext { User = User(actor, company,
+            "operations.case.read operations.case.read-all operations.internal-note.read operations.internal-note.create dhole.operations.collaboration.create-note operations.transit.update") };
+        var teams = await OperationsCollaborationEndpoints.Permissions(operation.Id, noteUser, access, db, ct);
+        var notes = await OperationsCollaborationEndpoints.NoteStagesAsync(operation.Id, noteUser, access, db, teams, ct);
+        Assert.AreEqual(1, notes.Length);
+        Assert.AreEqual(transit.Id, notes[0].StageId);
+        Assert.IsTrue(notes[0].CanCreate);
+        var originNote = new OperationsInternalNote { CaseId = operation.Id, CaseStageId = origin.Id, OwnerTeamId = originTeam.Id, CreatedBy = actor, Body = "private" };
+        var transitNote = new OperationsInternalNote { CaseId = operation.Id, CaseStageId = transit.Id, OwnerTeamId = transitTeam.Id, CreatedBy = actor, Body = "private" };
+        db.AddRange(originNote, transitNote);
+        await db.SaveChangesAsync();
+        Assert.IsFalse(await OperationsCollaborationEndpoints.CanAccessNoteAsync(originNote.Id, null, false, noteUser, access, db, ct));
+        Assert.IsTrue(await OperationsCollaborationEndpoints.CanAccessNoteAsync(transitNote.Id, null, false, noteUser, access, db, ct));
         var http = new DefaultHttpContext { User = user };
         Assert.IsFalse(await OperationsWorkflow2027Endpoints.CanPlanAsync(http, db, operation, ct));
         http.User = User(actor, company, "operations.case.read operations.case.read-all operations.transit.read operations.transit.update dhole.operations.itinerary.save-draft dhole.operations.workflow.prepare");
