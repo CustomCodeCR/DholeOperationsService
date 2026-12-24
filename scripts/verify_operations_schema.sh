@@ -246,3 +246,10 @@ if [[ "$COMPOSE_PROJECT" == "dhole-staging" && -n "${OPERATIONS_ARRIVAL_NOTICE_Q
   echo "P0 reported case (stage_status|review_present|origin_review_task_status|arrival_notice_status:blocking):"
   if [[ -n "$notice_result" ]]; then printf '%s\n' "$notice_result"; else echo "Case or Transit stage absent in staging; synthetic PostgreSQL regression required."; fi
 fi
+
+financial_status_schema="$(docker exec -e PGOPTIONS='-c default_transaction_read_only=on' "$container" psql -X -A -t -v ON_ERROR_STOP=1 -U "$user" -d "$db" -c "
+  SELECT EXISTS (SELECT 1 FROM \"__EFMigrationsHistory\" WHERE \"MigrationId\"='202612242310_OperationsFinancialStatus')
+     AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='operations' AND table_name='operations_cases'
+          AND column_name='financial_status_code' AND is_nullable='YES');" | tr -d '\r')"
+test "$financial_status_schema" = "t" || { echo "Financial status migration or column missing" >&2; exit 1; }
+echo "Independent financial status schema verified ($COMPOSE_PROJECT)"

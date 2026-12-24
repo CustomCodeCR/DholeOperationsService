@@ -104,9 +104,12 @@ public static class OperationsDestinationCommonEndpoints
                     var releaseDocs=data.Documents.Where(d=>documentation!=null && d.OwnerStageId==documentation.Id && Policy.IsReceivedDocument(d) &&
                         d.DocumentTypeCode is "DOCUMENTARY_RELEASE" or "DELIVERY_ORDER" or "TELEX_RELEASE" or "SEA_WAYBILL" or "ORIGINAL_BL")
                         .Select(d=>new {d.Id,label=d.Versions.OrderByDescending(v=>v.VersionNumber).FirstOrDefault()?.FileName??d.DocumentTypeCode}).ToArray();
+                    var operationalStatus=OperationsOperationalProgressPolicy.Destination(scope,value,checks,now,
+                        scope.LegId.HasValue ? data.Legs.Any(l=>l.Id==scope.LegId && l.DestinationExecutionJson!=null) : stage.Status=="COMPLETED");
                     rows.Add(new {scope,stageVersion=stage.Version,stageStatus=stage.Status,
                         canEdit=canEdit && (scope.LegId is null || data.Legs.Any(l=>l.Id==scope.LegId && l.DestinationExecutionJson==null)),
                         fields=Policy.Fields(scope),progress=value,checks,
+                        operationalStatusCode=operationalStatus, operationalStatusLabel=OperationsOperationalStatusCatalog.All.FirstOrDefault(d=>d.Code==operationalStatus)?.Label,
                         documents=DocumentCodes.ToDictionary(code=>code,code=>DocOptions(scope,code,data)),
                         freeDays=value.Units.Select(u=>new {u.Number,details=Policy.FreeDays(scope,u,data.Documents,Policy.LocalDate(now,scope.Country))}),
                         documentaryRelease=new {confirmed=checks.Any(c=>c.Code=="DES-05"&&c.Complete),date=checks.Any(c=>c.Code=="DES-05"&&c.Complete)?releaseTask?.CompletedAtUtc:null,evidence=releaseDocs},
@@ -267,7 +270,7 @@ public static class OperationsDestinationCommonEndpoints
                     var label=options.GetValueOrDefault("location")?.FirstOrDefault(o=>string.Equals(o.Value,unit.ReturnLocationId!.Value.ToString("D"),StringComparison.OrdinalIgnoreCase))?.Label;
                     if(!string.IsNullOrWhiteSpace(label)) labels["unit:"+unit.Number+":location"]=label;
                 }
-                var progress=new Policy.Progress(fields,units,now,input.Validate,labels,previous.Tax);
+                var progress=new Policy.Progress(fields,units,now,input.Validate,labels,previous.Tax,previous.OperationalStatusCode);
                 if(previous.Tax is not null && (!input.Partial || suppliedFields.Any(key=>key.StartsWith("REG_TAX_",StringComparison.Ordinal)&&FieldChanged(key))) && !Policy.TaxMatches(progress))
                     return Results.Conflict(new {code="OPERATIONS_REGIONAL_TAX_ALREADY_CONFIRMED"});
                 var checks=Policy.Evaluate(scope,progress,data.Documents,data.Stages,data.Tasks,now);
@@ -283,6 +286,11 @@ public static class OperationsDestinationCommonEndpoints
                 foreach(var key in new[]{"DELIVERY_NOTES","INCIDENT_DETAILS","LOCAL_COORDINATION_NOTE","CUSTOMS_INCIDENT_REFERENCE","RECEIPT_DIFFERENCES","EXPORT_COORDINATION_NOTE","EXPORT_HANDOFF_REFERENCE","PA_INCIDENT_DETAILS","PA_CONNECTION_REFERENCE","PA_SETTLEMENT_NOTE","PA_TI_RESULT","PA_DMC_RESULT","PA_TRANSFER_RESULT","REG_COORDINATION_REFERENCE","REG_CONNECTION_REFERENCE","REG_BORDER_INCIDENT"})
                     if(stage.TeamId.HasValue && fields.TryGetValue(key,out var note) && previous.Fields.GetValueOrDefault(key)!=note)
                         db.InternalNotes.Add(new OperationsInternalNote {CaseId=id,CaseStageId=stageId,OwnerTeamId=stage.TeamId,CreatedBy=actor.Value,Body="Destino · "+scopeKey+" · "+note});
+                var priorOperationalStatus=previous.OperationalStatusCode;
+                progress=progress with {OperationalStatusCode=OperationsOperationalProgressPolicy.Destination(scope,progress,checks,now)};
+                if(priorOperationalStatus!=progress.OperationalStatusCode)
+                    OperationsAuditWriter.Case(db,id,stageId,actor.Value,"operations.destination.operational-status.changed",
+                        new {scopeKey,state=priorOperationalStatus},new {scopeKey,state=progress.OperationalStatusCode,operation.Idtra,stage.TeamId,reason="verified destination facts",operationVersion=operation.Version+1});
                 saved[scopeKey]=progress;
                 stage.DestinationCommonJson=Policy.Serialize(saved);
                 if(StartReadyStage(stage,now))
@@ -295,7 +303,7 @@ public static class OperationsDestinationCommonEndpoints
                 await db.SaveChangesAsync(ct);
                 await OperationsChecklistSynchronizer.ReconcileAsync(db,id,ct);
                 await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
-                return Results.Ok(new {caseId=id,caseVersion=operation.Version,stageVersion=stage.Version,validated=progress.Validated,pending=pending.Select(c=>new {c.Code,c.Title})});
+                return Results.Ok(new {caseId=id,caseVersion=operation.Version,stageVersion=stage.Version,validated=progress.Validated,operationalStatusCode=progress.OperationalStatusCode,pending=pending.Select(c=>new {c.Code,c.Title})});
             }
             catch(DbUpdateConcurrencyException) { return Results.Conflict(new {code="OPERATIONS_CASE_VERSION_CONFLICT"}); }
             catch(PostgresException e) when(e.SqlState is "40001" or "40P01") { return Results.Conflict(new {code="OPERATIONS_CASE_VERSION_CONFLICT"}); }

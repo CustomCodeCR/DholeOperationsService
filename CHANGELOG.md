@@ -1,7 +1,8 @@
 ## [1.33.0] - 2026-12-24 (DHOLE 7.34.0; candidato incompleto)
 
 - Introduce el catálogo de 33 estados operativos y matriz declarativa por modalidad, conservando las opciones y automatizaciones vigentes de Origen. Expone metadatos de estados oficiales observados en los resultados autorizados del filtro existente.
-- Pendiente de completar persistencia por etapa, proyecciones Destino/HUB/Finanzas, transiciones, normalización histórica y consumo Web. No integrar ni desplegar hasta completar el alcance y CI.
+- Persiste el avance por alcance Destino/HUB en el JSON operativo existente, proyecta datos de tramos reales en el listado y agrega una dimensión financiera nullable independiente con registro autorizado de evidencias y liquidación por doble aprobación. Incluye migración aditiva y pruebas.
+- Pendientes: diagnóstico histórico real, cobertura integral de todas las transiciones y modalidades, validaciones autenticadas y CI/staging. No integrar ni desplegar hasta completar el alcance.
 
 ## [1.32.0] - 2026-12-24
 

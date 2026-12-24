@@ -294,6 +294,9 @@ public static class OperationsEndpoints
                     x.Status, x.Priority, x.IsUrgent, x.ComplexityPoints, x.CreatedBy, x.CreatedAtUtc,
                     x.UpdatedAtUtc, x.Version, x.OpeningDataJson,
                     CanManageUrgency = false,
+                    OperationalStatusCode=(string?)null, OperationalStatusLabel=(string?)null,
+                    FinancialStatusCode=(string?)null, FinancialStatusLabel=(string?)null,
+                    FinancialStatusOptions=Array.Empty<OperationsOperationalStatusCatalog.Definition>(),
                     x.CancellationReason, x.CancelledBy, x.CancelledByName, x.CancelledAtUtc,
                     Stages = x.Stages.Where(s => !documentOnly || s.DepartmentCode == "DOCUMENTACION").Select(s => new { s.Id, s.DepartmentCode, s.Status, s.TeamId, s.Version })
                 }).SingleAsync(ct);
@@ -320,7 +323,18 @@ public static class OperationsEndpoints
             var canManageUrgency = !documentOnly && result.Status is not ("CANCELLED" or "COMPLETED") &&
                 OperationsCaseAccess.CanManageUrgency(http.User) &&
                 await access.ResolveCompanyIdAsync(http.User, ct) == result.CompanyId;
-            return Results.Ok(result with { OpeningDataJson = opening, UpdatedAtUtc = updatedAtUtc, CanManageUrgency = canManageUrgency });
+            var statusFacet = documentOnly ? null : await OperationsCaseListFilters.Project(db.Cases.AsNoTracking().Where(c=>c.Id==id),db).SingleOrDefaultAsync(ct);
+            var operationForFinance = documentOnly ? null : await db.Cases.AsNoTracking().SingleAsync(c=>c.Id==id,ct);
+            var financeEdit = operationForFinance is not null && await OperationsClosureEndpoints.MayApprove(http,db,operationForFinance,"FINANCIAL",ct);
+            var financeVisible = operationForFinance is not null && (financeEdit || OperationsCaseAccess.HasGlobalCaseAccess(http.User) ||
+                OperationsCaseAccess.HasScope(http.User,"operations.case.read-all") || OperationsCaseAccess.IsSystemAdministrator(http.User));
+            var catalog = OperationsOperationalStatusCatalog.All;
+            var financeCode = financeVisible ? statusFacet?.FinancialStatusCode : null;
+            return Results.Ok(result with { OpeningDataJson = opening, UpdatedAtUtc = updatedAtUtc, CanManageUrgency = canManageUrgency,
+                OperationalStatusCode=statusFacet?.StatusCode, OperationalStatusLabel=catalog.FirstOrDefault(d=>d.Code==statusFacet?.StatusCode)?.Label,
+                FinancialStatusCode=financeCode, FinancialStatusLabel=catalog.FirstOrDefault(d=>d.Code==financeCode)?.Label,
+                FinancialStatusOptions=financeEdit ? catalog.Where(d=>d.Stage=="Finanzas" &&
+                    OperationsOperationalProgressPolicy.CanRecordFinance(financeCode,d.Code,result.Status)).ToArray() : [] });
         });
 
         api.MapPatch("/cases/{id:guid}/urgency", async (
@@ -418,6 +432,10 @@ public static class OperationsEndpoints
             var size = Math.Clamp(pageSize ?? 25, 1, 100);
             var currentPage = Math.Max(1, page ?? 1);
             var query = access.FilterVisibleCases(db.Cases.AsNoTracking(), http.User, company, teamId, includeDocumentation: true);
+            var canSeeFinance = isAdmin || OperationsCaseAccess.HasGlobalCaseAccess(http.User) ||
+                OperationsCaseAccess.HasScope(http.User,"operations.case.read-all") ||
+                (OperationsCaseAccess.HasScope(http.User,"operations.closure.financial.approve") &&
+                 await db.TeamMembers.AnyAsync(m=>m.UserId==actor.Value && m.Team.IsActive && m.Team.CompanyId==company && m.Team.DepartmentCode=="FINANZAS",ct));
             var facets = OperationsCaseListFilters.Project(query, db);
             string[]? availableStatuses = null;
             Dictionary<Guid, string>? availableOperators = null;
@@ -426,6 +444,8 @@ public static class OperationsEndpoints
                 availableStatuses = await facets.GroupBy(f => f.StatusCode)
                     .OrderBy(group => group.Min(f => f.OperationalBlock)).ThenBy(group => group.Key)
                     .Select(group => group.Key).ToArrayAsync(ct);
+                if (canSeeFinance)
+                    availableStatuses = availableStatuses.Concat(await facets.Where(f=>f.FinancialStatusCode!=null).Select(f=>f.FinancialStatusCode!).Distinct().ToArrayAsync(ct)).Distinct().ToArray();
                 var ids = await facets.Where(f => f.OperatorId.HasValue).Select(f => f.OperatorId!.Value).Distinct().ToArrayAsync(ct);
                 availableOperators = await labels.ReadDocumentActorsAsync(ids, ct);
                 foreach (var id in ids)
@@ -434,7 +454,7 @@ public static class OperationsEndpoints
             if (selectedStatuses.Length > 0 || operatorArray.Length > 0 || withoutOperator == true)
             {
                 var matches = facets;
-                if (selectedStatuses.Length > 0) matches = matches.Where(f => selectedStatuses.Contains(f.StatusCode));
+                if (selectedStatuses.Length > 0) matches = matches.Where(f => selectedStatuses.Contains(f.StatusCode) || (canSeeFinance && f.FinancialStatusCode != null && selectedStatuses.Contains(f.FinancialStatusCode)));
                 if (operatorArray.Length > 0 || withoutOperator == true)
                     matches = matches.Where(f => (f.OperatorId.HasValue && operatorArray.Contains(f.OperatorId.Value)) ||
                         (withoutOperator == true && f.OperatorId == null));
@@ -518,7 +538,7 @@ public static class OperationsEndpoints
                 let openEta = openDates.Where(l => l.TransitStageId == f.StageId).Select(l => l.Eta).FirstOrDefault()
                 let relevantDate = f.OperationalBlock == 20 ? d.CargoReady : f.OperationalBlock == 30 ? d.WarehouseEntry :
                     f.OperationalBlock == 40 ? d.Etd : f.OperationalBlock == 70 ? openEta : null
-                select new { Case = c, f.OperationalBlock, f.ActualDeparture, f.StatusCode, f.StageId,
+                select new { Case = c, f.OperationalBlock, f.ActualDeparture, f.StatusCode, f.FinancialStatusCode, f.StageId,
                     d.CargoReady, d.Etd, d.Eta, OpenEta = f.OperationalBlock == 70 ? openEta : null, RelevantDate = relevantDate };
 
             var ordered = rows.OrderByDescending(r => r.Case.IsUrgent && r.Case.Status != "CANCELLED" && r.Case.Status != "COMPLETED");
@@ -548,7 +568,7 @@ public static class OperationsEndpoints
             }
             var orderedPage = await ordered.ThenByDescending(r => r.Case.SequenceNumber).ThenBy(r => r.Case.Id)
                 .Skip((currentPage - 1) * size).Take(size)
-                .Select(r => new { r.Case.Id, r.Etd, r.Eta, r.CargoReady, r.OpenEta, r.StatusCode, r.StageId }).ToArrayAsync(ct);
+                .Select(r => new { r.Case.Id, r.Etd, r.Eta, r.CargoReady, r.OpenEta, r.StatusCode, r.FinancialStatusCode, r.StageId }).ToArrayAsync(ct);
             var pageIds = orderedPage.Select(r => r.Id).ToArray();
             var rawItems = await query.Where(c => pageIds.Contains(c.Id)).Select(c => new
                 {
@@ -597,7 +617,7 @@ public static class OperationsEndpoints
                     c.SourceQuoteOptionId, c.QuoteNumber, CurrentQuotes = currentQuotes,
                     CurrentQuoteId = primaryQuote?.QuoteId, CurrentQuoteOptionId = primaryQuote?.QuoteOptionId,
                     CurrentQuoteNumber = primaryQuote?.QuoteNumber, c.Status, c.Priority, c.CreatedAtUtc, c.UpdatedAtUtc,
-                    row.Etd, row.Eta, row.CargoReady, row.OpenEta, row.StatusCode, c.IsUrgent, c.UnassignedDepartments, c.PendingValidatorIds, CurrentStageId = row.StageId,
+                    row.Etd, row.Eta, row.CargoReady, row.OpenEta, row.StatusCode, FinancialStatusCode=canSeeFinance?row.FinancialStatusCode:null, c.IsUrgent, c.UnassignedDepartments, c.PendingValidatorIds, CurrentStageId = row.StageId,
                     DepartmentCode = stage?.DepartmentCode, DepartmentStatus = stage?.Status, TeamName = stage?.TeamName,
                     AssignedUserId = stage?.AssignedUserId ?? (stage?.DepartmentCode == "APERTURAS"
                         ? c.PendingValidatorIds.Select(x => (Guid?)x).FirstOrDefault() : null),

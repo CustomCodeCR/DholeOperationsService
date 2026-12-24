@@ -12,6 +12,7 @@ public sealed class OperationsCase
     public long TrackingNumberVersion { get; set; }
     public string? CargoDetailJson { get; set; }
     public bool IsUrgent { get; set; }
+    public string? FinancialStatusCode { get; set; }
     public string OpeningDataJson { get; set; } = "{}";
     public string SeriesCode { get; set; } = string.Empty;
     public long SequenceNumber { get; set; }

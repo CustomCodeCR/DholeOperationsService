@@ -23,6 +23,7 @@ public sealed class OperationsCaseListFiltersPostgresTests
         OperationsCaseStage Stage(OperationsCase c, string department, string status) => new()
             { Case = c, CaseId = c.Id, DepartmentCode = department, Status = status };
         var first = NewCase(company);
+        first.FinancialStatusCode = "FIN_SUPPLIER_INVOICES_PENDING";
         var second = NewCase(company);
         var hidden = NewCase(Guid.NewGuid());
         var empty = NewCase(company);
@@ -54,6 +55,8 @@ public sealed class OperationsCaseListFiltersPostgresTests
             Assert.AreEqual(expected, actual.Single(f => f.CaseId == c.Id).StageId);
         }
         Assert.AreEqual("IN_TRANSIT", actual.Single(f => f.CaseId == first.Id).StatusCode);
+        Assert.AreEqual("FIN_SUPPLIER_INVOICES_PENDING", actual.Single(f => f.CaseId == first.Id).FinancialStatusCode);
+        Assert.AreEqual(1, await facets.CountAsync(f => f.FinancialStatusCode == "FIN_SUPPLIER_INVOICES_PENDING"));
         Assert.AreEqual(actor, actual.Single(f => f.CaseId == first.Id).OperatorId);
         Assert.IsNull(actual.Single(f => f.CaseId == empty.Id).OperatorId);
         var matching = facets.Where(f => f.StatusCode == "IN_TRANSIT" && f.OperatorId == actor);
@@ -136,6 +139,15 @@ public sealed class OperationsCaseListFiltersPostgresTests
         last.EstimatedArrivalAtUtc = OperationsItineraryCalendarPolicy.Encode(new(2027, 1, 21));
         await db.SaveChangesAsync();
         Assert.AreEqual(0, await filtered.CountAsync());
+        stage.Status="COMPLETED";
+        destination.Status="IN_PROGRESS";
+        last.Status="COMPLETED";
+        last.ActualArrivalAtUtc=DateTimeOffset.UtcNow.AddHours(-1);
+        last.ActualDepartureAtUtc=DateTimeOffset.UtcNow.AddHours(-2);
+        destination.DestinationCommonJson=System.Text.Json.JsonSerializer.Serialize(new Dictionary<string,object>
+            { [last.Id.ToString("D")]=new {operationalStatusCode="DEST_WAREHOUSE"} });
+        await db.SaveChangesAsync();
+        Assert.AreEqual("DEST_WAREHOUSE", (await OperationsCaseListFilters.Project(authorized,db).SingleAsync(f=>f.CaseId==multi.Id)).StatusCode);
         await tx.RollbackAsync();
     }
 }
