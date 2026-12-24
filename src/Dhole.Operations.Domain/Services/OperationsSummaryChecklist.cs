@@ -15,6 +15,7 @@ public static class OperationsSummaryChecklist
         IReadOnlyCollection<Planned> plans, IReadOnlyCollection<Guid> authorizedTeams)
     {
         var authorized = authorizedTeams.ToHashSet();
+        plans = plans.Where(p => !OperationsChecklistPolicy.IsRetiredRule(p.Code)).ToArray();
         var assigned = stages.Where(s => s.TeamId.HasValue && s.Status is not ("SKIPPED" or "COMPLETED"))
             .ToDictionary(s => s.Id);
         var registered = tasks.Where(t => t.RuleCode != null && t.Status != "SKIPPED" && t.StageId.HasValue)
@@ -41,6 +42,8 @@ public static class OperationsSummaryChecklist
     public static Projection Build(IReadOnlyCollection<Stage> stages, IReadOnlyCollection<Task> tasks,
         IReadOnlyCollection<Planned> planned, string? destinationDepartment, bool itineraryConfigured, bool openCase, IReadOnlyCollection<Guid>? visibleTeamIds = null, IReadOnlyCollection<string>? itineraryDepartments = null)
     {
+        tasks = tasks.Where(t => !OperationsChecklistPolicy.IsRetiredRule(t.RuleCode)).ToArray();
+        planned = planned.Where(p => !OperationsChecklistPolicy.IsRetiredRule(p.Code)).ToArray();
         var stageMap = stages.ToDictionary(s => s.Id);
         bool IsFuture(Task t) => t.StageId.HasValue && stageMap.TryGetValue(t.StageId.Value, out var stage) &&
             stage.Status == "WAITING_ARRIVAL" && t.RuleCode != null &&

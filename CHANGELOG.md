@@ -1,3 +1,9 @@
+## 1.30.0 / DHOLE 7.31.0 — WIP stage parity candidate (2026-12-24)
+
+- Retire the twenty generated checklist rule codes from rule generation, scoped projections and summary counts, preserving historical task rows and operational facts.
+- Prevent direct collaboration mutation of retired rows; add policy regression tests.
+- Establish permanent shared workspace and stage ACL requirements. This candidate is partial: private stage logs, navigation and complete handoff audit, UI and release manifest remain pending; do not merge until verified.
+
 ## [1.29.1] - 2026-12-23 (PATCH P0; candidato)
 
 - Corrige la regresión de promoción 7.29.9/7.30.0 que exigía dimensiones en master, elimina la condición del checklist aéreo, conserva volumen manual con dimensiones ausentes o parciales y separa el formulario de mercancías de la tabla DH. Caso ENTREPISO: 2 bultos, 2368 KG, 10.35 CBM. CI y reproducción autenticada pendientes; sin Pricing, Dynamics, F10 ni migración relacional.

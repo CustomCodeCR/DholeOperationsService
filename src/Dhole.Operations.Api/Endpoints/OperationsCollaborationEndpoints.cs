@@ -181,7 +181,8 @@ public static class OperationsCollaborationEndpoints
                 .OrderByDescending(n => n.CreatedAtUtc).Select(n => new { n.Id, n.GroupId, n.TeamId, n.Body, n.Status, n.CreatedBy, n.CreatedAtUtc, n.Version, n.UpdatedBy, n.UpdatedAtUtc,
                     TeamName = n.Team.Name, CanManage = canManageInstructions && (globalInstructionManager || instructionManagers.Contains(n.TeamId)),
                     Followups = n.Followups.OrderBy(f => f.CreatedAtUtc).Select(f => new { f.Id, f.Body, f.Status, f.CreatedBy, f.CreatedAtUtc }).ToArray() }).ToArrayAsync(ct);
-            var tasks = await db.CaseTasks.AsNoTracking().Where(t => t.CaseId == id &&
+            var retired = OperationsChecklistPolicy.RetiredRuleCodes;
+            var tasks = await db.CaseTasks.AsNoTracking().Where(t => t.CaseId == id && (t.RuleCode == null || !retired.Contains(t.RuleCode)) &&
                     (t.CaseStageId.HasValue && adminDocumentStages.Contains(t.CaseStageId.Value) || (t.OwnerTeamId.HasValue ? followTeams.Contains(t.OwnerTeamId.Value) :
                      t.CaseStageId.HasValue && followStages.Contains(t.CaseStageId.Value))))
                 .OrderBy(t => t.CreatedAtUtc).Select(t => new { t.Id, t.CaseStageId, t.OwnerTeamId, t.Title, t.Details, t.Status, t.CompletedAtUtc, t.CompletedBy, t.CompletionSource, t.AutomaticTrigger, t.RuleCode, t.Version, t.AssignedUserId, t.DueAtUtc, t.IsBlocking }).ToArrayAsync(ct);
@@ -245,7 +246,7 @@ public static class OperationsCollaborationEndpoints
             var stageDepartments = departmentStages.ToDictionary(s => s.Id,s => s.DepartmentCode);
             var teamDepartments = await db.Teams.AsNoTracking().Where(t => t.CompanyId == operation.CompanyId)
                 .ToDictionaryAsync(t => t.Id,t => t.DepartmentCode,ct);
-            var taskFacts = await db.CaseTasks.AsNoTracking().Where(t => t.CaseId == id && (!documentOnly || db.CaseStages.Any(ds => ds.Id == t.CaseStageId && ds.DepartmentCode == "DOCUMENTACION")))
+            var taskFacts = await db.CaseTasks.AsNoTracking().Where(t => t.CaseId == id && (t.RuleCode == null || !retired.Contains(t.RuleCode)) && (!documentOnly || db.CaseStages.Any(ds => ds.Id == t.CaseStageId && ds.DepartmentCode == "DOCUMENTACION")))
                 .Select(t => new { t.Id,t.CaseStageId,t.OwnerTeamId,t.RuleCode,t.Status,t.CompletedAtUtc }).ToArrayAsync(ct);
             var summaryTasks = taskFacts.Select(t => new OperationsSummaryChecklist.Task(t.Id,t.CaseStageId,t.OwnerTeamId,
                 t.OwnerTeamId.HasValue && teamDepartments.TryGetValue(t.OwnerTeamId.Value,out var ownerDepartment) ? ownerDepartment :
@@ -508,6 +509,7 @@ public static class OperationsCollaborationEndpoints
             await using var tx = await db.Database.BeginTransactionAsync(ct); await Lock(db,id,ct);
             var teams = await Permissions(id,http,access,db,ct);
             var task = await db.CaseTasks.SingleOrDefaultAsync(t => t.CaseId == id && t.Id == taskId,ct);
+            if (task is not null && OperationsChecklistPolicy.IsRetiredRule(task.RuleCode)) return Results.NotFound();
             if (task is null || TaskTeam(task,teams) is not { CanFollow: true } team || !await Writable(db,id,ct)) return Results.Forbid();
             var stage = MatchingStage(task,team);
             if (!team.CanManage && (!input.IsBlocking.HasValue || stage is null || !await access.CanEditAssignedStageAsync(stage.Value,http.User,ct))) return Results.Forbid();
@@ -534,6 +536,7 @@ public static class OperationsCollaborationEndpoints
             await using var tx = await db.Database.BeginTransactionAsync(ct); await Lock(db,id,ct);
             var teams = await Permissions(id,http,access,db,ct);
             var task = await db.CaseTasks.SingleOrDefaultAsync(t => t.CaseId == id && t.Id == taskId,ct);
+            if (task is not null && OperationsChecklistPolicy.IsRetiredRule(task.RuleCode)) return Results.NotFound();
             if (actor is null || task is null || TaskTeam(task,teams) is not { CanFollow: true } team || !await Writable(db,id,ct)) return Results.Forbid();
             var stage = MatchingStage(task,team);
             if (!team.CanManage && (stage is null || !await access.CanEditAssignedStageAsync(stage.Value,http.User,ct))) return Results.Forbid();
@@ -551,6 +554,7 @@ public static class OperationsCollaborationEndpoints
             await using var tx = await db.Database.BeginTransactionAsync(ct); await Lock(db,id,ct);
             var teams = await Permissions(id,http,access,db,ct);
             var task = await db.CaseTasks.SingleOrDefaultAsync(t => t.CaseId == id && t.Id == taskId,ct);
+            if (task is not null && OperationsChecklistPolicy.IsRetiredRule(task.RuleCode)) return Results.NotFound();
             if (actor is null || task is null || !await Writable(db,id,ct)) return Results.Forbid();
             // An administrator may work the real transverse document checklist before a pool assignment,
             // but may not bypass evidence or complete a future transit/destination stage.

@@ -333,7 +333,8 @@ public static class OperationsCaseWorkspaceEndpoints
                     m.Status, m.PlannedAtUtc, m.ActualAtUtc }).ToArrayAsync(ct);
             var taskTeamIds = (await OperationsCollaborationEndpoints.Permissions(id,http,access,db,ct))
                 .Where(t => t.CanFollow).Select(t => t.Id).ToArray();
-            var tasks = await db.CaseTasks.AsNoTracking().Where(t => t.CaseId == id &&
+            var retired = OperationsChecklistPolicy.RetiredRuleCodes;
+            var tasks = await db.CaseTasks.AsNoTracking().Where(t => t.CaseId == id && (t.RuleCode == null || !retired.Contains(t.RuleCode)) &&
                     (!documentOnly || db.CaseStages.Any(ds => ds.Id == t.CaseStageId && ds.DepartmentCode == "DOCUMENTACION")) &&
                     (!t.OwnerTeamId.HasValue || taskTeamIds.Contains(t.OwnerTeamId.Value)))
                 .OrderBy(t => t.DueAtUtc)

@@ -4,11 +4,30 @@ namespace Dhole.Operations.UnitTests;
 public sealed class OperationsChecklistPolicyTests
 {
     [TestMethod]
+    [DataRow("FCL","MARITIME")]
+    [DataRow("LCL","MARITIME")]
+    [DataRow("FTL","ROAD")]
+    [DataRow("LTL","ROAD")]
+    [DataRow("AIR","AIR")]
+    [DataRow("AIRCONSOL","AIR")]
+    public void RetiredRulesNeverGenerateOrBlockAcrossModes(string shipment, string transport)
+    {
+        var json = System.Text.Json.JsonSerializer.Serialize(new { shipmentType = shipment, transportType = transport, incoterm = "EXW" });
+        var rules = OperationsChecklistPolicy.Rules("COORDINACION_ORIGEN",shipment,"CR",json,[new("PICKUP","Recolecta")],"GT");
+        Assert.AreEqual(20, OperationsChecklistPolicy.RetiredRuleCodes.Distinct().Count());
+        Assert.IsFalse(rules.Any(r => OperationsChecklistPolicy.IsRetiredRule(r.Code)));
+        Assert.IsTrue(OperationsChecklistPolicy.RetiredRuleCodes.All(code => !OperationsChecklistPolicy.IsBlockingRule(code)));
+        var oldRules = OperationsChecklistPolicy.RetiredRuleCodes.Select(code => new OperationsChecklistPolicy.Rule(code,code)).ToArray();
+        var oldTasks = oldRules.Select(rule => new Dhole.Operations.Domain.Models.OperationsCaseTask { RuleCode = rule.Code, IsBlocking = true }).ToArray();
+        Assert.IsEmpty(OperationsStageChecklistPolicy.Pending(oldRules,oldTasks));
+        Assert.IsEmpty(OperationsChecklistPolicy.UnregisteredRules(true,[],[],oldRules));
+    }
+    [TestMethod]
     public void RulesDependOnShipmentServiceAndConfirmedSpecialConditions()
     {
         var rules = OperationsChecklistPolicy.Rules("COORDINACION_ORIGEN","LCL","CR","{\"transportType\":\"MARITIME\",\"isImo\":true,\"overweight\":false,\"stackable\":false}",[new("PICKUP","Recolecta")]);
         var codes = rules.Select(r => r.Code).ToArray();
-        CollectionAssert.Contains(codes,"CONSOLIDATION"); CollectionAssert.Contains(codes,"PICKUP");
+        CollectionAssert.DoesNotContain(codes,"CONSOLIDATION"); CollectionAssert.DoesNotContain(codes,"PICKUP");
         CollectionAssert.Contains(codes,"IMO"); CollectionAssert.Contains(codes,"NON_STACKABLE");
         CollectionAssert.DoesNotContain(codes,"OVERWEIGHT"); CollectionAssert.DoesNotContain(codes,"EQUIPMENT");
     }
@@ -30,7 +49,7 @@ public sealed class OperationsChecklistPolicyTests
         CollectionAssert.DoesNotContain(air,"ORIGIN_BOOKING");
         CollectionAssert.DoesNotContain(air,"ORIGIN_2027_VGM");
         var ltl = Codes("LTL","MX","{\"transportType\":\"ROAD\",\"incoterm\":\"FCA\"}");
-        CollectionAssert.Contains(ltl,"ORIGIN_2027_ROAD_CARRIER");
+        CollectionAssert.DoesNotContain(ltl,"ORIGIN_2027_ROAD_CARRIER");
         CollectionAssert.Contains(ltl,"ORIGIN_2027_LCL_CHARGEABLE_WEIGHT");
         CollectionAssert.DoesNotContain(ltl,"PICKUP");
         CollectionAssert.DoesNotContain(ltl,"ORIGIN_2027_USA_RECEIPT");
@@ -100,7 +119,7 @@ public sealed class OperationsChecklistPolicyTests
         CollectionAssert.DoesNotContain(own, "PICKUP");
         CollectionAssert.Contains(own, "ORIGIN_2027_ORIGIN_DOCUMENTS");
         var usa = Codes("LCL", """{"incoterm":"EXW"}""", OperationsOriginRouting.UnitedStatesTeam);
-        CollectionAssert.Contains(usa, "PICKUP");
+        CollectionAssert.DoesNotContain(usa, "PICKUP");
         CollectionAssert.Contains(usa, "ORIGIN_2027_USA_PRO");
         CollectionAssert.DoesNotContain(usa, "ORIGIN_2027_USA_POD");
         var fca = Codes("LCL", """{"incoterm":"FCA"}""", OperationsOriginRouting.UnitedStatesTeam);
@@ -108,7 +127,7 @@ public sealed class OperationsChecklistPolicyTests
         var road = Codes("FTL", """{"incoterm":"FCA"}""", OperationsOriginRouting.FtlTeam);
         CollectionAssert.DoesNotContain(road, "ORIGIN_2027_TER_03");
         CollectionAssert.DoesNotContain(road, "LAND_DOCS");
-        CollectionAssert.Contains(road, "ORIGIN_2027_TER_07");
+        CollectionAssert.DoesNotContain(road, "ORIGIN_2027_TER_07");
         var air = Codes("AIR", """{"incoterm":"FCA"}""", OperationsOriginRouting.LclAirTeam);
         CollectionAssert.DoesNotContain(air, "ORIGIN_2027_AER_11");
         CollectionAssert.Contains(air, "ORIGIN_2027_AER_01");
