@@ -28,6 +28,58 @@ public sealed class OperationsOriginTransferPostgresTests
     }
 
     [TestMethod]
+    [DataRow("PENDING", false)]
+    [DataRow("IN_PROGRESS", false)]
+    [DataRow("PENDING", true)]
+    public async Task ValidatedAutomaticActiveOriginRecoversWithoutReplacingExistingOwnership(string status, bool existing)
+    {
+        await using var db = Db();
+        await db.Database.MigrateAsync();
+        var company = Guid.NewGuid(); var reviewer = Guid.NewGuid(); var operatorId = Guid.NewGuid();
+        var created = await new CreateManualCaseHandler(new OperationsCaseStore(db)).HandleAsync(
+            new CreateManualCaseCommand(company, Guid.NewGuid(), Guid.NewGuid(), "FCL", 1, 2m, reviewer, "JP", "CR"), CancellationToken.None);
+        var operation = await db.Cases.SingleAsync(x => x.Id == created.Id);
+        operation.Status = "ACTIVE";
+        operation.ApertureType = "AUTOMATIC";
+        operation.OpeningDataJson = """{"source":"PRICING","shipmentType":"FCL","transportType":"MARITIME"}""";
+        var opening = await db.CaseStages.SingleAsync(s => s.CaseId == created.Id && s.DepartmentCode == "APERTURAS");
+        opening.Status = "COMPLETED";
+        var openingTeam = new OperationsTeam { CompanyId = company, DepartmentCode = "APERTURAS", Name = "Reviewer" };
+        var team = new OperationsTeam { CompanyId = company, DepartmentCode = "COORDINACION_ORIGEN",
+            Name = Dhole.Operations.Domain.Services.OperationsOriginRouting.FclTeam,
+            Members = [new OperationsTeamMember { UserId = operatorId }] };
+        db.Teams.AddRange(openingTeam, team);
+        db.ApertureValidations.Add(new OperationsApertureValidation { CaseStageId = opening.Id, TeamId = openingTeam.Id,
+            UserId = reviewer, AssignedBy = reviewer, Slot = 1, Status = "APPROVED", ReviewedAtUtc = DateTimeOffset.UtcNow });
+        var origin = new OperationsCaseStage { CaseId = created.Id, DepartmentCode = "COORDINACION_ORIGEN", Status = status };
+        db.CaseStages.Add(origin);
+        var oldAssignment = new OperationsStageAssignment { CaseStageId = origin.Id, TeamId = team.Id, UserId = operatorId,
+            AssignedBy = reviewer, AssignedPoints = 2m };
+        if (existing) db.StageAssignments.Add(oldAssignment);
+        await db.SaveChangesAsync();
+
+        Assert.IsTrue(await OperationsOriginAssignmentRecovery.Candidates(db).AnyAsync(s => s.Id == origin.Id));
+        var command = new AssignStageCommand(operation.Id, origin.Id, reviewer, RecoverValidatedOrigin: true);
+        var handler = new AssignStageHandler(new OperationsCaseStore(db, new EligibleUsers()));
+        await handler.HandleAsync(command, CancellationToken.None);
+        await handler.HandleAsync(command, CancellationToken.None);
+        await using var verify = Db();
+        var persisted = await verify.CaseStages.SingleAsync(s => s.Id == origin.Id);
+        Assert.AreEqual(team.Id, persisted.TeamId);
+        Assert.AreEqual(existing ? status : status == "PENDING" ? "READY" : status, persisted.Status);
+        var assignment = await verify.StageAssignments.SingleAsync(a => a.CaseStageId == origin.Id);
+        Assert.AreEqual(operatorId, assignment.UserId);
+        Assert.IsNull(assignment.ReleasedAtUtc);
+        if (existing) Assert.AreEqual(oldAssignment.Id, assignment.Id);
+        Assert.IsFalse(await OperationsOriginAssignmentRecovery.Candidates(verify).AnyAsync(s => s.Id == origin.Id));
+
+        // A legitimate release is historical evidence, not an invitation to reassign the case.
+        assignment.ReleasedAtUtc = DateTimeOffset.UtcNow;
+        await verify.SaveChangesAsync();
+        Assert.IsFalse(await OperationsOriginAssignmentRecovery.Candidates(verify).AnyAsync(s => s.Id == origin.Id));
+    }
+
+    [TestMethod]
     public async Task ValidatedOriginStageUsesExistingPoolWithoutDuplicateAssignmentsOrProgress()
     {
         await using var db = Db();

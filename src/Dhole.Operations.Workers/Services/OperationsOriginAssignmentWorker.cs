@@ -52,11 +52,34 @@ public sealed class OperationsOriginAssignmentWorker(
                         { logger.LogWarning(error, "Unable to repair obsolete Origin coverage for stage {StageId}", stageId); }
                     }
                 }
+                var recovery = await OperationsOriginAssignmentRecovery.Candidates(db)
+                    .Select(s => new { s.Id, s.CaseId, Actor = db.ApertureValidations
+                        .Where(v => v.CaseStage.CaseId == s.CaseId && v.CaseStage.DepartmentCode == "APERTURAS" &&
+                            v.CaseStage.Status == "COMPLETED" && v.Status == "APPROVED" && v.UserId != Guid.Empty)
+                        .OrderByDescending(v => v.ReviewedAtUtc).ThenBy(v => v.Id).Select(v => v.UserId).FirstOrDefault() })
+                    .ToArrayAsync(stoppingToken);
+                foreach (var stage in recovery)
+                {
+                    if (stage.Actor == Guid.Empty) continue;
+                    try
+                    {
+                        using var repairScope = scopeFactory.CreateScope();
+                        await repairScope.ServiceProvider.GetRequiredService<AssignStageHandler>().HandleAsync(
+                            new AssignStageCommand(stage.CaseId, stage.Id, stage.Actor, RecoverValidatedOrigin: true), stoppingToken);
+                    }
+                    catch (Exception error) when (error is not OperationCanceledException)
+                    { logger.LogWarning(error, "Unable to reconcile validated Origin assignment for {CaseId}", stage.CaseId); }
+                }
+
+                var recoveryIds = recovery.Select(r => r.Id).ToArray();
                 var candidates = await db.CaseStages.AsNoTracking()
                     .Where(stage => stage.DepartmentCode == "COORDINACION_ORIGEN"
                         && stage.Status == "PENDING"
                         && (stage.Case.Status == "APERTURA_VALIDADA" ||
-                            (stage.Case.ApertureType == "MANUAL" && stage.Case.Status == "OPEN")))
+                            (stage.Case.ApertureType == "MANUAL" && stage.Case.Status == "OPEN")) &&
+                        (stage.Case.ApertureType != "AUTOMATIC" ||
+                         !db.StageAssignments.Any(a => a.CaseStageId == stage.Id)) &&
+                        !recoveryIds.Contains(stage.Id))
                     .OrderBy(stage => stage.StartedAtUtc)
                     .ThenBy(stage => stage.Id)
                     .Select(stage => new { stage.Id, stage.CaseId, stage.Case.ApertureType, stage.Case.CreatedBy })
