@@ -572,7 +572,7 @@ public static class OperationsCaseWorkspaceEndpoints
             var modality = request.ModalityCode?.Trim().ToUpperInvariant();
             var origin = NormalizeIso(request.OriginCountryCode);
             var destination = NormalizeIso(request.DestinationCountryCode);
-            if (modality is not ("FCL" or "LCL" or "FTL" or "LTL" or "AIR" or "MULTIMODAL") ||
+            if (modality is not ("FCL" or "LCL" or "FTL" or "LTL" or "AIR" or "AIRCONSOL" or "MULTIMODAL") ||
                 request.Priority is < 1 or > 5 ||
                 request.ComplexityPoints is < 0.5m or > 1000m ||
                 !ValidIso(origin) || !ValidIso(destination))
@@ -637,6 +637,17 @@ public static class OperationsCaseWorkspaceEndpoints
                         if (openingTransport == "AIR" && OperationsOriginTransport.IsMaritimeIncoterm(incoming["incoterm"]?.ToString()))
                             return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_INCOTERM_INVALID" });
                     }
+                    if (submitted.TryGetPropertyValue("airlineId", out var airlineId) &&
+                        !JsonNode.DeepEquals(previous["airlineId"], airlineId))
+                    {
+                        incoming["airlineId"] = airlineId?.DeepClone();
+                        var airline = await catalog.ApplyOpeningAirlineAsync(incoming, openingTransport,
+                            http.Request.Headers.Authorization.ToString(), ct);
+                        if (airline.ErrorCode is not null)
+                            return Results.Json(new { code = airline.ErrorCode, field = "airlineId" }, statusCode: airline.StatusCode);
+                    }
+                    else if (previous["airlineId"] is not null)
+                        incoming["airline"] = previous["airline"]?.DeepClone();
                     var verifiedCountries = new Dictionary<string, string>(StringComparer.Ordinal);
                     foreach (var field in new[] { "pol", "poe", "pod" })
                     {
@@ -1554,6 +1565,10 @@ public static class OperationsCaseWorkspaceEndpoints
                 OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.origin.booking.updated", previousBooking,
                     new { number = data["bookingNumber"], confirmedDate = data["bookingConfirmedDate"], shippingOrderDate = data["shippingOrderDate"] });
             }
+            if (!JsonNode.DeepEquals(previousData["airlineId"], data["airlineId"]))
+                OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.origin.airline.updated",
+                    new { airlineId = previousData["airlineId"], airline = previousData["airline"] },
+                    new { airlineId = data["airlineId"], airline = data["airline"] });
             var bookingReferenceSaved = input.BookingNumber is not null || input.OriginDetails?.ContainsKey("bookingNumber") == true;
             if (!input.GeneralEdit && (bookingChanged || input.OriginDetails?.Keys.Any(key=>key is "bookingNumber" or "bookingConfirmedDate" or "terminalDeliveredAt") == true))
                 await TryAdvanceBookingAsync(operation, actor.Value, db, false, ct, bookingReferenceSaved);

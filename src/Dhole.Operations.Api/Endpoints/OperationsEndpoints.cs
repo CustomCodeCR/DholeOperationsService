@@ -162,6 +162,15 @@ public static class OperationsEndpoints
                 var participantResult = await crm.ValidateOpeningParticipantsAsync(opening, opening, null, http.Request.Headers.Authorization.ToString(), ct);
                 if (participantResult.ErrorCode is not null)
                     return Results.Json(new { code = participantResult.ErrorCode }, statusCode: participantResult.StatusCode);
+                if (opening.ContainsKey("airlineId"))
+                {
+                    var transport = OperationsOriginTransport.Normalize(opening["transportType"]?.ToString(),
+                        opening["shipmentType"]?.ToString() ?? request.ModalityCode);
+                    var airline = await catalogValidator.ApplyOpeningAirlineAsync(opening, transport,
+                        http.Request.Headers.Authorization.ToString(), ct);
+                    if (airline.ErrorCode is not null)
+                        return Results.Json(new { code = airline.ErrorCode, field = "airlineId" }, statusCode: airline.StatusCode);
+                }
                 openingData = opening.ToJsonString();
                 var missing = OperationsOpeningDraftValidator.MissingFields(request.ModalityCode, openingData, manualOpening: true);
                 if (missing.Length > 0)
