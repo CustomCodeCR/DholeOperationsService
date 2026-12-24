@@ -2,6 +2,10 @@
 
 - Motor puro de alcance operativo basado en el snapshot comercial; identifica etapas aplicables, límites, cobertura y datos pendientes de revisión. No activa el flujo ni modifica expedientes.
 
+## [1.32.1] - 2026-12-24
+
+- Reconcilia Origen automático validado aunque el expediente ya esté activo. Recupera el equipo faltante desde la asignación efectiva, conserva asignaciones y progreso, y reintenta únicamente equipos y miembros elegibles. Incluye diagnóstico de solo lectura y pruebas PostgreSQL.
+
 ## [1.32.0] - 2026-12-24
 
 - Amplía el filtro de trámites en PostgreSQL con contenedores y furgones, GCF, MBL/MAWB, PO y Booking. Conserva los permisos de expediente, etapa y documento y la paginación existente.
