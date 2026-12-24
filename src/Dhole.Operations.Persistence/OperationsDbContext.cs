@@ -205,6 +205,7 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
             e.Property(x => x.TrackingNumberVersion).HasColumnName("tracking_number_version");
             e.Property(x => x.CargoDetailJson).HasColumnName("cargo_detail_json").HasColumnType("jsonb");
             e.Property(x => x.IsUrgent).HasColumnName("is_urgent").HasDefaultValue(false);
+            e.Property(x => x.FinancialStatusCode).HasColumnName("financial_status_code").HasMaxLength(50);
             e.Property(x => x.OpeningDataJson).HasColumnName("opening_data_json").HasColumnType("jsonb").IsRequired();
             e.Property(x => x.SeriesCode).HasMaxLength(5).IsRequired();
             e.Property(x => x.ModalityCode).HasMaxLength(30).IsRequired();
@@ -291,6 +292,7 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
             e.ToTable("operations_case_stages");
             e.Property(x => x.TransitTrackingJson).HasColumnType("jsonb");
             e.Property(x => x.DestinationCommonJson).HasColumnType("jsonb");
+            e.Property(x => x.ManagementValidationPending).HasColumnName("management_validation_pending").HasDefaultValue(false);
             e.HasKey(x => x.Id);
             e.Property(x => x.DepartmentCode).HasMaxLength(30);
             e.Property(x => x.Status).HasMaxLength(30);

@@ -17,6 +17,7 @@ namespace Dhole.Operations.Api.Endpoints;
 /// The activation gate remains closed until the destination and financial workflow is validated.</summary>
 public static class OperationsClosureEndpoints
 {
+    public sealed record FinancialStatusRequest(long ExpectedCaseVersion, string StatusCode, string Evidence);
     public sealed record ApprovalRequest(Guid RequestId, long ExpectedCaseVersion, string Kind, string[] Checks, string Evidence);
     private sealed record Readiness(string[] Blockers, string Fingerprint);
 
@@ -36,14 +37,48 @@ public static class OperationsClosureEndpoints
                 .OrderByDescending(x => x.ApprovedAtCaseVersion).ToArrayAsync(ct);
             var closed = operation.Status == "COMPLETED";
             bool IsCurrent(string kind) => approvals.Any(a => a.Kind == kind &&
-                (closed ? a.ApprovedAtCaseVersion >= operation.Version - 1 :
+                (closed ? a.ApprovedAtCaseVersion >= approvals.Max(x=>x.ApprovedAtCaseVersion) - 1 :
                     a.ApprovedAtCaseVersion == operation.Version && a.Fingerprint == readiness.Fingerprint));
             var enabled = config.GetValue<bool>("OperationsClosure:Enabled");
             http.Response.Headers.CacheControl = "private, no-store";
             return Results.Ok(new { caseId = id, caseVersion = operation.Version, enabled, closed,
+                financialStatusCode = financial || OperationsCaseAccess.HasGlobalCaseAccess(http.User) || OperationsCaseAccess.IsSystemAdministrator(http.User) ? operation.FinancialStatusCode : null,
+                canRecordFinancialStatus = financial && operation.Status != "CANCELLED",
                 blockers = readiness.Blockers, operationalApproved = IsCurrent("OPERATIONAL"),
                 financialApproved = IsCurrent("FINANCIAL"), canApproveOperational = enabled && operational && !closed,
                 canApproveFinancial = enabled && financial && !closed });
+        });
+        // Finance progress is independent of the logistics case/stage lifecycle.
+        // The existing finance head approval grant supplies the authorization.
+        api.MapPost("/cases/{id:guid}/financial-status", async (Guid id, FinancialStatusRequest input,
+            HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
+        {
+            var actor = OperationsCaseAccess.UserId(http.User);
+            if (actor is null || input.ExpectedCaseVersion < 1 || string.IsNullOrWhiteSpace(input.Evidence) || input.Evidence.Length > 2000)
+                return Results.BadRequest(new {code="OPERATIONS_FINANCIAL_STATUS_EVIDENCE_REQUIRED"});
+            try
+            {
+                await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+                await OperationsStageChecklistGate.LockAsync(db,id,ct);
+                var operation = await db.Cases.SingleOrDefaultAsync(c=>c.Id==id,ct);
+                if(operation is null || !await SameCompany(http,access,operation,ct) ||
+                    !await MayApprove(http,db,operation,"FINANCIAL",ct)) return Results.Forbid();
+                if(operation.FinancialStatusCode==input.StatusCode)
+                    return Results.Ok(new {caseId=id,caseVersion=operation.Version,financialStatusCode=operation.FinancialStatusCode,duplicate=true});
+                if(operation.Version!=input.ExpectedCaseVersion) return Results.Conflict(new {code="OPERATIONS_CASE_VERSION_CONFLICT"});
+                if(!OperationsOperationalProgressPolicy.CanRecordFinance(operation.FinancialStatusCode,input.StatusCode,operation.Status))
+                    return Results.Conflict(new {code="OPERATIONS_FINANCIAL_STATUS_TRANSITION_INVALID"});
+                var previous=operation.FinancialStatusCode;
+                operation.FinancialStatusCode=input.StatusCode;
+                var stage=await db.CaseStages.AsNoTracking().FirstOrDefaultAsync(s=>s.CaseId==id && s.DepartmentCode=="FINANZAS",ct);
+                OperationsAuditWriter.Case(db,id,stage?.Id,actor.Value,"operations.financial-status.changed",
+                    new {state=previous},new {state=input.StatusCode,operation.Idtra,teamId=stage?.TeamId,evidence=input.Evidence.Trim(),operationVersion=operation.Version+1});
+                await OperationsWorkflow2027Endpoints.Changed(db,operation,ct);
+                await tx.CommitAsync(ct);
+                return Results.Ok(new {caseId=id,caseVersion=operation.Version,financialStatusCode=operation.FinancialStatusCode,duplicate=false});
+            }
+            catch(DbUpdateConcurrencyException) {return Results.Conflict(new {code="OPERATIONS_CASE_VERSION_CONFLICT"});}
+            catch(PostgresException e) when(e.SqlState is "40001" or "40P01") {return Results.Conflict(new {code="OPERATIONS_CLOSURE_RETRY_REQUIRED"});}
         });
         api.MapPost("/cases/{id:guid}/closure/approvals", async (Guid id, ApprovalRequest input,
             HttpContext http, OperationsCaseAccess access, OperationsDbContext db, IConfiguration config, CancellationToken ct) =>
@@ -108,6 +143,10 @@ public static class OperationsClosureEndpoints
                     foreach (var assignment in await db.StageAssignments.Where(x => x.CaseStageId == financeStage.Id && x.ReleasedAtUtc == null).ToListAsync(ct))
                         assignment.ReleasedAtUtc = now;
                     operation.Status = "COMPLETED";
+                    var previousFinancialStatus = operation.FinancialStatusCode;
+                    operation.FinancialStatusCode = "FIN_SETTLED";
+                    OperationsAuditWriter.Case(db,id,financeStage.Id,actor.Value,"operations.financial-status.changed",
+                        new {state=previousFinancialStatus},new {state=operation.FinancialStatusCode,operation.Idtra,financeStage.TeamId,evidence="dual closure approval",operationVersion=operation.Version});
                 }
                 OperationsAuditWriter.Case(db, id, null, actor.Value, "operations.closure.approved", null,
                     new { receipt.RequestId, receipt.Kind, receipt.ChecklistJson, receipt.Fingerprint, receipt.ApprovedAtCaseVersion });
@@ -138,7 +177,7 @@ public static class OperationsClosureEndpoints
             (kind == "OPERATIONAL" && m.RoleCode == OperationsTeamResponsibility.OperationsHead && m.Team.DepartmentCode != "FINANZAS" ||
              kind == "FINANCIAL" && m.RoleCode == OperationsTeamResponsibility.FinanceHead && m.Team.DepartmentCode == "FINANZAS"), ct);
 
-    private static async Task<bool> MayApprove(HttpContext http, OperationsDbContext db, OperationsCase operation, string kind, CancellationToken ct)
+    internal static async Task<bool> MayApprove(HttpContext http, OperationsDbContext db, OperationsCase operation, string kind, CancellationToken ct)
     {
         var actor = OperationsCaseAccess.UserId(http.User);
         return actor.HasValue && kind is ("OPERATIONAL" or "FINANCIAL") &&

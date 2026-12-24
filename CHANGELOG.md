@@ -1,3 +1,13 @@
+## [1.33.0] - 2026-12-24 (DHOLE 7.34.0; candidato incompleto)
+
+- Estado transversal Validación de gerencia en todas las etapas y modalidades; solicitud/resolución autorizadas, revisión independiente por instancia, evidencias, auditoría, outbox y filtro ACL sin sobrescribir avances logísticos o financieros.
+- Catálogo de filtro oficial por responsabilidad y selección de la etapa del equipo consultado sin depender de los estados observados en la página.
+- Diagnóstico paginado de solo lectura, restringido a administración operativa, para clasificar códigos históricos y detectar ambigüedades sin mutación de expedientes.
+
+- Introduce el catálogo de 33 estados operativos y matriz declarativa por modalidad, conservando las opciones y automatizaciones vigentes de Origen. Expone metadatos de estados oficiales observados en los resultados autorizados del filtro existente.
+- Persiste el avance por alcance Destino/HUB en el JSON operativo existente, proyecta datos de tramos reales en el listado y agrega una dimensión financiera nullable independiente con registro autorizado de evidencias y liquidación por doble aprobación. Incluye migración aditiva y pruebas.
+- Pendientes: diagnóstico histórico real, cobertura integral de todas las transiciones y modalidades, validaciones autenticadas y CI/staging. No integrar ni desplegar hasta completar el alcance.
+
 ## [1.32.4] - 2026-12-24
 
 - DHOLE 7.33.4: usa exclusivamente la regla activa de origen comodín única para históricos automáticos validados con país de origen ausente y destino conocido, sin inventar geografía ni usuarios.
