@@ -11,7 +11,7 @@ public static class OperationsDynamicRoutingEndpoints
 {
     public sealed record ProposedLeg(Guid Id, Guid FromLocationId, Guid ToLocationId, string Transport,
         string DestinationKind, Guid? ServiceLineId, string? Shipment);
-    public sealed record PreviewRequest(long ExpectedCaseVersion, ProposedLeg[] Legs);
+    public sealed record PreviewRequest(long ExpectedCaseVersion, ProposedLeg[] Legs, Guid? EntryHubServiceLineId = null);
 
     public static void Map(IEndpointRouteBuilder api)
     {
@@ -83,12 +83,12 @@ public static class OperationsDynamicRoutingEndpoints
         var rules = await db.AssignmentRules.AsNoTracking().Where(r => teamIds.Contains(r.TeamId) && r.IsActive).ToArrayAsync(ct);
         var serviceIds = await db.CaseServiceLines.AsNoTracking().Where(s => s.CaseId == id && !s.RequiresPricingReview)
             .Select(s => s.Id).ToArrayAsync(ct);
-        var plan = OperationsDynamicRoutingPlan.Build(operation,scope,legs,locations,teams,rules,serviceIds.ToHashSet(),shipment);
+        var plan = OperationsDynamicRoutingPlan.Build(operation,scope,legs,locations,teams,rules,serviceIds.ToHashSet(),shipment,request?.EntryHubServiceLineId);
         // Only expose existing execution ownership for the exact authorized legacy stage; never copy it
         // into multiple hypothetical HUB instances or overwrite its assignment.
         var assignments = await db.StageAssignments.AsNoTracking().Where(a => visible.Contains(a.CaseStageId) &&
             a.ReleasedAtUtc == null).Select(a => new { a.CaseStageId,a.TeamId,a.UserId }).ToArrayAsync(ct);
-        return Results.Ok(new { plan.CaseId,plan.CaseVersion,plan.Stages,plan.ParticipatingTeamIds,plan.ReviewReasons,
+        return Results.Ok(new { plan.CaseId,plan.CaseVersion,plan.Stages,plan.Segments,plan.ParticipatingTeamIds,plan.ReviewReasons,
             plan.RequiresReview, activeAssignments = assignments, preview = true });
     }
 }

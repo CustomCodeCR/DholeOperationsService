@@ -41,10 +41,10 @@ public sealed class OperationsDynamicRoutingPlanTests
             Legs.Add(l);
         }
         public DynamicRoutingPlan Plan(RoutingScopePoint pol,RoutingScopePoint poe,RoutingScopePoint pod,
-            bool freight = true,string shipment = "FCL",string transport = "MARITIME") =>
+            bool freight = true,string shipment = "FCL",string transport = "MARITIME",Guid? entryService = null) =>
             OperationsDynamicRoutingPlan.Build(Case,OperationsCommercialRoutingScope.Resolve(new(1,freight?"EXW":"CIF",null,
                 "Import",shipment,transport,pol,poe,pod,null,null,null,null,[],[],freight,freight,freight,true,
-                poe.Id != pod.Id,poe.Id != pod.Id,!freight,[])),Legs,Locations,Teams,[],Services,Modes);
+                poe.Id != pod.Id,poe.Id != pod.Id,!freight,[])),Legs,Locations,Teams,[],Services,Modes,entryService);
     }
 
     [TestMethod]
@@ -62,7 +62,7 @@ public sealed class OperationsDynamicRoutingPlanTests
         Assert.AreEqual(OperationsOriginRouting.CentralAmericaTeam,plan.Stages.Last().TeamName);
         Assert.AreEqual(freight,plan.Stages.Any(x=>x.Kind=="ORIGIN"));
         Assert.AreEqual(freight,plan.Stages.Any(x=>x.Department=="TRANSITO"));
-        Assert.AreEqual(plan.Stages.Length,plan.Stages.Select(x=>x.Id).Distinct().Count());
+        Assert.HasCount(plan.Stages.Length,plan.Stages.Select(x=>x.Id).Distinct());
         CollectionAssert.AreEqual(plan.Stages.Select(x=>x.Id).ToArray(),s.Plan(cn,pa,hn,freight).Stages.Select(x=>x.Id).ToArray());
     }
 
@@ -114,6 +114,45 @@ public sealed class OperationsDynamicRoutingPlanTests
         CollectionAssert.Contains(result.ReviewReasons,"HUB_SERVICE_UNVERIFIED");
         s.Services.Add(s.Legs[0].DestinationServiceLineId!.Value); s.Legs[1].FromLocationId=cn.Id;
         result=s.Plan(cn,pa,cr); CollectionAssert.Contains(result.ReviewReasons,"ROUTE_DISCONTINUITY");
+    }
+
+    [TestMethod]
+    public void ExternalFreightMayStartAtVerifiedEntryWithoutInventingInboundLeg()
+    {
+        var s=new Scenario(); s.Pools(); var cn=s.Point("CN"); var pa=s.Point("PA"); var cr=s.Point("CR");
+        s.Leg(pa,cr,"ROAD","FINAL","FTL");
+        var service=Guid.NewGuid(); s.Services.Add(service);
+        var result=s.Plan(cn,pa,cr,false,entryService:service);
+        Assert.IsFalse(result.RequiresReview,string.Join(",",result.ReviewReasons));
+        Assert.AreEqual("HUB",result.Stages.First().Kind);
+        Assert.AreEqual(service,result.Stages.First().HubServiceLineId);
+        Assert.HasCount(1,result.Segments);
+        Assert.AreEqual(pa.Id,result.Segments[0].FromLocationId);
+    }
+
+    [TestMethod]
+    [DataRow("PA","CR")]
+    [DataRow("CR","PA")]
+    public void DirectPanamaCostaRicaRoadUsesLocalTeams(string from,string to)
+    {
+        var s=new Scenario(); s.Pools(); var origin=s.Point(from,"SD"); var destination=s.Point(to,"SD");
+        s.Leg(origin,destination,"ROAD","FINAL","LTL");
+        var result=s.Plan(origin,destination,destination,true,"LTL","ROAD");
+        Assert.IsFalse(result.RequiresReview,string.Join(",",result.ReviewReasons));
+        Assert.HasCount(2,result.ParticipatingTeamIds);
+        Assert.IsTrue(result.Stages.Last().RequiresTeamTransfer);
+        Assert.AreEqual(to=="PA"?"Operaciones Panamá":"Operaciones Costa Rica",result.Stages.Last().TeamName);
+    }
+
+    [TestMethod]
+    public void MissingCostaRicaHubIsReviewNotInvented()
+    {
+        var s=new Scenario(); s.Pools(); var cn=s.Point("CN"); var pa=s.Point("PA"); var hn=s.Point("HN","SD");
+        s.Leg(cn,pa,"MARITIME","ENTRY_TRANSFER"); s.Leg(pa,hn,"ROAD","FINAL","FTL");
+        var result=s.Plan(cn,pa,hn);
+        Assert.IsTrue(result.RequiresReview);
+        CollectionAssert.Contains(result.ReviewReasons,"PANAMA_CR_HUB_REQUIRED");
+        Assert.IsFalse(result.Stages.Any(x=>x.Kind=="HUB" && x.Country=="CR"));
     }
 
     [TestMethod]

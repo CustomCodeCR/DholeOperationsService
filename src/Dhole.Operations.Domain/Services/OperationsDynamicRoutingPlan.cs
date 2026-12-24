@@ -4,14 +4,17 @@ using Dhole.Operations.Domain.Models;
 
 namespace Dhole.Operations.Domain.Services;
 
-public sealed record DynamicRoutingStage(Guid Id, int Sequence, string Kind, Guid LocationId, string Country,
+public sealed record DynamicRoutingStage(Guid Id, int Sequence, string Kind, Guid LocationId, string LocationLabel, string Country,
     Guid? LegId, string Transport, string? Shipment, string Department, Guid? TeamId, string? TeamName,
     string State, DateTimeOffset? PlannedStart, DateTimeOffset? PlannedEnd, DateTimeOffset? ActualStart,
-    DateTimeOffset? ActualEnd, Guid? PreviousStageId, bool RequiresTeamTransfer);
+    DateTimeOffset? ActualEnd, Guid? PreviousStageId, bool RequiresTeamTransfer, Guid? HubServiceLineId);
+public sealed record DynamicRoutingSegment(Guid Id, int Sequence, Guid FromLocationId, Guid ToLocationId,
+    string FromCountry, string ToCountry, string Transport, string? Shipment, bool Provisional);
 public sealed record DynamicRoutingPlan(Guid CaseId, long CaseVersion, DynamicRoutingStage[] Stages,
     Guid[] ParticipatingTeamIds, string[] ReviewReasons)
 {
     public bool RequiresReview => ReviewReasons.Length != 0;
+    public DynamicRoutingSegment[] Segments { get; init; } = [];
 }
 
 /// <summary>Read-only physical plan. Stage identity is instance-based, never the legacy department key.</summary>
@@ -21,13 +24,14 @@ public static class OperationsDynamicRoutingPlan
     public static DynamicRoutingPlan Build(OperationsCase operation, ResolvedRoutingScope resolved,
         IReadOnlyList<OperationsItineraryLeg> itinerary, IReadOnlyDictionary<Guid, OperationsItineraryPolicy.Location> locations,
         IReadOnlyCollection<OperationsTeam> teams, IReadOnlyCollection<OperationsAssignmentRule> rules,
-        IReadOnlySet<Guid> approvedServices, IReadOnlyDictionary<Guid, string>? legShipments = null)
+        IReadOnlySet<Guid> approvedServices, IReadOnlyDictionary<Guid, string>? legShipments = null, Guid? entryHubServiceLineId = null)
     {
         var stages = new List<DynamicRoutingStage>();
+        var segments = new List<DynamicRoutingSegment>();
         var review = new List<string>();
         DynamicRoutingPlan Result() => new(operation.Id, operation.Version, stages.ToArray(),
-            stages.Where(s => s.TeamId.HasValue).Select(s => s.TeamId!.Value).Distinct().ToArray(), review.Distinct().ToArray());
-        DynamicRoutingPlan Invalid(string reason) { review.Add(reason); stages.Clear(); return Result(); }
+            stages.Where(s => s.TeamId.HasValue).Select(s => s.TeamId!.Value).Distinct().ToArray(), review.Distinct().ToArray()) { Segments = segments.ToArray() };
+        DynamicRoutingPlan Invalid(string reason) { review.Add(reason); stages.Clear(); segments.Clear(); return Result(); }
         if (resolved.Commercial is not { } scope) { review.AddRange(resolved.ReviewReasons); return Result(); }
         review.AddRange(scope.ReviewReasons);
         var commercialMode = scope.TransportType == "AIR" ? "AIR" : OperationsOriginRouting.RoutingModality(scope.ShipmentMode);
@@ -96,7 +100,7 @@ public static class OperationsDynamicRoutingPlan
             return (Origin,mode is null ? null : OperationsOriginRouting.TeamName2027(mode,from,to));
         }
         void Add(string kind, OperationsItineraryPolicy.Location point, string transport, string? mode, string from, string to,
-            OperationsItineraryLeg? leg, bool dates)
+            OperationsItineraryLeg? leg, bool dates, Guid? hubService = null)
         {
             var (department,name) = Ownership(kind,transport,mode,from,to);
             OperationsTeam[] candidates = name is null ? [] : eligible.Where(t => t.DepartmentCode == department &&
@@ -113,11 +117,11 @@ public static class OperationsDynamicRoutingPlan
             if (team is null) review.Add("TEAM_COVERAGE_UNRESOLVED:" + kind + ":" + point.CountryCode);
             var previous = stages.LastOrDefault();
             var id = Stable(operation.Id,kind,leg?.Id ?? Canonical(point),Canonical(point));
-            stages.Add(new(id,stages.Count+1,kind,Canonical(point),point.CountryCode,leg?.Id,transport,mode,
+            stages.Add(new(id,stages.Count+1,kind,Canonical(point),point.Label,point.CountryCode,leg?.Id,transport,mode,
                 department,team?.Id,team?.Name,"PLANNED",dates ? leg?.PlannedDepartureAtUtc : null,
                 dates ? leg?.PlannedArrivalAtUtc : null,dates ? leg?.ActualDepartureAtUtc : null,
                 dates ? leg?.ActualArrivalAtUtc : null,previous?.Id,
-                previous?.TeamId is Guid previousTeam && team is not null && previousTeam != team.Id));
+                previous?.TeamId is Guid previousTeam && team is not null && previousTeam != team.Id,hubService));
         }
         string? Mode(OperationsItineraryLeg leg)
         {
@@ -135,6 +139,12 @@ public static class OperationsDynamicRoutingPlan
             Add("ORIGIN",pol,departure?.TransportCode ?? scope.TransportType,departure is null ? commercialMode : Mode(departure),
                 pol.CountryCode,departure is null ? poe.CountryCode : locations[departure.ToLocationId].CountryCode,null,false);
         }
+        if (entryHubServiceLineId is Guid entryService)
+        {
+            if (!onward || entryIndex != 0 || !approvedServices.Contains(entryService)) return Invalid("ENTRY_HUB_SERVICE_UNVERIFIED");
+            var first = legs[0];
+            Add("HUB",poe,first.TransportCode,Mode(first),poe.CountryCode,poe.CountryCode,null,false,entryService);
+        }
         for (var i = 0; i < legs.Length; i++)
         {
             var leg = legs[i]; var from = locations[leg.FromLocationId]; var to = locations[leg.ToLocationId];
@@ -142,13 +152,14 @@ public static class OperationsDynamicRoutingPlan
             if (inScope)
             {
                 var mode = Mode(leg);
+                segments.Add(new(leg.Id,segments.Count+1,Canonical(from),Canonical(to),from.CountryCode,to.CountryCode,leg.TransportCode,mode,synthetic));
                 if (leg.TransportCode == "ROAD" && PanamaRoad(from.CountryCode,to.CountryCode) &&
                     from.CountryCode != "CR" && to.CountryCode != "CR") review.Add("PANAMA_CR_HUB_REQUIRED");
                 Add(leg.TransportCode == "ROAD" && RoadRegional(from.CountryCode,to.CountryCode) ? "REGIONAL" : "TRANSIT",
                     to,leg.TransportCode,mode,from.CountryCode,to.CountryCode,leg,true);
             }
             if (leg.DestinationKind == "ENTRY_TRANSFER" && (inScope || onward && i+1 == entryIndex))
-                Add("HUB",to,leg.TransportCode,Mode(leg),from.CountryCode,to.CountryCode,leg,false);
+                Add("HUB",to,leg.TransportCode,Mode(leg),from.CountryCode,to.CountryCode,leg,false,leg.DestinationServiceLineId);
         }
         if (onward && legs.Length > 0 && !stages.Any(s => s.Kind == "HUB" && s.LocationId == Canonical(poe)))
             review.Add("ENTRY_HUB_SERVICE_REQUIRED");
