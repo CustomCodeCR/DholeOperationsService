@@ -21,6 +21,8 @@ BEGIN READ ONLY;
 WITH cargo AS (
  SELECT c.id, c.idtra, c.status AS case_status, c.aperture_type, s.id AS stage_id,
  s.department_code, s.status, s.team_id, a.user_id, a.team_id AS assigned_team,
+ c.company_id,c.modality_code,c.origin_country_code,c.destination_country_code,c.created_by,
+ c.opening_data_json->>'source' AS source, c.opening_data_json->>'shipmentType' AS shipment,
  row_number() OVER (PARTITION BY c.id ORDER BY
  CASE WHEN s.status IN ('READY','IN_PROGRESS') THEN 0 ELSE 1 END,
  CASE WHEN s.department_code = 'COORDINACION_ORIGEN' THEN 1 WHEN s.department_code = 'TRANSITO' THEN 2 ELSE 3 END DESC,
@@ -41,37 +43,85 @@ SELECT id, stage_id, CASE WHEN right(regexp_replace(coalesce(idtra,''),'[^0-9]',
  case_status, aperture_type, department_code, status,
  (team_id IS NOT NULL)::int, coalesce((user_id IS NOT NULL AND assigned_team=team_id)::int,0),
  (SELECT count(*) FROM operations.operations_stage_assignments h WHERE h.case_stage_id=cargo.stage_id AND h.released_at_utc IS NOT NULL)
+ , coalesce(modality_code,'-'),coalesce(origin_country_code,'-'),coalesce(destination_country_code,'-'),
+ coalesce(source,'-'),coalesce(shipment,'-'),(created_by <> '00000000-0000-0000-0000-000000000000')::int,
+ coalesce((SELECT string_agg(o.status,',' ORDER BY o.status) FROM operations.operations_case_stages o
+ WHERE o.case_id=cargo.id AND o.department_code='APERTURAS'),'-'),
+ (SELECT count(*) FROM operations.operations_aperture_validations v
+ JOIN operations.operations_case_stages o ON o.id=v.case_stage_id
+ WHERE o.case_id=cargo.id AND o.department_code='APERTURAS' AND v.status='APPROVED'),
+ (SELECT count(DISTINCT r.team_id) FROM operations.operations_assignment_rules r
+ JOIN operations.operations_teams t ON t.id=r.team_id
+ WHERE t.company_id=cargo.company_id AND t.is_active AND r.is_active AND r.department_code=cargo.department_code
+ AND t.department_code=cargo.department_code AND (r.modality_code IS NULL OR r.modality_code=cargo.modality_code)
+ AND (r.origin_country_code IS NULL OR r.origin_country_code=cargo.origin_country_code)
+ AND (r.destination_country_code IS NULL OR r.destination_country_code=cargo.destination_country_code)),
+ (SELECT count(*) FROM operations.operations_team_members m JOIN operations.operations_teams t ON t.id=m.team_id
+ WHERE t.company_id=cargo.company_id AND t.department_code=cargo.department_code AND t.is_active AND m.is_available
+ AND m.capacity_points>0 AND coalesce(m.role_code,'') NOT IN ('LOGISTICS_MANAGER','OPERATIONS_HEAD','ORIGIN_SUPERVISOR','FINANCE_HEAD')),
+ coalesce((SELECT e.after_json::jsonb->>'reason' FROM operations.operations_case_audit_entries e
+ WHERE e.case_stage_id=cargo.stage_id AND e.action_code='operations.origin.assignment.recovery.blocked'
+ ORDER BY e.occurred_at_utc DESC,e.id DESC LIMIT 1),'-'),
+ coalesce((SELECT e.after_json::jsonb->>'poolCount' FROM operations.operations_case_audit_entries e
+ WHERE e.case_stage_id=cargo.stage_id AND e.action_code='operations.origin.assignment.recovery.blocked'
+ ORDER BY e.occurred_at_utc DESC,e.id DESC LIMIT 1),'-'),
+ coalesce((SELECT e.after_json::jsonb->>'candidateCount' FROM operations.operations_case_audit_entries e
+ WHERE e.case_stage_id=cargo.stage_id AND e.action_code='operations.origin.assignment.recovery.blocked'
+ ORDER BY e.occurred_at_utc DESC,e.id DESC LIMIT 1),'-')
 FROM cargo WHERE rn=1 ORDER BY id;
 ROLLBACK;
 SQL
 }
 report() {
- python3 - "$baseline" "$current" <<'PY'
+ python3 - "$baseline" "$current" "${1:-$COMPOSE_PROJECT}" <<'PY'
 import sys
 def load(path):
-    return {r[0]:r for r in (line.rstrip('\n').split('\t') for line in open(path)) if len(r)==10}
+    return {r[0]:r for r in (line.rstrip('\n').split('\t') for line in open(path)) if len(r)==23}
 before=load(sys.argv[1]); after=load(sys.argv[2])
 def complete(r): return r[7:9]==['1','1']
 missing={k:r for k,r in before.items() if not complete(r)}
-recovered=[k for k in missing if k in after and complete(after[k])]
+recovered=[k for k in missing if k in after and complete(after[k]) and after[k][1]==missing[k][1]]
 print(f"Active cargo cases before={len(before)}, missing ownership before={len(missing)}, recovered={len(recovered)}, missing ownership after={sum(not complete(r) for r in after.values())}")
+unresolved=[]
 for target in ('12930','12929','12928','12927'):
     for label,rows in [('before',before),('after',after)]:
         matches=[r for r in rows.values() if r[2]==target]
         if not matches: print(f"IDTRA999.{target} {label}: no matching active cargo stage")
-        for r in matches: print(f"IDTRA999.{target} {label}: case={r[3]} aperture={r[4]} stage={r[5]}:{r[6]} team={r[7]} operator={r[8]} released_history={r[9]}")
+        for r in matches:
+            print(f"IDTRA999.{target} {label}: case={r[3]} aperture={r[4]} stage={r[5]}:{r[6]} team={r[7]} operator={r[8]} released_history={r[9]}")
+            print(f"  modality={r[10]} route={r[11]}->{r[12]} source={r[13]} shipment={r[14]} creator_present={r[15]} opening={r[16]} approvals={r[17]} matching_rule_teams={r[18]} dept_available_members={r[19]} worker_reason={r[20]} pools={r[21]} eligible_candidates={r[22]}")
+        if label=='after' and (not matches or not all(complete(r) for r in matches)):
+            unresolved.append(target)
+if sys.argv[3]=='dhole' and unresolved:
+    print("::error::Production ownership not verified for "+",".join(unresolved))
+    sys.exit(2)
 PY
 }
 case "${1:?before or after}" in
- before) snapshot > "$baseline"; echo "Assignment evidence baseline captured";;
+ before)
+   for attempt in 1 2 3; do
+     if snapshot > "$baseline"; then break; fi
+     if [[ "$attempt" == 3 ]]; then exit 1; fi
+     sleep 10
+   done
+   test -s "$baseline" || { echo "No active cargo rows at baseline"; }
+   echo "Assignment evidence baseline captured"
+   # Make the original baseline durable in the job log even if later SQL connections fail.
+   cp "$baseline" "$current"; report baseline; rm -f "$current";;
  after)
    test -f "$baseline"
-   for attempt in 1 2 3 4; do
-     snapshot > "$current"
+   for attempt in 1 2 3 4 5; do
+     if snapshot > "$current.next"; then mv "$current.next" "$current"; else
+       rm -f "$current.next"
+       if [[ "$attempt" != 5 ]]; then sleep 15; continue; fi
+       break
+     fi
      if ! awk -F '\t' '$3!="-" && ($8!=1 || $9!=1){found=1} END {exit !found}' "$current"; then break; fi
-     if [[ "$attempt" != 4 ]]; then sleep 15; fi
+     if [[ "$attempt" != 5 ]]; then sleep 15; fi
    done
-   report
-   rm -f "$baseline" "$current";;
+   test -f "$current" || { echo "::error::No successful post-deploy database snapshot"; exit 1; }
+   result=0; report || result=$?
+   rm -f "$baseline" "$current"
+   exit "$result";;
  *) exit 1;;
 esac
