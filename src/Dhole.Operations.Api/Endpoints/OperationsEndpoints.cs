@@ -8,6 +8,7 @@ using Dhole.Operations.Application.Cases;
 using Dhole.Operations.Domain.Models;
 using Dhole.Operations.Domain.Services;
 using Dhole.Operations.Persistence;
+using Dhole.Operations.Persistence.Cases;
 using Microsoft.EntityFrameworkCore;
 
 namespace Dhole.Operations.Api.Endpoints;
@@ -368,9 +369,9 @@ public static class OperationsEndpoints
             string? accountIds, DateOnly? updatedFrom, DateOnly? updatedTo, string? updatedSort,
             string? stageStatuses, string? operatorIds, bool? withoutOperator, string? quotePresence, bool? includeFilterOptions,
             DateOnly? etdFrom, DateOnly? etdTo, string? etdSort, DateOnly? etaFrom, DateOnly? etaTo, string? etaSort,
-            DateOnly? cargoReadyFrom, DateOnly? cargoReadyTo, string? urgency,
+            DateOnly? cargoReadyFrom, DateOnly? cargoReadyTo, string? urgency, bool? includeOperationalReferences,
             HttpContext http, OperationsCaseAccess access,
-            OperationsDbContext db, OperationsAssignedUserLabels labels, CancellationToken ct) =>
+            OperationsDbContext db, OperationsAssignedUserLabels labels, IConfiguration config, CancellationToken ct) =>
         {
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null || !OperationsCaseAccess.HasScope(http.User, "operations.case.read"))
@@ -448,7 +449,28 @@ public static class OperationsEndpoints
                 var hasGuid = Guid.TryParse(lookup, out var guid);
                 var gcfMatches = Dhole.Operations.Persistence.Cases.OperationsGcfReadQuery.MatchingCaseIds(db, pattern);
                 var customerMatches = db.Cases.FromSqlInterpolated($"SELECT c.* FROM operations.operations_cases c WHERE (c.opening_data_json->>'clientName') ILIKE {pattern} OR (c.opening_data_json->>'crmDivisionName') ILIKE {pattern}").Select(c => c.Id);
+                var referenceMatches = includeOperationalReferences == true
+                    ? OperationsCaseReferenceQuery.MatchingCaseIds(db, pattern)
+                    : db.Cases.Where(c => false).Select(c => c.Id);
+                if (includeOperationalReferences == true)
+                {
+                    var stageIds = OperationsCaseReferenceQuery.MatchingStageIds(db, pattern);
+                    referenceMatches = referenceMatches.Concat(access.FilterReadableStageInstances(http.User, company)
+                        .Where(s => stageIds.Contains(s.Id)).Select(s => s.CaseId));
+                    if (OperationsDocumentEndpoints.Enabled(config) && OperationsCaseAccess.HasScope(http.User, "dhole.operations.documents.view"))
+                    {
+                        var documents = OperationsDocumentEndpoints.Transversal(db).Where(d =>
+                            (d.DocumentTypeCode == "MBL" || d.DocumentTypeCode == "SEA_WAYBILL" ||
+                             d.DocumentTypeCode == "MAWB" || d.DocumentTypeCode == "EXTERNAL_ORIGINAL_MAWB") &&
+                            d.Status != "REMOVED" && d.Status != "ANNULLED" && d.DocumentNumber != null &&
+                            EF.Functions.ILike(d.DocumentNumber, pattern, @"\"));
+                        referenceMatches = referenceMatches.Concat(documents.Select(d => d.CaseId))
+                            .Concat(db.DocumentCaseLinks.Where(link => documents.Any(d => d.Id == link.DocumentId &&
+                                d.Case.CompanyId == link.Case.CompanyId)).Select(link => link.CaseId));
+                    }
+                }
                 query = query.Where(c =>
+                    (includeOperationalReferences == true && referenceMatches.Contains(c.Id)) ||
                     gcfMatches.Contains(c.Id) || customerMatches.Contains(c.Id) ||
                     EF.Functions.ILike(c.Idtra, pattern, @"\") ||
                     EF.Functions.ILike(c.ModalityCode, pattern, @"\") ||

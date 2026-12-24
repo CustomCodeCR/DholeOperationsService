@@ -93,23 +93,7 @@ public sealed class OperationsUrgencyHttpPostgresTests
         cancelled.CancelledAtUtc = DateTimeOffset.UtcNow;
         await seed.SaveChangesAsync();
 
-        var builder = WebApplication.CreateBuilder();
-        builder.WebHost.UseTestServer();
-        builder.Services.AddDbContext<OperationsDbContext>(options => options.UseNpgsql(connection));
-        builder.Services.AddOperationsApplication();
-        builder.Services.AddScoped<OperationsCaseAccess>();
-        builder.Services.AddScoped<OperationsAssignedUserLabels>();
-        builder.Services.AddScoped<OperationsAuthUserVerifier>();
-        builder.Services.AddScoped<OperationsOpeningCatalogValidator>();
-        builder.Services.AddScoped<OperationsCrmAccountResolver>();
-        builder.Services.AddHttpClient();
-        builder.Services.AddAuthentication("test").AddScheme<AuthenticationSchemeOptions, TestAuth>("test", _ => {});
-        builder.Services.AddAuthorization();
-        await using var app = builder.Build();
-        app.UseAuthentication();
-        app.UseAuthorization();
-        app.MapOperationsEndpoints();
-        await app.StartAsync();
+        await using var app = await StartApp(connection);
         using var client = app.GetTestClient();
         client.DefaultRequestHeaders.Add("Test-Actor", actor.ToString());
         client.DefaultRequestHeaders.Add("Test-Company", company.ToString());
@@ -185,6 +169,132 @@ public sealed class OperationsUrgencyHttpPostgresTests
         Assert.AreEqual(2, await seed.CaseAuditEntries.CountAsync(e => e.CaseId == aperture.Id && e.ActionCode == "operations.case.urgency.changed"));
     }
 
+    [TestMethod]
+    public async Task SearchesOperationalReferencesBeforePaginationAndPreservesCompanyAndResourceAcl()
+    {
+        var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
+        if (string.IsNullOrWhiteSpace(connection)) Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
+        await using var db = new OperationsDbContext(new DbContextOptionsBuilder<OperationsDbContext>().UseNpgsql(connection).Options);
+        await db.Database.MigrateAsync();
+        var company = Guid.NewGuid();
+        var actor = Guid.NewGuid();
+        var schedule = new OperationsConsolidationSchedule { Id = Guid.NewGuid(), CompanyId = company, Modality = "LCL" };
+        db.AddRange(schedule, new OperationsConsolidationTransport { ScheduleId = schedule.Id, Booking = "SHARED-BKG-789" });
+        var team = new OperationsTeam { CompanyId = company, DepartmentCode = "DESTINO_CR", Name = "Destino" };
+        db.Add(team);
+
+        OperationsCase AddCase(Guid owner, string mode, int sequence, string opening)
+        {
+            var operation = new OperationsCase
+            {
+                CompanyId = owner, AccountId = Guid.NewGuid(), CreatedBy = actor, ExecutiveUserId = actor,
+                Idtra = "IDTRA-SEARCH-" + Guid.NewGuid().ToString("N")[..18], SeriesCode = "IDTRA", SequenceNumber = sequence,
+                ModalityCode = mode, Status = "ACTIVE", OpeningDataJson = opening
+            };
+            db.AddRange(operation, new OperationsCaseStage { CaseId = operation.Id, DepartmentCode = "COORDINACION_ORIGEN", Status = "READY" });
+            return operation;
+        }
+
+        var first = AddCase(company, "LCL", 1, $$"""
+            {"sharedItineraryId":"{{schedule.Id}}","originDetails":{"clientPoReference":"PO-Ab%_23","mblNumber":"Local-MBL-111"},
+             "equipmentUnits":[{"containerNumber":"CONT-ONE"},{"containerNumber":"CONT-TWO"}],"bookingNumber":"LOCAL-BKG-123"}
+            """);
+        var second = AddCase(company, "AIR", 2, """{"mawb":"Air-MAWB-222","equipmentUnits":"invalid legacy value"}""");
+        var foreign = AddCase(Guid.NewGuid(), "LCL", 3, $$"""
+            {"sharedItineraryId":"{{schedule.Id}}","equipmentUnits":[{"containerNumber":"CONT-TWO"}],"bookingNumber":"SHARED-BKG-789"}
+            """);
+        var origin = db.CaseStages.Local.Single(s => s.CaseId == first.Id);
+        var destination = new OperationsCaseStage
+        {
+            CaseId = first.Id, TeamId = team.Id, DepartmentCode = "DESTINO_CR", Status = "READY",
+            DestinationCommonJson = """{"scope":{"fields":{"REG_BOOKING_REFERENCE":"STAGE-BKG-123","REG_TAX_REFERENCE":"PRIVATE-TAX"},"units":[{"number":"STAGE-CONT"}]}}"""
+        };
+        db.Add(destination);
+        var transit = new OperationsCaseStage { CaseId = second.Id, DepartmentCode = "TRANSITO", Status = "READY" };
+        db.Add(transit);
+        for (var sequence = 1; sequence <= 2; sequence++)
+            db.Add(new OperationsItineraryLeg
+            {
+                CaseId = second.Id, TransitStageId = transit.Id, Sequence = sequence, TransportCode = "MARITIME",
+                PlanRequestId = Guid.NewGuid(), FromLocationId = Guid.NewGuid(), ToLocationId = Guid.NewGuid(), CreatedBy = actor,
+                ConsolidationScheduleId = schedule.Id, ConsolidationReferenceSnapshot = "LEG-GCF-701",
+                ConsolidationTransportSnapshotJson = $$"""{"booking":"SHARED-BKG-789","equipment":[{"number":"LEG-CONT-{{sequence}}"}]}"""
+            });
+        var caseGcf = $"GCF-2026-{Guid.NewGuid():N}";
+        var scheduleGcf = $"GCF-2026-{Guid.NewGuid():N}";
+        db.AddRange(
+            new OperationsGcfReference { OwnerKey = "case:" + first.Id, Code = caseGcf, Kind = "INDIVIDUAL" },
+            new OperationsGcfReference { OwnerKey = "schedule:" + schedule.Id, Code = scheduleGcf, Kind = "MASTER" },
+            new OperationsCaseQuoteLink { CaseId = first.Id, QuoteId = Guid.NewGuid(), QuoteNumber = "QUO-SEARCH-9876", LinkedBy = actor });
+        var master = new OperationsDocument
+        {
+            CaseId = first.Id, OwnerStageId = origin.Id, AccessClass = "OPERATIONAL", DocumentTypeCode = "MBL", DocumentNumber = "SHARED-MBL-333"
+        };
+        db.AddRange(master, new OperationsDocumentCaseLink { DocumentId = master.Id, CaseId = second.Id, LinkedBy = actor },
+            new OperationsDocumentCaseLink { DocumentId = master.Id, CaseId = foreign.Id, LinkedBy = actor });
+        await db.SaveChangesAsync();
+
+        await using var app = await StartApp(connection);
+        using var client = app.GetTestClient();
+        client.DefaultRequestHeaders.Add("Test-Actor", actor.ToString());
+        client.DefaultRequestHeaders.Add("Test-Company", company.ToString());
+        async Task<Guid[]> Search(string value, string filters = "", int? total = null, bool operational = true)
+        {
+            using var response = await client.GetAsync($"/api/operations/cases?q={Uri.EscapeDataString(value)}&includeOperationalReferences={operational}&{filters}");
+            Assert.AreEqual(HttpStatusCode.OK, response.StatusCode, await response.Content.ReadAsStringAsync());
+            var page = await response.Content.ReadFromJsonAsync<JsonElement>();
+            if (total.HasValue) Assert.AreEqual(total.Value, page.GetProperty("total").GetInt32(), value);
+            return page.GetProperty("items").EnumerateArray().Select(row => row.GetProperty("id").GetGuid()).ToArray();
+        }
+        foreach (var (value, id) in new[]
+        {
+            (first.Idtra[6..].ToUpperInvariant(), first.Id), ("search-987", first.Id), ("lc", first.Id),
+            ("cont-one", first.Id), ("cont-two", first.Id), (caseGcf[4..], first.Id), ("mbl-11", first.Id),
+            ("mawb-22", second.Id), ("ab%_", first.Id), ("local-bkg", first.Id),
+            ("leg-cont-2", second.Id), ("leg-gcf", second.Id)
+        })
+            CollectionAssert.AreEqual(new[] { id }, await Search(value), value);
+        CollectionAssert.AreEquivalent(new[] { first.Id, second.Id }, await Search(scheduleGcf[4..]));
+        var pageOne = await Search("shared-bkg", "pageSize=1&page=1", 2);
+        var pageTwo = await Search("shared-bkg", "pageSize=1&page=2", 2);
+        CollectionAssert.AreEquivalent(new[] { first.Id, second.Id }, pageOne.Concat(pageTwo).ToArray());
+        CollectionAssert.AreEqual(new[] { first.Id }, await Search("shared-bkg", "quotePresence=with", 1));
+        Assert.IsEmpty(await Search("shared-mbl"));
+        client.DefaultRequestHeaders.Add("Test-Documents", "true");
+        CollectionAssert.AreEquivalent(new[] { first.Id, second.Id }, await Search("shared-mbl", total: 2));
+        Assert.IsEmpty(await Search("stage-bkg"));
+        db.TeamMembers.Add(new OperationsTeamMember { TeamId = team.Id, UserId = actor, IsSupervisor = true });
+        await db.SaveChangesAsync();
+        CollectionAssert.AreEqual(new[] { first.Id }, await Search("stage-bkg"));
+        CollectionAssert.AreEqual(new[] { first.Id }, await Search("stage-cont"));
+        Assert.IsEmpty(await Search("private-tax"));
+        Assert.IsEmpty(await Search("cont-two", operational: false));
+        CollectionAssert.AreEqual(new[] { first.Id }, await Search("search-987", operational: false));
+    }
+
+    private static async Task<WebApplication> StartApp(string connection)
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Services.AddDbContext<OperationsDbContext>(options => options.UseNpgsql(connection));
+        builder.Services.AddOperationsApplication();
+        builder.Services.AddScoped<OperationsCaseAccess>();
+        builder.Services.AddScoped<OperationsAssignedUserLabels>();
+        builder.Services.AddScoped<OperationsAuthUserVerifier>();
+        builder.Services.AddScoped<OperationsOpeningCatalogValidator>();
+        builder.Services.AddScoped<OperationsCrmAccountResolver>();
+        builder.Services.AddHttpClient();
+        builder.Services.AddAuthentication("test").AddScheme<AuthenticationSchemeOptions, TestAuth>("test", _ => {});
+        builder.Services.AddAuthorization();
+        builder.Configuration["OperationsDocuments:Enabled"] = "true";
+        var app = builder.Build();
+        app.UseAuthentication();
+        app.UseAuthorization();
+        app.MapOperationsEndpoints();
+        await app.StartAsync();
+        return app;
+    }
+
     private sealed class TestAuth(IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger, UrlEncoder encoder)
         : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
     {
@@ -196,6 +306,7 @@ public sealed class OperationsUrgencyHttpPostgresTests
                 new("company_id", Request.Headers["Test-Company"].ToString()),
                 new("scope", "operations.case.read operations.case.read-all dhole.operations.cases.view-detail")
             };
+            if (Request.Headers.ContainsKey("Test-Documents")) claims.Add(new("scope", "dhole.operations.documents.view"));
             if (Request.Headers.ContainsKey("Test-Urgency")) claims.Add(new("scope", "dhole.operations.cases.manage-urgency"));
             if (Request.Headers.TryGetValue("Test-Role", out var role)) claims.Add(new(ClaimTypes.Role, role.ToString()));
             if (Request.Headers.ContainsKey("Test-Impersonation")) claims.Add(new("impersonation", "true"));
