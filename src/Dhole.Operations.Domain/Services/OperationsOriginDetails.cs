@@ -78,6 +78,7 @@ public static class OperationsOriginDetails
     public static string ReadForClient(string json)
     {
         var shared = ReadShared(OperationsCargoMeasurements.Parse(json));
+        shared.Remove(OperationsItineraryAirlines.StorageKey);
         shared["originDetails"] = ProjectDetails(shared);
         return shared.ToJsonString();
     }
@@ -96,6 +97,9 @@ public static class OperationsOriginDetails
         }
         if (shared.ContainsKey("roadCarrierId")) incoming["roadCarrierReference"] = shared["roadCarrierReference"]?.DeepClone();
         incoming.Remove("originDetails");
+        incoming.Remove(OperationsItineraryAirlines.StorageKey);
+        if (shared.TryGetPropertyValue(OperationsItineraryAirlines.StorageKey, out var airlines))
+            incoming[OperationsItineraryAirlines.StorageKey] = airlines?.DeepClone();
     }
 
     public static bool TryApply(JsonObject opening, OperationsOriginProfile.Profile profile,

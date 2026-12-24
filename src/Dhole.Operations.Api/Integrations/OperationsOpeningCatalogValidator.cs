@@ -284,7 +284,6 @@ public sealed class OperationsOpeningCatalogValidator(IHttpClientFactory factory
             "whs" => new[] { "pricing-warehouses", "warehouses", "whs", "fca-warehouses" },
             "carrier" => new[] { "carriers" },
             "agent" => new[] { "agents" },
-            "airlineId" => new[] { "airlines" },
             "airConnectionAirport" => new[] { "pol" },
             "service" => new[] { "pricing-services" },
             "landEquipment" => new[] { "land-equipment-sizes" },
@@ -292,7 +291,7 @@ public sealed class OperationsOpeningCatalogValidator(IHttpClientFactory factory
             "packageType" => new[] { "cargo-package-types" },
             _ => Array.Empty<string>()
         };
-        if (groups.Length == 0 || id == Guid.Empty) return new("OPERATIONS_ORIGIN_CATALOG_INVALID", 400, [field]);
+        if ((groups.Length == 0 && field != "airlineId") || id == Guid.Empty) return new("OPERATIONS_ORIGIN_CATALOG_INVALID", 400, [field]);
         if (!Uri.TryCreate(configuration["Config:ApiBaseUrl"], UriKind.Absolute, out var baseUrl) ||
             baseUrl.Scheme is not ("http" or "https") || !string.IsNullOrEmpty(baseUrl.UserInfo))
             return new("CONFIG_NOT_CONFIGURED", 503, []);
@@ -302,6 +301,22 @@ public sealed class OperationsOpeningCatalogValidator(IHttpClientFactory factory
         try
         {
             var client = factory.CreateClient("config-operations-opening");
+            if (field == "airlineId")
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(new Uri(baseUrl.ToString().TrimEnd('/') + "/"),
+                    $"api/config/srm/operations-airlines?supplierId={id:D}"));
+                request.Headers.Authorization = bearer;
+                using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+                if (!response.IsSuccessStatusCode)
+                    return new("OPERATIONS_SRM_AIRLINES_UNAVAILABLE", (int)response.StatusCode is 401 or 403 ? (int)response.StatusCode : 503, [field]);
+                using var json = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
+                if (json.RootElement.ValueKind != JsonValueKind.Array) return new("CONFIG_INVALID_CONTRACT", 503, []);
+                foreach (var supplier in json.RootElement.EnumerateArray())
+                    if (Guid.TryParse(Text(supplier, "supplierId"), out var supplierId) && supplierId == id &&
+                        Text(supplier, "supplierName") is { Length: > 0 } name)
+                        return new(null, 200, [], name);
+                return new("OPERATIONS_ORIGIN_CATALOG_INVALID", 400, [field]);
+            }
             foreach (var group in groups)
             {
                 using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(new Uri(baseUrl.ToString().TrimEnd('/') + "/"),
@@ -340,6 +355,25 @@ public sealed class OperationsOpeningCatalogValidator(IHttpClientFactory factory
         catch (HttpRequestException) { return new("CONFIG_UNAVAILABLE", 503, []); }
         catch (TaskCanceledException) when (!ct.IsCancellationRequested) { return new("CONFIG_TIMEOUT", 503, []); }
         catch (JsonException) { return new("CONFIG_INVALID_CONTRACT", 503, []); }
+    }
+
+    public async Task<Resolution> ApplyOpeningAirlineAsync(System.Text.Json.Nodes.JsonObject opening,
+        string transport, string authorization, CancellationToken ct)
+    {
+        if (opening["airlineId"] is null)
+        {
+            if (transport == "AIR") opening["airline"] = null;
+            return new(null, 200, []);
+        }
+        if (transport != "AIR" || !Guid.TryParse(opening["airlineId"]?.ToString(), out var id) || id == Guid.Empty)
+            return new("OPERATIONS_ORIGIN_AIRLINE_INVALID", 400, ["airlineId"]);
+        var result = await ValidateOriginReferenceAsync("airlineId", id, authorization, ct);
+        if (result.ErrorCode is null)
+        {
+            opening["airlineId"] = id.ToString("D");
+            opening["airline"] = result.Label;
+        }
+        return result;
     }
 
     public sealed record OriginRouteSelection(Guid Id, string Code, string Label);

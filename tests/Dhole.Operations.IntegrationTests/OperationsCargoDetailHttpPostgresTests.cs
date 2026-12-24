@@ -209,6 +209,133 @@ public sealed class OperationsCargoDetailHttpPostgresTests
     }
 
     [TestMethod]
+    [DataRow("AIR")]
+    [DataRow("AIRCONSOL")]
+    public async Task AirlineCanBeSavedBeforeBookingAndRemainsIndependentAcrossLegs(string modality)
+    {
+        var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
+        if (string.IsNullOrWhiteSpace(connection)) Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
+        var options = new DbContextOptionsBuilder<OperationsDbContext>().UseNpgsql(connection).Options;
+        await using var seed = new OperationsDbContext(options);
+        await seed.Database.MigrateAsync();
+
+        var company = Guid.NewGuid();
+        var actor = Guid.NewGuid();
+        var pol = Guid.NewGuid();
+        var poe = Guid.NewGuid();
+        var supplier = Guid.NewGuid();
+        var secondSupplier = Guid.NewGuid();
+        var created = await new CreateManualCaseHandler(new OperationsCaseStore(seed)).HandleAsync(
+            new CreateManualCaseCommand(company, Guid.NewGuid(), Guid.NewGuid(), modality, 1, 2m, actor, "DE", "CR"), CancellationToken.None);
+        var operation = await seed.Cases.SingleAsync(c => c.Id == created.Id);
+        operation.Status = "ACTIVE";
+        operation.OpeningDataJson = JsonSerializer.Serialize(new { transportType = "AIR", shipmentType = modality, polCatalogId = pol, poeCatalogId = poe, entryCountryCode = "CR" });
+        var origin = await seed.CaseStages.SingleOrDefaultAsync(s => s.CaseId == operation.Id && s.DepartmentCode == "COORDINACION_ORIGEN");
+        if (origin is null)
+        {
+            origin = new() { CaseId = operation.Id, DepartmentCode = "COORDINACION_ORIGEN" };
+            seed.Add(origin);
+        }
+        origin.Status = "READY";
+        var transit = await seed.CaseStages.SingleOrDefaultAsync(s => s.CaseId == operation.Id && s.DepartmentCode == "TRANSITO");
+        if (transit is null)
+        {
+            transit = new() { CaseId = operation.Id, DepartmentCode = "TRANSITO" };
+            seed.Add(transit);
+        }
+        transit.Status = "READY";
+        foreach (var stage in new[] { origin, transit })
+        {
+            var team = new Dhole.Operations.Domain.Models.OperationsTeam
+            {
+                CompanyId = company, DepartmentCode = stage.DepartmentCode, Name = "QA " + stage.DepartmentCode,
+                Members = [new() { UserId = actor, IsSupervisor = true }]
+            };
+            seed.Add(team);
+            stage.TeamId = team.Id;
+        }
+        var first = new Dhole.Operations.Domain.Models.OperationsItineraryLeg
+        {
+            CaseId = operation.Id, TransitStageId = transit.Id, Sequence = 1, PlanRequestId = Guid.NewGuid(),
+            TransportCode = "AIR", FromLocationId = pol, ToLocationId = poe, FromCountryCode = "DE", ToCountryCode = "CR", CreatedBy = actor
+        };
+        var second = new Dhole.Operations.Domain.Models.OperationsItineraryLeg
+        {
+            CaseId = operation.Id, TransitStageId = transit.Id, Sequence = 2, PlanRequestId = first.PlanRequestId,
+            TransportCode = "AIR", FromLocationId = poe, ToLocationId = Guid.NewGuid(), FromCountryCode = "CR", ToCountryCode = "US", CreatedBy = actor
+        };
+        seed.AddRange(first, second);
+        await seed.SaveChangesAsync();
+
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Configuration["Config:ApiBaseUrl"] = "http://config.test";
+        builder.Configuration["OperationsItinerary:Enabled"] = "true";
+        builder.Services.AddDbContext<OperationsDbContext>(o => o.UseNpgsql(connection));
+        builder.Services.AddScoped<OperationsCaseAccess>();
+        builder.Services.AddScoped<OperationsOpeningCatalogValidator>();
+        builder.Services.AddScoped<OperationsCrmAccountResolver>();
+        builder.Services.AddScoped<OperationsAssignedUserLabels>();
+        builder.Services.AddScoped<OperationsItineraryCatalog>();
+        builder.Services.AddSingleton<IOperationsAssignmentEligibility, TestEligibility>();
+        builder.Services.AddAuthentication("test").AddScheme<AuthenticationSchemeOptions, TestAuth>("test", _ => {});
+        builder.Services.AddAuthorization();
+        builder.Services.AddHttpClient("config-operations-opening").ConfigurePrimaryHttpMessageHandler(() => new AirlineStub(supplier, secondSupplier));
+        await using var app = builder.Build();
+        app.UseAuthentication();
+        app.UseAuthorization();
+        app.MapOperationsCaseWorkspaceEndpoints();
+        app.MapOperationsItineraryEndpoints();
+        await app.StartAsync();
+        using var client = app.GetTestClient();
+        client.DefaultRequestHeaders.Authorization = new("Bearer", actor.ToString());
+        client.DefaultRequestHeaders.Add("X-QA-No-Role", "true");
+        client.DefaultRequestHeaders.Add("X-QA-Company", company.ToString());
+        client.DefaultRequestHeaders.Add("X-QA-Scopes", "operations.case.read operations.origin.update dhole.operations.origin.edit-planning operations.transit.read operations.transit.update dhole.operations.itinerary.view dhole.operations.itinerary.edit-estimates");
+
+        var root = $"/api/operations/cases/{operation.Id}";
+        using var originSave = await client.PostAsJsonAsync(root + "/origin/planning",
+            new { expectedVersion = operation.Version, originDetails = new { airlineId = supplier } });
+        Assert.AreEqual(HttpStatusCode.OK, originSave.StatusCode, await originSave.Content.ReadAsStringAsync());
+        var saved = await seed.Cases.AsNoTracking().SingleAsync(c => c.Id == operation.Id);
+        using var secondSave = await client.PutAsJsonAsync(root + $"/itinerary/{second.Id}/airline",
+            new { expectedCaseVersion = saved.Version, expectedLegVersion = second.Version, airlineId = secondSupplier, stageId = transit.Id });
+        Assert.AreEqual(HttpStatusCode.OK, secondSave.StatusCode, await secondSave.Content.ReadAsStringAsync());
+        var itinerary = await client.GetFromJsonAsync<JsonElement>(root + "/itinerary");
+        var legs = itinerary.GetProperty("transit").EnumerateArray().ToArray();
+        Assert.AreEqual(supplier, legs[0].GetProperty("airline").GetProperty("airlineId").GetGuid());
+        Assert.AreEqual(secondSupplier, legs[1].GetProperty("airline").GetProperty("airlineId").GetGuid());
+
+        using var clear = await client.PutAsJsonAsync(root + $"/itinerary/{first.Id}/airline", new
+        {
+            expectedCaseVersion = itinerary.GetProperty("caseVersion").GetInt64(), expectedLegVersion = first.Version,
+            airlineId = (Guid?)null, stageId = transit.Id,
+        });
+        Assert.AreEqual(HttpStatusCode.OK, clear.StatusCode, await clear.Content.ReadAsStringAsync());
+        saved = await seed.Cases.AsNoTracking().SingleAsync(c => c.Id == operation.Id);
+        var opening = OperationsCargoMeasurements.Parse(saved.OpeningDataJson);
+        Assert.IsNull(opening["airlineId"]);
+        Assert.IsNull(opening["bookingNumber"]);
+        Assert.AreEqual("ACTIVE", saved.Status);
+        Assert.AreEqual(secondSupplier.ToString(), opening["airlinesByLeg"]?[second.Id.ToString()]?["airlineId"]?.ToString());
+        Assert.AreEqual(3, await seed.CaseAuditEntries.CountAsync(a => a.CaseId == operation.Id &&
+            (a.ActionCode == "operations.origin.airline.updated" || a.ActionCode == "operations.itinerary.airline.updated")));
+    }
+
+    private sealed class AirlineStub(Guid first, Guid second) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Assert.AreEqual("/api/config/srm/operations-airlines", request.RequestUri?.AbsolutePath);
+            var rows = new[] { new { supplierId = first, supplierName = "Regional Air" }, new { supplierId = second, supplierName = "Continental Air" } };
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = JsonContent.Create(rows.Where(row => request.RequestUri!.Query == $"?supplierId={row.supplierId:D}"))
+            });
+        }
+    }
+
+    [TestMethod]
     public async Task OriginPlanningPersistsReportedTotalsAndNewEquipmentAtomically()
     {
         var connection=Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
@@ -319,6 +446,8 @@ public sealed class OperationsCargoDetailHttpPostgresTests
             if (!Guid.TryParse(actor, out _)) return Task.FromResult(AuthenticateResult.Fail("Missing actor"));
             var claims = new List<Claim> { new("sub", actor), new("name", "QA") };
             if (!Request.Headers.ContainsKey("X-QA-No-Role")) claims.Add(new("role", "SuperAdmin"));
+            if (Request.Headers.TryGetValue("X-QA-Company", out var company)) claims.Add(new("company_id", company.ToString()));
+            if (Request.Headers.TryGetValue("X-QA-Scopes", out var scopes)) claims.Add(new("scope", scopes.ToString()));
             var identity = new ClaimsIdentity(claims, Scheme.Name);
             return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(identity), Scheme.Name)));
         }
