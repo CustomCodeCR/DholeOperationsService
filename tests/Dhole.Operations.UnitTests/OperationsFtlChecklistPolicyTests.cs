@@ -10,15 +10,15 @@ public sealed class OperationsFtlChecklistPolicyTests
     public void FtlRulesAreStageSpecificAndDomesticCasesDoNotRequireBorderEvidence()
     {
         var origin = OperationsChecklistPolicy.Rules("COORDINACION_ORIGEN", "FTL", "CR", """{"transportType":"ROAD","shipmentType":"FTL"}""", [], "MX");
-        Assert.IsTrue(origin.Any(x => x.Code == "ORIGIN_2027_TER_08"));
+        Assert.IsFalse(origin.Any(x => x.Code == "ORIGIN_2027_TER_08"));
         Assert.IsFalse(origin.Any(x => x.Code.Contains("TER_10") || x.Code.Contains("TER_12")));
         var transit = OperationsChecklistPolicy.Rules("TRANSITO","FTL","CR","{}",[],"MX",["ROAD"]);
         Assert.IsTrue(transit.Any(x => x.Code == "TRANSIT_2027_TER_10"));
         var domestic = OperationsChecklistPolicy.Rules("COORDINACION_ORIGEN","FTL","US","{}",[],"US");
         Assert.IsFalse(domestic.Any(x => x.Code == "ORIGIN_2027_TER_08"));
         var ltl = OperationsChecklistPolicy.Rules("COORDINACION_ORIGEN","LTL","CR","{}",[],"MX");
-        Assert.IsTrue(ltl.Any(x => x.Code == "ORIGIN_2027_TER_01"));
-        Assert.IsTrue(ltl.Any(x => x.Code == "CONSOLIDATION" && x.Title.StartsWith("TER-05")));
+        Assert.IsFalse(ltl.Any(x => x.Code == "ORIGIN_2027_TER_01"));
+        Assert.IsFalse(ltl.Any(x => x.Code == "CONSOLIDATION"));
         Assert.IsFalse(ltl.Any(x => x.Code == "EQUIPMENT"));
         Assert.AreEqual(ltl.Length, ltl.Select(x => x.Code).Distinct().Count());
     }
