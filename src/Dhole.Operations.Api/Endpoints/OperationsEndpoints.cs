@@ -58,6 +58,51 @@ public static class OperationsEndpoints
     {
         var api = app.MapGroup("/api/operations").RequireAuthorization();
 
+        // Read-only diagnosis before any historical status normalization. Never writes or infers a
+        // normalized status from a legacy label alone.
+        api.MapGet("/cases/status-diagnostics", async (int? page, int? pageSize, HttpContext http,
+            OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
+        {
+            var admin = OperationsCaseAccess.IsSystemAdministrator(http.User);
+            if (!OperationsCaseAccess.HasScope(http.User, "operations.case.read") ||
+                (!admin && !OperationsCaseAccess.HasGlobalCaseAccess(http.User))) return Results.Forbid();
+            var company = await access.ResolveCompanyIdAsync(http.User, ct);
+            if (!admin && company is null) return Results.Forbid();
+            var currentPage = Math.Clamp(page ?? 1, 1, 1000000);
+            var size = Math.Clamp(pageSize ?? 50, 1, 100);
+            var visible = access.FilterVisibleCases(db.Cases.AsNoTracking(), http.User, company);
+            var total = await visible.CountAsync(ct);
+            var cases = await (from c in visible
+                join f in OperationsCaseListFilters.Project(visible, db) on c.Id equals f.CaseId
+                orderby c.Id
+                select new { c.Id, c.Idtra, c.ModalityCode, c.Status, c.FinancialStatusCode, c.Version,
+                    f.StageId, ProjectedStatus = f.StatusCode })
+                .Skip((currentPage - 1) * size).Take(size).ToArrayAsync(ct);
+            var ids = cases.Select(c=>c.Id).ToArray();
+            var stages = await db.CaseStages.AsNoTracking().Where(s=>ids.Contains(s.CaseId))
+                .Select(s=>new { s.Id, s.CaseId, s.DepartmentCode, s.Status, s.TeamId, s.DestinationCommonJson })
+                .ToArrayAsync(ct);
+            var stageIds = stages.Select(s=>s.Id).ToArray();
+            var origins = await db.OriginProgress.AsNoTracking().Where(o=>stageIds.Contains(o.CaseStageId))
+                .Select(o=>new { o.CaseStageId, o.StatusCode }).ToDictionaryAsync(o=>o.CaseStageId, o=>o.StatusCode, ct);
+            var rows = cases.Select(c=>new
+            {
+                c.Id, c.Idtra, c.ModalityCode, c.Status, c.Version, c.StageId, c.ProjectedStatus,
+                projection = OperationsStatusNormalizationDiagnostic.Classify(c.ProjectedStatus),
+                finance = OperationsStatusNormalizationDiagnostic.Classify(c.FinancialStatusCode),
+                stages = stages.Where(s=>s.CaseId==c.Id).Select(s=>new
+                {
+                    s.Id, s.DepartmentCode, s.Status, s.TeamId,
+                    origin = origins.TryGetValue(s.Id, out var originCode)
+                        ? OperationsStatusNormalizationDiagnostic.Classify(originCode) : null,
+                    destinationScopes = OperationsDestinationCommonPolicy.Read(s.DestinationCommonJson)
+                        .Select(scope=>new { scopeId=scope.Key,
+                            status=OperationsStatusNormalizationDiagnostic.Classify(scope.Value.OperationalStatusCode) })
+                })
+            });
+            return Results.Ok(new { readOnly=true, total, page=currentPage, pageSize=size, rows });
+        });
+
         api.MapGet("/idtra-sequence", async (HttpContext http, OperationsDbContext db, CancellationToken ct) =>
         {
             if (!OperationsCaseAccess.IsSystemAdministrator(http.User)) return Results.Forbid();

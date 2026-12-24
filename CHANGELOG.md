@@ -1,5 +1,7 @@
 ## [1.33.0] - 2026-12-24 (DHOLE 7.34.0; candidato incompleto)
 
+- Diagnóstico paginado de solo lectura, restringido a administración operativa, para clasificar códigos históricos y detectar ambigüedades sin mutación de expedientes.
+
 - Introduce el catálogo de 33 estados operativos y matriz declarativa por modalidad, conservando las opciones y automatizaciones vigentes de Origen. Expone metadatos de estados oficiales observados en los resultados autorizados del filtro existente.
 - Persiste el avance por alcance Destino/HUB en el JSON operativo existente, proyecta datos de tramos reales en el listado y agrega una dimensión financiera nullable independiente con registro autorizado de evidencias y liquidación por doble aprobación. Incluye migración aditiva y pruebas.
 - Pendientes: diagnóstico histórico real, cobertura integral de todas las transiciones y modalidades, validaciones autenticadas y CI/staging. No integrar ni desplegar hasta completar el alcance.
