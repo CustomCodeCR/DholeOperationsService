@@ -15,7 +15,31 @@ public static class OperationsChecklistPolicy
     public sealed record Rule(string Code, string Title, string? Trigger = null);
     public const string OptionalTransitArrivalNotice = "TRANSIT_2027_ARRIVAL_NOTICE";
     // Keep the document activity on the checklist, but never make it a transition prerequisite.
-    public static bool IsBlockingRule(string? code) => code != OptionalTransitArrivalNotice;
+    // Retired by business policy. Historical task rows and operational facts remain intact.
+    public static string[] RetiredRuleCodes => [
+        "ORIGIN_WEIGHT",
+        "ORIGIN_PLANNING",
+        "ORIGIN_DEPARTURE",
+        "CONSOLIDATION",
+        "PICKUP",
+        "ORIGIN_2027_NOMINATION",
+        "ORIGIN_2027_CONTACT",
+        "ORIGIN_2027_INSTRUCTIONS",
+        "ORIGIN_2027_COSTS",
+        "ORIGIN_2027_PREALERT",
+        "ORIGIN_2027_HANDOVER",
+        "ORIGIN_2027_WAREHOUSE",
+        "ORIGIN_2027_CONSOLIDATION_CLOSE",
+        "ORIGIN_2027_STACKABILITY",
+        "ORIGIN_2027_ROAD_CARRIER",
+        "ORIGIN_2027_TER_01",
+        "ORIGIN_2027_TER_03",
+        "ORIGIN_2027_TER_04",
+        "ORIGIN_2027_TER_07",
+        "ORIGIN_2027_TER_08"
+    ];
+    public static bool IsRetiredRule(string? code) => code is not null && RetiredRuleCodes.Contains(code, StringComparer.Ordinal);
+    public static bool IsBlockingRule(string? code) => code != OptionalTransitArrivalNotice && !IsRetiredRule(code);
     public static bool SupportsTrigger(string? trigger) => trigger is null or Weight or Planning or Booking or Departure;
     public static Rule[] Rules(string department, string shipment, string? destinationCountry, string openingJson, IEnumerable<Service> services, string? originCountry = null, IReadOnlyCollection<string>? itineraryTransports = null, string? assignedOriginTeam = null)
     {
@@ -209,7 +233,7 @@ public static class OperationsChecklistPolicy
             rules.Add((shipment is "FTL" or "LTL") && HasMode("ROAD")
                 ? new("DESTINATION_FTL_TER_12", "TER-12 · Registrar entrega real y comprobante de entrega")
                 : new("DELIVERY", "Coordinar y confirmar entrega contratada"));
-        return rules.ToArray();
+        return rules.Where(r => !IsRetiredRule(r.Code)).ToArray();
     }
     // Preview only: this does not create a task, assign a stage or grant a write permission.
     // A future department may not have any stage yet. Completed/skipped stages must not
@@ -220,7 +244,7 @@ public static class OperationsChecklistPolicy
         if (!openCase || (stageStatuses.Count > 0 &&
             stageStatuses.All(s => s is "COMPLETED" or "SKIPPED"))) return [];
         var registered = registeredCodes.Where(code => code is not null).ToHashSet(StringComparer.Ordinal);
-        return applicableRules.Where(rule => !registered.Contains(rule.Code)).ToArray();
+        return applicableRules.Where(rule => !IsRetiredRule(rule.Code) && !registered.Contains(rule.Code)).ToArray();
     }
 
     public static bool MatchesEvidence(string? trigger, string action, string? afterJson)

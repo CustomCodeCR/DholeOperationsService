@@ -86,6 +86,16 @@ public static class OperationsFtlChecklistPolicy
     public static bool DepartureReady(JsonObject data) =>
         IsLtl(data) ? ConsolidationReady(data) : Date(data["actualLoadingDate"]);
 
+    // Historical consolidation facts remain queryable, but an actual LTL departure
+    // must not be blocked by retired TER-05/WHS or consolidation checklist items.
+    // The command still independently validates actual departure evidence, ACL and version.
+    public static bool DepartureCommandReady(string? modality, JsonObject data)
+    {
+        var shipment = Text(data["shipmentType"]);
+        if (shipment.Length == 0) shipment = modality ?? "";
+        return shipment.Equals("LTL", StringComparison.OrdinalIgnoreCase) || Date(data["actualLoadingDate"]);
+    }
+
     public static bool DocumentReady(IReadOnlyCollection<OperationsDocument> docs, string type) =>
         docs.Any(d => d.AccessClass == OperationsDocumentPolicy.Operational && d.DocumentTypeCode == type &&
             d.Status is not ("REMOVED" or "ANNULLED"));

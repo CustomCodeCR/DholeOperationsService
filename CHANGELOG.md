@@ -1,3 +1,11 @@
+## [1.30.0] - 2026-12-24 (MINOR; DHOLE 7.31.0 WIP)
+
+- Retire the twenty generated checklist rule codes from rule generation, scoped projections and summary counts, preserving historical task rows and operational facts.
+- Prevent direct collaboration mutation of retired rows; add policy regression tests.
+- Enforce resource-level ACL for stages, scoped tasks, destination data and itinerary legs. Add private stage notes and attachment authorization on the existing data model; preserve historical notes without reassignment.
+- Expose authorized stage note access and safe route summary. Add PostgreSQL regressions for cross-case, cross-company and cross-stage denial.
+- Candidate remains gated on complete operational parity, CI and staging; no schema migration.
+
 ## [1.29.1] - 2026-12-23 (PATCH P0; candidato)
 
 - Corrige la regresión de promoción 7.29.9/7.30.0 que exigía dimensiones en master, elimina la condición del checklist aéreo, conserva volumen manual con dimensiones ausentes o parciales y separa el formulario de mercancías de la tabla DH. Caso ENTREPISO: 2 bultos, 2368 KG, 10.35 CBM. CI y reproducción autenticada pendientes; sin Pricing, Dynamics, F10 ni migración relacional.

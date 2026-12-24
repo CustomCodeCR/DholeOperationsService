@@ -132,7 +132,7 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         await store.AssignStageAsync(new AssignStageCommand(created.Id, stage.Id, input.ActorUserId), ct);
         await db.Entry(stage).ReloadAsync(ct);
         Assert.AreEqual(team.Id, stage.TeamId);
-        Assert.IsTrue(await db.CaseTasks.AnyAsync(t => t.CaseStageId == stage.Id && t.RuleCode == "ORIGIN_DEPARTURE", ct));
+        Assert.IsFalse(await db.CaseTasks.AnyAsync(t => t.CaseStageId == stage.Id && t.RuleCode == "ORIGIN_DEPARTURE", ct));
         Assert.IsFalse(await db.CaseTasks.AnyAsync(t => t.CaseStageId == stage.Id && t.RuleCode == "ORIGIN_BOOKING", ct));
         var count = await db.CaseTasks.CountAsync(t => t.CaseStageId == stage.Id, ct);
         var retry = await store.CreateAcceptedQuoteAsync(input, ct);
