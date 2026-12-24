@@ -1062,6 +1062,33 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             stage.Status is "COMPLETED" or "SKIPPED" or "WAITING_ARRIVAL" or "CANCELLED")
             return null;
         var activeAssignment = await db.StageAssignments.SingleOrDefaultAsync(x => x.CaseStageId == stage.Id && x.ReleasedAtUtc == null, ct);
+        if (input.RecoverValidatedOrigin)
+        {
+            // Recheck inside the existing advisory lock; the worker's candidate may be stale.
+            if (!await OperationsOriginAssignmentRecovery.Candidates(db).AnyAsync(s => s.Id == stage.Id, ct))
+                return null;
+            if (activeAssignment is not null)
+            {
+                // Repair only a missing redundant TeamId from an active, same-tenant assignment.
+                // Do not substitute a user, reopen a released assignment or overwrite a designated team.
+                if (stage.TeamId != null || !await db.Teams.AnyAsync(t => t.Id == activeAssignment.TeamId &&
+                    t.CompanyId == operation.CompanyId && t.DepartmentCode == stage.DepartmentCode && t.IsActive &&
+                    t.Members.Any(m => m.UserId == activeAssignment.UserId), ct))
+                    return null;
+                stage.TeamId = activeAssignment.TeamId;
+                stage.Version++;
+                operation.Version++;
+                operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
+                OperationsAuditWriter.Case(db, operation.Id, stage.Id, input.ActorUserId,
+                    "operations.origin.assignment.team.recovered", null,
+                    new { teamId = stage.TeamId, userId = activeAssignment.UserId, assignmentId = activeAssignment.Id });
+                Enqueue("operations.case.updated.v1", new { caseId = operation.Id, stageId = stage.Id,
+                    version = operation.Version, teamId = stage.TeamId });
+                await db.SaveChangesAsync(ct);
+                await transaction.CommitAsync(ct);
+                return null;
+            }
+        }
         if (activeAssignment is not null && !input.RepairRegionalOrigin && !input.RepairRegionalRoad) return null;
         var regionalRoad = OperationsOriginRouting.IsRegionalRoad(operation.ModalityCode, operation.OriginCountryCode, operation.DestinationCountryCode) &&
             OperationsOriginRouting.IsRegionalRoadStage(stage.DepartmentCode) &&
@@ -1332,6 +1359,13 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         // A previously designated workflow owner is not silently replaced by another pool.
         if (workflowStage && stage.TeamId.HasValue && !regionalRoad)
             pools = pools.Where(pool => pool.Team.Id == stage.TeamId.Value).ToList();
+        if (input.RecoverValidatedOrigin)
+        {
+            if (stage.TeamId.HasValue)
+                pools = pools.Where(p => p.Team.Id == stage.TeamId.Value).ToList();
+            if (pools.Select(p => p.Team.Id).Distinct().Count() != 1)
+                pools.Clear();
+        }
         var load = await db.StageAssignments.AsNoTracking()
             .Where(x => x.ReleasedAtUtc == null && x.CaseStage.Case.CompanyId == operation.CompanyId &&
                 x.CaseStage.Case.Status != "CANCELLED" &&
@@ -1530,7 +1564,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         // authorized operator is not a second manual start requirement.
         var resumedTracking = recoveredOrigin && await db.OriginProgress.AnyAsync(p => p.CaseStageId == stage.Id && p.ActualDepartureAtUtc != null, ct);
         // Restoring an assignment on an already active workflow stage must not reset its progress.
-        if ((!workflowStage && !repairing && !regionalRoad) || stage.Status == "PENDING")
+        if ((!workflowStage && !repairing && !regionalRoad && !input.RecoverValidatedOrigin) || stage.Status == "PENDING")
             stage.Status = automaticFclTransit is not null || resumedTracking ? "IN_PROGRESS" : "READY";
         if (automaticFclTransit is not null || resumedTracking) stage.StartedAtUtc ??= DateTimeOffset.UtcNow;
         stage.Version++;

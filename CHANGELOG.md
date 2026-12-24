@@ -7,6 +7,10 @@
 - Persiste el avance por alcance Destino/HUB en el JSON operativo existente, proyecta datos de tramos reales en el listado y agrega una dimensión financiera nullable independiente con registro autorizado de evidencias y liquidación por doble aprobación. Incluye migración aditiva y pruebas.
 - Pendientes: diagnóstico histórico real, cobertura integral de todas las transiciones y modalidades, validaciones autenticadas y CI/staging. No integrar ni desplegar hasta completar el alcance.
 
+## [1.32.1] - 2026-12-24
+
+- Reconcilia Origen automático validado aunque el expediente ya esté activo. Recupera el equipo faltante desde la asignación efectiva, conserva asignaciones y progreso, y reintenta únicamente equipos y miembros elegibles. Incluye diagnóstico de solo lectura y pruebas PostgreSQL.
+
 ## [1.32.0] - 2026-12-24
 
 - Amplía el filtro de trámites en PostgreSQL con contenedores y furgones, GCF, MBL/MAWB, PO y Booking. Conserva los permisos de expediente, etapa y documento y la paginación existente.
