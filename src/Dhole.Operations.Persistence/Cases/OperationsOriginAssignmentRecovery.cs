@@ -15,7 +15,8 @@ public static class OperationsOriginAssignmentRecovery
             (s.Status == "PENDING" || s.Status == "READY" || s.Status == "IN_PROGRESS") &&
             (s.Case.Status == "ACTIVE" || s.Case.Status == "OPEN" || s.Case.Status == "APERTURA_VALIDADA") &&
             !s.Case.Stages.Any(a => a.DepartmentCode == "APERTURAS" && a.Status != "COMPLETED" && a.Status != "SKIPPED") &&
-            (s.Case.Stages.Any(a => a.DepartmentCode == "APERTURAS" && (a.Status == "COMPLETED" ||
+            (s.Case.Status == "APERTURA_VALIDADA" && s.DepartmentCode == "COORDINACION_ORIGEN" ||
+             s.Case.Stages.Any(a => a.DepartmentCode == "APERTURAS" && (a.Status == "COMPLETED" ||
                 (a.Status == "SKIPPED" && s.Case.ApertureType == "MANUAL"))) ||
              s.Case.ApertureType == "MANUAL") &&
             (!db.StageAssignments.Any(a => a.CaseStageId == s.Id) ||

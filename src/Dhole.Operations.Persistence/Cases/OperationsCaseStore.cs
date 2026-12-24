@@ -1127,6 +1127,27 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                 (origin, destination) = await ResolveAcceptedRouteCountriesAsync(route, origin, destination, ct);
             }
         }
+        if (input.RecoverValidatedOrigin && isOrigin && (origin == null || destination == null))
+        {
+            // Historical openings can carry a route only in the persisted operational payload.
+            // Resolve exact catalog identifiers and explicit country-bearing labels, not guessed cities.
+            using var opening = JsonDocument.Parse(operation.OpeningDataJson);
+            var data = opening.RootElement;
+            var air = OperationsTransportOwnership.Transport(operation) == "AIR";
+            var hasPod = GuidProperty(data, "podCatalogId") != Guid.Empty ||
+                !string.IsNullOrWhiteSpace(StringProperty(data, "podCatalogCode")) ||
+                !string.IsNullOrWhiteSpace(StringProperty(data, "pod"));
+            origin ??= OperationsOriginRouting.Country(null, StringProperty(data, "pol"));
+            destination ??= OperationsOriginRouting.Country(null, StringProperty(data, air || !hasPod ? "poe" : "pod"));
+            if (routeCountries is not null)
+            {
+                if (origin is null)
+                    origin = await routeCountries.ResolveAsync(GuidProperty(data, "polCatalogId"), "pol", ct);
+                if (destination is null)
+                    destination = await routeCountries.ResolveAsync(GuidProperty(data, air || !hasPod ? "poeCatalogId" : "podCatalogId"),
+                        air || !hasPod ? "poe" : "pod", ct);
+            }
+        }
         var terrestrialOrigin = isOrigin && operation.ModalityCode is ("FTL" or "LTL");
         var manualRouting = false;
         string? expectedTeamName = null;
@@ -1360,12 +1381,27 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         // A previously designated workflow owner is not silently replaced by another pool.
         if (workflowStage && stage.TeamId.HasValue && !regionalRoad)
             pools = pools.Where(pool => pool.Team.Id == stage.TeamId.Value).ToList();
-        if (input.RecoverValidatedOrigin && isOrigin && pools.Count == 0 &&
-            origin != null && destination != null &&
-            !await db.AssignmentRules.AnyAsync(r => r.Team.CompanyId == operation.CompanyId && r.DepartmentCode == stage.DepartmentCode, ct))
+        if (input.RecoverValidatedOrigin && isOrigin && origin != null && destination != null)
         {
-            var standard = OperationsOriginRouting.TeamName2027(operation.ModalityCode, origin, destination);
-            if (standard != null)
+            using var opening = JsonDocument.Parse(operation.OpeningDataJson);
+            var mode = OperationsOriginRouting.RoutingModality(operation.ModalityCode,
+                StringProperty(opening.RootElement, "shipmentType"));
+            var standard = OperationsOriginRouting.TeamName2027(mode, origin, destination);
+            // When rule specificity/priority genuinely ties, the existing route matrix can
+            // distinguish the one canonical team. Do not override a uniquely configured pool.
+            if (standard is not null && pools.Select(p => p.Team.Id).Distinct().Count() > 1)
+            {
+                var canonical = pools.Where(p => p.Team.Name == standard).ToList();
+                if (canonical.Select(p => p.Team.Id).Distinct().Count() == 1) pools = canonical;
+            }
+            // Historical rules for unrelated routes must not prevent the canonical pool
+            // from being used. A disabled or active applicable rule remains authoritative.
+            if (pools.Count == 0 && standard != null &&
+                !await db.AssignmentRules.AnyAsync(r => r.Team.CompanyId == operation.CompanyId &&
+                    r.DepartmentCode == stage.DepartmentCode &&
+                    (r.ModalityCode == null || r.ModalityCode == operation.ModalityCode || r.ModalityCode == mode) &&
+                    (r.OriginCountryCode == null || r.OriginCountryCode == origin) &&
+                    (r.DestinationCountryCode == null || r.DestinationCountryCode == destination), ct))
             {
                 var teams = await db.Teams.AsNoTracking().Include(t => t.Members)
                     .Where(t => t.CompanyId == operation.CompanyId && t.DepartmentCode == stage.DepartmentCode &&
@@ -1403,13 +1439,18 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
 
         var selected = candidates.FirstOrDefault();
         OperationsAssignmentRecipient? recipient = null;
+        var eligibilityUnavailable = false;
         if (regionalRoad || isOrigin || transitHandoff || workflowStage || input.RecoverValidatedOrigin)
         {
             selected = null;
             if (eligibility != null)
                 foreach (var candidate in candidates)
                 {
-                    recipient = await eligibility.GetRecipientAsync(candidate.UserId, ct);
+                    try { recipient = await eligibility.GetRecipientAsync(candidate.UserId, ct); }
+                    catch (HttpRequestException) when (input.RecoverValidatedOrigin)
+                    { eligibilityUnavailable = true; break; }
+                    catch (OperationCanceledException) when (input.RecoverValidatedOrigin && !ct.IsCancellationRequested)
+                    { eligibilityUnavailable = true; break; }
                     if (recipient is not null) { selected = candidate; break; }
                 }
         }
@@ -1446,6 +1487,22 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         }
         if (selected is null)
         {
+            if (input.RecoverValidatedOrigin && isOrigin)
+            {
+                const string action = "operations.origin.assignment.recovery.blocked";
+                var reason = origin is null || destination is null ? "ROUTE_COUNTRY_MISSING" :
+                    pools.Count == 0 ? "NO_UNIQUE_MATCHING_POOL" : candidates.Count == 0 ? "NO_AVAILABLE_MEMBER" :
+                    eligibilityUnavailable || eligibility is null ? "AUTH_UNAVAILABLE" : "NO_AUTHORIZED_MEMBER";
+                var evidence = new { reason, origin, destination, operation.ModalityCode, expectedTeamName,
+                    poolCount = pools.Select(p => p.Team.Id).Distinct().Count(), candidateCount = candidates.Count };
+                var previous = await db.CaseAuditEntries.AsNoTracking().Where(a => a.CaseStageId == stage.Id && a.ActionCode == action)
+                    .OrderByDescending(a => a.OccurredAtUtc).Select(a => a.AfterJson).FirstOrDefaultAsync(ct);
+                if (previous is null || !JsonNode.DeepEquals(JsonNode.Parse(previous), JsonSerializer.SerializeToNode(evidence)))
+                {
+                    OperationsAuditWriter.Case(db, operation.Id, stage.Id, input.ActorUserId, action, null, evidence);
+                    await db.SaveChangesAsync(ct);
+                }
+            }
             if ((regionalRoad || isOrigin || workflowStage) && stage.TeamId == null)
             {
                 var teamIds = pools.Select(p => p.Team.Id).Distinct().ToArray();
@@ -1632,7 +1689,8 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         }
         OperationsAuditWriter.Case(db, operation.Id, stage.Id, input.ActorUserId,
             "operations.stage.assigned", null, new {
-                assignment.TeamId, assignment.UserId, stage.DepartmentCode
+                assignment.TeamId, assignment.UserId, stage.DepartmentCode,
+                assignmentSource = input.RecoverValidatedOrigin ? "HistoricalOwnershipRecovery" : "OperationsPool"
             });
         Enqueue("operations.case.assigned.v1",
             new { caseId = operation.Id, stageId = stage.Id, actorId = input.ActorUserId, version = operation.Version });
