@@ -8,6 +8,10 @@
 - Persiste el avance por alcance Destino/HUB en el JSON operativo existente, proyecta datos de tramos reales en el listado y agrega una dimensión financiera nullable independiente con registro autorizado de evidencias y liquidación por doble aprobación. Incluye migración aditiva y pruebas.
 - Pendientes: diagnóstico histórico real, cobertura integral de todas las transiciones y modalidades, validaciones autenticadas y CI/staging. No integrar ni desplegar hasta completar el alcance.
 
+## [1.32.4] - 2026-12-24
+
+- DHOLE 7.33.4: usa exclusivamente la regla activa de origen comodín única para históricos automáticos validados con país de origen ausente y destino conocido, sin inventar geografía ni usuarios.
+
 ## [1.32.3] - 2026-12-24
 
 - DHOLE 7.33.3: recupera Origen validado histórico con evidencia persistida, respeta reglas específicas, diagnostica bloqueos de elegibilidad y exige comprobar los cuatro IDTRA en producción.
