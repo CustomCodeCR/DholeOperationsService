@@ -1,3 +1,7 @@
+## [1.29.1] - 2026-12-24 (PATCH P0; candidato master DHOLE 7.30.2)
+
+- Backport selectivo del PR #438: confirmación sin dimensiones, incluso parciales; volumen manual, checklist y transferencia. Conserva persistencia JSONB, sin proyecciones ni migraciones relacionales. QA autenticada y CI del candidato master requeridos.
+
 ## [1.29.0] - 2026-12-23 (MINOR)
 
 - Incorpora ETD inicial y ETA final al listado de trámites, filtros inclusivos combinables, ordenamiento y paginación PostgreSQL, componentes DH y realtime. CI y staging aprobados; comprobación autenticada en pantalla pendiente y expresamente dispensada para producción. Excluye Pricing, Dynamics, F10 y migración relacional fallida.

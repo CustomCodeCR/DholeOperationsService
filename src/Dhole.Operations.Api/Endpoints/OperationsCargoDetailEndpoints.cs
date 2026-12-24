@@ -110,8 +110,9 @@ public static class OperationsCargoDetailEndpoints
                 next = next with { ConfirmedAtUtc = before.ConfirmedAtUtc, ConfirmedBy = before.ConfirmedBy };
             if (input.Confirm)
             {
-                if (!CanConfirm(next,equipment.Select(x => x.Id).ToHashSet()))
-                    return (false,Results.BadRequest(new { code = "OPERATIONS_CARGO_INCOMPLETE" }));
+                var issues = ConfirmationIssues(next,equipment.Select(x => x.Id).ToHashSet());
+                if (issues.Length > 0)
+                    return (false,Results.BadRequest(new { code = "OPERATIONS_CARGO_INCOMPLETE", issues }));
                 if (!next.ConfirmedAtUtc.HasValue)
                     next = next with { ConfirmedAtUtc = DateTimeOffset.UtcNow, ConfirmedBy = actor };
             }
@@ -214,7 +215,8 @@ public static class OperationsCargoDetailEndpoints
             foreach (var row in lines)
             {
                 previous.TryGetValue(row.Id,out var old);
-                var line = row with { CabysDescription = null, PackageCode = null, PackageName = null };
+                var line = row with { CabysDescription = null, PackageCode = null, PackageName = null,
+                    Size = row.Size is { Unit: "" } size ? size with { Unit = null } : row.Size };
                 if (row.PackageTypeId is Guid package)
                 {
                     if (old?.PackageTypeId == package)

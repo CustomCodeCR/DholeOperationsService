@@ -10,6 +10,38 @@ public sealed class OperationsCargoDetailTests
         3,new(350,"KG"),new(300,"KG"),null,new(120,100,150,"CM"),true);
 
     [TestMethod]
+    [DataRow("FCL")]
+    [DataRow("FTL")]
+    [DataRow("LCL")]
+    [DataRow("LTL")]
+    [DataRow("AIR")]
+    public void EntrepisoWithoutDimensionsConfirmsAndRoundTrips(string mode)
+    {
+        var full = IsFull(mode);
+        var equipment = Guid.NewGuid();
+        var ids = full ? new HashSet<Guid>{equipment} : new HashSet<Guid>();
+        var line = NewLine(full ? equipment : null) with { CommercialDescription = "ENTREPISO", PackageTypeId = Guid.NewGuid(),
+            Quantity = 2, Gross = new(2368,"KG",true), Net = null, Volume = new(10.35m,"CBM",true), Size = null, Stackable = full ? null : true };
+        var detail = new Detail(mode,6000,[line]);
+        Assert.IsTrue(CanConfirm(detail,ids));
+        var restored = Read(System.Text.Json.JsonSerializer.Serialize(detail))!;
+        Assert.IsNull(restored.Lines[0].Size);
+        Assert.AreEqual(10.35m,Validate(restored,ids)[0].VolumeCbm);
+        foreach (var partial in new Dimensions[] { new(120,null,150,"CM"), new(120,100,150,null), new(null,null,null,"CM") })
+        {
+            var draft = detail with { Lines = [line with { Size = partial }] };
+            Assert.IsTrue(CanConfirm(draft,ids));
+            Assert.AreEqual(10.35m,Validate(draft,ids)[0].VolumeCbm);
+            Assert.AreEqual(partial,Read(System.Text.Json.JsonSerializer.Serialize(draft))!.Lines[0].Size);
+        }
+        var complete = detail with { Lines = [line with { Size = new(120,100,150,"CM") }] };
+        Assert.AreEqual(3.6m,Validate(complete,ids)[0].VolumeCbm);
+        Assert.AreEqual(10.35m,complete.Lines[0].Volume!.Value);
+        Assert.ThrowsExactly<ArgumentException>(()=>Validate(detail with { Lines = [line with { Size = new(-1,null,null,null) }] },ids));
+        Assert.ThrowsExactly<ArgumentException>(()=>Validate(detail with { Lines = [line with { Size = new(null,null,null,"bad") }] },ids));
+    }
+
+    [TestMethod]
     public void TransitReviewUsesRecordedOpeningFingerprintNotDerivedCargoTotals()
     {
         var operation = new Dhole.Operations.Domain.Models.OperationsCase {
