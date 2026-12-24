@@ -1,3 +1,7 @@
+## [1.32.2] - 2026-12-24
+
+- DHOLE 7.33.2: recuperación de responsabilidad operativa histórica, conservación de responsables válidos y evidencia PostgreSQL antes/después.
+
 ## [1.32.1] - 2026-12-24
 
 - Reconcilia Origen automático validado aunque el expediente ya esté activo. Recupera el equipo faltante desde la asignación efectiva, conserva asignaciones y progreso, y reintenta únicamente equipos y miembros elegibles. Incluye diagnóstico de solo lectura y pruebas PostgreSQL.

@@ -1065,7 +1065,8 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         if (input.RecoverValidatedOrigin)
         {
             // Recheck inside the existing advisory lock; the worker's candidate may be stale.
-            if (!await OperationsOriginAssignmentRecovery.Candidates(db).AnyAsync(s => s.Id == stage.Id, ct))
+            if (!await OperationsOriginAssignmentRecovery.Candidates(db).AnyAsync(s => s.Id == stage.Id, ct) ||
+                !await OperationsOriginAssignmentRecovery.IsCurrentAsync(db, operation.Id, stage.Id, ct))
                 return null;
             if (activeAssignment is not null)
             {
@@ -1111,7 +1112,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             : null;
         var automaticFclTransit = stage.DepartmentCode == "TRANSITO" ? await db.CaseAuditEntries.AsNoTracking().FirstOrDefaultAsync(a => a.CaseStageId == stage.Id && a.CaseId == operation.Id && (a.ActionCode == "operations.origin.fcl.transit.queued" || a.ActionCode == "operations.origin.lcl.transit.queued" || a.ActionCode == "operations.origin.road.transit.queued" || a.ActionCode == "operations.origin.air.transit.queued"), ct) : null;
         var transitHandoff = transfer is not null || automaticFclTransit is not null;
-        if (transitHandoff && !regionalRoad && (stage.Status != "PENDING" || operation.Status != "ACTIVE"))
+        if (transitHandoff && !regionalRoad && !input.RecoverValidatedOrigin && (stage.Status != "PENDING" || operation.Status != "ACTIVE"))
             return null;
         if (isOrigin && (origin == null || destination == null))
         {
@@ -1359,6 +1360,19 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         // A previously designated workflow owner is not silently replaced by another pool.
         if (workflowStage && stage.TeamId.HasValue && !regionalRoad)
             pools = pools.Where(pool => pool.Team.Id == stage.TeamId.Value).ToList();
+        if (input.RecoverValidatedOrigin && isOrigin && pools.Count == 0 &&
+            origin != null && destination != null &&
+            !await db.AssignmentRules.AnyAsync(r => r.Team.CompanyId == operation.CompanyId && r.DepartmentCode == stage.DepartmentCode, ct))
+        {
+            var standard = OperationsOriginRouting.TeamName2027(operation.ModalityCode, origin, destination);
+            if (standard != null)
+            {
+                var teams = await db.Teams.AsNoTracking().Include(t => t.Members)
+                    .Where(t => t.CompanyId == operation.CompanyId && t.DepartmentCode == stage.DepartmentCode &&
+                        t.IsActive && t.Name == standard).ToListAsync(ct);
+                if (teams.Count == 1) pools.Add((teams[0], 0));
+            }
+        }
         if (input.RecoverValidatedOrigin)
         {
             if (stage.TeamId.HasValue)
@@ -1389,7 +1403,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
 
         var selected = candidates.FirstOrDefault();
         OperationsAssignmentRecipient? recipient = null;
-        if (regionalRoad || isOrigin || transitHandoff || workflowStage)
+        if (regionalRoad || isOrigin || transitHandoff || workflowStage || input.RecoverValidatedOrigin)
         {
             selected = null;
             if (eligibility != null)
