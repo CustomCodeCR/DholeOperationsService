@@ -1,4 +1,4 @@
-## 1.30.0 / DHOLE 7.31.0 — WIP stage parity candidate (2026-12-24)
+## [1.30.0] - 2026-12-24 (MINOR; DHOLE 7.31.0 WIP)
 
 - Retire the twenty generated checklist rule codes from rule generation, scoped projections and summary counts, preserving historical task rows and operational facts.
 - Prevent direct collaboration mutation of retired rows; add policy regression tests.
