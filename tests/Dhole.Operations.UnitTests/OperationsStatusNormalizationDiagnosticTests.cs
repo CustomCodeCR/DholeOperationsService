@@ -36,9 +36,9 @@ public sealed class OperationsStatusNormalizationDiagnosticTests
     [TestMethod]
     public void Filter_catalog_is_official_ordered_and_responsibility_aware()
     {
-        Assert.HasCount(33, OperationsOperationalStatusCatalog.FilterOptions(true,[],true));
+        Assert.HasCount(34, OperationsOperationalStatusCatalog.FilterOptions(true,[],true));
         var team=OperationsOperationalStatusCatalog.FilterOptions(false,["Destino / HUB"],false);
-        Assert.HasCount(15,team);
+        Assert.HasCount(16,team);
         Assert.AreEqual("DEST_ARRIVAL_COORDINATION",team.First().Code);
         Assert.AreEqual("CANCELLED",team.Last().Code);
         Assert.IsFalse(team.Any(x=>x.Stage=="Finanzas" || x.Stage=="Origen"));

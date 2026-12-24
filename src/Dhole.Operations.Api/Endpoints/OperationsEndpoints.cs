@@ -22,6 +22,9 @@ public static class OperationsEndpoints
         System.Text.Json.JsonElement? OpeningData = null, Guid? QuoteRateId = null, OperationsCargoDetail.InitialInput? InitialCargo = null);
 
     public sealed record UpdateCaseUrgencyRequest(bool? IsUrgent, long ExpectedVersion);
+    public sealed record ManagementValidationRequest(bool Pending, long ExpectedCaseVersion, long ExpectedStageVersion, string Reason);
+    public sealed record ManagementValidationStage(Guid StageId, string DepartmentCode, long StageVersion,
+        bool Pending, bool CanRequest, bool CanResolve);
 
     public sealed record GcfSequenceRequest(int Year, long NextNumber, long ExpectedNextNumber, string Reason);
     public sealed record IdtraSequenceRequest(long NextNumber, long ExpectedNextNumber, string Reason);
@@ -342,6 +345,8 @@ public static class OperationsEndpoints
                     OperationalStatusCode=(string?)null, OperationalStatusLabel=(string?)null,
                     FinancialStatusCode=(string?)null, FinancialStatusLabel=(string?)null,
                     FinancialStatusOptions=Array.Empty<OperationsOperationalStatusCatalog.Definition>(),
+                    ManagementValidationLabel=(string?)null,
+                    ManagementValidationStages=Array.Empty<ManagementValidationStage>(),
                     x.CancellationReason, x.CancelledBy, x.CancelledByName, x.CancelledAtUtc,
                     Stages = x.Stages.Where(s => !documentOnly || s.DepartmentCode == "DOCUMENTACION").Select(s => new { s.Id, s.DepartmentCode, s.Status, s.TeamId, s.Version })
                 }).SingleAsync(ct);
@@ -375,11 +380,72 @@ public static class OperationsEndpoints
                 OperationsCaseAccess.HasScope(http.User,"operations.case.read-all") || OperationsCaseAccess.IsSystemAdministrator(http.User));
             var catalog = OperationsOperationalStatusCatalog.All;
             var financeCode = financeVisible ? statusFacet?.FinancialStatusCode : null;
+            var managementStages = new List<ManagementValidationStage>();
+            var managementCompany = OperationsCaseAccess.IsSystemAdministrator(http.User) ? null : await access.ResolveCompanyIdAsync(http.User,ct);
+            var readableStages = await access.FilterReadableStageInstances(http.User,managementCompany)
+                .Where(s=>s.CaseId==id).ToArrayAsync(ct);
+            var leadership = await access.IsCaseLeadershipAsync(id,http.User,ct);
+            foreach (var stage in readableStages)
+            {
+                var pending = stage.ManagementValidationPending && result.Status!="CANCELLED";
+                var request = !pending && result.Status is not ("CANCELLED" or "COMPLETED") &&
+                    stage.Status is not ("COMPLETED" or "SKIPPED") &&
+                    (await access.CanEditAssignedStageAsync(stage.Id,http.User,ct) || stage.DepartmentCode=="DOCUMENTACION" && await access.CanWorkDocumentationAsync(id,http.User,ct));
+                if (pending || request)
+                    managementStages.Add(new(stage.Id,stage.DepartmentCode,stage.Version,pending,request,pending && leadership));
+            }
             return Results.Ok(result with { OpeningDataJson = opening, UpdatedAtUtc = updatedAtUtc, CanManageUrgency = canManageUrgency,
                 OperationalStatusCode=statusFacet?.StatusCode, OperationalStatusLabel=catalog.FirstOrDefault(d=>d.Code==statusFacet?.StatusCode)?.Label,
                 FinancialStatusCode=financeCode, FinancialStatusLabel=catalog.FirstOrDefault(d=>d.Code==financeCode)?.Label,
+                ManagementValidationLabel=catalog.Single(d=>d.Code==OperationsOperationalStatusCatalog.ManagementValidation).Label,
+                ManagementValidationStages=managementStages.ToArray(),
                 FinancialStatusOptions=financeEdit ? catalog.Where(d=>d.Stage=="Finanzas" &&
                     OperationsOperationalProgressPolicy.CanRecordFinance(financeCode,d.Code,result.Status)).ToArray() : [] });
+        });
+
+        api.MapPost("/cases/{id:guid}/stages/{stageId:guid}/management-validation", async (
+            Guid id, Guid stageId, ManagementValidationRequest input, HttpContext http,
+            OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
+        {
+            var actor = OperationsCaseAccess.UserId(http.User);
+            if (actor is null || input.ExpectedCaseVersion < 1 || input.ExpectedStageVersion < 1 ||
+                string.IsNullOrWhiteSpace(input.Reason) || input.Reason.Length > 2000)
+                return Results.BadRequest(new {code="OPERATIONS_MANAGEMENT_VALIDATION_REASON_REQUIRED"});
+            if (!await access.CanReadStageInstanceAsync(id,stageId,http.User,ct) ||
+                !(input.Pending ? await access.CanEditAssignedStageAsync(stageId,http.User,ct) ||
+                    await db.CaseStages.AsNoTracking().AnyAsync(s=>s.CaseId==id && s.Id==stageId && s.DepartmentCode=="DOCUMENTACION",ct) && await access.CanWorkDocumentationAsync(id,http.User,ct)
+                    : await access.IsCaseLeadershipAsync(id,http.User,ct))) return Results.Forbid();
+            try
+            {
+                await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable,ct);
+                await OperationsStageChecklistGate.LockAsync(db,id,ct);
+                var operation = await db.Cases.SingleOrDefaultAsync(c=>c.Id==id,ct);
+                var stage = await db.CaseStages.SingleOrDefaultAsync(s=>s.CaseId==id && s.Id==stageId,ct);
+                if (operation is null || stage is null) return Results.NotFound();
+                // Recheck stage ACL in the transaction before modifying the instance.
+                if (!await access.CanReadStageInstanceAsync(id,stageId,http.User,ct) ||
+                    !(input.Pending ? await access.CanEditAssignedStageAsync(stageId,http.User,ct) || stage.DepartmentCode=="DOCUMENTACION" && await access.CanWorkDocumentationAsync(id,http.User,ct)
+                        : await access.IsCaseLeadershipAsync(id,http.User,ct))) return Results.Forbid();
+                if (operation.Status=="CANCELLED" || stage.Status=="SKIPPED" ||
+                    input.Pending && (operation.Status=="COMPLETED" || stage.Status=="COMPLETED"))
+                    return Results.Conflict(new {code="OPERATIONS_MANAGEMENT_VALIDATION_INACTIVE"});
+                if (stage.ManagementValidationPending==input.Pending)
+                    return Results.Ok(new {caseId=id,stageId,caseVersion=operation.Version,stageVersion=stage.Version,pending=input.Pending,duplicate=true});
+                if (operation.Version!=input.ExpectedCaseVersion || stage.Version!=input.ExpectedStageVersion)
+                    return Results.Conflict(new {code="OPERATIONS_CASE_VERSION_CONFLICT"});
+                var previous=stage.ManagementValidationPending;
+                stage.ManagementValidationPending=input.Pending;
+                stage.Version++;
+                OperationsAuditWriter.Case(db,id,stageId,actor.Value,"operations.management-validation.changed",
+                    new {pending=previous,stageStatus=stage.Status},new {pending=input.Pending,stageStatus=stage.Status,operation.Idtra,
+                        stage.TeamId,reason=input.Reason.Trim(),correlationId=http.TraceIdentifier,stage.Version,operationVersion=operation.Version+1});
+                await OperationsWorkflow2027Endpoints.Changed(db,operation,ct);
+                await tx.CommitAsync(ct);
+                return Results.Ok(new {caseId=id,stageId,caseVersion=operation.Version,stageVersion=stage.Version,pending=input.Pending,duplicate=false});
+            }
+            catch (DbUpdateConcurrencyException) {return Results.Conflict(new {code="OPERATIONS_CASE_VERSION_CONFLICT"});}
+            catch (Npgsql.PostgresException ex) when (ex.SqlState is "40001" or "40P01")
+            {return Results.Conflict(new {code="OPERATIONS_CASE_VERSION_CONFLICT"});}
         });
 
         api.MapPatch("/cases/{id:guid}/urgency", async (
@@ -482,6 +548,8 @@ public static class OperationsEndpoints
                 (OperationsCaseAccess.HasScope(http.User,"operations.closure.financial.approve") &&
                  await db.TeamMembers.AnyAsync(m=>m.UserId==actor.Value && m.Team.IsActive && m.Team.CompanyId==company && m.Team.DepartmentCode=="FINANZAS",ct));
             var facets = OperationsCaseListFilters.Project(query, db, teamId);
+            var managementCases = OperationsCaseListFilters.PendingManagementValidations(
+                access.FilterReadableStageInstances(http.User,company),teamId).Select(s=>s.CaseId);
             var globalCatalog = teamId is null && (isAdmin || OperationsCaseAccess.HasGlobalCaseAccess(http.User) ||
                 OperationsCaseAccess.HasScope(http.User, "operations.case.read-all"));
             var teamDepartments = await db.Teams.AsNoTracking()
@@ -512,7 +580,8 @@ public static class OperationsEndpoints
             if (selectedStatuses.Length > 0 || operatorArray.Length > 0 || withoutOperator == true)
             {
                 var matches = facets;
-                if (selectedStatuses.Length > 0) matches = matches.Where(f => selectedStatuses.Contains(f.StatusCode) || (canSeeFinance && f.FinancialStatusCode != null && selectedStatuses.Contains(f.FinancialStatusCode)));
+                if (selectedStatuses.Length > 0) matches = matches.Where(f => selectedStatuses.Contains(f.StatusCode) || (canSeeFinance && f.FinancialStatusCode != null && selectedStatuses.Contains(f.FinancialStatusCode)) ||
+                    (selectedStatuses.Contains(OperationsOperationalStatusCatalog.ManagementValidation) && managementCases.Contains(f.CaseId)));
                 if (operatorArray.Length > 0 || withoutOperator == true)
                     matches = matches.Where(f => (f.OperatorId.HasValue && operatorArray.Contains(f.OperatorId.Value)) ||
                         (withoutOperator == true && f.OperatorId == null));
@@ -628,6 +697,7 @@ public static class OperationsEndpoints
                 .Skip((currentPage - 1) * size).Take(size)
                 .Select(r => new { r.Case.Id, r.Etd, r.Eta, r.CargoReady, r.OpenEta, r.StatusCode, r.FinancialStatusCode, r.StageId }).ToArrayAsync(ct);
             var pageIds = orderedPage.Select(r => r.Id).ToArray();
+            var managementPageIds = (await managementCases.Where(id=>pageIds.Contains(id)).Distinct().ToArrayAsync(ct)).ToHashSet();
             var rawItems = await query.Where(c => pageIds.Contains(c.Id)).Select(c => new
                 {
                     c.Id, c.Idtra, c.AccountId, c.ExecutiveUserId, c.ModalityCode,
@@ -675,7 +745,9 @@ public static class OperationsEndpoints
                     c.SourceQuoteOptionId, c.QuoteNumber, CurrentQuotes = currentQuotes,
                     CurrentQuoteId = primaryQuote?.QuoteId, CurrentQuoteOptionId = primaryQuote?.QuoteOptionId,
                     CurrentQuoteNumber = primaryQuote?.QuoteNumber, c.Status, c.Priority, c.CreatedAtUtc, c.UpdatedAtUtc,
-                    row.Etd, row.Eta, row.CargoReady, row.OpenEta, row.StatusCode, FinancialStatusCode=canSeeFinance?row.FinancialStatusCode:null, c.IsUrgent, c.UnassignedDepartments, c.PendingValidatorIds, CurrentStageId = row.StageId,
+                    row.Etd, row.Eta, row.CargoReady, row.OpenEta, row.StatusCode, FinancialStatusCode=canSeeFinance?row.FinancialStatusCode:null,
+                    ManagementValidationStatusCode=managementPageIds.Contains(c.Id)?OperationsOperationalStatusCatalog.ManagementValidation:null,
+                    c.IsUrgent, c.UnassignedDepartments, c.PendingValidatorIds, CurrentStageId = row.StageId,
                     DepartmentCode = stage?.DepartmentCode, DepartmentStatus = stage?.Status, TeamName = stage?.TeamName,
                     AssignedUserId = stage?.AssignedUserId ?? (stage?.DepartmentCode == "APERTURAS"
                         ? c.PendingValidatorIds.Select(x => (Guid?)x).FirstOrDefault() : null),

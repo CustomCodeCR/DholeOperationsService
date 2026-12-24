@@ -28,10 +28,13 @@ public sealed class OperationsOriginTransferPostgresTests
     }
 
     [TestMethod]
-    [DataRow("PENDING", false)]
-    [DataRow("IN_PROGRESS", false)]
-    [DataRow("PENDING", true)]
-    public async Task ValidatedAutomaticActiveOriginRecoversWithoutReplacingExistingOwnership(string status, bool existing)
+    [DataRow("PENDING", false, "AUTOMATIC", true, false)]
+    [DataRow("IN_PROGRESS", false, "AUTOMATIC", true, false)]
+    [DataRow("PENDING", true, "AUTOMATIC", true, false)]
+    [DataRow("PENDING", false, "MANUAL", false, false)]
+    [DataRow("IN_PROGRESS", false, "AUTOMATIC", false, false)]
+    [DataRow("PENDING", false, "AUTOMATIC", false, true)]
+    public async Task ValidatedAutomaticActiveOriginRecoversWithoutReplacingExistingOwnership(string status, bool existing, string apertureType, bool approved, bool historical)
     {
         await using var db = Db();
         await db.Database.MigrateAsync();
@@ -39,17 +42,27 @@ public sealed class OperationsOriginTransferPostgresTests
         var created = await new CreateManualCaseHandler(new OperationsCaseStore(db)).HandleAsync(
             new CreateManualCaseCommand(company, Guid.NewGuid(), Guid.NewGuid(), "FCL", 1, 2m, reviewer, "JP", "CR"), CancellationToken.None);
         var operation = await db.Cases.SingleAsync(x => x.Id == created.Id);
-        operation.Status = "ACTIVE";
-        operation.ApertureType = "AUTOMATIC";
-        operation.OpeningDataJson = """{"source":"PRICING","shipmentType":"FCL","transportType":"MARITIME"}""";
+        operation.Status = historical ? "APERTURA_VALIDADA" : "ACTIVE";
+        operation.ApertureType = apertureType;
+        operation.OpeningDataJson = apertureType == "MANUAL"
+            ? """{"openingValidationVersion":6,"operationDirection":"IMPORT","shipmentType":"FCL","transportType":"MARITIME"}"""
+            : historical ? """{"source":"PRICING_HISTORICAL","shipmentType":"FCL","transportType":"MARITIME"}"""
+            : """{"source":"PRICING","shipmentType":"FCL","transportType":"MARITIME"}""";
         var opening = await db.CaseStages.SingleAsync(s => s.CaseId == created.Id && s.DepartmentCode == "APERTURAS");
-        opening.Status = "COMPLETED";
+        opening.Status = apertureType == "MANUAL" || historical ? "SKIPPED" : "COMPLETED";
         var openingTeam = new OperationsTeam { CompanyId = company, DepartmentCode = "APERTURAS", Name = "Reviewer" };
         var team = new OperationsTeam { CompanyId = company, DepartmentCode = "COORDINACION_ORIGEN",
             Name = Dhole.Operations.Domain.Services.OperationsOriginRouting.FclTeam,
             Members = [new OperationsTeamMember { UserId = operatorId }] };
         db.Teams.AddRange(openingTeam, team);
-        db.ApertureValidations.Add(new OperationsApertureValidation { CaseStageId = opening.Id, TeamId = openingTeam.Id,
+        if (historical)
+        {
+            var unrelated = new OperationsTeam { CompanyId = company, DepartmentCode = "COORDINACION_ORIGEN", Name = "Other route" };
+            db.Teams.Add(unrelated);
+            db.AssignmentRules.Add(new OperationsAssignmentRule { TeamId = unrelated.Id, DepartmentCode = "COORDINACION_ORIGEN",
+                OriginCountryCode = "BR", ModalityCode = "FCL", Priority = 10, IsActive = true });
+        }
+        if (approved) db.ApertureValidations.Add(new OperationsApertureValidation { CaseStageId = opening.Id, TeamId = openingTeam.Id,
             UserId = reviewer, AssignedBy = reviewer, Slot = 1, Status = "APPROVED", ReviewedAtUtc = DateTimeOffset.UtcNow });
         var origin = new OperationsCaseStage { CaseId = created.Id, DepartmentCode = "COORDINACION_ORIGEN", Status = status };
         db.CaseStages.Add(origin);
@@ -58,6 +71,14 @@ public sealed class OperationsOriginTransferPostgresTests
         if (existing) db.StageAssignments.Add(oldAssignment);
         await db.SaveChangesAsync();
 
+        if (historical)
+        {
+            opening.Status = "PENDING_VALIDATION";
+            await db.SaveChangesAsync();
+            Assert.IsFalse(await OperationsOriginAssignmentRecovery.Candidates(db).AnyAsync(s => s.Id == origin.Id));
+            opening.Status = "SKIPPED";
+            await db.SaveChangesAsync();
+        }
         Assert.IsTrue(await OperationsOriginAssignmentRecovery.Candidates(db).AnyAsync(s => s.Id == origin.Id));
         var command = new AssignStageCommand(operation.Id, origin.Id, reviewer, RecoverValidatedOrigin: true);
         var handler = new AssignStageHandler(new OperationsCaseStore(db, new EligibleUsers()));

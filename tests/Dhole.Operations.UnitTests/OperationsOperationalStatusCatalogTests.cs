@@ -7,14 +7,16 @@ namespace Dhole.Operations.UnitTests;
 public sealed class OperationsOperationalStatusCatalogTests
 {
     [TestMethod]
-    public void OfficialCatalogHasExactlyThirtyThreeUniqueCodesAndOrderedGroups()
+    public void OfficialCatalogHasExactlyThirtyFourUniqueCodesAndOrderedGroups()
     {
-        Assert.HasCount(33, Catalog.All);
-        Assert.HasCount(33, Catalog.All.Select(x => x.Code).Distinct().ToArray());
+        Assert.HasCount(34, Catalog.All);
+        Assert.HasCount(34, Catalog.All.Select(x => x.Code).Distinct().ToArray());
         foreach (var stage in Catalog.All.GroupBy(x => x.Stage))
             CollectionAssert.AreEqual(Enumerable.Range(1, stage.Count()).ToArray(), stage.Select(x => x.Order).ToArray());
         Assert.HasCount(14, Catalog.All.Where(x => x.Stage == "Destino / HUB").ToArray());
         Assert.HasCount(7, Catalog.All.Where(x => x.Stage == "Finanzas").ToArray());
+        Assert.AreEqual("Validación de gerencia", Catalog.All.Single(x=>x.Code==Catalog.ManagementValidation).Label);
+        Assert.IsTrue(Catalog.FilterOptions(false,["Documentación"],false).Any(x=>x.Code==Catalog.ManagementValidation));
         Assert.IsFalse(Catalog.All.Any(x => x.Code is "DELAYED" or "IN_PROGRESS" or "PENDING" or "COMPLETED"));
     }
 

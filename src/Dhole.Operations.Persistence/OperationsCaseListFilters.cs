@@ -172,6 +172,13 @@ public static class OperationsCaseListFilters
                select f;
     }
 
+    // Caller supplies the ACL-filtered stage instances. A management review is
+    // independent of the logistical or financial progression and never rewrites it.
+    public static IQueryable<OperationsCaseStage> PendingManagementValidations(
+        IQueryable<OperationsCaseStage> readable, Guid? teamId = null) =>
+        readable.Where(s => s.ManagementValidationPending && s.Case.Status != "CANCELLED" &&
+            s.Status != "SKIPPED" && (!teamId.HasValue || s.TeamId == teamId));
+
     // ACCEPTED is the persisted confirmed binding for automatic and manual openings.
     // LINKED is retained for compatible confirmed associations. Pending and historical
     // links must never be interpreted as current commercial associations.

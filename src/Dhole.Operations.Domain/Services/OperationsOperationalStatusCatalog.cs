@@ -7,6 +7,7 @@ namespace Dhole.Operations.Domain.Services;
 /// </summary>
 public static class OperationsOperationalStatusCatalog
 {
+    public const string ManagementValidation = "MANAGEMENT_VALIDATION";
     public enum Eligibility { Excluded, Eligible, Conditional }
 
     public sealed record Modalities(Eligibility Fcl, Eligibility Lcl, Eligibility Air,
@@ -56,7 +57,8 @@ public static class OperationsOperationalStatusCatalog
         new("FIN_PAYMENT_PENDING", "Pago pendiente", "Finanzas", 5, new(Eligibility.Conditional, Eligibility.Conditional, Eligibility.Conditional, Eligibility.Conditional, Eligibility.Conditional, Eligibility.Conditional), "Saldo por cobrar y alcance de Finanzas", "Saldo pendiente confirmado; no bloquear operaciones", false, "Pago Pendiente"),
         new("FIN_SETTLED", "Liquidado", "Finanzas", 6, new(Eligibility.Conditional, Eligibility.Conditional, Eligibility.Conditional, Eligibility.Conditional, Eligibility.Conditional, Eligibility.Conditional), "Conciliación y aprobaciones financieras aplicables completas", "Aprobación financiera y conciliación", false, ""),
         new("FIN_ARCHIVED", "Archivado", "Finanzas", 7, new(Eligibility.Conditional, Eligibility.Conditional, Eligibility.Conditional, Eligibility.Conditional, Eligibility.Conditional, Eligibility.Conditional), "Cierre administrativo final aplicable", "Expediente cerrado y archivado", true, "Archivado"),
-        new("CANCELLED", "Cancelado", "Transversal", 1, new(Eligibility.Conditional, Eligibility.Conditional, Eligibility.Conditional, Eligibility.Conditional, Eligibility.Conditional, Eligibility.Conditional), "Cancelación autorizada; no forma parte de un flujo ordinario", "Evento de cancelación auditado", true, "Cancelado"),
+        new(ManagementValidation, "Validación de gerencia", "Transversal", 1, new(Eligibility.Eligible, Eligibility.Eligible, Eligibility.Eligible, Eligibility.Eligible, Eligibility.Eligible, Eligibility.Eligible), "Todas las etapas y modalidades; solicitud autorizada", "Motivo registrado y resolución auditada; avance logístico y financiero independiente", false, ""),
+        new("CANCELLED", "Cancelado", "Transversal", 2, new(Eligibility.Conditional, Eligibility.Conditional, Eligibility.Conditional, Eligibility.Conditional, Eligibility.Conditional, Eligibility.Conditional), "Cancelación autorizada; no forma parte de un flujo ordinario", "Evento de cancelación auditado", true, "Cancelado"),
     ];
 
     public static IReadOnlyList<Definition> All { get; } = Array.AsReadOnly(Definitions);
@@ -78,6 +80,7 @@ public static class OperationsOperationalStatusCatalog
         "COORDINACION_ORIGEN" => "Origen",
         "TRANSITO" => "Tránsito",
         "FINANZAS" => "Finanzas",
+        "DOCUMENTACION" => "Documentación",
         "PANAMA" or "COSTA_RICA" => "Destino / HUB",
         _ when OperationsItineraryPolicy.DestinationCountry(department) is not null => "Destino / HUB",
         _ => null
@@ -89,7 +92,7 @@ public static class OperationsOperationalStatusCatalog
     {
         var stages = responsibilities.ToHashSet(StringComparer.Ordinal);
         return Definitions.Where(d => d.Stage == "Finanzas" ? finance && (global || stages.Contains(d.Stage)) :
-            global || stages.Contains(d.Stage) || d.Stage == "Transversal" && stages.Count > 0).ToArray();
+            d.Code == ManagementValidation || global || stages.Contains(d.Stage) || d.Stage == "Transversal" && stages.Count > 0).ToArray();
     }
 
     /// <summary>Do not offer new or technical statuses as filters before a real,

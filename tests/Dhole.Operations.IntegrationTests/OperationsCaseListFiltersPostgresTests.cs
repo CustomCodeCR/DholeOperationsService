@@ -35,6 +35,8 @@ public sealed class OperationsCaseListFiltersPostgresTests
         var team = new OperationsTeam { CompanyId = company, DepartmentCode = "TRANSITO", Name = "Test " + Guid.NewGuid() };
         var otherTeam = new OperationsTeam { CompanyId = company, DepartmentCode = "COORDINACION_ORIGEN", Name = "Test " + Guid.NewGuid() };
         transit.TeamId = team.Id;
+        transit.ManagementValidationPending = true;
+        hiddenStage.ManagementValidationPending = true;
         origin.TeamId = otherTeam.Id;
         db.AddRange(first, second, hidden, empty, origin, transit, future, queued, hiddenStage, team, otherTeam);
         db.StageAssignments.Add(new OperationsStageAssignment { CaseStageId = transit.Id, TeamId = team.Id, UserId = actor });
@@ -62,6 +64,16 @@ public sealed class OperationsCaseListFiltersPostgresTests
         Assert.AreEqual(transit.Id,(await OperationsCaseListFilters.Project(cases,db,team.Id).SingleAsync(f=>f.CaseId==first.Id)).StageId);
         Assert.AreEqual("FIN_SUPPLIER_INVOICES_PENDING", actual.Single(f => f.CaseId == first.Id).FinancialStatusCode);
         Assert.AreEqual(1, await facets.CountAsync(f => f.FinancialStatusCode == "FIN_SUPPLIER_INVOICES_PENDING"));
+        var readableStages = db.CaseStages.AsNoTracking().Where(s=>s.Case.CompanyId==company);
+        var management = OperationsCaseListFilters.PendingManagementValidations(readableStages);
+        Assert.AreEqual(transit.Id, await management.Select(s=>s.Id).SingleAsync());
+        Assert.AreEqual(first.Id, await OperationsCaseListFilters.PendingManagementValidations(readableStages,team.Id).Select(s=>s.CaseId).SingleAsync());
+        Assert.IsFalse(await OperationsCaseListFilters.PendingManagementValidations(readableStages,otherTeam.Id).AnyAsync());
+        transit.ManagementValidationPending=false;
+        await db.SaveChangesAsync();
+        Assert.IsFalse(await management.AnyAsync());
+        Assert.AreEqual("IN_TRANSIT",(await facets.SingleAsync(f=>f.CaseId==first.Id)).StatusCode);
+        Assert.AreEqual("FIN_SUPPLIER_INVOICES_PENDING",(await facets.SingleAsync(f=>f.CaseId==first.Id)).FinancialStatusCode);
         Assert.AreEqual(actor, actual.Single(f => f.CaseId == first.Id).OperatorId);
         Assert.IsNull(actual.Single(f => f.CaseId == empty.Id).OperatorId);
         var matching = facets.Where(f => f.StatusCode == "IN_TRANSIT" && f.OperatorId == actor);

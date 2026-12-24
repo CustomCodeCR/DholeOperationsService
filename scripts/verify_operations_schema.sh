@@ -252,4 +252,10 @@ financial_status_schema="$(docker exec -e PGOPTIONS='-c default_transaction_read
      AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='operations' AND table_name='operations_cases'
           AND column_name='financial_status_code' AND is_nullable='YES');" | tr -d '\r')"
 test "$financial_status_schema" = "t" || { echo "Financial status migration or column missing" >&2; exit 1; }
+management_validation_schema="$(docker exec -e PGOPTIONS='-c default_transaction_read_only=on' "$container" psql -X -A -t -v ON_ERROR_STOP=1 -U "$user" -d "$db" -c "
+  SELECT EXISTS (SELECT 1 FROM \"__EFMigrationsHistory\" WHERE \"MigrationId\"='202612242320_OperationsManagementValidation')
+     AND EXISTS (SELECT 1 FROM information_schema.columns
+          WHERE table_schema='operations' AND table_name='operations_case_stages'
+          AND column_name='management_validation_pending' AND data_type='boolean' AND is_nullable='NO');" | tr -d '\r')"
+test "$management_validation_schema" = "t" || { echo "Management validation migration or column missing" >&2; exit 1; }
 echo "Independent financial status schema verified ($COMPOSE_PROJECT)"
