@@ -1228,10 +1228,24 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         if (isOrigin)
             rules = rules.Where(r => OperationsOriginRouting.CanRouteToTeam(r.Team.DepartmentCode, r.Team.Name, r.Team.Id, stage.TeamId)).ToList();
 
+        var historicalWildcard = false;
         if (!manualRouting && isOrigin && OperationsOriginRouting.IsSpecialized(operation.ModalityCode))
         {
-            // US routes must never fall through to the international pool; unknown countries require review.
-            if (origin is null) rules.Clear();
+            // A known US route must never fall through to the international pool.
+            // Historical validated cases with no captured origin may use an explicitly
+            // configured origin-wildcard rule only when it identifies one active team.
+            // Never infer a country, invent a team, or choose between competing pools.
+            if (origin is null)
+            {
+                using var opening = JsonDocument.Parse(operation.OpeningDataJson);
+                historicalWildcard = input.RecoverValidatedOrigin &&
+                    operation.Status == "APERTURA_VALIDADA" && operation.ApertureType == "AUTOMATIC" &&
+                    StringProperty(opening.RootElement, "source") == "PRICING_HISTORICAL" &&
+                    destination is not null && rules.Count > 0 &&
+                    rules.All(r => r.OriginCountryCode == null) &&
+                    rules.Select(r => r.TeamId).Distinct().Count() == 1;
+                if (!historicalWildcard) rules.Clear();
+            }
             else if (origin == "US") rules = rules.Where(r => r.OriginCountryCode == "US").ToList();
         }
         if (!manualRouting && isOrigin && rules.Count > 0)
@@ -1490,7 +1504,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             if (input.RecoverValidatedOrigin && isOrigin)
             {
                 const string action = "operations.origin.assignment.recovery.blocked";
-                var reason = origin is null || destination is null ? "ROUTE_COUNTRY_MISSING" :
+                var reason = (origin is null && !historicalWildcard) || destination is null ? "ROUTE_COUNTRY_MISSING" :
                     pools.Count == 0 ? "NO_UNIQUE_MATCHING_POOL" : candidates.Count == 0 ? "NO_AVAILABLE_MEMBER" :
                     eligibilityUnavailable || eligibility is null ? "AUTH_UNAVAILABLE" : "NO_AUTHORIZED_MEMBER";
                 var evidence = new { reason, origin, destination, operation.ModalityCode, expectedTeamName,
@@ -1690,7 +1704,8 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         OperationsAuditWriter.Case(db, operation.Id, stage.Id, input.ActorUserId,
             "operations.stage.assigned", null, new {
                 assignment.TeamId, assignment.UserId, stage.DepartmentCode,
-                assignmentSource = input.RecoverValidatedOrigin ? "HistoricalOwnershipRecovery" : "OperationsPool"
+                assignmentSource = historicalWildcard ? "HistoricalValidatedWildcardRule" :
+                    input.RecoverValidatedOrigin ? "HistoricalOwnershipRecovery" : "OperationsPool"
             });
         Enqueue("operations.case.assigned.v1",
             new { caseId = operation.Id, stageId = stage.Id, actorId = input.ActorUserId, version = operation.Version });
