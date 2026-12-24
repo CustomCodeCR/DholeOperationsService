@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations.Schema;
 using Dhole.Operations.Domain.Models;
 using Dhole.Operations.Domain.Services;
 using Microsoft.EntityFrameworkCore;
@@ -16,57 +17,128 @@ public static class OperationsCaseListFilters
 
     public sealed class Facet
     {
+        [Column("case_id")]
         public Guid CaseId { get; init; }
+        [Column("stage_id")]
         public Guid? StageId { get; init; }
+        [Column("status_code")]
         public string StatusCode { get; init; } = "";
+        [Column("operator_id")]
         public Guid? OperatorId { get; init; }
+        [Column("operational_block")]
+        public int OperationalBlock { get; init; }
+        [Column("actual_departure")]
+        public DateTimeOffset? ActualDeparture { get; init; }
     }
 
     public static IQueryable<Facet> Project(IQueryable<OperationsCase> authorized, OperationsDbContext db)
     {
-        var destinations = Destinations;
-        var stages = from s in db.CaseStages
-            let destination = destinations.Contains(s.DepartmentCode)
-            let cargo = destination || s.DepartmentCode == "TRANSITO" || s.DepartmentCode == "COORDINACION_ORIGEN"
-            let active = s.Status == "READY" || s.Status == "IN_PROGRESS" || s.Status == "PENDING_VALIDATION" || s.Status == "CHANGES_REQUIRED"
-            let closed = s.Status == "COMPLETED" || s.Status == "SKIPPED"
-            let originClosed = s.Case.Stages.Any(a => a.DepartmentCode == "COORDINACION_ORIGEN" && a.Status == "COMPLETED")
-            let arrived = s.Case.Stages.Any(a => a.DepartmentCode == "TRANSITO" && a.Status == "COMPLETED") ||
-                (originClosed && !s.Case.Stages.Any(a => a.DepartmentCode == "TRANSITO" && a.Status != "COMPLETED" && a.Status != "SKIPPED"))
-            let queued = s.Status == "PENDING" &&
-                (s.DepartmentCode == "COORDINACION_ORIGEN" && !s.Case.Stages.Any(a => a.DepartmentCode == "APERTURAS" && a.Status != "COMPLETED" && a.Status != "SKIPPED") ||
-                 s.DepartmentCode == "TRANSITO" && originClosed ||
-                 destination && (arrived || s.Case.Stages.Any(a => destinations.Contains(a.DepartmentCode) && a.Status == "COMPLETED")))
-            let rank = cargo && active ? 0 : queued ? 1 :
-                s.DepartmentCode == "APERTURAS" && !closed && s.Status != "WAITING_ARRIVAL" ? 2 :
-                !cargo && s.DepartmentCode != "APERTURAS" && s.DepartmentCode != "DOCUMENTACION" && active ? 3 :
-                !cargo && s.DepartmentCode != "DOCUMENTACION" && s.Status == "PENDING" ? 4 :
-                cargo && s.Status == "COMPLETED" ? 5 : 6
-            where rank < 6
-            select new { Stage = s, Rank = rank, Progress = destination ? 3 : s.DepartmentCode == "TRANSITO" ? 2 : s.DepartmentCode == "COORDINACION_ORIGEN" ? 1 : 0 };
+        // Lateral terms keep the responsibility and status expressions from being expanded at each sort key.
+        var facets = db.Database.SqlQueryRaw<Facet>("""
+            SELECT c.id AS case_id, stage.id AS stage_id, effective.code AS status_code,
+                COALESCE(assignment.user_id, validator.user_id) AS operator_id,
+                origin.actual_departure_at_utc AS actual_departure,
+                CASE
+                    WHEN effective.code = 'CANCELLED' THEN 90
+                    WHEN effective.code = 'PENDING_VALIDATION' THEN 10
+                    WHEN stage.department_code = 'COORDINACION_ORIGEN' THEN CASE effective.code
+                        WHEN 'ORIGIN_COORDINATION' THEN 20
+                        WHEN 'CARGO_PICKUP' THEN 25
+                        WHEN 'ORIGIN_WAREHOUSE' THEN 30
+                        WHEN 'BOOKING_READY' THEN 40
+                        WHEN 'PORT_OF_LOADING' THEN 45
+                        WHEN 'DEPARTURE_AIRPORT' THEN 45
+                        WHEN 'PREPARING_DISPATCH' THEN 45
+                        WHEN 'ORIGIN_TRANSFER_PENDING' THEN 50
+                        ELSE 80 END
+                    WHEN stage.department_code = 'TRANSITO' AND effective.code = 'IN_TRANSIT' THEN 70
+                    WHEN stage.department_code = 'TRANSITO' AND effective.code = 'READY'
+                        AND route.origin_closed
+                        AND EXISTS (
+                            SELECT 1 FROM operations.operations_itinerary_legs l
+                            WHERE l.case_id = c.id AND l.transit_stage_id = stage.id
+                                AND l.status = 'DRAFT' AND l.actual_departure_at_utc IS NULL
+                                AND (l.sequence = 1 OR (
+                                    SELECT previous.actual_arrival_at_utc IS NOT NULL
+                                        AND (previous.destination_kind = 'NONE' OR previous.destination_execution_json IS NOT NULL)
+                                    FROM operations.operations_itinerary_legs previous
+                                    WHERE previous.case_id = c.id AND previous.sequence < l.sequence
+                                        AND previous.status <> 'CANCELLED'
+                                    ORDER BY previous.sequence DESC, previous.id LIMIT 1
+                                ))) THEN 60
+                    ELSE 80
+                END AS operational_block
+            FROM operations.operations_cases c
+            CROSS JOIN LATERAL (
+                SELECT COALESCE(bool_or(s.department_code = 'COORDINACION_ORIGEN' AND s.status = 'COMPLETED'), false) AS origin_closed,
+                    COALESCE(bool_or(s.department_code = 'TRANSITO' AND s.status = 'COMPLETED'), false) AS transit_completed,
+                    COALESCE(bool_or(s.department_code = 'TRANSITO' AND s.status NOT IN ('COMPLETED', 'SKIPPED')), false) AS transit_open,
+                    COALESCE(bool_or(s.department_code = 'APERTURAS' AND s.status NOT IN ('COMPLETED', 'SKIPPED')), false) AS opening_open,
+                    COALESCE(bool_or(s.department_code = ANY ({0}) AND s.status = 'COMPLETED'), false) AS destination_completed
+                FROM operations.operations_case_stages s WHERE s.case_id = c.id
+            ) route
+            LEFT JOIN LATERAL (
+                SELECT s.id, s.department_code, s.status
+                FROM operations.operations_case_stages s
+                CROSS JOIN LATERAL (
+                    SELECT s.department_code = ANY ({0}) AS destination,
+                        s.department_code = ANY ({0}) OR s.department_code IN ('TRANSITO', 'COORDINACION_ORIGEN') AS cargo,
+                        s.status IN ('READY', 'IN_PROGRESS', 'PENDING_VALIDATION', 'CHANGES_REQUIRED') AS active,
+                        s.status IN ('COMPLETED', 'SKIPPED') AS closed
+                ) flags
+                CROSS JOIN LATERAL (
+                    SELECT CASE
+                        WHEN flags.cargo AND flags.active THEN 0
+                        WHEN s.status = 'PENDING' AND (
+                            (s.department_code = 'COORDINACION_ORIGEN' AND NOT route.opening_open)
+                            OR (s.department_code = 'TRANSITO' AND route.origin_closed)
+                            OR (flags.destination AND (route.transit_completed
+                                OR (route.origin_closed AND NOT route.transit_open) OR route.destination_completed))) THEN 1
+                        WHEN s.department_code = 'APERTURAS' AND NOT flags.closed AND s.status <> 'WAITING_ARRIVAL' THEN 2
+                        WHEN NOT flags.cargo AND s.department_code NOT IN ('APERTURAS', 'DOCUMENTACION') AND flags.active THEN 3
+                        WHEN NOT flags.cargo AND s.department_code <> 'DOCUMENTACION' AND s.status = 'PENDING' THEN 4
+                        WHEN flags.cargo AND s.status = 'COMPLETED' THEN 5
+                        ELSE 6 END AS rank
+                ) responsibility
+                WHERE s.case_id = c.id AND responsibility.rank < 6
+                ORDER BY responsibility.rank,
+                    CASE WHEN flags.destination THEN 3 WHEN s.department_code = 'TRANSITO' THEN 2
+                        WHEN s.department_code = 'COORDINACION_ORIGEN' THEN 1 ELSE 0 END DESC,
+                    (s.status = 'IN_PROGRESS') DESC, s.started_at_utc DESC NULLS LAST, s.department_code COLLATE "C", s.id
+                LIMIT 1
+            ) stage ON true
+            LEFT JOIN operations.operations_origin_progress origin ON origin.case_stage_id = stage.id AND stage.department_code = 'COORDINACION_ORIGEN'
+            CROSS JOIN LATERAL (
+                SELECT CASE
+                    WHEN c.status = 'CANCELLED' THEN 'CANCELLED'
+                    WHEN origin.status_code = 'IN_TRANSIT' AND stage.status NOT IN ('COMPLETED', 'SKIPPED') THEN 'ORIGIN_TRANSFER_PENDING'
+                    WHEN NULLIF(origin.status_code, '') IS NOT NULL THEN origin.status_code
+                    WHEN stage.department_code = 'TRANSITO' AND stage.status = 'IN_PROGRESS' THEN 'IN_TRANSIT'
+                    WHEN stage.department_code = 'APERTURAS' AND c.status IN ('DRAFT', 'PENDING_VALIDATION', 'APERTURA_REQUIERE_CAMBIOS', 'APERTURA_VALIDADA') THEN c.status
+                    ELSE COALESCE(stage.status, c.status)
+                END AS code OFFSET 0
+            ) raw
+            CROSS JOIN LATERAL (
+                SELECT CASE WHEN raw.code IN ('ACTIVE', 'OPEN', '') THEN 'PENDING'
+                    WHEN raw.code = 'HOLD' THEN 'ON_HOLD' ELSE raw.code END AS code OFFSET 0
+            ) effective
+            LEFT JOIN LATERAL (
+                SELECT a.user_id FROM operations.operations_stage_assignments a
+                WHERE a.case_stage_id = stage.id AND a.released_at_utc IS NULL
+                ORDER BY a.id LIMIT 1
+            ) assignment ON true
+            LEFT JOIN LATERAL (
+                SELECT v.user_id FROM operations.operations_aperture_validations v
+                JOIN operations.operations_case_stages a ON a.id = v.case_stage_id
+                WHERE a.case_id = c.id AND a.status = 'PENDING_VALIDATION' AND v.status = 'PENDING'
+                    AND c.status = 'PENDING_VALIDATION' AND stage.department_code = 'APERTURAS'
+                ORDER BY v.slot, v.id LIMIT 1
+            ) validator ON true
+            """, (object)Destinations);
 
         return from c in authorized
-            from candidate in stages.Where(x => x.Stage.CaseId == c.Id)
-                .OrderBy(x => x.Rank).ThenByDescending(x => x.Progress)
-                .ThenByDescending(x => x.Stage.Status == "IN_PROGRESS")
-                .ThenByDescending(x => x.Stage.StartedAtUtc.HasValue).ThenByDescending(x => x.Stage.StartedAtUtc)
-                .ThenBy(x => EF.Functions.Collate(x.Stage.DepartmentCode, "C")).ThenBy(x => x.Stage.Id)
-                .Take(1).DefaultIfEmpty()
-            let stage = candidate.Stage
-            let origin = db.OriginProgress.Where(p => p.CaseStage.CaseId == c.Id && p.CaseStage.DepartmentCode == "COORDINACION_ORIGEN")
-                .Select(p => p.StatusCode).FirstOrDefault()
-            let rawStatus = c.Status == "CANCELLED" ? "CANCELLED" :
-                stage.DepartmentCode == "COORDINACION_ORIGEN" && origin == "IN_TRANSIT" && stage.Status != "COMPLETED" && stage.Status != "SKIPPED" ? "ORIGIN_TRANSFER_PENDING" :
-                stage.DepartmentCode == "COORDINACION_ORIGEN" && origin != null && origin != "" ? origin :
-                stage.DepartmentCode == "TRANSITO" && stage.Status == "IN_PROGRESS" ? "IN_TRANSIT" :
-                stage.DepartmentCode == "APERTURAS" && (c.Status == "DRAFT" || c.Status == "PENDING_VALIDATION" || c.Status == "APERTURA_REQUIERE_CAMBIOS" || c.Status == "APERTURA_VALIDADA") ? c.Status :
-                stage.Status ?? c.Status
-            let status = rawStatus == "ACTIVE" || rawStatus == "OPEN" || rawStatus == "" ? "PENDING" : rawStatus == "HOLD" ? "ON_HOLD" : rawStatus
-            let assigned = db.StageAssignments.Where(a => a.CaseStageId == stage.Id && a.ReleasedAtUtc == null).Select(a => (Guid?)a.UserId).FirstOrDefault()
-            let validator = db.ApertureValidations.Where(v => v.CaseStage.CaseId == c.Id && v.Status == "PENDING" &&
-                v.CaseStage.Status == "PENDING_VALIDATION" && c.Status == "PENDING_VALIDATION").OrderBy(v => v.Slot).Select(v => (Guid?)v.UserId).FirstOrDefault()
-            select new Facet { CaseId = c.Id, StageId = (Guid?)stage.Id, StatusCode = status,
-                OperatorId = assigned ?? (stage.DepartmentCode == "APERTURAS" ? validator : null) };
+               join f in facets on c.Id equals f.CaseId
+               select f;
     }
 
     // ACCEPTED is the persisted confirmed binding for automatic and manual openings.

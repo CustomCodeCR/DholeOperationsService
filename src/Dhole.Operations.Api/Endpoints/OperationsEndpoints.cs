@@ -1,4 +1,5 @@
 using Dhole.Operations.Persistence.Audit;
+using Dhole.Operations.Persistence.Messaging;
 using Dhole.Operations.Api.Integrations;
 using System.Net;
 using System.Net.Http.Headers;
@@ -18,6 +19,8 @@ public static class OperationsEndpoints
         Guid? ExecutiveUserId = null, short Priority = 1, decimal ComplexityPoints = 1m,
         string? OriginCountryCode = null, string? DestinationCountryCode = null,
         System.Text.Json.JsonElement? OpeningData = null, Guid? QuoteRateId = null, OperationsCargoDetail.InitialInput? InitialCargo = null);
+
+    public sealed record UpdateCaseUrgencyRequest(bool? IsUrgent, long ExpectedVersion);
 
     public sealed record GcfSequenceRequest(int Year, long NextNumber, long ExpectedNextNumber, string Reason);
     public sealed record IdtraSequenceRequest(long NextNumber, long ExpectedNextNumber, string Reason);
@@ -278,8 +281,9 @@ public static class OperationsEndpoints
                     x.Id, x.Idtra, x.CompanyId, x.AccountId, x.ExecutiveUserId,
                     x.ModalityCode, x.OriginCountryCode, x.DestinationCountryCode,
                     x.ApertureType, x.SourceQuoteId, x.SourceQuoteOptionId,
-                    x.Status, x.Priority, x.ComplexityPoints, x.CreatedBy, x.CreatedAtUtc,
+                    x.Status, x.Priority, x.IsUrgent, x.ComplexityPoints, x.CreatedBy, x.CreatedAtUtc,
                     x.UpdatedAtUtc, x.Version, x.OpeningDataJson,
+                    CanManageUrgency = false,
                     x.CancellationReason, x.CancelledBy, x.CancelledByName, x.CancelledAtUtc,
                     Stages = x.Stages.Where(s => !documentOnly || s.DepartmentCode == "DOCUMENTACION").Select(s => new { s.Id, s.DepartmentCode, s.Status, s.TeamId, s.Version })
                 }).SingleAsync(ct);
@@ -303,7 +307,48 @@ public static class OperationsEndpoints
                 opening = permitted.ToJsonString();
             }
             var updatedAtUtc = await OperationsCaseLastUpdate.ReadAsync(db, id, result.UpdatedAtUtc, ct);
-            return Results.Ok(result with { OpeningDataJson = opening, UpdatedAtUtc = updatedAtUtc });
+            var canManageUrgency = !documentOnly && result.Status is not ("CANCELLED" or "COMPLETED") &&
+                OperationsCaseAccess.CanManageUrgency(http.User) &&
+                await access.ResolveCompanyIdAsync(http.User, ct) == result.CompanyId;
+            return Results.Ok(result with { OpeningDataJson = opening, UpdatedAtUtc = updatedAtUtc, CanManageUrgency = canManageUrgency });
+        });
+
+        api.MapPatch("/cases/{id:guid}/urgency", async (
+            Guid id, UpdateCaseUrgencyRequest request, HttpContext http, OperationsCaseAccess access,
+            OperationsDbContext db, CancellationToken ct) =>
+        {
+            if (!OperationsCaseAccess.CanManageUrgency(http.User)) return Results.Forbid();
+            if (request.IsUrgent is not { } urgent || request.ExpectedVersion < 1)
+                return Results.BadRequest(new { code = "OPERATIONS_CASE_URGENCY_INVALID" });
+
+            var company = await access.ResolveCompanyIdAsync(http.User, ct);
+            if (company is null) return Results.Forbid();
+            var operation = await access.FilterVisibleCases(db.Cases.Where(c => c.Id == id && c.CompanyId == company),
+                http.User, company).SingleOrDefaultAsync(ct);
+            if (operation is null) return Results.NotFound();
+            if (operation.Status is "CANCELLED" or "COMPLETED")
+                return Results.Conflict(new { code = "OPERATIONS_CASE_URGENCY_INACTIVE" });
+            if (operation.IsUrgent == urgent)
+                return Results.Ok(new { operation.IsUrgent, operation.Version });
+            if (operation.Version != request.ExpectedVersion)
+                return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT", currentVersion = operation.Version });
+
+            var before = new { operation.IsUrgent, operation.Version };
+            operation.IsUrgent = urgent;
+            operation.Version++;
+            operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
+            OperationsAuditWriter.Case(db, id, null, OperationsCaseAccess.UserId(http.User)!.Value,
+                "operations.case.urgency.changed", before,
+                new { operation.IsUrgent, operation.Version, operation.Idtra, operation.CompanyId,
+                    correlationId = http.TraceIdentifier, impersonatorId = http.User.FindFirst("impersonator_user_id")?.Value });
+            db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
+                System.Text.Json.JsonSerializer.Serialize(new { caseId = id, version = operation.Version }), http.TraceIdentifier));
+            try { await db.SaveChangesAsync(ct); }
+            catch (DbUpdateConcurrencyException)
+            {
+                return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" });
+            }
+            return Results.Ok(new { operation.IsUrgent, operation.Version });
         });
 
         // Server-side filtering is required: a page-local search hides authorized
@@ -314,6 +359,7 @@ public static class OperationsEndpoints
             string? accountIds, DateOnly? updatedFrom, DateOnly? updatedTo, string? updatedSort,
             string? stageStatuses, string? operatorIds, bool? withoutOperator, string? quotePresence, bool? includeFilterOptions,
             DateOnly? etdFrom, DateOnly? etdTo, string? etdSort, DateOnly? etaFrom, DateOnly? etaTo, string? etaSort,
+            DateOnly? cargoReadyFrom, DateOnly? cargoReadyTo, string? urgency,
             HttpContext http, OperationsCaseAccess access,
             OperationsDbContext db, OperationsAssignedUserLabels labels, CancellationToken ct) =>
         {
@@ -323,7 +369,8 @@ public static class OperationsEndpoints
             var isAdmin = OperationsCaseAccess.IsSystemAdministrator(http.User);
             var company = await access.ResolveCompanyIdAsync(http.User, ct);
             if (!isAdmin && company is null) return Results.Forbid();
-            if (etdFrom > etdTo || etaFrom > etaTo ||
+            if (etdFrom > etdTo || etaFrom > etaTo || cargoReadyFrom > cargoReadyTo ||
+                urgency is not (null or "" or "urgent" or "normal") ||
                 (etdSort is not null && etdSort is not ("asc" or "desc")) ||
                 (etaSort is not null && etaSort is not ("asc" or "desc")) ||
                 new[] { createdSort, updatedSort, etdSort, etaSort }.Count(x => x != null) > 1 ||
@@ -366,7 +413,9 @@ public static class OperationsEndpoints
             Dictionary<Guid, string>? availableOperators = null;
             if (includeFilterOptions == true)
             {
-                availableStatuses = await facets.Select(f => f.StatusCode).Distinct().OrderBy(s => s).ToArrayAsync(ct);
+                availableStatuses = await facets.GroupBy(f => f.StatusCode)
+                    .OrderBy(group => group.Min(f => f.OperationalBlock)).ThenBy(group => group.Key)
+                    .Select(group => group.Key).ToArrayAsync(ct);
                 var ids = await facets.Where(f => f.OperatorId.HasValue).Select(f => f.OperatorId!.Value).Distinct().ToArrayAsync(ct);
                 availableOperators = await labels.ReadDocumentActorsAsync(ids, ct);
                 foreach (var id in ids)
@@ -421,40 +470,56 @@ public static class OperationsEndpoints
                 var matchingDates = OperationsCaseScheduleDates.Filter(scheduleDates, etdFrom, etdTo, etaFrom, etaTo);
                 query = query.Where(c => matchingDates.Any(d => d.CaseId == c.Id));
             }
+            if (cargoReadyFrom.HasValue)
+                query = query.Where(c => scheduleDates.Any(d => d.CaseId == c.Id && d.CargoReady >= cargoReadyFrom));
+            if (cargoReadyTo.HasValue)
+                query = query.Where(c => scheduleDates.Any(d => d.CaseId == c.Id && d.CargoReady <= cargoReadyTo));
+            if (urgency == "urgent")
+                query = query.Where(c => c.IsUrgent && c.Status != "CANCELLED" && c.Status != "COMPLETED");
+            else if (urgency == "normal")
+                query = query.Where(c => !c.IsUrgent || c.Status == "CANCELLED" || c.Status == "COMPLETED");
+
             var total = await query.CountAsync(ct);
-            var ordered = query.OrderByIdtraDescending();
-            if (!string.IsNullOrWhiteSpace(q))
-            {
-                // Exact GCF wins even when a child such as -1 also matches -10, -11, etc.
-                var exactGcf = Dhole.Operations.Persistence.Cases.OperationsGcfReadQuery.MatchingCaseIds(db,
-                    Dhole.Operations.Persistence.Cases.OperationsGcfReadQuery.Pattern(q.Trim(), exact: true));
-                ordered = query.OrderByDescending(c => exactGcf.Contains(c.Id))
-                    .ThenByDescending(c => c.SequenceNumber).ThenByDescending(c => c.CreatedAtUtc).ThenBy(c => c.Id);
-            }
-            if (createdSort == "asc")
-                ordered = query.OrderByCreation(descending: false);
-            else if (createdSort == "desc")
-                ordered = query.OrderByCreation(descending: true);
+            var openDates = OperationsOpenTransitDate.Project(db);
+            var rows = from c in query
+                join f in OperationsCaseListFilters.Project(db.Cases, db) on c.Id equals f.CaseId
+                join d in scheduleDates on f.CaseId equals d.CaseId
+                let openEta = openDates.Where(l => l.TransitStageId == f.StageId).Select(l => l.Eta).FirstOrDefault()
+                let relevantDate = f.OperationalBlock == 20 ? d.CargoReady : f.OperationalBlock == 30 ? d.WarehouseEntry :
+                    f.OperationalBlock == 40 ? d.Etd : f.OperationalBlock == 70 ? openEta : null
+                select new { Case = c, f.OperationalBlock, f.ActualDeparture, f.StatusCode, f.StageId,
+                    d.CargoReady, d.Etd, d.Eta, OpenEta = f.OperationalBlock == 70 ? openEta : null, RelevantDate = relevantDate };
+
+            var ordered = rows.OrderByDescending(r => r.Case.IsUrgent && r.Case.Status != "CANCELLED" && r.Case.Status != "COMPLETED");
+            if (createdSort is not null)
+                ordered = createdSort == "asc" ? ordered.ThenBy(r => r.Case.CreatedAtUtc) : ordered.ThenByDescending(r => r.Case.CreatedAtUtc);
             else if (updatedSort is not null)
-                ordered = query.OrderByUpdate(descending: updatedSort == "desc");
+                ordered = updatedSort == "asc" ? ordered.ThenBy(r => r.Case.UpdatedAtUtc) : ordered.ThenByDescending(r => r.Case.UpdatedAtUtc);
             else if (etdSort is not null)
-            {
-                ordered = query.OrderBy(c => scheduleDates.Where(d => d.CaseId == c.Id).Select(d => d.Etd).FirstOrDefault() == null);
-                ordered = (etdSort == "desc"
-                    ? ordered.ThenByDescending(c => scheduleDates.Where(d => d.CaseId == c.Id).Select(d => d.Etd).FirstOrDefault())
-                    : ordered.ThenBy(c => scheduleDates.Where(d => d.CaseId == c.Id).Select(d => d.Etd).FirstOrDefault()))
-                    .ThenByDescending(c => c.SequenceNumber).ThenBy(c => c.Id);
-            }
+                ordered = etdSort == "asc" ? ordered.ThenBy(r => r.Etd == null).ThenBy(r => r.Etd)
+                    : ordered.ThenBy(r => r.Etd == null).ThenByDescending(r => r.Etd);
             else if (etaSort is not null)
+                ordered = etaSort == "asc" ? ordered.ThenBy(r => r.Eta == null).ThenBy(r => r.Eta)
+                    : ordered.ThenBy(r => r.Eta == null).ThenByDescending(r => r.Eta);
+            else
             {
-                ordered = query.OrderBy(c => scheduleDates.Where(d => d.CaseId == c.Id).Select(d => d.Eta).FirstOrDefault() == null);
-                ordered = (etaSort == "desc"
-                    ? ordered.ThenByDescending(c => scheduleDates.Where(d => d.CaseId == c.Id).Select(d => d.Eta).FirstOrDefault())
-                    : ordered.ThenBy(c => scheduleDates.Where(d => d.CaseId == c.Id).Select(d => d.Eta).FirstOrDefault()))
-                    .ThenByDescending(c => c.SequenceNumber).ThenBy(c => c.Id);
+                ordered = ordered.ThenBy(r => r.OperationalBlock);
+                if (!string.IsNullOrWhiteSpace(q))
+                {
+                    // Exact GCF wins within its block when a child such as -1 also matches -10.
+                    var exactGcf = Dhole.Operations.Persistence.Cases.OperationsGcfReadQuery.MatchingCaseIds(db,
+                        Dhole.Operations.Persistence.Cases.OperationsGcfReadQuery.Pattern(q.Trim(), exact: true));
+                    ordered = ordered.ThenByDescending(r => exactGcf.Contains(r.Case.Id));
+                }
+                ordered = ordered.ThenBy(r => r.RelevantDate == null).ThenBy(r => r.RelevantDate)
+                    .ThenBy(r => r.OperationalBlock == 50 && r.ActualDeparture == null)
+                    .ThenBy(r => r.OperationalBlock == 50 ? r.ActualDeparture : null);
             }
-            var rawItems = await ordered
-                .Skip((currentPage - 1) * size).Take(size).Select(c => new
+            var orderedPage = await ordered.ThenByDescending(r => r.Case.SequenceNumber).ThenBy(r => r.Case.Id)
+                .Skip((currentPage - 1) * size).Take(size)
+                .Select(r => new { r.Case.Id, r.Etd, r.Eta, r.CargoReady, r.OpenEta, r.StatusCode, r.StageId }).ToArrayAsync(ct);
+            var pageIds = orderedPage.Select(r => r.Id).ToArray();
+            var rawItems = await query.Where(c => pageIds.Contains(c.Id)).Select(c => new
                 {
                     c.Id, c.Idtra, c.AccountId, c.ExecutiveUserId, c.ModalityCode,
                     c.OriginCountryCode, c.DestinationCountryCode,
@@ -465,8 +530,7 @@ public static class OperationsEndpoints
                     QuoteNumber = db.CaseQuoteLinks.Where(q => q.CaseId == c.Id && q.IsPrimary)
                         .OrderByDescending(q => q.SnapshotVersion).Select(q => q.QuoteNumber).FirstOrDefault(),
                     c.Status, c.Priority, c.CreatedAtUtc, c.UpdatedAtUtc,
-                    Etd = scheduleDates.Where(d => d.CaseId == c.Id).Select(d => d.Etd).FirstOrDefault(),
-                    Eta = scheduleDates.Where(d => d.CaseId == c.Id).Select(d => d.Eta).FirstOrDefault(),
+                    c.IsUrgent,
                     UnassignedDepartments = c.Stages.Where(s =>
                         (c.Status == "ACTIVE" || c.Status == "OPEN" || c.Status == "APERTURA_VALIDADA") &&
                         s.DepartmentCode != "APERTURAS" && s.DepartmentCode != "DOCUMENTACION" &&
@@ -488,11 +552,11 @@ public static class OperationsEndpoints
                             p.CaseStage.DepartmentCode == "COORDINACION_ORIGEN")
                         .Select(p => p.StatusCode).FirstOrDefault()
                 }).ToArrayAsync(ct);
-            var items = rawItems.Select(c =>
+            var byId = rawItems.ToDictionary(c => c.Id);
+            var items = orderedPage.Where(row => byId.ContainsKey(row.Id)).Select(row =>
             {
-                var currentStageId = OperationsResponsibilityPolicy.Select(c.Stages.Select(s =>
-                    new OperationsResponsibilityPolicy.Stage(s.Id, s.DepartmentCode, s.Status, s.StartedAtUtc)));
-                var stage = c.Stages.FirstOrDefault(s => s.Id == currentStageId);
+                var c = byId[row.Id];
+                var stage = c.Stages.FirstOrDefault(s => s.Id == row.StageId);
                 var currentQuotes = c.CurrentQuotes.DistinctBy(q => new { q.QuoteId, q.QuoteOptionId }).ToArray();
                 var primaryQuote = currentQuotes.FirstOrDefault();
                 return new
@@ -502,7 +566,7 @@ public static class OperationsEndpoints
                     c.SourceQuoteOptionId, c.QuoteNumber, CurrentQuotes = currentQuotes,
                     CurrentQuoteId = primaryQuote?.QuoteId, CurrentQuoteOptionId = primaryQuote?.QuoteOptionId,
                     CurrentQuoteNumber = primaryQuote?.QuoteNumber, c.Status, c.Priority, c.CreatedAtUtc, c.UpdatedAtUtc,
-                    c.Etd, c.Eta, c.UnassignedDepartments, c.PendingValidatorIds, CurrentStageId = currentStageId,
+                    row.Etd, row.Eta, row.CargoReady, row.OpenEta, row.StatusCode, c.IsUrgent, c.UnassignedDepartments, c.PendingValidatorIds, CurrentStageId = row.StageId,
                     DepartmentCode = stage?.DepartmentCode, DepartmentStatus = stage?.Status, TeamName = stage?.TeamName,
                     AssignedUserId = stage?.AssignedUserId ?? (stage?.DepartmentCode == "APERTURAS"
                         ? c.PendingValidatorIds.Select(x => (Guid?)x).FirstOrDefault() : null),
