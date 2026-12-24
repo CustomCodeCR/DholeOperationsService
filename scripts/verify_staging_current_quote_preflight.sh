@@ -17,16 +17,18 @@ mapfile -t expected < <(grep -rhoE '\[Migration\("[^"]+"\)\]' src/Dhole.Operatio
 [[ "${#expected[@]}" -gt 10 ]]
 for migration in "${expected[@]}"; do
   if ! grep -Fxq "$migration" <<< "$applied"; then
-    if [[ "$migration" == "202612220020_OperationsItineraryHubConsolidation" || "$migration" == "202612230100_OperationsConsolidationTransport" ]]; then
-      # Only the named additive HUB and itinerary transport migrations; no pilot or backfill.
-      echo "Approved additive itinerary schema pending: $migration; EF startup may apply only named migrations."
-    else
-      echo "::error::Unexpected pending Operations migration: $migration; refusing deployment."
-      exit 1
-    fi
+    case "$migration" in
+      202612220020_OperationsItineraryHubConsolidation|202612230100_OperationsConsolidationTransport|202612242300_OperationsCaseUrgency)
+        echo "Approved additive schema pending: $migration."
+        ;;
+      *)
+        echo "::error::Unexpected pending Operations migration: $migration; refusing deployment."
+        exit 1
+        ;;
+    esac
   fi
 done
-echo "Existing migrations verified; only explicitly approved itinerary migrations may remain pending. No preflight writes executed."
+echo "Existing migrations verified; only explicitly approved additive migrations may remain pending. No preflight writes executed."
 # Preserve staging's current read switches exactly; never enable new switches.
 mapfile -t api < <(docker ps -q --filter 'label=com.docker.compose.project=dhole-staging' --filter 'label=com.docker.compose.service=operations-api')
 [[ "${#api[@]}" == 1 ]]
