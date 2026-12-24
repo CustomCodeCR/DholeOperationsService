@@ -70,7 +70,7 @@ public sealed class OperationsCommercialRoutingScopeTests
         var result = OperationsCommercialRoutingScope.Resolve(quote);
         Assert.IsTrue(result.RequiresReview);
         Assert.IsFalse(result.Applicable.Any(x => x.Kind is "HUB" or "REGIONAL"));
-        Assert.AreEqual(0, result.NotApplicable.Length);
+        Assert.IsEmpty(result.NotApplicable);
         Assert.IsTrue(OperationsCommercialRoutingScope.ReadAcceptedSnapshot("{}").RequiresReview);
         Assert.IsTrue(OperationsCommercialRoutingScope.ReadAcceptedSnapshot("not-json").RequiresReview);
     }
