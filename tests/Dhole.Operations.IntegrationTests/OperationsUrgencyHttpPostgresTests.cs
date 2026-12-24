@@ -153,6 +153,9 @@ public sealed class OperationsUrgencyHttpPostgresTests
         Assert.AreEqual(HttpStatusCode.Conflict, await Set(cancelled.Id, false, cancelled.Version));
         client.DefaultRequestHeaders.Remove("Test-Urgency");
         Assert.AreEqual(HttpStatusCode.Forbidden, await Set(aperture.Id, true, aperture.Version));
+        client.DefaultRequestHeaders.Remove("Test-Role");
+        client.DefaultRequestHeaders.Add("Test-Role", "SuperAdmin");
+        Assert.AreEqual(HttpStatusCode.Forbidden, await Set(aperture.Id, true, aperture.Version));
         client.DefaultRequestHeaders.Add("Test-Urgency", "true");
         client.DefaultRequestHeaders.Remove("Test-Role");
         foreach (var role in new[] { "Administrador", "Operativo", "Supervisor Origen", "Gerencia Logística" })

@@ -34,10 +34,12 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
 
     public static bool HasScope(ClaimsPrincipal user, string scope) =>
         user.Identity?.IsAuthenticated == true &&
-        (IsSystemAdministrator(user) ||
-         user.Claims.Where(x => x.Type is "scope" or "scp" or "scopes")
-             .SelectMany(x => x.Value.Split([' ', ',', ';'], StringSplitOptions.RemoveEmptyEntries))
-             .Contains(scope, StringComparer.OrdinalIgnoreCase));
+        (IsSystemAdministrator(user) || HasGrantedScope(user, scope));
+
+    private static bool HasGrantedScope(ClaimsPrincipal user, string scope) =>
+        user.Claims.Where(x => x.Type is "scope" or "scp" or "scopes")
+            .SelectMany(x => x.Value.Split([' ', ',', ';'], StringSplitOptions.RemoveEmptyEntries))
+            .Contains(scope, StringComparer.OrdinalIgnoreCase);
 
     // This is deliberately NOT an administrator alias. Require both the signed
     // business role and its explicit grant; a regular team supervisor cannot elevate.
@@ -60,7 +62,8 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
         UserId(user).HasValue && HasScope(user, "operations.cases.cancel") && HasOperationsCaseManagementRole(user);
 
     public static bool CanManageUrgency(ClaimsPrincipal user) =>
-        UserId(user).HasValue && HasScope(user, "dhole.operations.cases.manage-urgency") &&
+        user.Identity?.IsAuthenticated == true && UserId(user).HasValue &&
+        HasGrantedScope(user, "dhole.operations.cases.manage-urgency") &&
         HasOperationsCaseManagementRole(user) &&
         !user.Claims.Any(c => c.Type is "impersonator_id" or "impersonator_user_id" or "impersonation");
 
