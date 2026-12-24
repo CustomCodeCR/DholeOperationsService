@@ -148,6 +148,25 @@ public sealed class OperationsCargoDetailHttpPostgresTests
             using var evt = JsonDocument.Parse(payload);
             return evt.RootElement.TryGetProperty("caseId", out var eventCase) && eventCase.GetGuid() == created.Id;
         }));
+        // Confirm the actual reported measurements, including optional partial dimensions,
+        // through the real API and read back the JSONB from PostgreSQL.
+        var exact = rows[0] with { Stackable = full ? null : true, Size = new(1, null, null, null) };
+        Line[] exactRows = full ? [exact, rows[1]] : [exact];
+        using var partial = await Put(after.GetProperty("version").GetInt64(), exactRows, true);
+        Assert.AreEqual(HttpStatusCode.OK, partial.StatusCode, await partial.Content.ReadAsStringAsync());
+        var partialData = await partial.Content.ReadFromJsonAsync<JsonElement>();
+        var partialPersisted = Read((await seed.Cases.AsNoTracking().SingleAsync(c => c.Id == created.Id)).CargoDetailJson)!;
+        Assert.AreEqual(1m, partialPersisted.Lines[0].Size!.Length);
+        Assert.IsNull(partialPersisted.Lines[0].Size!.Width);
+        Assert.IsNull(partialPersisted.Lines[0].Size!.Unit);
+        Assert.AreEqual(10.35m, partialData.GetProperty("lines")[0].GetProperty("volumeCbm").GetDecimal());
+        Assert.IsNotNull(partialPersisted.ConfirmedAtUtc);
+        if (!full)
+        {
+            Assert.AreEqual(2L, partialData.GetProperty("totals").GetProperty("packages").GetInt64());
+            Assert.AreEqual(2368m, partialData.GetProperty("totals").GetProperty("grossKg").GetDecimal());
+            Assert.AreEqual(10.35m, partialData.GetProperty("totals").GetProperty("volumeCbm").GetDecimal());
+        }
         using var outsider = app.GetTestClient();
         outsider.DefaultRequestHeaders.Authorization = new("Bearer", Guid.NewGuid().ToString());
         outsider.DefaultRequestHeaders.Add("X-QA-No-Role", "true");
