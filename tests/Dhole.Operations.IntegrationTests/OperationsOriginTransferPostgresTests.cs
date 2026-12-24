@@ -101,6 +101,64 @@ public sealed class OperationsOriginTransferPostgresTests
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task HistoricalValidatedOriginWithoutCountryUsesOnlyUniqueConfiguredWildcard(bool ambiguous)
+    {
+        await using var db = Db();
+        await db.Database.MigrateAsync();
+        var company = Guid.NewGuid(); var reviewer = Guid.NewGuid(); var operatorId = Guid.NewGuid();
+        var created = await new CreateManualCaseHandler(new OperationsCaseStore(db)).HandleAsync(
+            new CreateManualCaseCommand(company, Guid.NewGuid(), Guid.NewGuid(), "FCL", 1, 2m, reviewer, "JP", "CR"), CancellationToken.None);
+        var operation = await db.Cases.SingleAsync(c => c.Id == created.Id);
+        operation.Status = "APERTURA_VALIDADA";
+        operation.ApertureType = "AUTOMATIC";
+        operation.OriginCountryCode = null;
+        operation.OpeningDataJson = """{"source":"PRICING_HISTORICAL","shipmentType":"FCL","transportType":"MARITIME"}""";
+        var opening = await db.CaseStages.SingleAsync(s => s.CaseId == created.Id && s.DepartmentCode == "APERTURAS");
+        opening.Status = "COMPLETED";
+        var origin = new OperationsCaseStage { CaseId = created.Id, DepartmentCode = "COORDINACION_ORIGEN", Status = "PENDING" };
+        var team = new OperationsTeam { CompanyId = company, DepartmentCode = "COORDINACION_ORIGEN",
+            Name = Dhole.Operations.Domain.Services.OperationsOriginRouting.FclTeam,
+            Members = [new OperationsTeamMember { UserId = operatorId }] };
+        db.CaseStages.Add(origin);
+        db.Teams.Add(team);
+        db.AssignmentRules.Add(new OperationsAssignmentRule { TeamId = team.Id, DepartmentCode = "COORDINACION_ORIGEN",
+            ModalityCode = "FCL", DestinationCountryCode = "CR", Priority = 10 });
+        if (ambiguous)
+        {
+            var other = new OperationsTeam { CompanyId = company, DepartmentCode = "COORDINACION_ORIGEN", Name = "Other FCL",
+                Members = [new OperationsTeamMember { UserId = Guid.NewGuid() }] };
+            db.Teams.Add(other);
+            db.AssignmentRules.Add(new OperationsAssignmentRule { TeamId = other.Id, DepartmentCode = "COORDINACION_ORIGEN",
+                ModalityCode = "FCL", DestinationCountryCode = "CR", Priority = 10 });
+        }
+        await db.SaveChangesAsync();
+        var handler = new AssignStageHandler(new OperationsCaseStore(db, new EligibleUsers()));
+        var command = new AssignStageCommand(operation.Id, origin.Id, reviewer, RecoverValidatedOrigin: true);
+        await handler.HandleAsync(command, CancellationToken.None);
+        await handler.HandleAsync(command, CancellationToken.None);
+        await using var verify = Db();
+        Assert.IsNull((await verify.Cases.SingleAsync(c => c.Id == operation.Id)).OriginCountryCode);
+        var persisted = await verify.CaseStages.SingleAsync(s => s.Id == origin.Id);
+        var assignments = await verify.StageAssignments.Where(a => a.CaseStageId == origin.Id).ToListAsync();
+        if (ambiguous)
+        {
+            Assert.IsNull(persisted.TeamId);
+            Assert.IsEmpty(assignments);
+        }
+        else
+        {
+            Assert.AreEqual(team.Id, persisted.TeamId);
+            Assert.AreEqual("READY", persisted.Status);
+            Assert.HasCount(1, assignments);
+            Assert.AreEqual(operatorId, assignments[0].UserId);
+            Assert.IsTrue((await verify.CaseAuditEntries.Where(a => a.CaseStageId == origin.Id &&
+                a.ActionCode == "operations.stage.assigned").Select(a => a.AfterJson).ToListAsync()).Any(a => a?.Contains("HistoricalValidatedWildcardRule") == true));
+        }
+    }
+
+    [TestMethod]
     public async Task ValidatedOriginStageUsesExistingPoolWithoutDuplicateAssignmentsOrProgress()
     {
         await using var db = Db();
