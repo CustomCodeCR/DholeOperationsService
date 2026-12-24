@@ -1,3 +1,7 @@
+## [1.31.0] - 2026-12-24
+
+- Ordena los trámites autorizados por urgencia, bloque y fecha operativa antes de paginar. Registra la prioridad independiente, audita cada cambio y publica la actualización del expediente.
+
 ## [1.30.0] - 2026-12-24 (MINOR; DHOLE 7.31.0 WIP)
 
 - Retire the twenty generated checklist rule codes from rule generation, scoped projections and summary counts, preserving historical task rows and operational facts.
