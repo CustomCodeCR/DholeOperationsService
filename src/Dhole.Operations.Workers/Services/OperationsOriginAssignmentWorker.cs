@@ -53,14 +53,18 @@ public sealed class OperationsOriginAssignmentWorker(
                     }
                 }
                 var recovery = await OperationsOriginAssignmentRecovery.Candidates(db)
-                    .Select(s => new { s.Id, s.CaseId, s.Case.CreatedBy, Actor = db.ApertureValidations
+                    .Select(s => new { s.Id, s.CaseId, s.Case.CreatedBy, AuditActor = db.CaseAuditEntries
+                        .Where(a => a.CaseId == s.CaseId && a.ActorUserId != null && a.ActorUserId != Guid.Empty &&
+                            (a.ActionCode == "operations.aperture.validation.reviewed" || a.ActionCode == "operations.aperture.validation.policy-reconciled"))
+                        .OrderByDescending(a => a.OccurredAtUtc).ThenByDescending(a => a.Id).Select(a => a.ActorUserId).FirstOrDefault(),
+                        Actor = db.ApertureValidations
                         .Where(v => v.CaseStage.CaseId == s.CaseId && v.CaseStage.DepartmentCode == "APERTURAS" &&
                             v.CaseStage.Status == "COMPLETED" && v.Status == "APPROVED" && v.UserId != Guid.Empty)
                         .OrderByDescending(v => v.ReviewedAtUtc).ThenBy(v => v.Id).Select(v => v.UserId).FirstOrDefault() })
                     .ToArrayAsync(stoppingToken);
                 foreach (var stage in recovery)
                 {
-                    var actor = stage.Actor == Guid.Empty ? stage.CreatedBy : stage.Actor;
+                    var actor = stage.Actor != Guid.Empty ? stage.Actor : stage.AuditActor ?? stage.CreatedBy;
                     if (actor == Guid.Empty) continue;
                     try
                     {

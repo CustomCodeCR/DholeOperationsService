@@ -1,3 +1,7 @@
+## [1.32.3] - 2026-12-24
+
+- DHOLE 7.33.3: recupera Origen validado histórico con evidencia persistida, respeta reglas específicas, diagnostica bloqueos de elegibilidad y exige comprobar los cuatro IDTRA en producción.
+
 ## [1.32.2] - 2026-12-24
 
 - DHOLE 7.33.2: recuperación de responsabilidad operativa histórica, conservación de responsables válidos y evidencia PostgreSQL antes/después.
