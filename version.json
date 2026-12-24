@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "1.29.0",
-  "ecosystemVersion": "7.30.0",
-  "releaseId": "DH-20261223-OPERATIONS-ETD-ETA-7300",
+  "version": "1.29.1",
+  "ecosystemVersion": "7.30.2",
+  "releaseId": "DH-20261223-OPERATIONS-CARGO-CONFIRM-7302",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261223-OPERATIONS-ETD-ETA-7300"
+  "businessReleaseId": "DH-20261223-OPERATIONS-CARGO-CONFIRM-7302"
 }

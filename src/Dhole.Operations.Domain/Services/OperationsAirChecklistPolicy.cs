@@ -54,7 +54,6 @@ public static class OperationsAirChecklistPolicy
         "ORIGIN_2027_FLIGHT" => Id(data["airlineId"]) && Present(data["airline"]) && Present(data["bookingNumber"]) &&
             PastDate(data["bookingConfirmedDate"]) && True(data["spaceConfirmed"]) && (Present(data["flight"]) || Present(data["mawb"])),
         "ORIGIN_2027_MEASUREMENTS" => Positive(data["actualWeightKg"]) is not null &&
-            Positive(data["cargoLengthCm"]) is not null && Positive(data["cargoWidthCm"]) is not null && Positive(data["cargoHeightCm"]) is not null &&
             Positive(data["volumeCbm"]) is not null && int.TryParse(Text(data["packageCount"]), out var packages) && packages > 0,
         "ORIGIN_2027_CHARGEABLE_WEIGHT" => VolumetricWeightKg(data) is decimal volumetric &&
             Positive(data["actualWeightKg"]) is decimal real && Positive(data["airChargeableWeightKg"]) is decimal chargeable &&

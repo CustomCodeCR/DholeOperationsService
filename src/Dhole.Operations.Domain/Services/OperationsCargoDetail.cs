@@ -242,16 +242,27 @@ public static class OperationsCargoDetail
         return true;
     }
 
-    public static bool CanConfirm(Detail detail, IReadOnlySet<Guid> equipmentIds)
+    // Confirmation concerns operational facts, never the presence of dimensional measurements.
+    public static string[] ConfirmationIssues(Detail detail, IReadOnlySet<Guid> equipmentIds)
     {
         var calculated = Validate(detail,equipmentIds);
-        return calculated.Length > 0 &&
-            (!IsFull(detail.Modality) || equipmentIds.All(id => calculated.Any(row => row.Line.EquipmentId == id))) &&
-            calculated.All(row => row.Line.PackageTypeId.HasValue &&
-                !string.IsNullOrWhiteSpace(row.Line.CommercialDescription) &&
-                row.GrossKg.HasValue && row.VolumeCbm.HasValue &&
-                (IsFull(detail.Modality) || row.Line.Stackable.HasValue));
+        var issues = new List<string>();
+        if (calculated.Length == 0) issues.Add("CARGO_LINES_REQUIRED");
+        if (IsFull(detail.Modality) && equipmentIds.Any(id => !calculated.Any(row => row.Line.EquipmentId == id)))
+            issues.Add("CARGO_EQUIPMENT_LINES_REQUIRED");
+        foreach (var row in calculated)
+        {
+            if (!row.Line.PackageTypeId.HasValue) issues.Add("CARGO_PACKAGE_TYPE_REQUIRED");
+            if (string.IsNullOrWhiteSpace(row.Line.CommercialDescription)) issues.Add("CARGO_DESCRIPTION_REQUIRED");
+            if (!row.GrossKg.HasValue) issues.Add("CARGO_GROSS_REQUIRED");
+            if (!row.VolumeCbm.HasValue) issues.Add("CARGO_VOLUME_REQUIRED");
+            if (!IsFull(detail.Modality) && !row.Line.Stackable.HasValue) issues.Add("CARGO_STACKABILITY_REQUIRED");
+        }
+        return issues.Distinct().ToArray();
     }
+
+    public static bool CanConfirm(Detail detail, IReadOnlySet<Guid> equipmentIds) =>
+        ConfirmationIssues(detail,equipmentIds).Length == 0;
 
     public static Detail? Read(string? json) => json is null ? null : JsonSerializer.Deserialize<Detail>(json);
 }
