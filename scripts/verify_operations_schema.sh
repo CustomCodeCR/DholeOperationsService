@@ -59,6 +59,14 @@ echo "Operations unified documentary schema verified ($COMPOSE_PROJECT)"
 transit_column="$(docker exec "$container" psql -X -A -t -v ON_ERROR_STOP=1 -U "$user" -d "$db" -c "SELECT count(*) FROM information_schema.columns WHERE table_schema='operations' AND table_name='operations_case_stages' AND column_name='transit_tracking_json' AND data_type='jsonb';" | tr -d '\r')"
 test "$transit_column" = "1" || { echo "Transit tracking migration missing" >&2; exit 1; }
 
+urgency_schema="$(docker exec "$container" psql -X -A -t -v ON_ERROR_STOP=1 -U "$user" -d "$db" -c "
+  SELECT EXISTS (SELECT 1 FROM \"__EFMigrationsHistory\" WHERE \"MigrationId\" = '202612242300_OperationsCaseUrgency')
+     AND EXISTS (SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'operations' AND table_name = 'operations_cases' AND column_name = 'is_urgent'
+          AND data_type = 'boolean' AND is_nullable = 'NO' AND column_default = 'false');" | tr -d '\r')"
+test "$urgency_schema" = "t" || { echo "Operations case urgency migration or column contract missing" >&2; exit 1; }
+echo "Operations case urgency migration verified ($COMPOSE_PROJECT)"
+
 # Verify the actual running containers, not just the rendered Compose file.
 # Never print credentials or the container environment.
 expected_workflow="${OPERATIONS_WORKFLOW_2027_ENABLED:-$(read_key OPERATIONS_WORKFLOW_2027_ENABLED)}"
