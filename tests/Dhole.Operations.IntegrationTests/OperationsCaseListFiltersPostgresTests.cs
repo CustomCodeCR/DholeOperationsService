@@ -33,7 +33,10 @@ public sealed class OperationsCaseListFiltersPostgresTests
         var queued = Stage(second, "COORDINACION_ORIGEN", "PENDING");
         var hiddenStage = Stage(hidden, "TRANSITO", "IN_PROGRESS");
         var team = new OperationsTeam { CompanyId = company, DepartmentCode = "TRANSITO", Name = "Test " + Guid.NewGuid() };
-        db.AddRange(first, second, hidden, empty, origin, transit, future, queued, hiddenStage, team);
+        var otherTeam = new OperationsTeam { CompanyId = company, DepartmentCode = "COORDINACION_ORIGEN", Name = "Test " + Guid.NewGuid() };
+        transit.TeamId = team.Id;
+        origin.TeamId = otherTeam.Id;
+        db.AddRange(first, second, hidden, empty, origin, transit, future, queued, hiddenStage, team, otherTeam);
         db.StageAssignments.Add(new OperationsStageAssignment { CaseStageId = transit.Id, TeamId = team.Id, UserId = actor });
         db.StageAssignments.Add(new OperationsStageAssignment { CaseStageId = origin.Id, TeamId = team.Id, UserId = Guid.NewGuid(), ReleasedAtUtc = DateTimeOffset.UtcNow });
         var acceptedId = Guid.NewGuid();
@@ -55,6 +58,8 @@ public sealed class OperationsCaseListFiltersPostgresTests
             Assert.AreEqual(expected, actual.Single(f => f.CaseId == c.Id).StageId);
         }
         Assert.AreEqual("IN_TRANSIT", actual.Single(f => f.CaseId == first.Id).StatusCode);
+        Assert.AreEqual(origin.Id,(await OperationsCaseListFilters.Project(cases,db,otherTeam.Id).SingleAsync(f=>f.CaseId==first.Id)).StageId);
+        Assert.AreEqual(transit.Id,(await OperationsCaseListFilters.Project(cases,db,team.Id).SingleAsync(f=>f.CaseId==first.Id)).StageId);
         Assert.AreEqual("FIN_SUPPLIER_INVOICES_PENDING", actual.Single(f => f.CaseId == first.Id).FinancialStatusCode);
         Assert.AreEqual(1, await facets.CountAsync(f => f.FinancialStatusCode == "FIN_SUPPLIER_INVOICES_PENDING"));
         Assert.AreEqual(actor, actual.Single(f => f.CaseId == first.Id).OperatorId);

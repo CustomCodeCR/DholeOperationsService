@@ -72,6 +72,26 @@ public static class OperationsOperationalStatusCatalog
         return definition.Matrix.For(modality);
     }
 
+    public static string? StageForDepartment(string department) => department switch
+    {
+        "APERTURAS" => "Aperturas",
+        "COORDINACION_ORIGEN" => "Origen",
+        "TRANSITO" => "Tránsito",
+        "FINANZAS" => "Finanzas",
+        "PANAMA" or "COSTA_RICA" => "Destino / HUB",
+        _ when OperationsItineraryPolicy.DestinationCountry(department) is not null => "Destino / HUB",
+        _ => null
+    };
+
+    /// <summary>Official filter vocabulary is independent of pagination and current counts.
+    /// Data access remains enforced by the authorized case query; financial vocabulary is restricted.</summary>
+    public static Definition[] FilterOptions(bool global, IEnumerable<string> responsibilities, bool finance)
+    {
+        var stages = responsibilities.ToHashSet(StringComparer.Ordinal);
+        return Definitions.Where(d => d.Stage == "Finanzas" ? finance && (global || stages.Contains(d.Stage)) :
+            global || stages.Contains(d.Stage) || d.Stage == "Transversal" && stages.Count > 0).ToArray();
+    }
+
     /// <summary>Do not offer new or technical statuses as filters before a real,
     /// authorized case projection reports them.</summary>
     public static Definition[] Observed(IEnumerable<string> observedCodes)

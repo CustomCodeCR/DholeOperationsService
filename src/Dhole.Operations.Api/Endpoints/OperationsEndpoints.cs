@@ -481,7 +481,15 @@ public static class OperationsEndpoints
                 OperationsCaseAccess.HasScope(http.User,"operations.case.read-all") ||
                 (OperationsCaseAccess.HasScope(http.User,"operations.closure.financial.approve") &&
                  await db.TeamMembers.AnyAsync(m=>m.UserId==actor.Value && m.Team.IsActive && m.Team.CompanyId==company && m.Team.DepartmentCode=="FINANZAS",ct));
-            var facets = OperationsCaseListFilters.Project(query, db);
+            var facets = OperationsCaseListFilters.Project(query, db, teamId);
+            var globalCatalog = teamId is null && (isAdmin || OperationsCaseAccess.HasGlobalCaseAccess(http.User) ||
+                OperationsCaseAccess.HasScope(http.User, "operations.case.read-all"));
+            var teamDepartments = await db.Teams.AsNoTracking()
+                .Where(t=>t.IsActive && (isAdmin || t.CompanyId==company) &&
+                    (teamId.HasValue ? t.Id==teamId && (isAdmin || OperationsCaseAccess.HasGlobalCaseAccess(http.User) ||
+                        OperationsCaseAccess.HasScope(http.User,"operations.case.read-all") || t.Members.Any(m=>m.UserId==actor.Value)) :
+                        t.Members.Any(m=>m.UserId==actor.Value)))
+                .Select(t=>t.DepartmentCode).Distinct().ToArrayAsync(ct);
             string[]? availableStatuses = null;
             Dictionary<Guid, string>? availableOperators = null;
             if (includeFilterOptions == true)
@@ -489,8 +497,13 @@ public static class OperationsEndpoints
                 availableStatuses = await facets.GroupBy(f => f.StatusCode)
                     .OrderBy(group => group.Min(f => f.OperationalBlock)).ThenBy(group => group.Key)
                     .Select(group => group.Key).ToArrayAsync(ct);
-                if (canSeeFinance)
+                if (canSeeFinance && (teamId is null || teamDepartments.Contains("FINANZAS")))
                     availableStatuses = availableStatuses.Concat(await facets.Where(f=>f.FinancialStatusCode!=null).Select(f=>f.FinancialStatusCode!).Distinct().ToArrayAsync(ct)).Distinct().ToArray();
+                var responsibilities = OperationsOperationalStatusCatalog.Observed(availableStatuses).Select(d=>d.Stage)
+                    .Concat(teamDepartments.Select(OperationsOperationalStatusCatalog.StageForDepartment).OfType<string>());
+                availableStatuses = OperationsOperationalStatusCatalog.FilterOptions(globalCatalog, responsibilities,
+                    canSeeFinance && (teamId is null || teamDepartments.Contains("FINANZAS")))
+                    .Select(d=>d.Code).ToArray();
                 var ids = await facets.Where(f => f.OperatorId.HasValue).Select(f => f.OperatorId!.Value).Distinct().ToArrayAsync(ct);
                 availableOperators = await labels.ReadDocumentActorsAsync(ids, ct);
                 foreach (var id in ids)
@@ -578,7 +591,7 @@ public static class OperationsEndpoints
             var total = await query.CountAsync(ct);
             var openDates = OperationsOpenTransitDate.Project(db);
             var rows = from c in query
-                join f in OperationsCaseListFilters.Project(db.Cases, db) on c.Id equals f.CaseId
+                join f in OperationsCaseListFilters.Project(db.Cases, db, teamId) on c.Id equals f.CaseId
                 join d in scheduleDates on f.CaseId equals d.CaseId
                 let openEta = openDates.Where(l => l.TransitStageId == f.StageId).Select(l => l.Eta).FirstOrDefault()
                 let relevantDate = f.OperationalBlock == 20 ? d.CargoReady : f.OperationalBlock == 30 ? d.WarehouseEntry :

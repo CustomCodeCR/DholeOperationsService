@@ -33,7 +33,7 @@ public static class OperationsCaseListFilters
         public DateTimeOffset? ActualDeparture { get; init; }
     }
 
-    public static IQueryable<Facet> Project(IQueryable<OperationsCase> authorized, OperationsDbContext db)
+    public static IQueryable<Facet> Project(IQueryable<OperationsCase> authorized, OperationsDbContext db, Guid? responsibilityTeamId = null)
     {
         // Lateral terms keep the responsibility and status expressions from being expanded at each sort key.
         var facets = db.Database.SqlQueryRaw<Facet>("""
@@ -103,7 +103,7 @@ public static class OperationsCaseListFilters
                         WHEN flags.cargo AND s.status = 'COMPLETED' THEN 5
                         ELSE 6 END AS rank
                 ) responsibility
-                WHERE s.case_id = c.id AND responsibility.rank < 6
+                WHERE s.case_id = c.id AND responsibility.rank < 6 AND ({1} = '00000000-0000-0000-0000-000000000000'::uuid OR s.team_id = {1})
                 ORDER BY responsibility.rank,
                     CASE WHEN flags.destination THEN 3 WHEN s.department_code = 'TRANSITO' THEN 2
                         WHEN s.department_code = 'COORDINACION_ORIGEN' THEN 1 ELSE 0 END DESC,
@@ -124,6 +124,7 @@ public static class OperationsCaseListFilters
                     WHEN c.status = 'CANCELLED' THEN 'CANCELLED'
                     WHEN origin.status_code = 'IN_TRANSIT' AND stage.status NOT IN ('COMPLETED', 'SKIPPED') THEN 'ORIGIN_TRANSFER_PENDING'
                     WHEN NULLIF(origin.status_code, '') IS NOT NULL THEN origin.status_code
+                    WHEN stage.department_code = 'COORDINACION_ORIGEN' AND stage.status IN ('READY','IN_PROGRESS') THEN 'ORIGIN_COORDINATION'
                     WHEN stage.department_code = 'TRANSITO' AND stage.status = 'IN_PROGRESS' THEN 'IN_TRANSIT'
                     WHEN stage.department_code = 'FINANZAS' AND EXISTS (
                         SELECT 1 FROM operations.operations_case_stages d
@@ -164,7 +165,7 @@ public static class OperationsCaseListFilters
                     AND c.status = 'PENDING_VALIDATION' AND stage.department_code = 'APERTURAS'
                 ORDER BY v.slot, v.id LIMIT 1
             ) validator ON true
-            """, (object)Destinations);
+            """, (object)Destinations, responsibilityTeamId ?? Guid.Empty);
 
         return from c in authorized
                join f in facets on c.Id equals f.CaseId
