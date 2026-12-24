@@ -1,3 +1,7 @@
+## [1.32.0] - 2026-12-24
+
+- Amplía el filtro de trámites en PostgreSQL con contenedores y furgones, GCF, MBL/MAWB, PO y Booking. Conserva los permisos de expediente, etapa y documento y la paginación existente.
+
 ## [1.31.2] - 2026-12-24
 
 - Valida y guarda el identificador SRM de las aerolíneas en el expediente y en cada tramo aéreo.
