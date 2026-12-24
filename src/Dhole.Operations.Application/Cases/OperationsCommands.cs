@@ -22,7 +22,7 @@ public sealed record ChangeOperationCaseCustomerCommand(
     Guid CaseId, Guid AccountId, Guid? DivisionId, string Reason, long ExpectedVersion);
 
 public sealed record AssignStageCommand(
-    Guid CaseId, Guid StageId, Guid ActorUserId, bool RepairRegionalOrigin = false, bool RepairRegionalRoad = false);
+    Guid CaseId, Guid StageId, Guid ActorUserId, bool RepairRegionalOrigin = false, bool RepairRegionalRoad = false, bool RecoverValidatedOrigin = false);
 
 public sealed record RegisterDocumentCommand(
     Guid CaseId, string DocumentTypeCode, Guid StorageFileId,
