@@ -301,7 +301,12 @@ public static class OperationsPreparationEndpoints
             if (actor is null || !OperationsCaseAccess.HasScope(http.User, "operations.internal-note.read") ||
                 !await access.CanAccessLegacyOriginNotesAsync(id, http.User, ct))
                 return Results.Forbid();
-            var notes = await db.InternalNotes.AsNoTracking().Where(x => x.CaseId == id && x.OwnerTeamId == null)
+            var originIds = await db.CaseStages.AsNoTracking().Where(s => s.CaseId == id && s.DepartmentCode == "COORDINACION_ORIGEN")
+                .Select(s => s.Id).ToArrayAsync(ct);
+            var notes = await db.InternalNotes.AsNoTracking().Where(x => x.CaseId == id &&
+                (x.OwnerTeamId == null && x.CaseStageId == null ||
+                 x.CaseStageId.HasValue && originIds.Contains(x.CaseStageId.Value) &&
+                 (x.OwnerTeamId == null || db.CaseStages.Any(s => s.Id == x.CaseStageId && s.TeamId == x.OwnerTeamId))))
                 .OrderByDescending(x => x.CreatedAtUtc).Take(100)
                 .Select(x => new { x.Id, x.Body, x.CreatedBy, x.CreatedAtUtc, x.UpdatedAtUtc, x.Version })
                 .ToArrayAsync(ct);
@@ -321,17 +326,22 @@ public static class OperationsPreparationEndpoints
                 return Results.Forbid();
             if (string.IsNullOrWhiteSpace(input.Body) || input.Body.Length > 10000)
                 return Results.BadRequest(new { code = "INVALID_INTERNAL_NOTE" });
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
+            await OperationsStageChecklistGate.LockAsync(db,id,ct);
+            var stage = await db.CaseStages.AsNoTracking().SingleOrDefaultAsync(s => s.CaseId == id && s.DepartmentCode == "COORDINACION_ORIGEN" && s.TeamId != null,ct);
+            if (stage is null || !await access.CanEditAssignedStageAsync(stage.Id,http.User,ct)) return Results.Forbid();
             var note = new OperationsInternalNote
             {
-                CaseId = id, CreatedBy = actor.Value, Body = input.Body.Trim()
+                CaseId = id, CaseStageId = stage.Id, OwnerTeamId = stage.TeamId, CreatedBy = actor.Value, Body = input.Body.Trim()
             };
             db.InternalNotes.Add(note);
             // Never send confidential note content through central AuditLogs, SignalR or customer email.
-            OperationsAuditWriter.Case(db, id, null, actor.Value,
-                "operations.internal-note.created", null, new { note.Id });
+            OperationsAuditWriter.Case(db, id, stage.Id, actor.Value,
+                "operations.internal-note.created", null, new { note.Id, note.OwnerTeamId });
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.collaboration.changed.v1",
                 JsonSerializer.Serialize(new { caseId = id })));
             await db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
             return Results.Created($"/api/operations/cases/{id}/internal-notes/{note.Id}",
                 new { note.Id, note.CreatedAtUtc });
         });

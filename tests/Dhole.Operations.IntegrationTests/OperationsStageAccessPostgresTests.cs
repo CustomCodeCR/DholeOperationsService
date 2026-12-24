@@ -88,6 +88,10 @@ public sealed class OperationsStageAccessPostgresTests
         Assert.IsTrue(await access.CanReadAsync(operation.Id, user, ct));
         Assert.IsTrue(await access.CanReadTrackingStageAsync(operation.Id, "TRANSITO", user, ct));
         Assert.IsFalse(await access.CanReadTrackingStageAsync(operation.Id, "COORDINACION_ORIGEN", user, ct));
+        Assert.IsTrue(await access.CanReadStageInstanceAsync(operation.Id, transit.Id, user, ct));
+        Assert.IsFalse(await access.CanReadStageInstanceAsync(operation.Id, origin.Id, user, ct));
+        Assert.IsFalse(await access.CanReadStageInstanceAsync(Guid.NewGuid(), transit.Id, user, ct));
+        Assert.IsFalse(await access.CanReadStageInstanceAsync(operation.Id, transit.Id, User(actor, Guid.NewGuid()), ct));
         var http = new DefaultHttpContext { User = user };
         Assert.IsFalse(await OperationsWorkflow2027Endpoints.CanPlanAsync(http, db, operation, ct));
         http.User = User(actor, company, "operations.case.read operations.case.read-all operations.transit.read operations.transit.update dhole.operations.itinerary.save-draft dhole.operations.workflow.prepare");
@@ -256,6 +260,9 @@ public sealed class OperationsStageAccessPostgresTests
         var permissions = await OperationsCollaborationEndpoints.Permissions(operation.Id, context, access, db, CancellationToken.None);
         Assert.IsTrue(permissions.Single(t => t.Id == originTeam.Id).CanCreateNote, "Assigned operator can post an internal note.");
         Assert.IsFalse(permissions.Single(t => t.Id == originTeam.Id).CanNote, "Posting does not grant private attachment access.");
+        var noteStages = await OperationsCollaborationEndpoints.NoteStagesAsync(operation.Id, context, access, db, permissions, CancellationToken.None);
+        Assert.IsTrue(noteStages.Any(s => s.StageId == origin.Id && s.TeamId == originTeam.Id && s.CanCreate));
+        Assert.IsTrue(noteStages.Any(s => s.StageId == transit.Id && s.TeamId == transitTeam.Id && s.CanCreate));
         Assert.IsFalse(await access.CanAccessLegacyOriginNotesAsync(operation.Id, user, CancellationToken.None),
             "An assigned operator must not read leadership-only Origin notes.");
         originMember.RoleCode = OperationsTeamResponsibility.OriginSupervisor;

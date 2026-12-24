@@ -70,7 +70,7 @@ public static class OperationsCaseWorkspaceEndpoints
 
     private static readonly string[] DepartmentTabs =
     [
-        "COORDINACION_ORIGEN", "DOCUMENTACION", "TRANSITO", "PANAMA", "COSTA_RICA", "FINANZAS"
+        "APERTURAS", "COORDINACION_ORIGEN", "DOCUMENTACION", "TRANSITO", "PANAMA", "COSTA_RICA", "FINANZAS"
     ];
 
     public static IEndpointRouteBuilder MapOperationsCaseWorkspaceEndpoints(this IEndpointRouteBuilder app)
@@ -138,7 +138,13 @@ public static class OperationsCaseWorkspaceEndpoints
                             departmentRead, departmentRead && level == "EDITABLE");
                 }
                 if (code == "DOCUMENTACION")
-                    level = await access.CanWorkDocumentationAsync(id, http.User, ct) ? "EDITABLE" : "READ_ONLY";
+                    level = DepartmentNavigationLevel(OperationsCaseAccess.IsSystemAdministrator(http.User),
+                        await access.IsCaseLeadershipAsync(id, http.User, ct) || await access.IsDocumentationMemberAsync(id, http.User, ct),
+                        await access.CanWorkDocumentationAsync(id, http.User, ct));
+                if (code is "APERTURAS" or "PANAMA" or "COSTA_RICA" or "FINANZAS")
+                    level = DepartmentNavigationLevel(OperationsCaseAccess.IsSystemAdministrator(http.User),
+                        stage is not null && await access.CanReadStageInstanceAsync(id, stage.Id, http.User, ct),
+                        code == "APERTURAS" && canEditSummary);
                 if (code == "TRANSITO" && directNonMaritime)
                 {
                     // The section is independent; its authority is the existing Origin assignment.
@@ -173,7 +179,7 @@ public static class OperationsCaseWorkspaceEndpoints
             if (!await access.CanReadAsync(id, http.User, ct))
                 return Results.Ok(new { caseId = id, contractVersion = 2, tabs = new[] { new { code = "DOCUMENTACION", accessLevel = await access.CanWorkDocumentationAsync(id, http.User, ct) ? "EDITABLE" : "READ_ONLY" } }, destinationStages = Array.Empty<object>(), transitOwnerDepartment = "TRANSITO" });
             var admin = OperationsCaseAccess.IsSystemAdministrator(http.User);
-            var company = admin ? null : await access.ResolveCompanyIdAsync(http.User, ct);
+            var leadership = await access.IsCaseLeadershipAsync(id, http.User, ct);
             var cases = db.Cases.AsNoTracking().Where(c => c.Id == id);
             var stages = await db.CaseStages.AsNoTracking()
                 .Where(s => s.CaseId == id && s.Status != "SKIPPED")
@@ -185,9 +191,10 @@ public static class OperationsCaseWorkspaceEndpoints
             async Task<bool> CanReadDepartment(string code, bool hasPermission)
             {
                 if (!hasPermission || !stages.Any(s => s.DepartmentCode == code)) return false;
-                if (admin) return true; // Case-wide admin ACL was verified before projecting department history.
-                return await access.FilterVisibleCases(cases, http.User, company,
-                    department: code).AnyAsync(ct);
+                if (leadership) return true;
+                foreach (var stage in stages.Where(s => s.DepartmentCode == code))
+                    if (await access.CanReadStageInstanceAsync(id, stage.Id, http.User, ct)) return true;
+                return false;
             }
 
             var canEditSummary = await CanEditApertureAsync(id, actor.Value, http, access, db, ct);
@@ -257,7 +264,8 @@ public static class OperationsCaseWorkspaceEndpoints
                     OperationsItineraryPolicy.IsDestinationForCase(department, podCountry,
                         transfers.Any(t => t.DestinationStageId == s.Id && t.ToCountryCode == country) ||
                         s.Status != "WAITING_ARRIVAL" && (s.DepartmentCode==OperationsDestinationCommonPolicy.RegionalCrDepartment ? OperationsDestinationCommonPolicy.RegionalCrRoute(operation) : OperationsDestinationCommonPolicy.LocalExport(operation,country)) && OperationsDestinationCommonPolicy.Read(s.DestinationCommonJson).ContainsKey(OperationsDestinationCommonPolicy.LocalExportKey))))
-                    destinationStages.Add(new { stageId = stage.Id, countryCode = country, stageStatus = stage.Status });
+                    if (leadership || await access.CanReadStageInstanceAsync(id, stage.Id, http.User, ct))
+                        destinationStages.Add(new { stageId = stage.Id, countryCode = country, stageStatus = stage.Status });
             }
 
             // Case readers with the final-country grant may preview generic planned rules
@@ -265,10 +273,7 @@ public static class OperationsCaseWorkspaceEndpoints
             var finalCountry = OperationsOriginRouting.Country(podCountry, null);
             var destinationPreview = finalCountry != null &&
                 OperationsWorkflow2027Policy.SupportedDestination(finalCountry, operation) &&
-                (admin || OperationsCaseAccess.HasGlobalCaseAccess(http.User) ||
-                    Has("operations.destination.read") && (Has("operations.destination.all") || Has("operations.destination." + finalCountry.ToLowerInvariant())) ||
-                    finalCountry == "CR" && Has("operations.costa-rica.manage") ||
-                    finalCountry == "PA" && Has("operations.panama.manage"));
+                leadership;
 
             // No access to the legacy unfiltered commercial projection is implied.
             // The new QUO view is locked until its resource-scoped contract exists.
@@ -277,7 +282,7 @@ public static class OperationsCaseWorkspaceEndpoints
             {
                 new { code = "RESUMEN", accessLevel = canEditSummary ? "EDITABLE" : "READ_ONLY" },
                 new { code = "QUO", accessLevel = "LOCKED" },
-                new { code = "DOCUMENTACION", accessLevel = await access.CanWorkDocumentationAsync(id, http.User, ct) ? "EDITABLE" : "READ_ONLY" },
+                new { code = "DOCUMENTACION", accessLevel = DepartmentNavigationLevel(admin, leadership || await access.IsDocumentationMemberAsync(id, http.User, ct), await access.CanWorkDocumentationAsync(id, http.User, ct)) },
                 new { code = "COORDINACION_ORIGEN", accessLevel = DepartmentNavigationLevel(admin, originRead, operation.Status != "CANCELLED" && originEdit) },
                 new { code = "TRANSITO", accessLevel = DepartmentNavigationLevel(admin, transitRead, operation.Status != "CANCELLED" && transitEdit) },
                 new { code = "DESTINO", accessLevel = DepartmentNavigationLevel(admin, destinationStages.Count > 0 || destinationPreview, false) }
@@ -331,12 +336,17 @@ public static class OperationsCaseWorkspaceEndpoints
                 .Where(m => m.CaseId == id && !documentOnly).OrderBy(m => m.PlannedAtUtc)
                 .Select(m => new { m.Id, m.CaseStageId, m.MilestoneCode, m.Title,
                     m.Status, m.PlannedAtUtc, m.ActualAtUtc }).ToArrayAsync(ct);
-            var taskTeamIds = (await OperationsCollaborationEndpoints.Permissions(id,http,access,db,ct))
-                .Where(t => t.CanFollow).Select(t => t.Id).ToArray();
+            var taskPermissions = await OperationsCollaborationEndpoints.Permissions(id,http,access,db,ct);
+            var taskTeamIds = taskPermissions.Where(t => t.CanFollow).Select(t => t.Id).ToArray();
+            var readableStageIds = new List<Guid>();
+            foreach (var stage in stages)
+                if (await access.CanReadStageInstanceAsync(id,stage.Id,http.User,ct)) readableStageIds.Add(stage.Id);
             var retired = OperationsChecklistPolicy.RetiredRuleCodes;
             var tasks = await db.CaseTasks.AsNoTracking().Where(t => t.CaseId == id && (t.RuleCode == null || !retired.Contains(t.RuleCode)) &&
                     (!documentOnly || db.CaseStages.Any(ds => ds.Id == t.CaseStageId && ds.DepartmentCode == "DOCUMENTACION")) &&
-                    (!t.OwnerTeamId.HasValue || taskTeamIds.Contains(t.OwnerTeamId.Value)))
+                    (t.CaseStageId.HasValue && readableStageIds.Contains(t.CaseStageId.Value) &&
+                     (!t.OwnerTeamId.HasValue || taskTeamIds.Contains(t.OwnerTeamId.Value)) ||
+                     t.CaseStageId == null && t.OwnerTeamId.HasValue && taskTeamIds.Contains(t.OwnerTeamId.Value)))
                 .OrderBy(t => t.DueAtUtc)
                 .Select(t => new { t.Id, t.CaseStageId, t.Title, t.Details,
                     t.Status, t.Priority, t.AssignedUserId, t.DueAtUtc,
@@ -369,7 +379,12 @@ public static class OperationsCaseWorkspaceEndpoints
                 .ToArrayAsync(ct);
             var currentStageId = OperationsResponsibilityPolicy.Select(stages.Select(s =>
                 new OperationsResponsibilityPolicy.Stage(s.Id, s.DepartmentCode, s.Status, s.StartedAtUtc)));
-            return Results.Ok(new { caseId = id, currentStageId, stages, validators, quotes, milestones, tasks, commercialData, quoteDocumentStorageIds, people, relatedCases });
+            var summaryLegs = await db.ItineraryLegs.AsNoTracking().Where(l => l.CaseId == id && l.Status != "CANCELLED" && !documentOnly)
+                .OrderBy(l => l.Sequence).Select(l => new { l.Id, l.Sequence, l.TransitStageId, l.DestinationStageId,
+                    l.DestinationKind, l.FromLabel, l.ToLabel, l.Status, l.TransportCode, l.EstimatedDepartureAtUtc,
+                    l.EstimatedArrivalAtUtc, l.EstimatedDepartureOffsetMinutes, l.EstimatedArrivalOffsetMinutes,
+                    l.ActualDepartureAtUtc, l.ActualArrivalAtUtc }).ToArrayAsync(ct);
+            return Results.Ok(new { caseId = id, currentStageId, stages, summaryLegs, validators, quotes, milestones, tasks, commercialData, quoteDocumentStorageIds, people, relatedCases });
         });
 
         // Provisional read-only Origin cost contract. The legacy contract remains

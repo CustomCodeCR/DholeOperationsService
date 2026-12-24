@@ -258,6 +258,35 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
         => (IsSystemAdministrator(user) || await IsDocumentationMemberAsync(caseId, user, ct)) &&
             await db.Cases.AsNoTracking().AnyAsync(c => c.Id == caseId && c.Status != "CANCELLED" && c.Status != "COMPLETED", ct);
 
+    /// <summary>Exact resource ACL for stage-private data. Case list/read-all is not a stage grant.
+    /// Completed stages remain readable by their actual team/assignee; no new write permission.</summary>
+    public async Task<bool> CanReadStageInstanceAsync(Guid caseId, Guid stageId, ClaimsPrincipal user, CancellationToken ct)
+    {
+        var actor = UserId(user);
+        if (!actor.HasValue || !HasScope(user, "operations.case.read")) return false;
+        var stage = await db.CaseStages.AsNoTracking().Where(s => s.Id == stageId && s.CaseId == caseId && s.Status != "SKIPPED")
+            .Select(s => new { s.Id, s.TeamId, s.DepartmentCode, s.Status, s.Case.CompanyId }).SingleOrDefaultAsync(ct);
+        if (stage is null) return false;
+        var documentation = stage.DepartmentCode == "DOCUMENTACION";
+        if (!(documentation ? await CanReadDocumentAsync(caseId, user, ct) : await CanReadAsync(caseId, user, ct))) return false;
+        if (IsSystemAdministrator(user) || await IsCaseLeadershipAsync(caseId, user, ct)) return true;
+        if (!stage.TeamId.HasValue) return false;
+        var owner = stage.TeamId.Value;
+        var member = db.TeamMembers.AsNoTracking().Where(m => m.UserId == actor.Value && m.Team.IsActive &&
+            m.Team.CompanyId == stage.CompanyId);
+        // Existing explicit Origin supervisory grant remains valid.
+        if (stage.DepartmentCode == "COORDINACION_ORIGEN" && HasScope(user, "operations.origin.read-all") &&
+            await member.AnyAsync(m => m.Team.DepartmentCode == "COORDINACION_ORIGEN" &&
+                m.RoleCode == OperationsTeamResponsibility.OriginSupervisor, ct)) return true;
+        if (!await member.AnyAsync(m => m.TeamId == owner, ct)) return false;
+        if (await member.AnyAsync(m => m.TeamId == owner && m.IsSupervisor, ct)) return true;
+        if (documentation && await IsDocumentationMemberAsync(caseId, user, ct)) return true;
+        if (stage.DepartmentCode == "APERTURAS" &&
+            await db.ApertureValidations.AnyAsync(v => v.CaseStageId == stageId && v.TeamId == owner && v.UserId == actor.Value, ct)) return true;
+        return await db.StageAssignments.AnyAsync(a => a.CaseStageId == stageId && a.TeamId == owner &&
+            a.UserId == actor.Value && (stage.Status == "COMPLETED" || stage.Status == "CANCELLED" || a.ReleasedAtUtc == null), ct);
+    }
+
     /// <summary>Tracking history is readable after the responsible stage completes.
     /// This never grants case-wide access, changes assignment, or authorizes a write.</summary>
     public async Task<bool> CanReadTrackingStageAsync(Guid caseId, string department, ClaimsPrincipal user, CancellationToken ct)
