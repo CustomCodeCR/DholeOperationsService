@@ -28,10 +28,12 @@ public sealed class OperationsOriginTransferPostgresTests
     }
 
     [TestMethod]
-    [DataRow("PENDING", false)]
-    [DataRow("IN_PROGRESS", false)]
-    [DataRow("PENDING", true)]
-    public async Task ValidatedAutomaticActiveOriginRecoversWithoutReplacingExistingOwnership(string status, bool existing)
+    [DataRow("PENDING", false, "AUTOMATIC", true)]
+    [DataRow("IN_PROGRESS", false, "AUTOMATIC", true)]
+    [DataRow("PENDING", true, "AUTOMATIC", true)]
+    [DataRow("PENDING", false, "MANUAL", false)]
+    [DataRow("IN_PROGRESS", false, "AUTOMATIC", false)]
+    public async Task ValidatedAutomaticActiveOriginRecoversWithoutReplacingExistingOwnership(string status, bool existing, string apertureType, bool approved)
     {
         await using var db = Db();
         await db.Database.MigrateAsync();
@@ -40,16 +42,18 @@ public sealed class OperationsOriginTransferPostgresTests
             new CreateManualCaseCommand(company, Guid.NewGuid(), Guid.NewGuid(), "FCL", 1, 2m, reviewer, "JP", "CR"), CancellationToken.None);
         var operation = await db.Cases.SingleAsync(x => x.Id == created.Id);
         operation.Status = "ACTIVE";
-        operation.ApertureType = "AUTOMATIC";
-        operation.OpeningDataJson = """{"source":"PRICING","shipmentType":"FCL","transportType":"MARITIME"}""";
+        operation.ApertureType = apertureType;
+        operation.OpeningDataJson = apertureType == "MANUAL"
+            ? """{"openingValidationVersion":6,"operationDirection":"IMPORT","shipmentType":"FCL","transportType":"MARITIME"}"""
+            : """{"source":"PRICING","shipmentType":"FCL","transportType":"MARITIME"}""";
         var opening = await db.CaseStages.SingleAsync(s => s.CaseId == created.Id && s.DepartmentCode == "APERTURAS");
-        opening.Status = "COMPLETED";
+        opening.Status = apertureType == "MANUAL" ? "SKIPPED" : "COMPLETED";
         var openingTeam = new OperationsTeam { CompanyId = company, DepartmentCode = "APERTURAS", Name = "Reviewer" };
         var team = new OperationsTeam { CompanyId = company, DepartmentCode = "COORDINACION_ORIGEN",
             Name = Dhole.Operations.Domain.Services.OperationsOriginRouting.FclTeam,
             Members = [new OperationsTeamMember { UserId = operatorId }] };
         db.Teams.AddRange(openingTeam, team);
-        db.ApertureValidations.Add(new OperationsApertureValidation { CaseStageId = opening.Id, TeamId = openingTeam.Id,
+        if (approved) db.ApertureValidations.Add(new OperationsApertureValidation { CaseStageId = opening.Id, TeamId = openingTeam.Id,
             UserId = reviewer, AssignedBy = reviewer, Slot = 1, Status = "APPROVED", ReviewedAtUtc = DateTimeOffset.UtcNow });
         var origin = new OperationsCaseStage { CaseId = created.Id, DepartmentCode = "COORDINACION_ORIGEN", Status = status };
         db.CaseStages.Add(origin);
