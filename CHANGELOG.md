@@ -1,3 +1,7 @@
+## [1.35.0] - 2026-12-24 (MINOR; candidato Fase 2)
+
+- Plan de itinerario dinámico de solo lectura: tramos verificados, múltiples HUB explícitos, asignación de equipos por empresa, matriz regional, identidad estable y vista previa autorizada. Sin activación ni persistencia del flujo.
+
 ## [1.34.0] - 2026-12-24 (MINOR; candidato Fase 1)
 
 - Motor puro de alcance operativo basado en el snapshot comercial; identifica etapas aplicables, límites, cobertura y datos pendientes de revisión. No activa el flujo ni modifica expedientes.

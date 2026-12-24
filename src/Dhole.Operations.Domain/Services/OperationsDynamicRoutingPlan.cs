@@ -1,0 +1,172 @@
+using System.Security.Cryptography;
+using System.Text;
+using Dhole.Operations.Domain.Models;
+
+namespace Dhole.Operations.Domain.Services;
+
+public sealed record DynamicRoutingStage(Guid Id, int Sequence, string Kind, Guid LocationId, string Country,
+    Guid? LegId, string Transport, string? Shipment, string Department, Guid? TeamId, string? TeamName,
+    string State, DateTimeOffset? PlannedStart, DateTimeOffset? PlannedEnd, DateTimeOffset? ActualStart,
+    DateTimeOffset? ActualEnd, Guid? PreviousStageId, bool RequiresTeamTransfer);
+public sealed record DynamicRoutingPlan(Guid CaseId, long CaseVersion, DynamicRoutingStage[] Stages,
+    Guid[] ParticipatingTeamIds, string[] ReviewReasons)
+{
+    public bool RequiresReview => ReviewReasons.Length != 0;
+}
+
+/// <summary>Read-only physical plan. Stage identity is instance-based, never the legacy department key.</summary>
+public static class OperationsDynamicRoutingPlan
+{
+    private const string Origin = "COORDINACION_ORIGEN";
+    public static DynamicRoutingPlan Build(OperationsCase operation, ResolvedRoutingScope resolved,
+        IReadOnlyList<OperationsItineraryLeg> itinerary, IReadOnlyDictionary<Guid, OperationsItineraryPolicy.Location> locations,
+        IReadOnlyCollection<OperationsTeam> teams, IReadOnlyCollection<OperationsAssignmentRule> rules,
+        IReadOnlySet<Guid> approvedServices, IReadOnlyDictionary<Guid, string>? legShipments = null)
+    {
+        var stages = new List<DynamicRoutingStage>();
+        var review = new List<string>();
+        DynamicRoutingPlan Result() => new(operation.Id, operation.Version, stages.ToArray(),
+            stages.Where(s => s.TeamId.HasValue).Select(s => s.TeamId!.Value).Distinct().ToArray(), review.Distinct().ToArray());
+        DynamicRoutingPlan Invalid(string reason) { review.Add(reason); stages.Clear(); return Result(); }
+        if (resolved.Commercial is not { } scope) { review.AddRange(resolved.ReviewReasons); return Result(); }
+        review.AddRange(scope.ReviewReasons);
+        var commercialMode = scope.TransportType == "AIR" ? "AIR" : OperationsOriginRouting.RoutingModality(scope.ShipmentMode);
+        if (commercialMode is not ("FCL" or "LCL" or "AIR" or "FTL" or "LTL")) return Invalid("UNSUPPORTED_SHIPMENT");
+        if (!locations.TryGetValue(scope.Pol.Id, out var pol) || !locations.TryGetValue(scope.Poe.Id, out var poe) ||
+            !locations.TryGetValue(scope.Pod?.Id ?? scope.Poe.Id, out var pod)) return Invalid("LOCATION_UNVERIFIED");
+        static Guid Canonical(OperationsItineraryPolicy.Location p) => p.CanonicalId ?? p.Id;
+        static bool Same(OperationsItineraryPolicy.Location a, OperationsItineraryPolicy.Location b) => Canonical(a) == Canonical(b);
+        var onward = scope.Delivery && scope.Inland && !Same(poe, pod);
+        if (!Same(poe,pod) && !onward && poe.CountryCode != pod.CountryCode) review.Add("ONWARD_SCOPE_UNRESOLVED");
+        var final = scope.Delivery && (onward || poe.CountryCode == pod.CountryCode) ? pod : poe;
+        var legs = itinerary.OrderBy(l => l.Sequence).ToArray();
+        if (legs.Length > 100 || legs.Any(l => l.Id == Guid.Empty || l.CaseId != operation.Id) ||
+            legs.Select(l => l.Id).Distinct().Count() != legs.Length ||
+            legs.Select(l => l.Sequence).Distinct().Count() != legs.Length) return Invalid("INVALID_LEG_IDENTITY");
+        var synthetic = false;
+        if (legs.Length == 0 && scope.International && !onward && Same(final,poe) && !Same(pol,poe))
+        {
+            synthetic = true;
+            legs = [new() { Id = Stable(operation.Id, "MAIN", Canonical(pol), Canonical(poe)), CaseId = operation.Id,
+                Sequence = 1, FromLocationId = pol.Id, ToLocationId = poe.Id, TransportCode = scope.TransportType }];
+        }
+        if (legs.Length == 0 && onward) review.Add("ONWARD_PHYSICAL_ROUTE_REQUIRED");
+        if (legs.Length == 0 && scope.International && !Same(pol,poe)) review.Add("PHYSICAL_ROUTE_REQUIRED");
+        var entryIndex = -1;
+        for (var i = 0; i < legs.Length; i++)
+        {
+            var leg = legs[i];
+            if (!locations.TryGetValue(leg.FromLocationId, out var from) || !locations.TryGetValue(leg.ToLocationId, out var to) ||
+                Same(from,to) || !OperationsItineraryPolicy.Country(from.CountryCode) || !OperationsItineraryPolicy.Country(to.CountryCode))
+                return Invalid("LOCATION_UNVERIFIED");
+            if (!OperationsItineraryPolicy.Compatible(leg.TransportCode, from.TerminalType, to.TerminalType))
+                return Invalid("TRANSPORT_LOCATION_MISMATCH");
+            if (i > 0 && !Same(locations[legs[i-1].ToLocationId],from)) return Invalid("ROUTE_DISCONTINUITY");
+            if (i == 0 && !Same(from,pol) && (scope.International || !Same(from,poe))) return Invalid("ROUTE_START_MISMATCH");
+            if (Same(from,poe) && entryIndex < 0) entryIndex = i;
+            if (Same(to,poe) && entryIndex < 0) entryIndex = i+1;
+            if (leg.DestinationKind is not ("NONE" or "FINAL" or "ENTRY_TRANSFER")) return Invalid("INVALID_DESTINATION_KIND");
+            if (leg.DestinationKind == "FINAL" && i != legs.Length-1) return Invalid("FINAL_NOT_LAST");
+            if (leg.DestinationKind == "ENTRY_TRANSFER" && (leg.DestinationServiceLineId is not Guid service || !approvedServices.Contains(service)))
+                return Invalid("HUB_SERVICE_UNVERIFIED");
+        }
+        if (legs.Length > 0 && (entryIndex < 0 || !Same(locations[legs[^1].ToLocationId],final)))
+            return Invalid("ROUTE_END_OR_ENTRY_MISMATCH");
+        var eligible = teams.Where(t => t.IsActive && t.CompanyId == operation.CompanyId &&
+            !OperationsOriginRouting.IsRetiredTeam(t.DepartmentCode,t.Name)).ToArray();
+        static (string Department,string? Name) Local(string country) => (OperationsItineraryPolicy.DestinationDepartment(country), country switch
+        { "PA" => "Operaciones Panamá", "CR" => "Operaciones Costa Rica", "GT" => "Operaciones Guatemala",
+          "HN" => "Operaciones Honduras", "NI" => "Operaciones Nicaragua", "SV" => "Operaciones El Salvador",
+          "CO" => "Operaciones Colombia", "CW" => "Operaciones Curazao", _ => null });
+        static (string Department,string? Name) Regional() => (Origin,OperationsOriginRouting.CentralAmericaTeam);
+        static bool RoadRegional(string from,string to) => OperationsOriginRouting.IsRegionalRoad("FTL",from,to);
+        static bool PanamaRoad(string from,string to) => OperationsOriginRouting.IsCentralAmericanRoad("FTL",from,to) && (from == "PA" || to == "PA");
+        (string Department,string? Name) Ownership(string kind,string transport,string? mode,string from,string to)
+        {
+            if (kind == "HUB") return Local(to);
+            if (transport == "ROAD")
+            {
+                if (RoadRegional(from,to)) return Regional();
+                if (from == to && from is ("PA" or "CR")) return Local(from);
+                if (PanamaRoad(from,to)) return Local(kind == "DESTINATION" ? to : from);
+            }
+            if (kind == "DESTINATION") return Local(to);
+            if (kind == "TRANSIT" && transport == "MARITIME") return ("TRANSITO","Tránsito");
+            if (kind == "TRANSIT" && transport == "AIR" && to == "CR") return Local("CR");
+            return (Origin,mode is null ? null : OperationsOriginRouting.TeamName2027(mode,from,to));
+        }
+        void Add(string kind, OperationsItineraryPolicy.Location point, string transport, string? mode, string from, string to,
+            OperationsItineraryLeg? leg, bool dates)
+        {
+            var (department,name) = Ownership(kind,transport,mode,from,to);
+            OperationsTeam[] candidates = name is null ? [] : eligible.Where(t => t.DepartmentCode == department &&
+                string.Equals(t.Name,name,StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (candidates.Length == 0 && mode is not null)
+            {
+                // An explicit configured coverage rule may resolve a nonstandard pool; never use generic fallback.
+                var matching = rules.Where(r => r.IsActive && r.DepartmentCode == department &&
+                    r.ModalityCode == mode && r.OriginCountryCode == from && r.DestinationCountryCode == to).ToArray();
+                var ids = matching.Select(r => r.TeamId).Distinct().ToArray();
+                candidates = eligible.Where(t => ids.Contains(t.Id) && t.DepartmentCode == department).ToArray();
+            }
+            var team = candidates.Length == 1 ? candidates[0] : null;
+            if (team is null) review.Add("TEAM_COVERAGE_UNRESOLVED:" + kind + ":" + point.CountryCode);
+            var previous = stages.LastOrDefault();
+            var id = Stable(operation.Id,kind,leg?.Id ?? Canonical(point),Canonical(point));
+            stages.Add(new(id,stages.Count+1,kind,Canonical(point),point.CountryCode,leg?.Id,transport,mode,
+                department,team?.Id,team?.Name,"PLANNED",dates ? leg?.PlannedDepartureAtUtc : null,
+                dates ? leg?.PlannedArrivalAtUtc : null,dates ? leg?.ActualDepartureAtUtc : null,
+                dates ? leg?.ActualArrivalAtUtc : null,previous?.Id,
+                previous?.TeamId is Guid previousTeam && team is not null && previousTeam != team.Id));
+        }
+        string? Mode(OperationsItineraryLeg leg)
+        {
+            var explicitMode = legShipments?.GetValueOrDefault(leg.Id);
+            var mode = explicitMode ?? (leg.TransportCode == "AIR" ? "AIR" :
+                leg.TransportCode == "MARITIME" && commercialMode is ("FCL" or "LCL") ? commercialMode :
+                leg.TransportCode == "ROAD" && commercialMode is ("FTL" or "LTL") ? commercialMode :
+                leg.TransportCode == "ROAD" && commercialMode == "LCL" ? "LTL" : null);
+            if ((leg.TransportCode,mode) is ("AIR","AIR") or ("MARITIME","FCL" or "LCL") or ("ROAD","FTL" or "LTL")) return mode;
+            review.Add("LEG_SHIPMENT_UNRESOLVED:" + leg.Id); return null;
+        }
+        if (scope.Origin || scope.International)
+        {
+            var departure = legs.FirstOrDefault();
+            Add("ORIGIN",pol,departure?.TransportCode ?? scope.TransportType,departure is null ? commercialMode : Mode(departure),
+                pol.CountryCode,departure is null ? poe.CountryCode : locations[departure.ToLocationId].CountryCode,null,false);
+        }
+        for (var i = 0; i < legs.Length; i++)
+        {
+            var leg = legs[i]; var from = locations[leg.FromLocationId]; var to = locations[leg.ToLocationId];
+            var inScope = i < entryIndex ? scope.International : onward;
+            if (inScope)
+            {
+                var mode = Mode(leg);
+                if (leg.TransportCode == "ROAD" && PanamaRoad(from.CountryCode,to.CountryCode) &&
+                    from.CountryCode != "CR" && to.CountryCode != "CR") review.Add("PANAMA_CR_HUB_REQUIRED");
+                Add(leg.TransportCode == "ROAD" && RoadRegional(from.CountryCode,to.CountryCode) ? "REGIONAL" : "TRANSIT",
+                    to,leg.TransportCode,mode,from.CountryCode,to.CountryCode,leg,true);
+            }
+            if (leg.DestinationKind == "ENTRY_TRANSFER" && (inScope || onward && i+1 == entryIndex))
+                Add("HUB",to,leg.TransportCode,Mode(leg),from.CountryCode,to.CountryCode,leg,false);
+        }
+        if (onward && legs.Length > 0 && !stages.Any(s => s.Kind == "HUB" && s.LocationId == Canonical(poe)))
+            review.Add("ENTRY_HUB_SERVICE_REQUIRED");
+        if (onward && legs.Length > 0 && legs.Any(l => l.TransportCode == "ROAD" &&
+                locations[l.FromLocationId].CountryCode == "PA") && final.CountryCode is not ("PA" or "CR") &&
+            !stages.Any(s => s.Kind == "HUB" && s.Country == "CR")) review.Add("PANAMA_CR_HUB_REQUIRED");
+        if (scope.Destination && (!onward || legs.Length > 0))
+        {
+            var last = legs.LastOrDefault();
+            var transport = last?.TransportCode ?? scope.TransportType;
+            var from = last is null ? pol.CountryCode : locations[last.FromLocationId].CountryCode;
+            Add("DESTINATION",final,transport,last is null ? commercialMode : Mode(last),from,final.CountryCode,last,false);
+        }
+        if (synthetic) review.Add("PHYSICAL_LEG_PROVISIONAL");
+        if (stages.Count == 0) review.Add("NO_LOCATED_OPERATIONAL_SERVICE");
+        return Result();
+    }
+
+    private static Guid Stable(Guid caseId,string kind,Guid leg,Guid location) =>
+        new(SHA256.HashData(Encoding.UTF8.GetBytes($"{caseId:N}:{kind}:{leg:N}:{location:N}")).AsSpan(0,16));
+}

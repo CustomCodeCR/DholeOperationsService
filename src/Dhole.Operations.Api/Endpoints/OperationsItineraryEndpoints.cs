@@ -66,6 +66,7 @@ public static class OperationsItineraryEndpoints
     public static IEndpointRouteBuilder MapOperationsItineraryEndpoints(this IEndpointRouteBuilder app)
     {
         var api = app.MapGroup("/api/operations").RequireAuthorization();
+        OperationsDynamicRoutingEndpoints.Map(api);
         api.MapGet("/cases/{id:guid}/itinerary", async (Guid id, HttpContext http,
             OperationsCaseAccess access, OperationsDbContext db, IConfiguration config, OperationsItineraryCatalog catalog, CancellationToken ct) =>
         {
