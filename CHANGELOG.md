@@ -1,3 +1,7 @@
+## [1.31.1] - 2026-12-24
+
+- Autoriza en el preflight de staging la migración aditiva de urgencia por su ID exacto y verifica la columna y su registro de migración después del arranque.
+
 ## [1.31.0] - 2026-12-24
 
 - Ordena los trámites autorizados por urgencia, bloque y fecha operativa antes de paginar. Registra la prioridad independiente, audita cada cambio y publica la actualización del expediente.
