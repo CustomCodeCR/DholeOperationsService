@@ -645,7 +645,8 @@ public static class OperationsEndpoints
                 var data = OperationsCargoMeasurements.Parse(c.OpeningDataJson);
                 return new { id = OperationsCustomerChangePolicy.Division(data), name = data["crmDivisionName"]?.ToString() };
             });
-            return Results.Ok(new { page = currentPage, pageSize = size, total, items, clientNames, people, gcfByCase, divisionsByCase, availableStatuses, availableOperators });
+            return Results.Ok(new { page = currentPage, pageSize = size, total, items, clientNames, people, gcfByCase, divisionsByCase, availableStatuses, availableOperators,
+                operationalStatusCatalog = availableStatuses is null ? null : OperationsOperationalStatusCatalog.Observed(availableStatuses) });
         });
 
         api.MapPost("/cases/{id:guid}/stages/{stageId:guid}/assign", async (
