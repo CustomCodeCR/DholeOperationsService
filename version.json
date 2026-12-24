@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "1.31.1",
-  "ecosystemVersion": "7.32.1",
-  "releaseId": "DH-20261224-OPERATIONS-URGENCY-STAGING-7321",
-  "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261224-OPERATIONS-URGENCY-STAGING-7321"
+  "version": "1.31.2",
+  "ecosystemVersion": "7.32.2",
+  "releaseId": "DH-20261224-OPERATIONS-SRM-AIRLINES-7322",
+  "releaseStatus": "candidate-ci-production-pending",
+  "businessReleaseId": "DH-20261224-OPERATIONS-SRM-AIRLINES-7322"
 }

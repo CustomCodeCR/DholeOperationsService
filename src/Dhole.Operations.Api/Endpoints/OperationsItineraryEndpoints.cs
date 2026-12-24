@@ -19,6 +19,9 @@ public static class OperationsItineraryEndpoints
     public sealed record CreateDraft(Guid RequestId, long ExpectedCaseVersion, OperationsItineraryPolicy.LegInput[] Legs, bool ReviseExisting = false);
     public sealed record UpdateEstimates(long ExpectedCaseVersion, long ExpectedLegVersion, string? Etd, string? Eta);
 
+    public sealed record UpdateAirline(long ExpectedCaseVersion, long ExpectedLegVersion,
+        [property: System.Text.Json.Serialization.JsonRequired] Guid? AirlineId, Guid StageId);
+
     private static bool Enabled(IConfiguration config) => config.GetValue<bool>("OperationsItinerary:Enabled");
     private static bool Has(HttpContext http, string scope) => OperationsCaseAccess.HasScope(http.User, scope);
     private static bool CountryGrant(HttpContext http, string country) =>
@@ -139,6 +142,7 @@ public static class OperationsItineraryEndpoints
                 Has(http, "dhole.operations.itinerary.edit-estimates") &&
                 (CanEditLeg(leg) || sharedPlanner) && leg.Status is not ("COMPLETED" or "CANCELLED") &&
                 operation.Status is not ("COMPLETED" or "CANCELLED");
+            bool CanEditAirline(OperationsItineraryLeg leg) => leg.TransportCode == "AIR" && CanEditEstimate(leg);
             object ProjectLeg(OperationsItineraryLeg x, bool execution) => new {
                     x.Id, x.Sequence, x.TransportCode, x.FromLocationId, x.ToLocationId, x.FromLabel, x.ToLabel,
                     x.FromCountryCode, x.ToCountryCode, x.Status, x.Version,
@@ -155,6 +159,8 @@ public static class OperationsItineraryEndpoints
                     canConfirmActuals = execution && ActualBlock(x) is null,
                     actualConfirmationBlockCode = execution && x.Status is ("DRAFT" or "IN_PROGRESS") ? ActualBlock(x) : null,
                     canEditEstimates = CanEditEstimate(x),
+                    airline = OperationsItineraryAirlines.Read(x, opening, legs),
+                    canEditAirline = CanEditAirline(x),
                     estimatedTransit = OperationsOriginTransitDuration.Calculate(OperationsItineraryCalendarPolicy.Text(OperationsItineraryCalendarPolicy.Date(x.EstimatedDepartureAtUtc, x.EstimatedDepartureOffsetMinutes)),
                         OperationsItineraryCalendarPolicy.Text(OperationsItineraryCalendarPolicy.Date(x.EstimatedArrivalAtUtc, x.EstimatedArrivalOffsetMinutes))),
                     actualTransit = OperationsOriginTransitDuration.Calculate(x.ActualDepartureAtUtc?.ToString("O"), x.ActualArrivalAtUtc?.ToString("O")),
@@ -178,6 +184,9 @@ public static class OperationsItineraryEndpoints
                     locationLabel = x.ToLabel, kind = x.DestinationKind, stageId = x.DestinationStageId,
                     stageStatus = stages.Single(s => s.Id == x.DestinationStageId).Status, x.Status, x.Version,
                     x.EstimatedDepartureAtUtc, x.EstimatedDepartureOffsetMinutes, x.EstimatedArrivalAtUtc, x.EstimatedArrivalOffsetMinutes, x.ActualArrivalAtUtc, x.TransportCode, x.DestinationDraftJson,
+                    airline = OperationsItineraryAirlines.Read(x, opening, legs),
+                    canEditAirline = x.TransportCode == "AIR" && editableDestinations.Contains(x.DestinationStageId!.Value) &&
+                        operation.Status is not ("COMPLETED" or "CANCELLED"),
                     sharedTransport = x.ConsolidationTransportSnapshotJson is null ? (JsonElement?)null : JsonSerializer.Deserialize<JsonElement>(x.ConsolidationTransportSnapshotJson), destinationCompleted = x.DestinationExecutionJson != null, completedFields = CompletedFields(x.DestinationExecutionJson) }).ToArray();
             var selections = destinations.Select(x => new OperationsItineraryCatalog.ProfileSelection(x.countryCode, x.kind)).Distinct().ToArray();
             var profiles = await catalog.ResolveProfilesAsync(selections, http.Request.Headers.Authorization.ToString(), ct);
@@ -188,7 +197,7 @@ public static class OperationsItineraryEndpoints
                 return new { x.legId, x.Sequence, x.countryCode, x.locationId, x.locationLabel, x.kind, x.stageId, x.stageStatus,
                     configurationState = profile?.State ?? "CONFIG_UNAVAILABLE", profileId = profile?.ProfileId,
                     profileVersion = profile?.Version, fields = profile?.Fields ?? Array.Empty<string>(),
-                    legStatus = x.Status, legVersion = x.Version, x.EstimatedDepartureAtUtc, x.EstimatedDepartureOffsetMinutes, x.EstimatedArrivalAtUtc, x.EstimatedArrivalOffsetMinutes, x.ActualArrivalAtUtc, x.TransportCode, x.sharedTransport, x.destinationCompleted, x.completedFields,
+                    legStatus = x.Status, legVersion = x.Version, x.EstimatedDepartureAtUtc, x.EstimatedDepartureOffsetMinutes, x.EstimatedArrivalAtUtc, x.EstimatedArrivalOffsetMinutes, x.ActualArrivalAtUtc, x.TransportCode, x.airline, x.canEditAirline, x.sharedTransport, x.destinationCompleted, x.completedFields,
                     draftFields = x.destinationCompleted ? new Dictionary<string,string>() : CurrentDraft(x.DestinationDraftJson, profile?.ProfileId, profile?.Version),
                     canComplete = workflowEnabled && editableDestinations.Contains(x.stageId!.Value) && Has(http, "operations.destination.update") &&
                         x.stageStatus is ("READY" or "IN_PROGRESS") && x.Status == "COMPLETED" && !x.destinationCompleted &&
@@ -440,6 +449,58 @@ public static class OperationsItineraryEndpoints
         });
         // Estimates only: no legacy ACT mutation, stage completion, commercial
         // change or implicit transfer from a date update.
+        api.MapPut("/cases/{id:guid}/itinerary/{legId:guid}/airline", async (Guid id, Guid legId,
+            UpdateAirline input, HttpContext http, OperationsCaseAccess access, OperationsDbContext db,
+            OperationsOpeningCatalogValidator catalog, IConfiguration config, CancellationToken ct) =>
+        {
+            if (!Enabled(config)) return Results.Conflict(new { code = "OPERATIONS_ITINERARY_DISABLED" });
+            var actor = OperationsCaseAccess.UserId(http.User);
+            if (actor is null || !Has(http, "dhole.operations.itinerary.view") ||
+                !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
+            await OperationsStageChecklistGate.LockAsync(db, id, ct);
+            var legs = await db.ItineraryLegs.Where(x => x.CaseId == id && x.Status != "CANCELLED").ToArrayAsync(ct);
+            var leg = legs.SingleOrDefault(x => x.Id == legId && x.TransportCode == "AIR");
+            var operation = await db.Cases.SingleOrDefaultAsync(c => c.Id == id, ct);
+            if (leg is null || operation is null || operation.Status is "CANCELLED" or "COMPLETED") return Results.Forbid();
+            var stage = await db.CaseStages.AsNoTracking().SingleOrDefaultAsync(x => x.CaseId == id && x.Id == input.StageId, ct);
+            var assigned = stage is not null && stage.Status is ("READY" or "IN_PROGRESS") &&
+                await access.CanEditAssignedStageAsync(stage.Id, http.User, ct);
+            var destination = assigned && config.GetValue<bool>("OperationsWorkflow2027:Enabled") &&
+                stage!.Id == leg.DestinationStageId && stage.DepartmentCode == OperationsItineraryPolicy.DestinationDepartment(leg.ToCountryCode) &&
+                CountryGrant(http, leg.ToCountryCode) && Has(http, "operations.destination.update");
+            var transit = assigned && stage!.Id == leg.TransitStageId && stage.DepartmentCode == "TRANSITO" &&
+                Has(http, "operations.transit.read") && Has(http, "operations.transit.update");
+            var planner = config.GetValue<bool>("OperationsWorkflow2027:Enabled") &&
+                await OperationsWorkflow2027Endpoints.CanPlanAsync(http, db, operation, ct);
+            if (!destination && !(leg.Status != "COMPLETED" && Has(http, "dhole.operations.itinerary.edit-estimates") &&
+                (transit || planner))) return Results.Forbid();
+            if (leg.Version != input.ExpectedLegVersion || operation.Version != input.ExpectedCaseVersion)
+                return Results.Conflict(new { code = "OPERATIONS_ITINERARY_VERSION_CONFLICT" });
+            var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
+            var previous = OperationsItineraryAirlines.Read(leg, opening, legs)?.DeepClone();
+            var selection = new JsonObject { ["airlineId"] = input.AirlineId?.ToString("D") };
+            var result = await catalog.ApplyOpeningAirlineAsync(selection, "AIR", http.Request.Headers.Authorization.ToString(), ct);
+            if (result.ErrorCode is not null)
+                return Results.Json(new { code = result.ErrorCode, field = "airlineId" }, statusCode: result.StatusCode);
+            OperationsItineraryAirlines.Apply(leg, opening, legs, selection);
+            operation.OpeningDataJson = opening.ToJsonString();
+            operation.Version++;
+            operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
+            leg.Version++;
+            OperationsAuditWriter.Case(db, id, destination || transit ? input.StageId : null, actor.Value,
+                "operations.itinerary.airline.updated", new { legId, airline = previous }, new { legId, airline = selection });
+            foreach (var eventName in new[] { "operations.itinerary.changed.v1", "operations.case.updated.v1" })
+                db.OutboxMessages.Add(OperationsOutboxFactory.Create(eventName, JsonSerializer.Serialize(new { caseId = id, version = operation.Version })));
+            try
+            {
+                await db.SaveChangesAsync(ct);
+                await tx.CommitAsync(ct);
+            }
+            catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code = "OPERATIONS_ITINERARY_VERSION_CONFLICT" }); }
+            return Results.Ok(new { caseId = id, legId, caseVersion = operation.Version, legVersion = leg.Version });
+        });
+
         api.MapPost("/cases/{id:guid}/itinerary/{legId:guid}/estimates", async (Guid id, Guid legId,
             UpdateEstimates input, HttpContext http, OperationsCaseAccess access, OperationsDbContext db,
             IConfiguration config, CancellationToken ct) =>
