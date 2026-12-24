@@ -25,6 +25,28 @@ public static class OperationsRoutingExecutionPolicy
             operation.OriginCountryCode,operation.DestinationCountryCode,snapshotId,facts
         }))));
     }
+    public static bool MatchesAcceptedRoute(OperationsCase operation, QuotedRoutingScope commercial,
+        IReadOnlyDictionary<Guid,OperationsItineraryPolicy.Location> locations)
+    {
+        var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
+        var shipment = OperationsOriginRouting.RoutingModality(operation.ModalityCode,opening["shipmentType"]?.ToString());
+        var quoted = commercial.TransportType == "AIR" ? "AIR" : OperationsOriginRouting.RoutingModality(commercial.ShipmentMode);
+        if (shipment != quoted) return false;
+        var transport = opening["transportType"]?.ToString()?.Trim().ToUpperInvariant();
+        if (transport is ("MARITIME" or "AIR" or "ROAD") && transport != commercial.TransportType) return false;
+        var term = opening["incoterm"]?.ToString()?.Trim().ToUpperInvariant();
+        if (term is {Length:3} && commercial.Incoterm is not null && term != commercial.Incoterm.ToUpperInvariant()) return false;
+        var roles = new[] { ("pol",commercial.Pol),("poe",commercial.Poe),("pod",commercial.Pod ?? commercial.Poe) };
+        foreach (var (role,point) in roles)
+        {
+            if (!locations.TryGetValue(point.Id,out var verified)) return false;
+            if (Guid.TryParse(opening[role+"CatalogId"]?.ToString(),out var actual) &&
+                actual != point.Id && actual != (verified.CanonicalId ?? verified.Id)) return false;
+            var country = role == "pol" ? operation.OriginCountryCode : role == "pod" ? operation.DestinationCountryCode : null;
+            if (country is not null && country != verified.CountryCode) return false;
+        }
+        return true;
+    }
     public static RoutingExecutionCheck[] Checklist(DynamicRoutingStage stage, QuotedRoutingScope commercial,
         IEnumerable<OperationsChecklistPolicy.Service> services)
     {

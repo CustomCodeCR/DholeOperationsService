@@ -92,6 +92,8 @@ public static class OperationsDynamicRoutingEndpoints
         var plan = OperationsDynamicRoutingPlan.Build(operation,scope,legs,locations,teams,rules,serviceIds.ToHashSet(),shipment,request?.EntryHubServiceLineId);
         if (persist)
         {
+            if (!OperationsRoutingExecutionPolicy.MatchesAcceptedRoute(operation,commercial,locations))
+                return Results.Conflict(new {code="ROUTING_COMMERCIAL_ROUTE_MISMATCH"});
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null) return Results.Forbid();
             return await OperationsRoutingExecutionEndpoints.PrepareAsync(db,operation,plan,snapshots[0].Id,commercial,actor.Value,ct);

@@ -30,6 +30,21 @@ public sealed class OperationsRoutingExecutionPolicyTests
         Assert.AreNotEqual(before,OperationsRoutingExecutionPolicy.Fingerprint(operation,snapshot));
     }
     [TestMethod]
+    public void ModifiedOperationalRouteCannotBePreparedAgainstOldCommercialAnchors()
+    {
+        var pol=new RoutingScopePoint(Guid.NewGuid(),"CN","CN","CN"); var pod=new RoutingScopePoint(Guid.NewGuid(),"CR","CR","CR");
+        var scope=new QuotedRoutingScope(1,"EXW",null,"IMPORT","FCL","MARITIME",pol,pod,pod,null,null,null,null,[],[],
+            true,true,true,true,false,false,false,[]);
+        var locations=new Dictionary<Guid,OperationsItineraryPolicy.Location> {
+            [pol.Id]=new(pol.Id,"CN","CN","CY"),[pod.Id]=new(pod.Id,"CR","CR","CY") };
+        var operation=new OperationsCase {ModalityCode="FCL",OriginCountryCode="CN",DestinationCountryCode="CR"};
+        Assert.IsTrue(OperationsRoutingExecutionPolicy.MatchesAcceptedRoute(operation,scope,locations));
+        operation.OpeningDataJson=JsonSerializer.Serialize(new {polCatalogId=Guid.NewGuid()});
+        Assert.IsFalse(OperationsRoutingExecutionPolicy.MatchesAcceptedRoute(operation,scope,locations));
+        operation.OpeningDataJson="{}"; operation.ModalityCode="AIR";
+        Assert.IsFalse(OperationsRoutingExecutionPolicy.MatchesAcceptedRoute(operation,scope,locations));
+    }
+    [TestMethod]
     public void ReplanCannotReplaceExecutedInstanceOrTeam()
     {
         var team=Guid.NewGuid(); var stage=new DynamicRoutingStage(Guid.NewGuid(),1,"HUB",Guid.NewGuid(),"Panama","PA",
