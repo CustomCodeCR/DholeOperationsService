@@ -62,9 +62,9 @@ public sealed class OperationsCaseScheduleDates
                        left(c.opening_data_json->>'eta', 10) AS eta
             ) raw
             CROSS JOIN LATERAL (
-                SELECT CASE WHEN raw.etd ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+                SELECT CASE WHEN raw.etd ~ '^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$'
                             AND pg_input_is_valid(raw.etd, 'date') THEN raw.etd::date END AS etd,
-                       CASE WHEN raw.eta ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+                       CASE WHEN raw.eta ~ '^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$'
                             AND pg_input_is_valid(raw.eta, 'date') THEN raw.eta::date END AS eta
             ) legacy
             """);
