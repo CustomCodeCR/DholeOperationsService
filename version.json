@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "1.32.4",
-  "ecosystemVersion": "7.33.4",
-  "releaseId": "DH-20261224-OPERATIONS-HISTORICAL-WILDCARD-7334",
+  "version": "1.33.0",
+  "ecosystemVersion": "7.34.0",
+  "releaseId": "DH-20261224-OPERATIONS-NORMALIZED-STATUS-7340",
   "releaseStatus": "production-candidate-ci-pending",
-  "businessReleaseId": "DH-20261224-OPERATIONS-HISTORICAL-WILDCARD-7334"
+  "businessReleaseId": "DH-20261224-OPERATIONS-NORMALIZED-STATUS-7340"
 }

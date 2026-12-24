@@ -11,7 +11,7 @@ public static class OperationsDestinationCommonPolicy
     public sealed record Field(string Code, string Label, string Kind, int Phase);
     public sealed record Unit(string Number, DateOnly? Start, string? Counting, int? AuthorizedDays,
         Guid? ConditionDocumentId, DateOnly? PlannedReturn, DateOnly? ActualReturn, Guid? ReturnLocationId, Guid? ProofId);
-    public sealed record Progress(Dictionary<string,string> Fields, Unit[] Units, DateTimeOffset SavedAt, bool Validated, Dictionary<string,string>? Labels = null, TaxPayment? Tax = null);
+    public sealed record Progress(Dictionary<string,string> Fields, Unit[] Units, DateTimeOffset SavedAt, bool Validated, Dictionary<string,string>? Labels = null, TaxPayment? Tax = null, string? OperationalStatusCode = null);
     public sealed record TaxPayment(string Reference,decimal Amount,string CurrencyId,DateOnly RequestedAt,DateOnly PaidAt,string PaymentReference,Guid DocumentId,Guid ConfirmedBy,DateTimeOffset ConfirmedAtUtc);
     public sealed record Scope(string Key, Guid StageId, Guid? LegId, string Country, string Kind, string Transport,
         Guid? TerminalId, string? TerminalLabel, DateTimeOffset? Eta, DateTimeOffset? Arrival,
