@@ -35,8 +35,12 @@ public static class OperationsDocumentEndpoints
     {
         if (!OperationsCaseAccess.HasScope(http.User, "operations.document.upload") ||
             !OperationsCaseAccess.HasScope(http.User, "dhole.operations.documents.create")) return false;
-        var stage = await db.CaseStages.AsNoTracking().Where(s => s.Id == stageId)
-            .Select(s => new { s.CaseId, s.DepartmentCode, s.Status, CaseStatus = s.Case.Status }).SingleOrDefaultAsync(ct);
+        var stage = await db.StageInstances.AsNoTracking().Where(s => s.Id == stageId)
+            .Select(s => new { s.CaseId, s.DepartmentCode, s.Status, CaseStatus = s.Case.Status,
+                Routing = s is OperationsRoutingExecutionStage }).SingleOrDefaultAsync(ct);
+        if (stage?.Routing == true)
+            return OperationsDocumentPolicy.SupportsOwner(stage.DepartmentCode) &&
+                await access.CanEditAssignedStageAsync(stageId, http.User, ct);
         if (stage is not null && OperationsDocumentPolicy.SupportsOwner(stage.DepartmentCode) &&
             stage.Status != "SKIPPED" && stage.Status != "CANCELLED" &&
             await access.CanWorkDocumentationAsync(stage.CaseId, http.User, ct)) return true;
@@ -67,6 +71,9 @@ public static class OperationsDocumentEndpoints
 
     // Filter is built from persisted document ownership, not a caller's department.
     internal static IQueryable<OperationsDocument> Transversal(OperationsDbContext db) =>
+        OperationalDocuments(db).Where(d => !(d.OwnerStage is OperationsRoutingExecutionStage));
+
+    private static IQueryable<OperationsDocument> OperationalDocuments(OperationsDbContext db) =>
         db.Documents.AsNoTracking().Where(d => d.OwnerStageId != null &&
             d.OwnerStage != null && d.OwnerStage.CaseId == d.CaseId && d.AccessClass == "OPERATIONAL" &&
             OperationsDocumentPolicy.DocumentTypes.Contains(d.DocumentTypeCode) &&
@@ -78,6 +85,29 @@ public static class OperationsDocumentEndpoints
     private static IQueryable<OperationsDocument> Transversal(OperationsDbContext db, Guid caseId) =>
         Transversal(db).Where(d => d.CaseId == caseId || db.DocumentCaseLinks.Any(l =>
             l.CaseId == caseId && l.DocumentId == d.Id && l.Case.CompanyId == d.Case.CompanyId));
+
+    private static async Task<IQueryable<OperationsDocument>> VisibleDocumentsAsync(OperationsDbContext db, Guid caseId,
+        HttpContext http, OperationsCaseAccess access, CancellationToken ct)
+    {
+        var ownerIds = new List<Guid>();
+        foreach (var stage in await db.RoutingExecutionStages.AsNoTracking()
+            .Where(s => s.CaseId == caseId && s.Status != "SUPERSEDED").ToArrayAsync(ct))
+            if (await access.CanAccessRoutingStageAsync(stage, http.User, false, ct))
+                ownerIds.Add(stage.Id);
+        return OperationalDocuments(db).Where(d =>
+            (d.OwnerStage is OperationsRoutingExecutionStage
+                ? d.CaseId == caseId && d.OwnerStageId.HasValue && ownerIds.Contains(d.OwnerStageId.Value)
+                : d.CaseId == caseId || db.DocumentCaseLinks.Any(l => l.CaseId == caseId &&
+                    l.DocumentId == d.Id && l.Case.CompanyId == d.Case.CompanyId)));
+    }
+
+    private static async Task<bool> CanModifyDocumentAsync(OperationsDbContext db, Guid caseId, Guid? stageId,
+        HttpContext http, OperationsCaseAccess access, CancellationToken ct)
+    {
+        if (await db.RoutingExecutionStages.AnyAsync(s => s.Id == stageId && s.CaseId == caseId, ct))
+            return await access.CanEditAssignedStageAsync(stageId!.Value, http.User, ct);
+        return await CanModifyDocuments(caseId, http, access, db, ct);
+    }
 
     private static async Task<string[]> CaseDocumentDepartments(OperationsDbContext db, Guid id, CancellationToken ct)
     {
@@ -327,7 +357,7 @@ public static class OperationsDocumentEndpoints
                     ? Results.NoContent() : Results.StatusCode(403);
             if(await db.InventoryItems.AsNoTracking().AnyAsync(x=>x.Id==stageId,ct))
                 return await OperationsInventoryEndpoints.CanAccessOwner(stageId,fileId,false,http,access,db,ct) ? Results.NoContent() : Results.StatusCode(403);
-            var caseId = await db.CaseStages.AsNoTracking().Where(s => s.Id == stageId)
+            var caseId = await db.StageInstances.AsNoTracking().Where(s => s.Id == stageId)
                 .Select(s => (Guid?)s.CaseId).SingleOrDefaultAsync(ct);
             if (!caseId.HasValue) return Results.StatusCode(403);
             var registered = await db.DocumentVersions.AsNoTracking().Where(v => v.StorageFileId == fileId &&
@@ -335,8 +365,13 @@ public static class OperationsDocumentEndpoints
                 .Select(v => new { v.DocumentId, v.Document.Status, v.RemovedAtUtc }).SingleOrDefaultAsync(ct);
             if (registered is not null)
             {
-                if (registered.RemovedAtUtc != null || registered.Status == "REMOVED" ||
-                    !await Transversal(db, caseId.Value).AnyAsync(d => d.Id == registered.DocumentId, ct)) return Results.StatusCode(403);
+                if (registered.RemovedAtUtc != null || registered.Status == "REMOVED") return Results.StatusCode(403);
+                var document = await OperationalDocuments(db).Where(d => d.Id == registered.DocumentId && d.CaseId == caseId)
+                    .Select(d => new { d.OwnerStageId, Routing = d.OwnerStage is OperationsRoutingExecutionStage }).SingleOrDefaultAsync(ct);
+                if (document is null) return Results.StatusCode(403);
+                if (document.Routing)
+                    return await access.CanReadStageInstanceAsync(caseId.Value, document.OwnerStageId!.Value, http.User, ct)
+                        ? Results.NoContent() : Results.StatusCode(403);
                 if (await access.CanReadDocumentAsync(caseId.Value, http.User, ct)) return Results.NoContent();
                 var linkedCases = await db.DocumentCaseLinks.AsNoTracking().Where(l => l.DocumentId == registered.DocumentId &&
                     l.Case.CompanyId == l.Document.Case.CompanyId).Select(l => l.CaseId).ToArrayAsync(ct);
@@ -422,9 +457,10 @@ public static class OperationsDocumentEndpoints
             var canModify = await CanModifyDocuments(id, http, access, db, ct);
             var includeRemoved = http.Request.Query["includeRemoved"] == "true";
             if (includeRemoved && !OperationsCaseAccess.HasScope(http.User, "operations.audit.read")) return Results.Forbid();
-            var documents = await Transversal(db, id).Where(d => includeRemoved || d.Status != "REMOVED")
+            var visible = await VisibleDocumentsAsync(db, id, http, access, ct);
+            var documents = await visible.Where(d => includeRemoved || d.Status != "REMOVED")
                 .Include(d => d.OwnerStage).Include(d => d.Versions).OrderBy(d => d.CreatedAtUtc).ToArrayAsync(ct);
-            var registeredStorageIds = await Transversal(db, id).SelectMany(d => d.Versions).Select(v => v.StorageFileId).ToArrayAsync(ct);
+            var registeredStorageIds = await visible.SelectMany(d => d.Versions).Select(v => v.StorageFileId).ToArrayAsync(ct);
             var documentIds = documents.Select(d => d.Id).ToHashSet();
             var sourceCases = documents.Select(d => d.CaseId).Distinct().ToArray();
             var auditRows = await db.CaseAuditEntries.AsNoTracking().Where(a => sourceCases.Contains(a.CaseId) &&
@@ -448,10 +484,15 @@ public static class OperationsDocumentEndpoints
             var readableLinkedCases = new HashSet<Guid>();
             foreach (var linkedId in links.Select(l => l.CaseId).Distinct())
                 if (await access.CanReadDocumentAsync(linkedId, http.User, ct)) readableLinkedCases.Add(linkedId);
+            var editableRoutingOwners = new HashSet<Guid>();
+            foreach (var stage in documents.Select(d => d.OwnerStage).OfType<OperationsRoutingExecutionStage>().DistinctBy(s => s.Id))
+                if (await access.CanAccessRoutingStageAsync(stage, http.User, true, ct))
+                    editableRoutingOwners.Add(stage.Id);
             var items = documents.Select(d =>
             {
                 var current = OperationsDocumentCatalog.CurrentVersion(d);
-                var sourceWrite = d.CaseId == id && canModify && d.Status != "REMOVED";
+                var sourceWrite = d.CaseId == id && d.Status != "REMOVED" &&
+                    (d.OwnerStage is OperationsRoutingExecutionStage stage ? editableRoutingOwners.Contains(stage.Id) : canModify);
                 var canRemove = sourceWrite && CanRemove(http);
                 return new { d.Id, d.DocumentTypeCode, d.OwnerStageId, sourceCaseId = d.CaseId,
                     departmentCode = d.DocumentDepartmentCode ?? d.OwnerStage!.DepartmentCode,
@@ -478,7 +519,7 @@ public static class OperationsDocumentEndpoints
             var uploadOwners = new List<object>();
             if (OperationsCaseAccess.HasScope(http.User, "operations.document.upload") && OperationsCaseAccess.HasScope(http.User, "dhole.operations.documents.create"))
             {
-                var candidates = await db.CaseStages.AsNoTracking().Where(s => s.CaseId == id &&
+                var candidates = await db.StageInstances.AsNoTracking().Where(s => s.CaseId == id &&
                     (documental ? s.Status != "SKIPPED" && s.Status != "CANCELLED" : (s.Status == "READY" || s.Status == "IN_PROGRESS" || s.Status == "PENDING_VALIDATION" || s.Status == "CHANGES_REQUIRED")))
                     .Select(s => new { s.Id, s.DepartmentCode }).ToArrayAsync(ct);
                 foreach (var candidate in candidates)
@@ -515,11 +556,12 @@ public static class OperationsDocumentEndpoints
                 return Results.BadRequest(new { code = "OPERATIONS_DOCUMENT_INVALID" });
             if (type == "COMMERCIAL_INVOICE" && (string.IsNullOrWhiteSpace(input.DocumentNumber) || input.DocumentNumber.Trim().Length > 160))
                 return Results.BadRequest(new { code = "OPERATIONS_DOCUMENT_NUMBER_REQUIRED", field = "invoiceReference" });
-            var ownerDepartment = await db.CaseStages.AsNoTracking().Where(s => s.Id == input.OwnerStageId && s.CaseId == id)
-                .Select(s => s.DepartmentCode).SingleOrDefaultAsync(ct);
-            if (ownerDepartment is null) return Results.Forbid();
-            var department = OperationsDocumentPolicy.NormalizeDepartment(input.DocumentDepartmentCode ?? ownerDepartment);
-            if (department is null || !(await CaseDocumentDepartments(db, id, ct)).Contains(department, StringComparer.Ordinal))
+            var owner = await db.StageInstances.AsNoTracking().Where(s => s.Id == input.OwnerStageId && s.CaseId == id)
+                .Select(s => new { s.DepartmentCode, Routing = s is OperationsRoutingExecutionStage }).SingleOrDefaultAsync(ct);
+            if (owner is null) return Results.Forbid();
+            var department = OperationsDocumentPolicy.NormalizeDepartment(input.DocumentDepartmentCode ?? owner.DepartmentCode);
+            if (department is null || (owner.Routing ? department != owner.DepartmentCode :
+                !(await CaseDocumentDepartments(db, id, ct)).Contains(department, StringComparer.Ordinal)))
                 return Results.BadRequest(new { code = "OPERATIONS_DOCUMENT_DEPARTMENT_INVALID" });
             var metadata = await ReadStorageMetadata(input, http, factory, config, ct);
             if (metadata is null || metadata.UploadedByUserId != actor.Value || metadata.CreatedAtUtc is null) return Results.Conflict(new { code = "OPERATIONS_DOCUMENT_STORAGE_UNVERIFIED" });
@@ -555,6 +597,8 @@ public static class OperationsDocumentEndpoints
                 doc = await db.Documents.Include(x => x.Versions).SingleOrDefaultAsync(x => x.Id == documentId && x.CaseId == id &&
                     x.AccessClass == OperationsDocumentPolicy.Operational && x.DocumentTypeCode == type, ct);
                 if (doc is null) return Results.NotFound();
+                if (doc.OwnerStageId != input.OwnerStageId && (owner.Routing ||
+                    await db.RoutingExecutionStages.AnyAsync(s => s.Id == doc.OwnerStageId, ct))) return Results.Forbid();
                 if (doc.Status == "REMOVED") return Results.Conflict(new { code = "OPERATIONS_DOCUMENT_REMOVED" });
                 if (!OperationsDocumentCatalog.IsVersioned(type)) return Results.Conflict(new { code = "OPERATIONS_DOCUMENT_UNLIMITED" });
                 if (OperationsDocumentCatalog.CurrentVersion(doc)?.Id != input.ExpectedLatestVersionId)
@@ -565,7 +609,8 @@ public static class OperationsDocumentEndpoints
                 // The case-scoped transaction lock serializes discovery and append, even for distinct Storage IDs.
                 var candidates = await db.Documents.Include(x => x.Versions).Where(x => x.CaseId == id &&
                     x.AccessClass == OperationsDocumentPolicy.Operational && x.DocumentTypeCode == type &&
-                    x.OwnerStageId != null && x.OwnerStage!.CaseId == id)
+                    x.OwnerStageId != null && x.OwnerStage!.CaseId == id &&
+                    (owner.Routing ? x.OwnerStageId == input.OwnerStageId : !(x.OwnerStage is OperationsRoutingExecutionStage)))
                     .OrderByDescending(x => x.Status != "REMOVED").ThenByDescending(x => x.CreatedAtUtc)
                     .ThenBy(x => x.Id).ToArrayAsync(ct);
                 if (candidates.Count(x => x.Status != "REMOVED") > 1)
@@ -633,7 +678,7 @@ public static class OperationsDocumentEndpoints
                 operation.OpeningDataJson = opening.ToJsonString();
             }
             var version = new OperationsDocumentVersion { DocumentId = doc.Id, StorageFileId = metadata.Id,
-                StorageOwnerStageId = input.OwnerStageId, DepartmentCode = ownerDepartment, UploadedByName = ActorName(http),
+                StorageOwnerStageId = input.OwnerStageId, DepartmentCode = owner.DepartmentCode, UploadedByName = ActorName(http),
                 VersionNumber = OperationsDocumentCatalog.NextVersionNumber(doc), StorageArtifactVersionId = metadata.StorageArtifactVersionId,
                 FileName = metadata.FileName, MimeType = metadata.MimeType, SizeInBytes = metadata.SizeInBytes,
                 Sha256 = metadata.Sha256, UploadedBy = actor.Value, UploadedAtUtc = metadata.CreatedAtUtc!.Value, Comment = comment };
@@ -674,16 +719,16 @@ public static class OperationsDocumentEndpoints
                 return Results.BadRequest(new { code = "OPERATIONS_DOCUMENT_REVIEW_INVALID" });
 
             if (decision == "REMOVED" ? !CanRemove(http) : !CanReview(http)) return Results.Forbid();
-            var visible = await Transversal(db, id).Where(d => d.Id == documentId && d.CaseId == id)
+            var visible = await (await VisibleDocumentsAsync(db, id, http, access, ct)).Where(d => d.Id == documentId && d.CaseId == id)
                 .Select(d => new { d.OwnerStageId }).SingleOrDefaultAsync(ct);
             if (visible is null)
                 return decision == "REMOVED"
                     ? await RemoveOpeningSupportAsync(id, documentId, input, http, access, db, actor.Value, ct)
                     : Results.Forbid();
-            if (!await CanModifyDocuments(id, http, access, db, ct)) return Results.Forbid();
+            if (!await CanModifyDocumentAsync(db, id, visible.OwnerStageId, http, access, ct)) return Results.Forbid();
             await using var tx = await db.Database.BeginTransactionAsync(ct);
             await OperationsStageChecklistGate.LockAsync(db, id, ct);
-            if (!await CanModifyDocuments(id, http, access, db, ct)) return Results.Forbid();
+            if (!await CanModifyDocumentAsync(db, id, visible.OwnerStageId, http, access, ct)) return Results.Forbid();
             var operation = await db.Cases.SingleOrDefaultAsync(c => c.Id == id, ct);
             if (operation is null || operation.Status is "CANCELLED" or "COMPLETED") return Results.Forbid();
             var doc = await db.Documents.Include(d => d.Versions).SingleOrDefaultAsync(d =>
@@ -733,17 +778,17 @@ public static class OperationsDocumentEndpoints
         {
             var actor = OperationsCaseAccess.UserId(http.User);
             if (!Enabled(config) || actor is null || !CanRemove(http) ||
-                !await access.CanReadDocumentAsync(id, http.User, ct) || !await CanModifyDocuments(id, http, access, db, ct))
+                !await access.CanReadDocumentAsync(id, http.User, ct))
                 return Results.Forbid();
             if (string.IsNullOrWhiteSpace(input.Reason) || input.Reason.Trim().Length > 500 || input.ExpectedVersion < 1)
                 return Results.BadRequest(new { code = "OPERATIONS_DOCUMENT_REVIEW_INVALID" });
             await using var tx = await db.Database.BeginTransactionAsync(ct);
             await OperationsStageChecklistGate.LockAsync(db, id, ct);
-            if (!await CanModifyDocuments(id, http, access, db, ct)) return Results.Forbid();
             var operation = await db.Cases.SingleOrDefaultAsync(c => c.Id == id, ct);
             if (operation is null || operation.Status is "CANCELLED" or "COMPLETED") return Results.Forbid();
-            if (!await Transversal(db, id).AnyAsync(d => d.Id == documentId && d.CaseId == id, ct)) return Results.NotFound();
+            if (!await (await VisibleDocumentsAsync(db, id, http, access, ct)).AnyAsync(d => d.Id == documentId && d.CaseId == id, ct)) return Results.NotFound();
             var doc = await db.Documents.Include(d => d.Versions).SingleAsync(d => d.Id == documentId && d.CaseId == id, ct);
+            if (!await CanModifyDocumentAsync(db, id, doc.OwnerStageId, http, access, ct)) return Results.Forbid();
             var target = doc.Versions.SingleOrDefault(v => v.Id == versionId);
             if (target is null) return Results.NotFound();
             if (target.RemovedAtUtc != null || doc.Status == "REMOVED")
@@ -779,17 +824,18 @@ public static class OperationsDocumentEndpoints
             var actor = OperationsCaseAccess.UserId(http.User);
             if (!Enabled(config) || actor is null || !OperationsCaseAccess.HasScope(http.User, "dhole.operations.documents.view") ||
                 !(OperationsCaseAccess.HasScope(http.User, "operations.document.manage") || OperationsCaseAccess.HasScope(http.User, "operations.document.upload")) ||
-                !await access.CanReadDocumentAsync(id, http.User, ct) || !await CanModifyDocuments(id, http, access, db, ct)) return Results.Forbid();
+                !await access.CanReadDocumentAsync(id, http.User, ct)) return Results.Forbid();
             var comment = input.Comment?.Trim();
             if (comment is not { Length: > 0 and <= 2000 } || input.ExpectedVersion < 1 || input.RequestId == Guid.Empty)
                 return Results.BadRequest(new { code = "OPERATIONS_DOCUMENT_COMMENT_INVALID" });
             await using var tx = await db.Database.BeginTransactionAsync(ct);
             await OperationsStageChecklistGate.LockAsync(db, id, ct);
-            if (!await CanModifyDocuments(id, http, access, db, ct)) return Results.Forbid();
             var operation = await db.Cases.SingleOrDefaultAsync(c => c.Id == id, ct);
             if (operation is null || operation.Status is "CANCELLED" or "COMPLETED") return Results.Forbid();
-            if (!await Transversal(db, id).AnyAsync(d => d.CaseId == id && d.Id == documentId && d.Status != "REMOVED", ct)) return Results.NotFound();
+            if (!await (await VisibleDocumentsAsync(db, id, http, access, ct)).AnyAsync(d => d.CaseId == id && d.Id == documentId && d.Status != "REMOVED", ct)) return Results.NotFound();
             var doc = await db.Documents.Include(d => d.Versions).SingleAsync(d => d.Id == documentId && d.CaseId == id, ct);
+            if (await db.RoutingExecutionStages.AnyAsync(s => s.Id == doc.OwnerStageId, ct) &&
+                !await CanModifyDocumentAsync(db, id, doc.OwnerStageId, http, access, ct)) return Results.Forbid();
             var audit = await db.CaseAuditEntries.AsNoTracking().Where(a => a.CaseId == id && a.ActorUserId == actor.Value &&
                 a.ActionCode == "operations.document.comment.added").ToArrayAsync(ct);
             var existing = audit.Select(ReadDocumentHistory).OfType<DocumentHistory>().FirstOrDefault(a => a.RequestId == input.RequestId);

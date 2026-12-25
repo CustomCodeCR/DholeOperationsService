@@ -124,9 +124,9 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
             // Company filtering above remains mandatory for every non-admin reader.
             if (teamId is null && department is null) return query;
             return query.Where(c =>
-                db.RoutingExecutionStages.Any(s=>s.CaseId==c.Id && s.State!="SUPERSEDED" &&
-                    (!teamId.HasValue || s.TeamId==teamId) && (department==null || s.Department==department)) ||
-                c.Stages.Any(s => (!teamId.HasValue || s.TeamId == teamId) &&
+                db.RoutingExecutionStages.Any(s=>s.CaseId==c.Id && s.Status!="SUPERSEDED" &&
+                    (!teamId.HasValue || s.TeamId==teamId) && (department==null || s.DepartmentCode==department)) ||
+                db.CaseStages.Any(s => s.CaseId == c.Id && (!teamId.HasValue || s.TeamId == teamId) &&
                     (department == null || s.DepartmentCode == department)) ||
                 (department == null && db.CaseTeamAssociations.Any(a => a.CaseId == c.Id &&
                     a.ReleasedAtUtc == null && a.TeamId == teamId)));
@@ -139,11 +139,12 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
         var documentScope = includeDocumentation && HasScope(user, "operations.document.manage") &&
             (department == null || department == "DOCUMENTACION");
         return query.Where(c =>
-            db.RoutingExecutionStages.Any(s=>s.CaseId==c.Id && s.State=="READY" && c.Status!="CANCELLED" && c.Status!="COMPLETED" &&
-                (!teamId.HasValue || s.TeamId==teamId) && (department==null || s.Department==department) &&
+            db.RoutingExecutionStages.Any(s=>s.CaseId==c.Id && ((s.Status=="READY" || s.Status=="IN_PROGRESS") && c.Status!="CANCELLED" && c.Status!="COMPLETED" ||
+                    s.Status=="COMPLETED" || c.Status=="CANCELLED" && s.Status=="READY") &&
+                (!teamId.HasValue || s.TeamId==teamId) && (department==null || s.DepartmentCode==department) &&
                 (admin || db.TeamMembers.Any(m=>m.TeamId==s.TeamId && m.UserId==actor.Value && m.Team.IsActive &&
                     m.Team.CompanyId==c.CompanyId && (m.IsSupervisor || s.AssigneeId==actor.Value)))) ||
-            (c.Status == "CANCELLED" && c.Stages.Any(s =>
+            (c.Status == "CANCELLED" && db.CaseStages.Any(s => s.CaseId == c.Id &&
                 (!teamId.HasValue || s.TeamId == teamId) && (department == null || s.DepartmentCode == department) &&
                 s.TeamId.HasValue && db.TeamMembers.Any(m => m.UserId == actor.Value && m.TeamId == s.TeamId &&
                     m.Team.IsActive && m.Team.CompanyId == c.CompanyId &&
@@ -166,10 +167,10 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
             (allScope && db.TeamMembers.Any(m => m.UserId == actor.Value && m.Team.IsActive &&
                 m.Team.CompanyId == c.CompanyId &&
                 (m.RoleCode == OperationsTeamResponsibility.LogisticsManager || m.RoleCode == OperationsTeamResponsibility.OperationsHead)) &&
-                ((!teamId.HasValue && department == null) || c.Stages.Any(s =>
+                ((!teamId.HasValue && department == null) || db.CaseStages.Any(s => s.CaseId == c.Id &&
                     (!teamId.HasValue || s.TeamId == teamId) && (department == null || s.DepartmentCode == department)))) ||
             (c.Status != "CANCELLED" && c.Status != "COMPLETED" &&
-            c.Stages.Any(s => (admin || s.DepartmentCode != "DOCUMENTACION") && s.Status != "COMPLETED" && s.Status != "SKIPPED" &&
+            db.CaseStages.Any(s => s.CaseId == c.Id && (admin || s.DepartmentCode != "DOCUMENTACION") && s.Status != "COMPLETED" && s.Status != "SKIPPED" &&
                 (!teamId.HasValue || s.TeamId == teamId) &&
                 (department == null || s.DepartmentCode == department) &&
                 (admin || (originScope && s.DepartmentCode == "COORDINACION_ORIGEN" &&
@@ -278,8 +279,37 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
     /// Completed stages remain readable by their actual team/assignee; no new write permission.</summary>
     public async Task<bool> CanReadStageInstanceAsync(Guid caseId, Guid stageId, ClaimsPrincipal user, CancellationToken ct)
     {
+        var routing = await db.RoutingExecutionStages.AsNoTracking()
+            .SingleOrDefaultAsync(s => s.CaseId == caseId && s.Id == stageId, ct);
+        if (routing is not null) return await CanAccessRoutingStageAsync(routing, user, false, ct);
         var company = IsSystemAdministrator(user) ? null : await ResolveCompanyIdAsync(user, ct);
         return await FilterReadableStageInstances(user, company).AnyAsync(s => s.CaseId == caseId && s.Id == stageId, ct);
+    }
+
+    internal async Task<bool> CanAccessRoutingStageAsync(OperationsRoutingExecutionStage stage,
+        ClaimsPrincipal user, bool write, CancellationToken ct)
+    {
+        var actor = UserId(user);
+        if (actor is null || stage.Status == "SUPERSEDED") return false;
+        var country = OperationsItineraryPolicy.DestinationCountry(stage.DepartmentCode);
+        var prefix = stage.DepartmentCode switch
+        {
+            "COORDINACION_ORIGEN" => "operations.origin.",
+            "TRANSITO" => "operations.transit.",
+            _ => "operations.destination."
+        };
+        if (!HasScope(user, prefix + (write ? "update" : "read")) ||
+            (prefix == "operations.destination." && (country is null ||
+                !HasScope(user, "operations.destination.all") &&
+                !HasScope(user, "operations.destination." + country.ToLowerInvariant())))) return false;
+        if (write && (stage.Status is not ("READY" or "IN_PROGRESS") ||
+            !await db.Cases.AnyAsync(c => c.Id == stage.CaseId && c.Status != "COMPLETED" && c.Status != "CANCELLED", ct)))
+            return false;
+        if (!await CanReadAsync(stage.CaseId, user, ct)) return false;
+        if (await IsCaseLeadershipAsync(stage.CaseId, user, ct)) return true;
+        return stage.Status != "PENDING" && await db.TeamMembers.AnyAsync(m => m.TeamId == stage.TeamId &&
+            m.UserId == actor && m.Team.IsActive && db.Cases.Any(c => c.Id == stage.CaseId && c.CompanyId == m.Team.CompanyId) &&
+            (m.IsSupervisor || stage.AssigneeId == actor), ct);
     }
 
     internal IQueryable<OperationsCaseStage> FilterReadableStageInstances(ClaimsPrincipal user, Guid? company)
@@ -405,6 +435,8 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
     {
         var actor = UserId(user);
         if (actor is null || !HasScope(user, "operations.case.read")) return false;
+        var routing = await db.RoutingExecutionStages.AsNoTracking().SingleOrDefaultAsync(s => s.Id == stageId, ct);
+        if (routing is not null) return await CanAccessRoutingStageAsync(routing, user, true, ct);
         var admin = IsSystemAdministrator(user);
         var company = admin ? null : await ResolveCompanyIdAsync(user, ct);
         if (!admin && company is null) return false;

@@ -89,7 +89,7 @@ internal static class OperationsRouteEditCoordinator
                     if (next is null)
                     {
                         next = new OperationsCaseStage { CaseId = operation.Id, DepartmentCode = nextDepartment, Status = "WAITING_ARRIVAL" };
-                        db.CaseStages.Add(next);
+                        db.Set<OperationsCaseStage>().Add(next);
                     }
                     else if (next.Status == "SKIPPED")
                     {

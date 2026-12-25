@@ -162,13 +162,13 @@ public static class OperationsPreparationEndpoints
                 enabled = false, lastSuccessfulSyncAt = (DateTimeOffset?)null, manualWorkflowUnchanged = true });
         });
 
-        api.MapGet("/cases/{id:guid}/origin/progress", async (Guid id, HttpContext http,
+        api.MapGet("/cases/{id:guid}/origin/progress", async (Guid id, Guid? stageId, HttpContext http,
             OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
         {
             if (!OperationsCaseAccess.HasScope(http.User, "operations.origin.read") ||
-                !await access.CanReadTrackingStageAsync(id, "COORDINACION_ORIGEN", http.User, ct)) return Results.Forbid();
-            var stage = await db.CaseStages.AsNoTracking()
-                .Where(x => x.CaseId == id && x.DepartmentCode == "COORDINACION_ORIGEN")
+                !(stageId is Guid instance ? await access.CanReadStageInstanceAsync(id, instance, http.User, ct) :
+                    await access.CanReadTrackingStageAsync(id, "COORDINACION_ORIGEN", http.User, ct))) return Results.Forbid();
+            var stage = await OperationsCaseWorkspaceEndpoints.OriginStages(db, id, stageId).AsNoTracking()
                 .Select(x => new { x.Id, x.Status, x.Version }).SingleOrDefaultAsync(ct);
             if (stage is null) return Results.NotFound();
             var progress = await db.OriginProgress.AsNoTracking()
@@ -176,7 +176,7 @@ public static class OperationsPreparationEndpoints
                 .Select(x => new { x.StatusCode, x.ActualDepartureAtUtc, x.DepartureSource,
                     x.EvidenceStorageFileId, x.Version }).SingleOrDefaultAsync(ct);
             return Results.Ok(new { caseId = id, stage, progress,
-                canConfirmDeparture = progress?.ActualDepartureAtUtc is null && await access.CanConfirmOriginDepartureAsync(stage.Id, http.User, ct),
+                canConfirmDeparture = stageId is null && progress?.ActualDepartureAtUtc is null && await access.CanConfirmOriginDepartureAsync(stage.Id, http.User, ct),
                 commercialBlockingEnabled = db.BlockOperationalTransferForCommercialReview });
         });
 
@@ -266,7 +266,7 @@ public static class OperationsPreparationEndpoints
                 stage.CompletedAtUtc = DateTimeOffset.UtcNow;
                 stage.Version++;
                 if (!await db.CaseStages.AnyAsync(x => x.CaseId == id && x.DepartmentCode == "TRANSITO", ct))
-                    db.CaseStages.Add(new OperationsCaseStage { CaseId = id, DepartmentCode = "TRANSITO", Status = "READY" });
+                    db.Set<OperationsCaseStage>().Add(new OperationsCaseStage { CaseId = id, DepartmentCode = "TRANSITO", Status = "READY" });
                 operation.Status = "ACTIVE";
             }
             operation.Version++;

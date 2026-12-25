@@ -1,5 +1,6 @@
 using System.Data;
 using System.Text.Json;
+using Dhole.Operations.Application.Cases;
 using Dhole.Operations.Domain.Models;
 using Dhole.Operations.Domain.Services;
 using Dhole.Operations.Persistence.Audit;
@@ -13,7 +14,8 @@ public static class OperationsAutomaticAperturePool
 {
     public static async Task<bool> TryAssignAsync(OperationsDbContext db, Guid caseId,
         Func<Guid, CancellationToken, Task<bool>> eligible, CancellationToken ct,
-        Func<Guid, string?>? emailForUser = null, bool useRouting = false)
+        Func<Guid, string?>? emailForUser = null, IOperationsRouteCountryResolver? locations = null,
+        IOperationsAssignmentEligibility? operatorEligibility = null)
     {
         var company = await db.Cases.AsNoTracking().Where(c => c.Id == caseId)
             .Select(c => (Guid?)c.CompanyId).SingleOrDefaultAsync(ct);
@@ -22,6 +24,8 @@ public static class OperationsAutomaticAperturePool
         var key = "apertures-pool:" + company.Value.ToString("N");
         await db.Database.ExecuteSqlInterpolatedAsync(
             $"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0));", ct);
+        var caseKey = "operations-collaboration:" + caseId.ToString("N");
+        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({caseKey}, 0));", ct);
         var decisionKey = "apertures-decision:" + caseId.ToString("N");
         await db.Database.ExecuteSqlInterpolatedAsync(
             $"SELECT pg_advisory_xact_lock(hashtextextended({decisionKey}, 0));", ct);
@@ -40,18 +44,11 @@ public static class OperationsAutomaticAperturePool
         var approved = existing.FirstOrDefault(v => v.Status == "APPROVED");
         if (approved is not null && existing.All(v => v.Status is "APPROVED" or "PENDING"))
         {
-            Guid? originStageId = null;
-            if (!useRouting)
-            {
-                var origin = await db.CaseStages.SingleOrDefaultAsync(s => s.CaseId == caseId &&
-                    s.DepartmentCode == "COORDINACION_ORIGEN", ct);
-                if (origin is null)
-                {
-                    origin = new OperationsCaseStage { CaseId = caseId, DepartmentCode = "COORDINACION_ORIGEN", Status = "PENDING" };
-                    db.CaseStages.Add(origin);
-                }
-                originStageId = origin.Id;
-            }
+            if (locations is null) return false;
+            var routing = await OperationsOpeningRouting.ResolveAsync(db, operation,
+                (ids, _, token) => locations.ResolveLocationsAsync(ids, token), ct);
+            var routingError = await OperationsRoutingExecutionStore.StartOpeningAsync(db, operation, routing, approved.UserId, ct, operatorEligibility);
+            if (routingError is not null) return false;
             await db.ApertureValidations.Where(v => v.CaseStageId == stage.Id && v.Status == "PENDING" &&
                 v.ReviewedAtUtc == null && v.Comment == null).ExecuteDeleteAsync(ct);
             stage.Status = "COMPLETED";
@@ -63,9 +60,9 @@ public static class OperationsAutomaticAperturePool
             OperationsAuditWriter.Case(db, caseId, stage.Id, approved.UserId,
                 "operations.aperture.validation.policy-reconciled",
                 existing.Select(v => new { v.Id, v.Slot, v.UserId, v.Status }).ToArray(),
-                new { approved.Id, requiredReviewers = 1, originStageId, source = "SingleReviewPolicy" });
+                new { approved.Id, requiredReviewers = 1, source = "SingleReviewPolicy" });
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.validated.v1",
-                JsonSerializer.Serialize(new { caseId, stageId = stage.Id, originStageId,
+                JsonSerializer.Serialize(new { caseId, stageId = stage.Id,
                     actorId = approved.UserId, operation.CompanyId, version = operation.Version })));
             await db.SaveChangesAsync(ct);
             await tx.CommitAsync(ct);

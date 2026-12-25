@@ -49,8 +49,8 @@ public sealed class OperationsRoutingExecutionPolicyTests
     {
         var team=Guid.NewGuid(); var stage=new DynamicRoutingStage(Guid.NewGuid(),1,"HUB",Guid.NewGuid(),"Panama","PA",
             Guid.NewGuid(),"ROAD","FTL","PANAMA",team,"Panama","PLANNED",null,null,null,null,null,false,Guid.NewGuid());
-        var row=new OperationsRoutingExecutionStage { PlanStageId=stage.Id,Sequence=1,State="COMPLETED",Kind="HUB",
-            Department="PANAMA",TeamId=team,PlanJson=JsonSerializer.Serialize(stage) };
+        var row=new OperationsRoutingExecutionStage { PlanStageId=stage.Id,Sequence=1,Status="COMPLETED",Kind="HUB",
+            DepartmentCode="PANAMA",TeamId=team,PlanJson=JsonSerializer.Serialize(stage) };
         var plan=new DynamicRoutingPlan(Guid.NewGuid(),1,[stage],[team],[]);
         Assert.IsTrue(OperationsRoutingExecutionPolicy.PrefixPreserved([row],plan));
         Assert.IsFalse(OperationsRoutingExecutionPolicy.PrefixPreserved([row],plan with {Stages=[stage with {TeamId=Guid.NewGuid()}]}));

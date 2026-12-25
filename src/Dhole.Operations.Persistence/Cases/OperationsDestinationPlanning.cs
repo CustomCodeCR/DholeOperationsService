@@ -42,7 +42,7 @@ public static class OperationsDestinationPlanning
             added++;
             if (apply)
             {
-                db.CaseStages.Add(stage);
+                db.Set<OperationsCaseStage>().Add(stage);
                 OperationsAuditWriter.Case(db, caseId, stage.Id, Guid.Empty, "operations.workflow.stage.prepared",
                     null, new { stage.DepartmentCode, stage.Status, stage.TeamId, source = "destination-planning" });
             }

@@ -379,7 +379,7 @@ public static class OperationsChecklistSynchronizer
                             if (target is null)
                             {
                                 target = new OperationsCaseStage { CaseId = caseId, DepartmentCode = department, Status = "PENDING" };
-                                db.CaseStages.Add(target);
+                                db.Set<OperationsCaseStage>().Add(target);
                             }
                             else if (target.Status == "WAITING_ARRIVAL") { target.Status = "PENDING"; target.Version++; }
                             if (target.Status is ("PENDING" or "READY" or "IN_PROGRESS" or "COMPLETED"))
@@ -412,7 +412,7 @@ public static class OperationsChecklistSynchronizer
                     var transitAssigned = transit is not null && await db.StageAssignments.AnyAsync(x => x.CaseStageId == transit.Id && x.ReleasedAtUtc == null, ct);
                     if (transit is null || transit.Status is ("PENDING" or "READY" or "IN_PROGRESS"))
                     {
-                        if (transit is null) { transit = new OperationsCaseStage { CaseId = caseId, DepartmentCode = "TRANSITO", Status = "PENDING" }; db.CaseStages.Add(transit); }
+                        if (transit is null) { transit = new OperationsCaseStage { CaseId = caseId, DepartmentCode = "TRANSITO", Status = "PENDING" }; db.Set<OperationsCaseStage>().Add(transit); }
                         if (!transitAssigned)
                         {
                             transit.Status = "PENDING"; transit.Version++;

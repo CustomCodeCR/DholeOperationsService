@@ -360,7 +360,7 @@ public sealed class OperationsCargoDetailHttpPostgresTests
         if (stage is null)
         {
             stage=new Dhole.Operations.Domain.Models.OperationsCaseStage {CaseId=operation.Id,DepartmentCode="COORDINACION_ORIGEN"};
-            seed.CaseStages.Add(stage);
+            seed.Set<Dhole.Operations.Domain.Models.OperationsCaseStage>().Add(stage);
         }
         stage.Status="READY";
         await seed.SaveChangesAsync();

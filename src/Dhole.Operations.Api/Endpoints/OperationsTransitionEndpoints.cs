@@ -113,7 +113,7 @@ public static class OperationsTransitionEndpoints
                 if (transit is null)
                 {
                     transit = new OperationsCaseStage { CaseId = id, DepartmentCode = "TRANSITO", Status = "PENDING" };
-                    db.CaseStages.Add(transit);
+                    db.Set<OperationsCaseStage>().Add(transit);
                 }
                 var now = DateTimeOffset.UtcNow;
                 origin.Status = "COMPLETED"; origin.CompletedAtUtc = now; origin.Version++;

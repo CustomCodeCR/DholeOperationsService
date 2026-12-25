@@ -171,8 +171,8 @@ public static class OperationsEndpoints
 
         api.MapPost("/cases", async (
             NewCaseRequest request, HttpContext http, CreateManualCaseHandler handler,
-            OperationsCaseAccess access, OperationsCrmAccountResolver crm, OperationsOpeningCatalogValidator catalogValidator, AssignStageHandler originAssigner, OperationsDbContext db,
-            ILoggerFactory loggerFactory, IHttpClientFactory clients, IConfiguration configuration, OperationsItineraryCatalog itineraryCatalog, CancellationToken ct) =>
+            OperationsCaseAccess access, OperationsCrmAccountResolver crm, OperationsOpeningCatalogValidator catalogValidator, OperationsDbContext db,
+            IHttpClientFactory clients, IConfiguration configuration, OperationsItineraryCatalog itineraryCatalog, CancellationToken ct) =>
         {
             var actor = OperationsCaseAccess.UserId(http.User);
             var company = await access.ResolveCompanyIdAsync(http.User, ct);
@@ -244,30 +244,16 @@ public static class OperationsEndpoints
                         initialCargo=new(initial.EquipmentIds,detail with { Lines=validated.Lines! });
                     }
                 }
-                var routing = configuration.GetValue<bool>("OperationsRoutingExecution:Enabled")
-                    ? await OperationsOpeningRouting.ResolveAsync(db, itineraryCatalog, new OperationsCase {
+                var routing = await OperationsOpeningRouting.ResolveAsync(db, itineraryCatalog, new OperationsCase {
                         CompanyId = request.CompanyId, ModalityCode = request.ModalityCode, OpeningDataJson = openingData,
                         OriginCountryCode = request.OriginCountryCode, DestinationCountryCode = request.DestinationCountryCode
-                    }, http.Request.Headers.Authorization.ToString(), ct, draft: true)
-                    : null;
+                    }, http.Request.Headers.Authorization.ToString(), ct, draft: true);
                 var result = await handler.HandleAsync(
                     new CreateManualCaseCommand(request.CompanyId,
                         request.AccountId, crmAccount.ExecutiveUserId!.Value, request.ModalityCode,
                         request.Priority, request.ComplexityPoints, actor.Value,
                         request.OriginCountryCode, request.DestinationCountryCode,
-                        openingData, SendDirectlyToOrigin: true, QuoteRateId: request.QuoteRateId, InitialCargo: initialCargo, Routing: routing), ct);
-                if (routing is null)
-                {
-                    try
-                    {
-                        await originAssigner.HandleAsync(new AssignStageCommand(result.Id, result.InitialStageId, actor.Value), ct);
-                    }
-                    catch (Exception ex) when (ex is not OperationCanceledException)
-                    {
-                        loggerFactory.CreateLogger("OperationsManualOrigin").LogWarning(ex,
-                            "Origin assignment pending for {CaseId}; worker will reconcile", result.Id);
-                    }
-                }
+                        openingData, QuoteRateId: request.QuoteRateId, InitialCargo: initialCargo, Routing: routing), ct);
                 return Results.Created($"/api/operations/cases/{result.Id}", result);
             }
             catch (ArgumentException e) { return Results.BadRequest(new { error = e.Message }); }
@@ -339,6 +325,13 @@ public static class OperationsEndpoints
         {
             if (!await access.CanReadCaseNavigationAsync(id, http.User, "dhole.operations.cases.view-detail", ct)) return Results.Forbid();
             var documentOnly = !await access.CanReadAsync(id, http.User, ct);
+            var routingStages = new List<OperationsRoutingExecutionStage>();
+            if (!documentOnly)
+                foreach (var stage in await db.RoutingExecutionStages.AsNoTracking()
+                    .Where(s => s.CaseId == id && s.Status != "SUPERSEDED").ToArrayAsync(ct))
+                    if (await access.CanAccessRoutingStageAsync(stage, http.User, false, ct))
+                        routingStages.Add(stage);
+            var visibleRoutingIds = routingStages.Select(s => s.Id).ToArray();
             var result = await db.Cases.AsNoTracking().Where(x => x.Id == id)
                 .Select(x => new
                 {
@@ -354,7 +347,8 @@ public static class OperationsEndpoints
                     ManagementValidationLabel=(string?)null,
                     ManagementValidationStages=Array.Empty<ManagementValidationStage>(),
                     x.CancellationReason, x.CancelledBy, x.CancelledByName, x.CancelledAtUtc,
-                    Stages = x.Stages.Where(s => !documentOnly || s.DepartmentCode == "DOCUMENTACION").Select(s => new { s.Id, s.DepartmentCode, s.Status, s.TeamId, s.Version })
+                    Stages = x.Stages.Where(s => (!documentOnly || s.DepartmentCode == "DOCUMENTACION") &&
+                        (!(s is OperationsRoutingExecutionStage) || visibleRoutingIds.Contains(s.Id))).Select(s => new { s.Id, s.DepartmentCode, s.Status, s.TeamId, s.Version })
                 }).SingleAsync(ct);
             var opening = OperationsOriginDetails.ReadForClient(result.OpeningDataJson);
             if (!documentOnly && result.Status is not ("COMPLETED" or "CANCELLED"))
@@ -389,7 +383,8 @@ public static class OperationsEndpoints
             var managementStages = new List<ManagementValidationStage>();
             var managementCompany = OperationsCaseAccess.IsSystemAdministrator(http.User) ? null : await access.ResolveCompanyIdAsync(http.User,ct);
             var readableStages = await access.FilterReadableStageInstances(http.User,managementCompany)
-                .Where(s=>s.CaseId==id).ToArrayAsync(ct);
+                .Where(s=>s.CaseId==id).ToListAsync(ct);
+            readableStages.AddRange(routingStages);
             var leadership = await access.IsCaseLeadershipAsync(id,http.User,ct);
             foreach (var stage in readableStages)
             {
@@ -426,7 +421,7 @@ public static class OperationsEndpoints
                 await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable,ct);
                 await OperationsStageChecklistGate.LockAsync(db,id,ct);
                 var operation = await db.Cases.SingleOrDefaultAsync(c=>c.Id==id,ct);
-                var stage = await db.CaseStages.SingleOrDefaultAsync(s=>s.CaseId==id && s.Id==stageId,ct);
+                var stage = await db.StageInstances.SingleOrDefaultAsync(s=>s.CaseId==id && s.Id==stageId,ct);
                 if (operation is null || stage is null) return Results.NotFound();
                 // Recheck stage ACL in the transaction before modifying the instance.
                 if (!await access.CanReadStageInstanceAsync(id,stageId,http.User,ct) ||

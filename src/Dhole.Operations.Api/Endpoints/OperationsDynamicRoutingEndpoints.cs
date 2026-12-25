@@ -1,3 +1,4 @@
+using Dhole.Operations.Persistence.Audit;
 using Dhole.Operations.Application.Cases;
 using Dhole.Operations.Api.Integrations;
 using Dhole.Operations.Api.Security;
@@ -30,7 +31,36 @@ public static class OperationsDynamicRoutingEndpoints
             configuration.GetValue<bool>("OperationsRoutingExecution:Enabled") && OperationsCaseAccess.HasScope(http.User,"dhole.operations.workflow.prepare")
                 ? Preview(id,request,http,db,access,catalog,ct,true) : Task.FromResult<IResult>(Results.Forbid()));
         api.MapPost("/cases/{id:guid}/routing-plan/recover", RecoverAsync);
+        api.MapPost("/cases/routing-plan/recover", RecoverActiveAsync);
         OperationsRoutingExecutionEndpoints.Map(api);
+    }
+
+    private static async Task<IResult> RecoverActiveAsync(int? offset, HttpContext http, OperationsDbContext db,
+        OperationsCaseAccess access, OperationsItineraryCatalog catalog, IConfiguration configuration, CancellationToken ct)
+    {
+        if (!configuration.GetValue<bool>("OperationsRoutingExecution:Enabled") ||
+            !OperationsCaseAccess.HasScope(http.User, "dhole.operations.workflow.prepare") ||
+            !OperationsCaseAccess.HasScope(http.User, "operations.assignment.manage") ||
+            !OperationsCaseAccess.HasScope(http.User, "operations.case.read-all") &&
+            !OperationsCaseAccess.HasGlobalCaseAccess(http.User) &&
+            !OperationsCaseAccess.IsSystemAdministrator(http.User)) return Results.Forbid();
+        if (offset is < 0) return Results.BadRequest();
+        const int limit = 25;
+        var company = OperationsCaseAccess.IsSystemAdministrator(http.User) ? null : await access.ResolveCompanyIdAsync(http.User, ct);
+        var candidates = await access.FilterVisibleCases(db.Cases.AsNoTracking()
+            .Where(c => c.Status == "ACTIVE" || c.Status == "OPEN" || c.Status == "APERTURA_VALIDADA"), http.User, company)
+            .OrderBy(c => c.Id).Skip(offset ?? 0).Take(limit + 1)
+            .Select(c => new { c.Id, c.Idtra, c.Version }).ToArrayAsync(ct);
+        var results = new List<object>();
+        foreach (var candidate in candidates.Take(limit))
+        {
+            if (!await access.IsCaseLeadershipAsync(candidate.Id, http.User, ct)) continue;
+            var result = await RecoverAsync(candidate.Id, new(candidate.Version), http, db, access, catalog, configuration, ct);
+            results.Add(new { caseId = candidate.Id, candidate.Idtra, outcome = (result as IValueHttpResult)?.Value,
+                status = (result as IStatusCodeHttpResult)?.StatusCode });
+            db.ChangeTracker.Clear();
+        }
+        return Results.Ok(new { results, nextOffset = candidates.Length > limit ? (int?)((offset ?? 0) + limit) : null });
     }
 
     private static async Task<IResult> RecoverAsync(Guid id, RecoveryRequest request, HttpContext http,
@@ -55,7 +85,29 @@ public static class OperationsDynamicRoutingEndpoints
         var routing = await OperationsOpeningRouting.ResolveAsync(db, catalog, operation, http.Request.Headers.Authorization.ToString(), ct);
         var result = await OperationsRoutingExecutionStore.StartOpeningAsync(db, operation, routing, actor.Value, ct,
             http.RequestServices.GetService<IOperationsAssignmentEligibility>());
-        if (result is not null) return Results.Conflict(new { code = result, routing.Plan.ReviewReasons });
+        if (result is not null)
+        {
+            await transaction.RollbackAsync(ct);
+            await transaction.DisposeAsync();
+            db.ChangeTracker.Clear();
+            if (result is "ROUTING_LEGACY_PROGRESS_REVIEW_REQUIRED" or "ROUTING_LEGACY_ASSIGNMENT_REVIEW_REQUIRED")
+            {
+                await using var review = await db.Database.BeginTransactionAsync(ct);
+                await OperationsStageChecklistGate.LockAsync(db, id, ct);
+                var evidence = System.Text.Json.JsonSerializer.Serialize(new { reason = result, version = request.ExpectedCaseVersion });
+                if (await db.Cases.AnyAsync(c => c.Id == id && c.Version == request.ExpectedCaseVersion, ct) &&
+                    !await db.CaseAuditEntries.AnyAsync(a => a.CaseId == id &&
+                        a.ActionCode == "operations.routing.recovery.review-required" &&
+                        a.AfterJson != null && EF.Functions.JsonContains(a.AfterJson, evidence), ct))
+                {
+                    OperationsAuditWriter.Case(db, id, null, actor.Value, "operations.routing.recovery.review-required", null,
+                        new { reason = result, version = request.ExpectedCaseVersion });
+                    await db.SaveChangesAsync(ct);
+                }
+                await review.CommitAsync(ct);
+            }
+            return Results.Conflict(new { code = result, routing.Plan.ReviewReasons });
+        }
         operation.Version++;
         operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
         await db.SaveChangesAsync(ct);

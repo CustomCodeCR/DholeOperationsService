@@ -1,3 +1,12 @@
+## [1.36.5] - 2026-12-25
+
+- La ruta operativa comparte identidad, versión y recursos con las etapas del expediente. Tránsito, Origen, HUB y Destino usan sus recursos autorizados y la recuperación registra los casos que requieren revisión.
+
+## [1.36.4] - 2026-12-24
+
+- Persiste el plan operativo desde Aperturas y recalcula el alcance al aprobar. Conserva asignaciones y etapas ejecutadas durante la revisión.
+- Cubre la persistencia de Tránsito, HUB Panamá y Destino Costa Rica en una apertura CIF FCL con flete externo.
+
 ## [1.36.3] - 2026-12-24
 
 - Unifica el despacho y el relevo operativo con el plan de ruta, la elegibilidad y la carga laboral. Agrega recuperación auditada de asignaciones automáticas incompatibles sin actividad y diagnóstico en staging.

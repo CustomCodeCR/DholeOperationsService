@@ -65,7 +65,7 @@ public sealed class OperationsOriginTransferPostgresTests
         if (approved) db.ApertureValidations.Add(new OperationsApertureValidation { CaseStageId = opening.Id, TeamId = openingTeam.Id,
             UserId = reviewer, AssignedBy = reviewer, Slot = 1, Status = "APPROVED", ReviewedAtUtc = DateTimeOffset.UtcNow });
         var origin = new OperationsCaseStage { CaseId = created.Id, DepartmentCode = "COORDINACION_ORIGEN", Status = status };
-        db.CaseStages.Add(origin);
+        db.Set<OperationsCaseStage>().Add(origin);
         var oldAssignment = new OperationsStageAssignment { CaseStageId = origin.Id, TeamId = team.Id, UserId = operatorId,
             AssignedBy = reviewer, AssignedPoints = 2m };
         if (existing) db.StageAssignments.Add(oldAssignment);
@@ -121,7 +121,7 @@ public sealed class OperationsOriginTransferPostgresTests
         var team = new OperationsTeam { CompanyId = company, DepartmentCode = "COORDINACION_ORIGEN",
             Name = Dhole.Operations.Domain.Services.OperationsOriginRouting.FclTeam,
             Members = [new OperationsTeamMember { UserId = operatorId }] };
-        db.CaseStages.Add(origin);
+        db.Set<OperationsCaseStage>().Add(origin);
         db.Teams.Add(team);
         db.AssignmentRules.Add(new OperationsAssignmentRule { TeamId = team.Id, DepartmentCode = "COORDINACION_ORIGEN",
             ModalityCode = "FCL", DestinationCountryCode = "CR", Priority = 10 });
@@ -175,7 +175,7 @@ public sealed class OperationsOriginTransferPostgresTests
         var origin = new OperationsCaseStage {
             CaseId = created.Id, DepartmentCode = "COORDINACION_ORIGEN", Status = "PENDING"
         };
-        db.CaseStages.Add(origin);
+        db.Set<OperationsCaseStage>().Add(origin);
         var team = new OperationsTeam {
             CompanyId = company, DepartmentCode = "COORDINACION_ORIGEN",
             Name = "Origen-" + Guid.NewGuid().ToString("N"),
@@ -257,7 +257,7 @@ public sealed class OperationsOriginTransferPostgresTests
         db.Teams.AddRange(originTeam,transitTeam);
         if (!missingDocumentation) db.Teams.AddRange(docTeam,otherDocTeam);
         var origin = new OperationsCaseStage { CaseId = created.Id, DepartmentCode = "COORDINACION_ORIGEN", Status = "IN_PROGRESS", TeamId = originTeam.Id };
-        db.CaseStages.Add(origin);
+        db.Set<OperationsCaseStage>().Add(origin);
         db.StageAssignments.Add(new OperationsStageAssignment { CaseStageId = origin.Id, TeamId = originTeam.Id, UserId = actor, AssignedBy = actor, AssignedPoints = 1 });
         var eventId = Guid.NewGuid();
         db.OriginProgress.Add(new OperationsOriginProgress { CaseStageId = origin.Id, StatusCode = "IN_TRANSIT", ActualDepartureAtUtc = DateTimeOffset.UtcNow.AddDays(-1), DepartureSource = "MANUAL_DATE", DepartureEventId = eventId });
@@ -369,7 +369,7 @@ public sealed class OperationsOriginTransferPostgresTests
             Members = [new OperationsTeamMember { UserId = user, IsAvailable = false }] };
         var unrelated = new OperationsTeam { CompanyId = company, DepartmentCode = "COORDINACION_ORIGEN", Name = "Unrelated",
             Members = [new OperationsTeamMember { UserId = Guid.NewGuid() }] };
-        db.CaseStages.Add(stage);
+        db.Set<OperationsCaseStage>().Add(stage);
         db.Teams.AddRange(team, unrelated);
         db.AssignmentRules.AddRange(
             new OperationsAssignmentRule { TeamId = team.Id, DepartmentCode = "COORDINACION_ORIGEN", ModalityCode = modality, OriginCountryCode = "CR", DestinationCountryCode = "CR" },
@@ -415,7 +415,7 @@ public sealed class OperationsOriginTransferPostgresTests
         var origin = new OperationsCaseStage {
             CaseId = created.Id, DepartmentCode = "COORDINACION_ORIGEN", Status = "PENDING"
         };
-        db.CaseStages.Add(origin);
+        db.Set<OperationsCaseStage>().Add(origin);
         await db.SaveChangesAsync();
         var result = await new AssignStageHandler(new OperationsCaseStore(db))
             .HandleAsync(new AssignStageCommand(created.Id, origin.Id, Guid.NewGuid()),
@@ -457,7 +457,7 @@ public sealed class OperationsOriginTransferPostgresTests
         var transitTeam = new OperationsTeam { CompanyId = company, DepartmentCode = "TRANSITO", Name = "Transit", Members = [new OperationsTeamMember { UserId = transitUser }] };
         db.Teams.AddRange(originTeam, docTeam, transitTeam);
         var origin = new OperationsCaseStage { CaseId = created.Id, DepartmentCode = "COORDINACION_ORIGEN", Status = "IN_PROGRESS", TeamId = originTeam.Id };
-        db.CaseStages.Add(origin);
+        db.Set<OperationsCaseStage>().Add(origin);
         db.StageAssignments.Add(new OperationsStageAssignment { CaseStageId = origin.Id, TeamId = originTeam.Id, UserId = actor, AssignedBy = actor, AssignedPoints = 1 });
         var eventId = Guid.NewGuid();
         db.OriginProgress.Add(new OperationsOriginProgress { CaseStageId = origin.Id, StatusCode = "IN_TRANSIT", ActualDepartureAtUtc = DateTimeOffset.UtcNow.AddDays(-1), DepartureSource = "MANUAL_DATE", DepartureEventId = eventId });
@@ -540,7 +540,7 @@ public sealed class OperationsOriginTransferPostgresTests
             new(Guid.NewGuid(), "IN_TRANSIT", "Frontera", now.AddHours(-1), null, "TRACKING", "Seguimiento", null, transitUser)
         ]));
         var transit = new OperationsCaseStage { CaseId = created.Id, DepartmentCode = "TRANSITO", Status = "IN_PROGRESS", TeamId = transitTeam.Id, TransitTrackingJson = track };
-        db.CaseStages.AddRange(origin, transit);
+        db.Set<OperationsCaseStage>().AddRange(origin, transit);
         db.OriginProgress.Add(new OperationsOriginProgress { CaseStageId = origin.Id, StatusCode = "IN_TRANSIT", ActualDepartureAtUtc = now.AddDays(-1), DepartureSource = "MANUAL_DATE", DepartureEventId = Guid.NewGuid() });
         db.StageAssignments.Add(new OperationsStageAssignment { CaseStageId = transit.Id, TeamId = transitTeam.Id, UserId = transitUser, AssignedBy = actor, AssignedPoints = 1 });
         await db.SaveChangesAsync();
@@ -576,7 +576,7 @@ public sealed class OperationsOriginTransferPostgresTests
         if (stage is null)
         {
             stage = new OperationsCaseStage { CaseId = created.Id, DepartmentCode = department, Status = "PENDING" };
-            db.CaseStages.Add(stage);
+            db.Set<OperationsCaseStage>().Add(stage);
         }
         // This fixture exercises assignment after the stage is explicitly activated.
         stage.Status = "PENDING";
@@ -649,7 +649,7 @@ public sealed class OperationsOriginTransferPostgresTests
         if (stage is null)
         {
             stage = new OperationsCaseStage { CaseId = created.Id, DepartmentCode = department, Status = "PENDING" };
-            db.CaseStages.Add(stage);
+            db.Set<OperationsCaseStage>().Add(stage);
         }
         // This fixture exercises assignment after the stage is explicitly activated.
         stage.Status = "PENDING";
@@ -708,7 +708,7 @@ public sealed class OperationsOriginTransferPostgresTests
         if (stage is null)
         {
             stage = new OperationsCaseStage { CaseId = created.Id, DepartmentCode = department };
-            db.CaseStages.Add(stage);
+            db.Set<OperationsCaseStage>().Add(stage);
         }
         stage.TeamId = old.Id; stage.Status = "IN_PROGRESS"; stage.StartedAtUtc = DateTimeOffset.UtcNow.AddDays(-1);
         var started = stage.StartedAtUtc;

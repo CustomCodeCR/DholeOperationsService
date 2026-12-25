@@ -23,7 +23,7 @@ public sealed class OperationsRoutingExecutionPostgresTests
     }
 
     [TestMethod]
-    public async Task ManualOpeningPersistsPreviewTeamAndChecklistWithoutQuote()
+    public async Task CifOpeningPersistsTransitPanamaAndCostaRicaWithoutOrigin()
     {
         var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
         if (string.IsNullOrWhiteSpace(connection)) Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
@@ -36,25 +36,30 @@ public sealed class OperationsRoutingExecutionPostgresTests
         var team = new OperationsTeam { CompanyId = operation.CompanyId, DepartmentCode = "TRANSITO", Name = "Tránsito",
             Members = [new OperationsTeamMember { UserId = actor, CapacityPoints = 2 },
                 new OperationsTeamMember { UserId = weightedOperator, CapacityPoints = 20 }] };
-        db.Teams.Add(team);
+        var panama = new OperationsTeam { CompanyId = operation.CompanyId, DepartmentCode = "PANAMA", Name = "Operaciones Panamá" };
+        var costaRica = new OperationsTeam { CompanyId = operation.CompanyId, DepartmentCode = "COSTA_RICA", Name = "Operaciones Costa Rica" };
+        db.Teams.AddRange(team, panama, costaRica);
         await db.SaveChangesAsync();
         var pol = new RoutingScopePoint(Guid.NewGuid(), "Shanghai", "CNSHA", "CN");
-        var poe = new RoutingScopePoint(Guid.NewGuid(), "Caldera", "CRCAL", "CR");
+        var poe = new RoutingScopePoint(Guid.NewGuid(), "Balboa", "PABLB", "PA");
+        var pod = new RoutingScopePoint(Guid.NewGuid(), "San José", "CRSJO", "CR");
         operation.OpeningDataJson = JsonSerializer.Serialize(new { incoterm = "CIF", operationDirection = "IMPORT",
-            polCatalogId = pol.Id, poeCatalogId = poe.Id });
+            polCatalogId = pol.Id, poeCatalogId = poe.Id, podCatalogId = pod.Id });
         var scope = OperationsCommercialRoutingScope.FromOpening(operation, []);
-        var points = new[] { pol, poe }.ToDictionary(p => p.Id,
-            p => new OperationsItineraryPolicy.Location(p.Id, p.Name, p.Country!, "CY"));
-        var plan = OperationsDynamicRoutingPlan.Build(operation, scope, [], points, [team], [], new HashSet<Guid>(), opening: true);
+        var points = new[] { pol, poe, pod }.ToDictionary(p => p.Id,
+            p => new OperationsItineraryPolicy.Location(p.Id, p.Name, p.Country!, p == pod ? "SD" : "CY"));
+        var plan = OperationsDynamicRoutingPlan.Build(operation, scope, [], points, [team, panama, costaRica], [], new HashSet<Guid>(), opening: true);
         Assert.IsFalse(plan.RequiresReview, string.Join(",", plan.ReviewReasons));
         var created = await new OperationsCaseStore(db, new EligibleOperators()).CreateManualAsync(new CreateManualCaseCommand(
             operation.CompanyId, Guid.NewGuid(), actor, "FCL", 1, 1m, actor, "CN", "CR", operation.OpeningDataJson,
-            SendDirectlyToOrigin: true, Routing: new(plan, scope.Commercial, [], Guid.Empty)), CancellationToken.None);
+            Routing: new(plan, scope.Commercial, [], Guid.Empty)), CancellationToken.None);
         db.ChangeTracker.Clear();
         Assert.AreEqual(operation.Id, created.Id);
-        var persisted = await db.RoutingExecutionStages.SingleAsync(s => s.CaseId == created.Id);
-        Assert.AreEqual(plan.Stages[0].TeamId, persisted.TeamId);
-        Assert.AreEqual("READY", persisted.State);
+        var stages = await db.RoutingExecutionStages.Where(s => s.CaseId == created.Id).OrderBy(s => s.Sequence).ToArrayAsync();
+        CollectionAssert.AreEqual(new[] { "TRANSIT", "HUB", "DESTINATION" }, stages.Select(s => s.Kind).ToArray());
+        CollectionAssert.AreEqual(new[] { team.Id, panama.Id, costaRica.Id }, stages.Select(s => s.TeamId).ToArray());
+        var persisted = stages[0];
+        Assert.AreEqual("READY", persisted.Status);
         Assert.AreEqual(weightedOperator, persisted.AssigneeId);
         Assert.IsTrue(JsonSerializer.Deserialize<RoutingExecutionCheck[]>(persisted.ChecklistJson)!
             .Any(c => c.Code == "TRANSIT_TRACKING"));
@@ -86,9 +91,9 @@ public sealed class OperationsRoutingExecutionPostgresTests
         var checks=JsonSerializer.Serialize(new RoutingExecutionCheck[]{new("CHECK","Verify",true,false,false),
             new(OperationsRoutingExecutionPolicy.Handoff,"Advance",false,true,false)});
         var first=new OperationsRoutingExecutionStage {CaseId=operation.Id,PlanStageId=Guid.NewGuid(),Sequence=1,
-            Department="PANAMA",Kind="HUB",TeamId=team.Id,ChecklistJson=checks};
+            DepartmentCode="PANAMA",Kind="HUB",TeamId=team.Id,ChecklistJson=checks};
         var second=new OperationsRoutingExecutionStage {CaseId=operation.Id,PlanStageId=Guid.NewGuid(),Sequence=2,
-            Department="PANAMA",Kind="HUB",TeamId=team.Id,ChecklistJson=checks};
+            DepartmentCode="PANAMA",Kind="HUB",TeamId=team.Id,ChecklistJson=checks};
         db.AddRange(team,operation,snapshot,route,first,second,new OperationsCaseQuoteLink{
             CaseId=operation.Id,QuoteId=quote,QuoteOptionId=option,QuoteNumber="QA",IsPrimary=true,Status="ACCEPTED",
             SnapshotVersion=1,LinkedBy=actor});
@@ -98,8 +103,18 @@ public sealed class OperationsRoutingExecutionPostgresTests
             Assert.IsNull(await OperationsRoutingExecutionStore.ActivateAsync(db,operation,actor,CancellationToken.None,new EligibleOperators()));
             await db.SaveChangesAsync(); await tx.CommitAsync();
         }
-        Assert.AreEqual("READY",first.State); Assert.AreEqual("PENDING",second.State);
+        Assert.AreEqual("READY",first.Status); Assert.AreEqual("PENDING",second.Status);
         Assert.AreEqual(actor,first.AssigneeId);
+        var firstWorkspace = await db.StageInstances.SingleAsync(s => s.Id == first.Id);
+        var secondWorkspace = await db.StageInstances.SingleAsync(s => s.Id == second.Id);
+        Assert.AreSame(first, firstWorkspace);
+        Assert.AreSame(second, secondWorkspace);
+        firstWorkspace.DestinationCommonJson = """{"routing":{"fields":{"LOCAL_COORDINATION_NOTE":"Primer HUB"}}}""";
+        firstWorkspace.Version++;
+        await db.SaveChangesAsync();
+        await db.Entry(secondWorkspace).ReloadAsync();
+        Assert.IsNull(secondWorkspace.DestinationCommonJson);
+        Assert.AreEqual(1L, secondWorkspace.Version);
         ClaimsPrincipal User(Guid companyId) => new(new ClaimsIdentity(new[]{
             new Claim(ClaimTypes.NameIdentifier,actor.ToString()),new Claim("company_id",companyId.ToString()),
             new Claim("scope","operations.case.read operations.destination.read operations.destination.update operations.destination.pa operations.workflow.transfer dhole.operations.collaboration.complete-task")
@@ -108,6 +123,9 @@ public sealed class OperationsRoutingExecutionPostgresTests
         var access=new OperationsCaseAccess(db);var http=new DefaultHttpContext {User=User(company), RequestServices=provider};
         Assert.IsTrue(await access.CanReadAsync(operation.Id,http.User,CancellationToken.None));
         Assert.IsFalse(await access.CanReadAsync(operation.Id,User(Guid.NewGuid()),CancellationToken.None));
+        Assert.IsTrue(await access.CanReadStageInstanceAsync(operation.Id, first.Id, http.User, CancellationToken.None));
+        Assert.IsFalse(await access.CanReadStageInstanceAsync(operation.Id, second.Id, http.User, CancellationToken.None));
+        Assert.IsFalse(await access.CanReadStageInstanceAsync(operation.Id, first.Id, User(Guid.NewGuid()), CancellationToken.None));
         var requestId=Guid.NewGuid();
         OperationsRoutingExecutionEndpoints.StageCommand Advance()=>new(operation.Version,first.Version,requestId,"ADVANCE");
         var blocked=await OperationsRoutingExecutionEndpoints.CommandAsync(operation.Id,first.Id,Advance(),http,db,access,CancellationToken.None);
@@ -117,9 +135,15 @@ public sealed class OperationsRoutingExecutionPostgresTests
         Assert.AreEqual(200,((IStatusCodeHttpResult)check).StatusCode);
         var advanced=await OperationsRoutingExecutionEndpoints.CommandAsync(operation.Id,first.Id,Advance(),http,db,access,CancellationToken.None);
         Assert.AreEqual(200,((IStatusCodeHttpResult)advanced).StatusCode);
-        Assert.AreEqual("COMPLETED",first.State); Assert.AreEqual("READY",second.State); Assert.AreEqual(actor,second.AssigneeId);
+        Assert.AreEqual("COMPLETED",first.Status); Assert.AreEqual("READY",second.Status); Assert.AreEqual(actor,second.AssigneeId);
         var replay=await OperationsRoutingExecutionEndpoints.CommandAsync(operation.Id,first.Id,Advance(),http,db,access,CancellationToken.None);
         Assert.AreEqual(200,((IStatusCodeHttpResult)replay).StatusCode);
+        Assert.IsFalse(await access.CanEditAssignedStageAsync(first.Id, http.User, CancellationToken.None));
+        Assert.IsTrue(await access.CanEditAssignedStageAsync(second.Id, http.User, CancellationToken.None));
+        Assert.IsNull((await db.StageInstances.AsNoTracking().SingleAsync(s => s.Id == second.Id)).DestinationCommonJson);
+        var facet = await OperationsCaseListFilters.Project(db.Cases.Where(c => c.Id == operation.Id), db).SingleAsync();
+        Assert.AreEqual(second.Id, facet.StageId);
+        Assert.AreEqual(actor, facet.OperatorId);
         Assert.IsFalse(await db.CaseStages.AnyAsync(s=>s.CaseId==operation.Id && s.DepartmentCode=="PANAMA"));
         Assert.IsTrue(await db.CaseAuditEntries.AnyAsync(a=>a.CaseId==operation.Id && a.ActionCode=="operations.routing.stage.advance"));
     }
@@ -171,7 +195,7 @@ public sealed class OperationsRoutingExecutionPostgresTests
             await db.SaveChangesAsync();
             Assert.AreEqual("SKIPPED", legacy.Status);
             Assert.IsNotNull(assignment.ReleasedAtUtc);
-            var ready = await db.RoutingExecutionStages.SingleAsync(s => s.CaseId == operation.Id && s.State == "READY");
+            var ready = await db.RoutingExecutionStages.SingleAsync(s => s.CaseId == operation.Id && s.Status == "READY");
             Assert.AreEqual(transit.Id, ready.TeamId);
             Assert.IsNull(ready.AssigneeId);
             Assert.IsTrue(await db.CaseAuditEntries.AnyAsync(a => a.Id == receipt.Id));

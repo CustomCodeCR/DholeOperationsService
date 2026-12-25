@@ -44,6 +44,21 @@ public static class OperationsCostCheckEndpoints
         var teams = await OperationsCollaborationEndpoints.Permissions(operation.Id, http, access, db, ct);
         var stages = await db.CaseStages.AsNoTracking().Where(s => s.CaseId == operation.Id &&
             s.Status != "SKIPPED" && s.Status != "COMPLETED").ToArrayAsync(ct);
+        var routing = await db.RoutingExecutionStages.AsNoTracking().SingleOrDefaultAsync(s =>
+            s.CaseId == operation.Id && (s.Status == "READY" || s.Status == "IN_PROGRESS"), ct);
+        if (routing is not null)
+        {
+            if (!await access.CanAccessRoutingStageAsync(routing, http.User, true, ct)) return result;
+            var area = routing.Kind switch
+            {
+                "ORIGIN" => "ORIGIN",
+                "TRANSIT" or "REGIONAL" => "TRANSIT",
+                "DESTINATION" => "DESTINATION",
+                _ => null
+            };
+            if (area is not null) result[area] = routing.Id;
+            return result;
+        }
         foreach (var stage in stages)
         {
             var area = stage.DepartmentCode == "COORDINACION_ORIGEN" ? "ORIGIN" :

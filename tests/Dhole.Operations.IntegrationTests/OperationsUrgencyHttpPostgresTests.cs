@@ -203,7 +203,7 @@ public sealed class OperationsUrgencyHttpPostgresTests
         var foreign = AddCase(Guid.NewGuid(), "LCL", 3, $$"""
             {"sharedItineraryId":"{{schedule.Id}}","equipmentUnits":[{"containerNumber":"CONT-TWO"}],"bookingNumber":"SHARED-BKG-789"}
             """);
-        var origin = db.CaseStages.Local.Single(s => s.CaseId == first.Id);
+        var origin = db.Set<OperationsCaseStage>().Local.Single(s => s.CaseId == first.Id);
         var destination = new OperationsCaseStage
         {
             CaseId = first.Id, TeamId = team.Id, DepartmentCode = "DESTINO_CR", Status = "READY",

@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.Json;
+using Dhole.Operations.Application.Cases;
 using Dhole.Operations.Persistence;
 using Dhole.Operations.Persistence.Cases;
 using Microsoft.EntityFrameworkCore;
@@ -51,7 +52,9 @@ public sealed class OperationsAutomaticAperturePoolWorker(IServiceScopeFactory s
                     try
                     {
                         if (await OperationsAutomaticAperturePool.TryAssignAsync(
-                            scope.ServiceProvider.GetRequiredService<OperationsDbContext>(), id, Eligible, stoppingToken, EmailForUser, configuration.GetValue<bool>("OperationsRoutingExecution:Enabled")))
+                            scope.ServiceProvider.GetRequiredService<OperationsDbContext>(), id, Eligible, stoppingToken, EmailForUser,
+                            scope.ServiceProvider.GetRequiredService<IOperationsRouteCountryResolver>(),
+                            scope.ServiceProvider.GetRequiredService<IOperationsAssignmentEligibility>()))
                             assigned++;
                     }
                     catch (HttpRequestException) { throw; } // retry whole cycle on Auth failure, fail closed

@@ -271,8 +271,7 @@ public static class OperationsTeamValidationEndpoints
 
         api.MapPost("/cases/{caseId:guid}/aperture-validations/{validationId:guid}/decision", async (
             Guid caseId, Guid validationId, ReviewDecisionRequest input, HttpContext http,
-            OperationsDbContext db, OperationsCaseAccess access, AssignStageHandler originAssigner,
-            ILoggerFactory loggerFactory, IConfiguration configuration, OperationsItineraryCatalog itineraryCatalog, CancellationToken ct) =>
+            OperationsDbContext db, OperationsCaseAccess access, OperationsItineraryCatalog itineraryCatalog, CancellationToken ct) =>
         {
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null ||
@@ -345,7 +344,6 @@ public static class OperationsTeamValidationEndpoints
                 OperationsAuditWriter.Case(db, caseId, stage.Id, actor.Value,
                     "operations.aperture.validation.legacy-reservations-released", unused, new { requiredReviewers = 1 });
             }
-            Guid? originStageId = null;
             if (decision == "REJECTED")
             {
                 stage.Status = "CHANGES_REQUIRED";
@@ -357,39 +355,11 @@ public static class OperationsTeamValidationEndpoints
                 stage.CompletedAtUtc = DateTimeOffset.UtcNow;
                 operation.Status = "APERTURA_VALIDADA";
                 var eligibility = http.RequestServices.GetService<IOperationsAssignmentEligibility>();
-                var prepared = await db.RoutingExecutions.SingleOrDefaultAsync(r => r.CaseId == caseId, ct);
-                if (prepared is not null && (!configuration.GetValue<bool>("OperationsRoutingExecution:Enabled") ||
-                    await OperationsRoutingExecutionStore.CurrentAsync(db, operation, prepared, ct)))
-                {
-                    if (!configuration.GetValue<bool>("OperationsRoutingExecution:Enabled")) return Results.Conflict(new { code = "ROUTING_EXECUTION_DISABLED" });
-                    var routingError = await OperationsRoutingExecutionStore.ActivateAsync(db,operation,actor.Value,ct,eligibility);
-                    if (routingError is not null) return Results.Conflict(new { code = routingError });
-                }
-                else if (configuration.GetValue<bool>("OperationsRoutingExecution:Enabled"))
-                {
-                    var routing = await OperationsOpeningRouting.ResolveAsync(db, itineraryCatalog, operation,
-                        http.Request.Headers.Authorization.ToString(), ct);
-                    var routingError = await OperationsRoutingExecutionStore.StartOpeningAsync(db, operation, routing, actor.Value, ct, eligibility);
-                    if (routingError is not null)
-                        return Results.Conflict(new { code = routingError, routing.Plan.ReviewReasons });
-                }
-                else
-                {
-                var existingOrigin = await db.CaseStages.SingleOrDefaultAsync(s =>
-                    s.CaseId == caseId && s.DepartmentCode == "COORDINACION_ORIGEN", ct);
-                if (existingOrigin is null)
-                {
-                    existingOrigin = new OperationsCaseStage {
-                        CaseId = caseId, DepartmentCode = "COORDINACION_ORIGEN", Status = "PENDING"
-                    };
-                    db.CaseStages.Add(existingOrigin);
-                }
-                originStageId = existingOrigin.Id;
-                db.OutboxMessages.Add(OperationsOutboxFactory.Create(
-                    "operations.case.validated.v1",
-                    JsonSerializer.Serialize(new { caseId, stageId = stage.Id,
-                        originStageId, actorId = actor.Value, operation.CompanyId })));
-                }
+                var routing = await OperationsOpeningRouting.ResolveAsync(db, itineraryCatalog, operation,
+                    http.Request.Headers.Authorization.ToString(), ct);
+                var routingError = await OperationsRoutingExecutionStore.StartOpeningAsync(db, operation, routing, actor.Value, ct, eligibility);
+                if (routingError is not null)
+                    return Results.Conflict(new { code = routingError, routing.Plan.ReviewReasons });
             }
             stage.Version++;
             operation.Version++;
@@ -399,36 +369,23 @@ public static class OperationsTeamValidationEndpoints
                 new { validationId, status = "PENDING" },
                 new { validationId, decision, slot = validation.Slot, approved, assignedReviewerId = validation.UserId,
                     decisionActorId = actor.Value, reviewAuthority = assigned ? "ASSIGNED" : admin ? "SYSTEM_ADMIN" : "TEAM_SUPERVISOR" });
+            if (approved)
+                db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.validated.v1",
+                    JsonSerializer.Serialize(new { caseId, stageId = stage.Id, actorId = actor.Value,
+                        operation.CompanyId, version = operation.Version })));
             db.OutboxMessages.Add(OperationsOutboxFactory.Create(
                 "operations.aperture.validation.reviewed.v1",
                 JsonSerializer.Serialize(new { caseId, stageId = stage.Id, operation.CompanyId,
                     version = operation.Version, status = operation.Status })));
             await db.SaveChangesAsync(ct);
             await tx.CommitAsync(ct);
-            StageAssignedResult? originAssignment = null;
-            if (approved && originStageId.HasValue)
-            {
-                try
-                {
-                    // Atomic weighted-pool assignment reuses the existing handler.
-                    originAssignment = await originAssigner.HandleAsync(
-                        new AssignStageCommand(caseId, originStageId.Value, actor.Value), ct);
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException)
-                {
-                    // The approval is committed; a worker retries the unassigned
-                    // stage after transient failures instead of claiming success.
-                    loggerFactory.CreateLogger("Operations.Apertures.Validation")
-                        .LogError(ex, "Origin assignment pending for validated case {CaseId}", caseId);
-                }
-            }
             var routingAssigned = approved && await db.RoutingExecutionStages.AnyAsync(s =>
-                s.CaseId == caseId && s.State == "READY" && s.AssigneeId.HasValue, ct);
+                s.CaseId == caseId && (s.Status == "READY" || s.Status == "IN_PROGRESS") && s.AssigneeId.HasValue, ct);
             return Results.Ok(new { validation.Id, validation.Status,
-                assigned = routingAssigned || originAssignment is not null,
+                assigned = routingAssigned,
                 stageStatus = stage.Status, operationStatus = operation.Status,
-                approved, bothApproved = approved, requiredReviewers = 1, originStageId, originAssigned = originAssignment is not null,
-                originAssigneeId = originAssignment?.UserId, duplicate = false });
+                approved, bothApproved = approved, requiredReviewers = 1, originStageId = (Guid?)null, originAssigned = false,
+                originAssigneeId = (Guid?)null, duplicate = false });
         });
 
         api.MapPatch("/teams/{teamId:guid}/active", async (
