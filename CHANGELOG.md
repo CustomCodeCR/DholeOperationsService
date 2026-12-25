@@ -1,3 +1,7 @@
+## [1.40.0] - 2026-12-25
+
+- Valida costos individuales por etapa y tramo, conserva trazabilidad y concilia los cambios aceptados por Pricing.
+
 ## [1.39.0] - 2026-12-25
 
 - Recalcula etapas, equipos y checklists de rutas dinámicas al modificar hechos operativos o aprobar servicios, con historial y notificaciones.

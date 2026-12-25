@@ -359,7 +359,7 @@ public static class OperationsCommercialReviewEndpoints
                     input.ExpectedRateId is null || operation.Version != input.ExpectedVersion)
                     return Results.Conflict(new { code = "OPERATIONS_LEGACY_RECOVERY_STALE" });
                 if (!OperationsCaseAccess.HasScope(http.User, "operations.cost.read") ||
-                    !await OperationsCostCheckEndpoints.Unambiguous(db, operation, snapshot, ct))
+                    !await OperationsCostRevisionReference.HasUnambiguousAllocationAsync(db, operation, snapshot, ct))
                     return Results.Forbid();
                 var recoveryKey = "operations-pricing-review:" + legacyReviewId.ToString("N");
                 await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({recoveryKey}, 0));", ct);
@@ -424,7 +424,7 @@ public static class OperationsCommercialReviewEndpoints
             if (activeId is Guid reviewId)
             {
                 if (!OperationsCaseAccess.HasScope(http.User, "operations.cost.read") ||
-                    !await OperationsCostCheckEndpoints.Unambiguous(db, operation, snapshot, ct))
+                    !await OperationsCostRevisionReference.HasUnambiguousAllocationAsync(db, operation, snapshot, ct))
                     return Results.Forbid();
                 var reviewKey = "operations-pricing-review:" + reviewId.ToString("N");
                 await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({reviewKey}, 0));", ct);
@@ -852,7 +852,7 @@ public static class OperationsCommercialReviewEndpoints
         var key = "operations-quote-discrepancy:" + operation.Id.ToString("N");
         await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0));", ct);
         var snapshot = await OperationsCostRevisionReference.LoadAsync(db, operation.Id, ct);
-        if (snapshot is null || !await OperationsCostCheckEndpoints.Unambiguous(db, operation, snapshot, ct)) return false;
+        if (snapshot is null || !await OperationsCostRevisionReference.HasUnambiguousAllocationAsync(db, operation, snapshot, ct)) return false;
         var comparison = await CompareAuthorizedAsync(operation, snapshot, http, db, ct);
         var review = OperationsQuoteComparison.CreateExwPickupReview(operation, snapshot, comparison,
             serviceReview.Id, serviceReview.RequestedBy, serviceReview.RequestedAtUtc, CostThreshold(configuration));
@@ -976,7 +976,7 @@ public static class OperationsCommercialReviewEndpoints
         {
             if (ContainsCostChanges(active.DifferencesJson) &&
                 (!OperationsCaseAccess.HasScope(principal, "operations.cost.read") ||
-                 !await OperationsCostCheckEndpoints.Unambiguous(db, operation, snapshot, ct))) return null;
+                 !await OperationsCostRevisionReference.HasUnambiguousAllocationAsync(db, operation, snapshot, ct))) return null;
             OperationsAuditWriter.Case(db, operation.Id, null, candidate.RequestedBy, "operations.pricing-review.amended",
                 new { active.Id, active.AmendmentVersion, active.Fingerprint, active.DifferencesJson, active.Reason, active.Status },
                 new { active.Id, amendmentVersion = active.AmendmentVersion + 1, candidate.Fingerprint, candidate.DifferencesJson });
@@ -1023,7 +1023,7 @@ public static class OperationsCommercialReviewEndpoints
             .ResolveAsync(ct, operation.OpeningDataJson, snapshot?.SnapshotJson);
         var comparison = OperationsQuoteComparison.Compare(operation, snapshot, proposals, incoterms);
         if (snapshot is not null && OperationsCaseAccess.HasScope(http.User, "operations.cost.read") &&
-            await OperationsCostCheckEndpoints.Unambiguous(db, operation, snapshot, ct))
+            await OperationsCostRevisionReference.HasUnambiguousAllocationAsync(db, operation, snapshot, ct))
         {
             var checks = await db.Set<OperationsCostCheck>().AsNoTracking().Where(x => x.CaseId == operation.Id &&
                 x.SnapshotId == snapshot.Id && x.CommercialRevision == snapshot.CommercialRevision).ToArrayAsync(ct);
@@ -1041,7 +1041,8 @@ public static class OperationsCommercialReviewEndpoints
         if (actor is null) return false;
         if (await access.CanValidateAllCostsAsync(operation.Id, http.User, ct)) return true;
         if (OperationsCaseAccess.HasScope(http.User, "operations.cost.validate") &&
-            (await OperationsCostCheckEndpoints.EditableAreas(db, operation, http, access, ct)).Count > 0) return true;
+            ((await OperationsCostResponsibility.LoadAsync(db, operation, http, access, ct)).Stages.Any(x => x.CanValidate) ||
+             (await OperationsCostCheckEndpoints.EditableAreas(db, operation, http, access, ct)).Count > 0)) return true;
         if (!(OperationsCaseAccess.HasScope(http.User, "operations.case.update") ||
             OperationsCaseAccess.HasScope(http.User, "operations.origin.update") ||
             OperationsCaseAccess.HasScope(http.User, "operations.aperture.update"))) return false;

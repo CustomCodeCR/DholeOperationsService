@@ -33,12 +33,14 @@ public static class OperationsDiscrepancyDecisions
         return string.IsNullOrEmpty(name) ? null : name[..Math.Min(name.Length, 160)];
     }
 
-    public static void RecordCostChange(OperationsDbContext db, OperationsCostCheck check, ClaimsPrincipal principal)
+    public static void RecordCostChange(OperationsDbContext db, OperationsCostCheck check, ClaimsPrincipal principal,
+        Guid? teamId = null, string? stage = null)
     {
         var entry = db.Entry(check);
         var previous = (OperationsCostCheck)entry.OriginalValues.ToObject();
         if (entry.State != EntityState.Added && previous.ActualAmount == check.ActualAmount &&
             previous.QuotedAmount == check.QuotedAmount && previous.Status == check.Status &&
+            previous.Reason == check.Reason && previous.StageId == check.StageId &&
             previous.CurrencyCode == check.CurrencyCode && previous.ExtraQuantity == check.ExtraQuantity &&
             previous.ExtraUnitCost == check.ExtraUnitCost && previous.ExtraDescription == check.ExtraDescription &&
             previous.ExtraSupplierName == check.ExtraSupplierName && previous.ExtraArea == check.ExtraArea &&
@@ -47,7 +49,7 @@ public static class OperationsDiscrepancyDecisions
         var field = "cost:" + check.LineId;
         var prior = entry.State == EntityState.Added ? null :
             FormattableString.Invariant($"{previous.CurrencyCode} {previous.ActualAmount}");
-        var source = new OperationsQuoteComparison.ChangeSource(check.CheckedBy, null, null, null,
+        var source = new OperationsQuoteComparison.ChangeSource(check.CheckedBy, teamId, null, stage,
             check.CheckedAtUtc, prior, check.StageId, ActorName(principal));
         OperationsAuditWriter.Case(db, check.CaseId, null, check.CheckedBy, ChangeAction,
             new { field, previous = prior }, new FieldChange(field, null, null, source));
@@ -93,7 +95,8 @@ public static class OperationsDiscrepancyDecisions
             var change = changes[row.Field].FirstOrDefault();
             if (row.Change is { } cost)
                 return change?.Source.ActorId == cost.ActorId && change.Source.AtUtc.ToUnixTimeMilliseconds() == cost.AtUtc.ToUnixTimeMilliseconds()
-                    ? row with { Change = cost with { Previous = change.Source.Previous, ActorName = change.Source.ActorName } } : row;
+                    ? row with { Change = cost with { Previous = change.Source.Previous, ActorName = change.Source.ActorName,
+                        TeamId = change.Source.TeamId, Stage = change.Source.Stage } } : row;
             return change is not null && change.Current == row.Current && change.ReferenceFingerprint == row.ReferenceFingerprint
                 ? row with { Change = change.Source } : row;
         }).ToArray();

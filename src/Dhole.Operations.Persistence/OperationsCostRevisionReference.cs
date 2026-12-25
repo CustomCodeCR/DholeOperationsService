@@ -15,6 +15,9 @@ public static class OperationsCostRevisionReference
     public const string ReferenceHistoryAction = "operations.pricing-review.reference-archived";
     public sealed record ReferenceHistory(Guid QuoteId, Guid AcceptedOptionId, int Revision, string SnapshotJson);
 
+    public const string UpdatedLineAction = "operations.cost.updated-by-pricing";
+    public sealed record UpdatedLine(string LineId, int CommercialRevision, decimal Amount);
+
     public const string UnquotedPickupLine = "pickup:unquoted";
 
     public static bool IsPickup(OperationsCommercialSnapshotReader.SnapshotCost row) =>
@@ -88,7 +91,6 @@ public static class OperationsCostRevisionReference
     public static async Task<bool> HasUnambiguousAllocationAsync(OperationsDbContext db, OperationsCase operation,
         OperationsAcceptedQuoteSnapshot snapshot, CancellationToken ct) =>
         operation.SourceQuoteId == snapshot.QuoteId && operation.SourceQuoteOptionId == snapshot.AcceptedOptionId &&
-        !operation.ModalityCode.Equals("MULTIMODAL", StringComparison.OrdinalIgnoreCase) &&
         OperationsCommercialSnapshotReader.HasUnambiguousHistoricalIdtra(snapshot.SnapshotJson, operation.Idtra) &&
         !await db.Cases.AsNoTracking().AnyAsync(c => c.Id != operation.Id &&
             (c.SourceQuoteId == snapshot.QuoteId || c.SourceQuoteOptionId == snapshot.AcceptedOptionId), ct) &&
