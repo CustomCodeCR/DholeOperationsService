@@ -23,7 +23,8 @@ public static class OperationsDiscrepancyDecisions
         OperationsQuoteComparison.ChangeSource Source);
 
     public static bool SameValue(OperationsQuoteComparison.Row current, OperationsQuoteComparison.Row historical) =>
-        Identity(historical.CostValue is null ? current with { CostValue = null } : current) == Identity(historical);
+        Identity(current with { CostValue = historical.CostValue is null ? null : current.CostValue,
+            MeasurementValue = historical.MeasurementValue is null ? null : current.MeasurementValue }) == Identity(historical);
 
     private static string? ActorName(ClaimsPrincipal principal)
     {

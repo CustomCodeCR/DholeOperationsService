@@ -39,7 +39,9 @@ public static class OperationsQuoteComparison
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         CostValue? CostValue = null,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-        bool? MeasurementManual = null);
+        bool? MeasurementManual = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        decimal? MeasurementValue = null);
     public sealed record Result(bool HasSnapshot, string Fingerprint, IReadOnlyList<Row> Rows)
     {
         public IEnumerable<Row> Differences => Rows.Where(x => x.Status == "CHANGED");
@@ -374,11 +376,26 @@ public static class OperationsQuoteComparison
         }
         var detail = OperationsCargoDetail.Read(operation.CargoDetailJson);
         var overrides = OperationsCargoOverrides.Read(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
+        void AddMeasurement(string field, string label, decimal? before, decimal? after, string unit, decimal? manual)
+        {
+            bool applicable = OperationsCargoOverrides.Applies(mode);
+            string? Display(decimal? value) => applicable
+                ? (value.HasValue ? value.Value.ToString("0.######", CultureInfo.InvariantCulture) + " " + unit : null)
+                : Quantity(value, unit);
+            Add(field, label, Display(before), Display(after));
+            if (applicable)
+                rows[^1] = rows[^1] with { MeasurementManual = manual.HasValue, MeasurementValue = after };
+        }
         void AddChargeable(decimal? volume, decimal? weight)
         {
             if (!OperationsCargoOverrides.Applies(mode)) return;
-            Add("cargoChargeableCbm", "Volumen cobrable (CBM)", Quantity(quoted.ChargeableVolumeCbm,"CBM"), Quantity(volume,"CBM"));
-            Add("cargoChargeableKg", "Peso cobrable (kg)", Quantity(quoted.ChargeableKg,"kg"), Quantity(weight,"kg"));
+            var quotedVolume = quoted.ChargeableVolumeCbm ?? (overrides.ChargeableVolumeCbm.HasValue
+                ? mode == "AIR" ? quoted.VolumeCbm : Number(cargo, "chargeableQuantity") : null);
+            var quotedWeight = quoted.ChargeableKg ?? (overrides.ChargeableWeightKg.HasValue && mode != "AIR" ? quoted.GrossKg : null);
+            if (quotedVolume.HasValue)
+                AddMeasurement("cargoChargeableCbm", "Volumen cobrable (CBM)", quotedVolume, volume, "CBM", overrides.ChargeableVolumeCbm);
+            if (quotedWeight.HasValue || mode == "AIR")
+                AddMeasurement("cargoChargeableKg", "Peso cobrable (kg)", quotedWeight, weight, "kg", overrides.ChargeableWeightKg);
         }
         if (detail is { Lines.Length: > 0 } && detail.Modality == mode)
         {
@@ -397,8 +414,8 @@ public static class OperationsQuoteComparison
             }
             catch (ArgumentException) { /* incompatible legacy equipment: show unconfirmed, never fabricate */ }
             if (comparePackages) Add("packageCount", "Bultos", Quantity(quoted.Packages,"bultos"),Quantity(actual?.Packages,"bultos"));
-            if (compareWeight) Add("weightValue", "Peso bruto (kg)", Quantity(quoted.GrossKg,"kg"),Quantity(actual?.GrossKg,"kg"));
-            if (compareVolume) Add("volumeValue", "Volumen (CBM)", Quantity(quoted.VolumeCbm,"CBM"),Quantity(actual?.VolumeCbm,"CBM"));
+            if (compareWeight) AddMeasurement("weightValue", "Peso bruto (kg)", quoted.GrossKg, actual?.GrossKg, "kg", overrides.PhysicalWeightKg);
+            if (compareVolume) AddMeasurement("volumeValue", "Volumen (CBM)", quoted.VolumeCbm, actual?.VolumeCbm, "CBM", overrides.PhysicalVolumeCbm);
             if (!fullLoad)
             {
                 Add("cargoDimensions", "Dimensiones unitarias y cantidades",quoted.Dimensions,actual?.Dimensions);
@@ -434,8 +451,8 @@ public static class OperationsQuoteComparison
             var legacy = overrides.Apply(OperationsCargoDetail.Sum([], mode, OperationsCargoDetail.DefaultAirFactor)
                 with { GrossKg = legacyWeight, VolumeCbm = legacyVolume }, mode, detail?.AirFactor ?? OperationsCargoDetail.DefaultAirFactor,
                 Number(cargo,"kgPerCbm"));
-            if (compareWeight || legacyActualWeight.HasValue) Add("weightValue", "Peso (kg)", Quantity(quoted.GrossKg,"kg"), Quantity(legacy.GrossKg,"kg"));
-            if (compareVolume) Add("volumeValue", "Volumen (CBM)", Quantity(quoted.VolumeCbm,"CBM"), Quantity(legacy.VolumeCbm,"CBM"));
+            if (compareWeight || legacyActualWeight.HasValue) AddMeasurement("weightValue", "Peso (kg)", quoted.GrossKg, legacy.GrossKg, "kg", overrides.PhysicalWeightKg);
+            if (compareVolume) AddMeasurement("volumeValue", "Volumen (CBM)", quoted.VolumeCbm, legacy.VolumeCbm, "CBM", overrides.PhysicalVolumeCbm);
             AddChargeable(legacy.ChargeableVolumeCbm,legacy.ChargeableKg);
             if (mode is "LCL" or "LTL" or "AIR")
             {
@@ -506,14 +523,6 @@ public static class OperationsQuoteComparison
                     Change: included ? null : new(proposal.CreatedBy, null, null, null, proposal.CreatedAtUtc, null)));
             }
         // Optional fields absent in both records are not a discrepancy.
-        if (OperationsCargoOverrides.Applies(mode))
-            for (var i = 0; i < rows.Count; i++)
-                if (rows[i].Field is "weightValue" or "volumeValue" or "cargoChargeableKg" or "cargoChargeableCbm")
-                    rows[i] = rows[i] with { MeasurementManual = rows[i].Field switch {
-                        "weightValue" => overrides.PhysicalWeightKg.HasValue,
-                        "volumeValue" => overrides.PhysicalVolumeCbm.HasValue,
-                        "cargoChargeableKg" => overrides.ChargeableWeightKg.HasValue,
-                        _ => overrides.ChargeableVolumeCbm.HasValue } };
         rows.RemoveAll(x => x.Quoted is null && x.Current is null && x.Status != "MATCH" &&
             x.Field is "pickupAddress" or "carrierReference" or "agentReference" or "equipment" or "cargoDescription");
         return BuildResult(snapshot, rows);
@@ -558,7 +567,7 @@ public static class OperationsQuoteComparison
                     // review fingerprints. Catalog identity is already bound by
                     // ReferenceFingerprint; the extra charge's cost and payee by
                     // AdditionalCost. Reconciliation checks SourceCostId separately.
-                    CatalogChange = null, SourceCostId = null, ConfirmedCostIds = null, Change = null, CostValue = null, MeasurementManual = null
+                    CatalogChange = null, SourceCostId = null, ConfirmedCostIds = null, Change = null, CostValue = null, MeasurementManual = null, MeasurementValue = null
                 }).ToArray() }))));
         return new(true, fingerprint, rows);
     }
