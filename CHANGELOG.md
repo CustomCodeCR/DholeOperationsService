@@ -1,3 +1,7 @@
+## [1.42.0] - 2026-12-25
+
+- Concilia la revisión aceptada con el IDTRA vigente, preserva autorizaciones por valor y registra las diferencias que quedan pendientes.
+
 ## [1.41.0] - 2026-12-25
 
 - Consolida cambios operativos y correcciones de Pricing en la solicitud vinculada, con versionado y auditoría por campo.
