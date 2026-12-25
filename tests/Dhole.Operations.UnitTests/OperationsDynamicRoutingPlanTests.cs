@@ -88,7 +88,9 @@ public sealed class OperationsDynamicRoutingPlanTests
         });
         var services = new List<OperationsChecklistPolicy.Service>();
         if (term != "CIF") services.Add(new("INT_TRANSPORT", "Transporte"));
-        if (expected.EndsWith("DESTINATION", StringComparison.Ordinal)) services.Add(new("DELIVERY", "Entrega"));
+        if (term == "CIF" && route.SequenceEqual(new[] { "CN", "PA", "CR" }))
+            services.Add(new("RECEPTION", "Recepción"));
+        else if (expected.EndsWith("DESTINATION", StringComparison.Ordinal)) services.Add(new("DELIVERY", "Entrega"));
         // A third-country consolidation needs a registered CR terminal and physical legs.
         if (points.Length == 4)
         {

@@ -18,6 +18,9 @@ public static class OperationsLegacyTransitOriginRepair
         var stage = await db.CaseStages.Include(s => s.Case).SingleOrDefaultAsync(s => s.Id == stageId, ct);
         if (stage is null) return;
         var operation = stage.Case;
+        var caseKey = "operations-collaboration:" + operation.Id.ToString("N");
+        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({caseKey}, 0));", ct);
+        if (await OperationsRoutingExecutionStore.HasPlanAsync(db, operation.Id, ct)) return;
         var lockKey = operation.CompanyId.ToString("N") + ":COORDINACION_ORIGEN";
         await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({lockKey}, 0));", ct);
         await db.Entry(stage).ReloadAsync(ct);

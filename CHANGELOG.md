@@ -1,3 +1,8 @@
+## [1.36.7] - 2026-12-25
+
+- Reconcilia expedientes históricos con evidencia comercial anterior al contrato v1 y conserva la identidad de las etapas con progreso compatible.
+- Prepara el corredor CIF con recepción en destino y mantiene la activación sujeta a Aperturas.
+
 ## [1.36.6] - 2026-12-25
 
 - Concilia equipos, operativos y rutas de todos los expedientes activos con el motor. Conserva el historial, protege el progreso y emite una matriz verificable en staging.

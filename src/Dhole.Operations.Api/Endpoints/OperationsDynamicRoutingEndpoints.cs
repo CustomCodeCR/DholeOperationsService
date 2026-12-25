@@ -83,7 +83,7 @@ public static class OperationsDynamicRoutingEndpoints
         HttpContext http, OperationsDbContext db, OperationsItineraryCatalog catalog, CancellationToken ct) =>
         OperationsRoutingReconciliation.ReconcileAsync(db, id, OperationsCaseAccess.UserId(http.User), apply,
             (operation, token) => OperationsOpeningRouting.ResolveAsync(db, catalog, operation,
-                http.Request.Headers.Authorization.ToString(), token),
+                http.Request.Headers.Authorization.ToString(), token, historical: true),
             http.RequestServices.GetRequiredService<IOperationsAssignmentEligibility>(), ct, version);
 
     private static async Task<IResult> Preview(Guid id, PreviewRequest? request, HttpContext http,

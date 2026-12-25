@@ -27,6 +27,8 @@ public sealed class OperationsRoutingExecutionPostgresTests
     [DataRow("wrong-operator", "OPERATIVO_INCORRECTO", "CORRECTO")]
     [DataRow("manual", "RUTA_INCOMPLETA", "CORRECTO")]
     [DataRow("progress", "EQUIPO_INCORRECTO", "REVISION_POR_PROGRESO")]
+    [DataRow("dynamic-progress", "EQUIPO_INCORRECTO", "CORRECTO")]
+    [DataRow("legacy-progress", "EQUIPO_INCORRECTO", "CORRECTO")]
     [DataRow("draft", "", "")]
     public async Task ReconciliationChecksOccupiedStagesAndIsIdempotent(string scenario, string finding, string result)
     {
@@ -49,14 +51,39 @@ public sealed class OperationsRoutingExecutionPostgresTests
             polCatalogId = pol.Id, poeCatalogId = poe.Id });
         var scope = OperationsCommercialRoutingScope.FromOpening(operation, []);
         var locations = new[] { pol, poe }.ToDictionary(p => p.Id, p => new OperationsItineraryPolicy.Location(p.Id, p.Name, p.Country!, "CY"));
-        var plan = OperationsDynamicRoutingPlan.Build(operation, scope, [], locations, [origin, transit], [], new HashSet<Guid>(), opening: true);
+        var legacyProgress = scenario == "legacy-progress";
+        var leg = new OperationsItineraryLeg { CaseId = operation.Id, Sequence = 1,
+            FromLocationId = pol.Id, ToLocationId = poe.Id, TransportCode = "MARITIME",
+            FromCountryCode = "CN", ToCountryCode = "PA" };
+        var plan = OperationsDynamicRoutingPlan.Build(operation, scope, legacyProgress ? [leg] : [], locations,
+            [origin, transit], [], new HashSet<Guid>(), opening: true);
         Assert.IsFalse(plan.RequiresReview, string.Join(",", plan.ReviewReasons));
         var routing = new OpeningRoutingPlan(plan, scope.Commercial, [], Guid.Empty);
         db.AddRange(operation, transit, origin);
 
         OperationsRoutingExecutionStage? previousStage = null;
         OperationsStageAssignment? legacyAssignment = null;
-        if (scenario == "manual")
+        Guid? adoptedId = null;
+        if (legacyProgress)
+        {
+            var legacy = new OperationsCaseStage { CaseId = operation.Id, TeamId = origin.Id, DepartmentCode = "TRANSITO",
+                Status = "IN_PROGRESS", StartedAtUtc = DateTimeOffset.UtcNow.AddDays(-1), TransitTrackingJson = "{}" };
+            adoptedId = legacy.Id;
+            operation.ApertureType = "AUTO";
+            operation.SourceQuoteId = Guid.NewGuid();
+            operation.SourceQuoteOptionId = Guid.NewGuid();
+            operation.OpeningDataJson = JsonSerializer.Serialize(new { polCatalogId = pol.Id, poeCatalogId = poe.Id });
+            db.AddRange(
+                new OperationsCaseQuoteLink { CaseId = operation.Id, QuoteId = operation.SourceQuoteId.Value,
+                    QuoteOptionId = operation.SourceQuoteOptionId.Value, IsPrimary = true, Status = "ACCEPTED" },
+                new OperationsAcceptedQuoteSnapshot { CaseId = operation.Id, QuoteId = operation.SourceQuoteId.Value,
+                    AcceptedOptionId = operation.SourceQuoteOptionId.Value, EventId = Guid.NewGuid(), CommercialRevision = 1,
+                    SnapshotJson = JsonSerializer.Serialize(new { incoterm = "CIF", operationType = "IMPORT", services = Array.Empty<object>() }) });
+            leg.TransitStageId = legacy.Id;
+            legacyAssignment = new OperationsStageAssignment { CaseStageId = legacy.Id, TeamId = origin.Id, UserId = user, AssignedPoints = 1 };
+            db.AddRange(legacy, legacyAssignment, leg, new OperationsInternalNote { CaseId = operation.Id, CaseStageId = legacy.Id, Body = "Evidencia" });
+        }
+        else if (scenario == "manual")
         {
             var legacy = new OperationsCaseStage { CaseId = operation.Id, TeamId = transit.Id, DepartmentCode = "TRANSITO", Status = "READY" };
             legacyAssignment = new OperationsStageAssignment { CaseStageId = legacy.Id, TeamId = transit.Id, UserId = user, AssignedPoints = 1 };
@@ -66,10 +93,13 @@ public sealed class OperationsRoutingExecutionPostgresTests
         {
             var planned = plan.Stages.Single();
             previousStage = new OperationsRoutingExecutionStage { CaseId = operation.Id, PlanStageId = planned.Id,
-                Sequence = 1, Kind = planned.Kind, Status = "READY", AssigneeId = user,
+                Sequence = 1, Kind = planned.Kind, Status = scenario == "dynamic-progress" ? "IN_PROGRESS" : "READY", AssigneeId = user,
                 TeamId = scenario == "wrong-operator" ? transit.Id : origin.Id,
-                DepartmentCode = scenario == "wrong-operator" ? "TRANSITO" : "COORDINACION_ORIGEN",
-                TransitTrackingJson = scenario == "progress" ? "{}" : null };
+                DepartmentCode = scenario is "wrong-operator" or "dynamic-progress" ? "TRANSITO" : "COORDINACION_ORIGEN",
+                PlanJson = scenario == "dynamic-progress" ? JsonSerializer.Serialize(planned) : "{}",
+                ChecklistJson = scenario == "dynamic-progress" ? JsonSerializer.Serialize(
+                    OperationsRoutingExecutionPolicy.Checklist(planned, scope.Commercial!, [])) : "[]",
+                TransitTrackingJson = scenario is "progress" or "dynamic-progress" ? "{}" : null };
             db.AddRange(previousStage, new OperationsRoutingExecution { CaseId = operation.Id, State = "ACTIVE",
                 PlanJson = JsonSerializer.Serialize(plan), Fingerprint = OperationsRoutingExecutionPolicy.Fingerprint(operation, Guid.Empty) });
         }
@@ -77,7 +107,11 @@ public sealed class OperationsRoutingExecutionPostgresTests
         db.ChangeTracker.Clear();
 
         Task<OperationsRoutingReconciliation.Row?> Apply() => OperationsRoutingReconciliation.ReconcileAsync(db,
-            operation.Id, null, true, (_, _) => Task.FromResult(routing), new EligibleOperators(), ct);
+            operation.Id, null, true, (record, token) => legacyProgress
+                ? Dhole.Operations.Persistence.Cases.OperationsOpeningRouting.ResolveAsync(db, record,
+                    (_, _, _) => Task.FromResult<IReadOnlyDictionary<Guid, OperationsItineraryPolicy.Location>?>(locations),
+                    token, historical: true)
+                : Task.FromResult(routing), new EligibleOperators(), ct);
         var row = await Apply();
         if (scenario == "draft")
         {
@@ -109,8 +143,14 @@ public sealed class OperationsRoutingExecutionPostgresTests
             EF.Functions.JsonContains(m.PayloadJson, payload), ct));
         if (legacyAssignment is not null)
             Assert.IsNotNull((await db.StageAssignments.SingleAsync(a => a.Id == legacyAssignment.Id, ct)).ReleasedAtUtc);
+        if (adoptedId.HasValue)
+        {
+            Assert.AreEqual("IN_PROGRESS", (await db.RoutingExecutionStages.SingleAsync(s => s.Id == adoptedId, ct)).Status);
+            Assert.AreEqual(adoptedId, (await db.ItineraryLegs.SingleAsync(l => l.Id == leg.Id, ct)).TransitStageId);
+            Assert.IsTrue(await db.InternalNotes.AnyAsync(n => n.CaseStageId == adoptedId && n.Body == "Evidencia", ct));
+        }
         if (previousStage is not null)
-            Assert.AreEqual(scenario == "wrong-operator" ? "READY" : "SUPERSEDED",
+            Assert.AreEqual(scenario switch { "wrong-operator" => "READY", "dynamic-progress" => "IN_PROGRESS", _ => "SUPERSEDED" },
                 (await db.RoutingExecutionStages.SingleAsync(s => s.Id == previousStage.Id, ct)).Status);
     }
 

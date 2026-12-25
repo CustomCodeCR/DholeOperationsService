@@ -48,10 +48,13 @@ public static class OperationsDynamicRoutingPlan
         var regionalDirect = directRoad && OperationsOriginRouting.IsRegionalRoad(commercialMode, pol.CountryCode, pod.CountryCode);
         var panamaDirect = directRoad && OperationsOriginRouting.IsCentralAmericanRoad(commercialMode, pol.CountryCode, pod.CountryCode) &&
             (pol.CountryCode == "PA" || pod.CountryCode == "PA");
-        var onward = (scope.Delivery && scope.Inland || trackedHub) && !Same(poe, pod);
+        var legs = itinerary.OrderBy(l => l.Sequence).ToArray();
+        var verifiedOnward = legs.Length != 0 && locations.TryGetValue(legs[^1].ToLocationId, out var lastPoint) &&
+            Same(lastPoint, pod) && (scope.Inland || legs.Any(l => l.DestinationKind == "ENTRY_TRANSFER" &&
+                l.DestinationServiceLineId is Guid service && approvedServices.Contains(service)));
+        var onward = (scope.Delivery && scope.Inland || trackedHub || verifiedOnward) && !Same(poe, pod);
         if (!Same(poe,pod) && !onward && poe.CountryCode != pod.CountryCode) review.Add("ONWARD_SCOPE_UNRESOLVED");
         var final = onward || scope.Delivery && poe.CountryCode == pod.CountryCode ? pod : poe;
-        var legs = itinerary.OrderBy(l => l.Sequence).ToArray();
         if (legs.Length > 100 || legs.Any(l => l.Id == Guid.Empty || l.CaseId != operation.Id) ||
             legs.Select(l => l.Id).Distinct().Count() != legs.Length ||
             legs.Select(l => l.Sequence).Distinct().Count() != legs.Length) return Invalid("INVALID_LEG_IDENTITY");
@@ -67,6 +70,15 @@ public static class OperationsDynamicRoutingPlan
                 new() { Id = Stable(operation.Id, "ONWARD", Canonical(poe), Canonical(pod)), CaseId = operation.Id,
                     Sequence = 2, FromLocationId = poe.Id, ToLocationId = pod.Id, TransportCode = "ROAD" }
             ];
+        }
+        if (legs is [var main] && standardHub && hubCountries is { Length: 3 } && onward &&
+            main.DestinationKind == "NONE" && main.DestinationStageId is null &&
+            locations.TryGetValue(main.ToLocationId, out var mainEnd) && Same(mainEnd, poe) &&
+            OperationsItineraryPolicy.Compatible("ROAD", poe.TerminalType, pod.TerminalType))
+        {
+            legs = [main, new() { Id = Stable(operation.Id, "ONWARD", Canonical(poe), Canonical(pod)),
+                CaseId = operation.Id, Sequence = main.Sequence + 1, FromLocationId = poe.Id,
+                ToLocationId = pod.Id, TransportCode = "ROAD" }];
         }
         if (legs.Length == 0 && scope.TracksTransit && !onward && Same(final,poe) && !Same(pol,poe))
         {
@@ -94,8 +106,9 @@ public static class OperationsDynamicRoutingPlan
             if (leg.DestinationKind == "ENTRY_TRANSFER" && (leg.DestinationServiceLineId is not Guid service || !approvedServices.Contains(service)))
                 return Invalid("HUB_SERVICE_UNVERIFIED");
         }
-        if (legs.Length > 0 && (entryIndex < 0 || !Same(locations[legs[^1].ToLocationId],final)))
-            return Invalid("ROUTE_END_OR_ENTRY_MISMATCH");
+        if (legs.Length > 0 && entryIndex < 0) return Invalid("ITINERARY_ENTRY_MISSING:" + Canonical(poe));
+        if (legs.Length > 0 && !Same(locations[legs[^1].ToLocationId], final))
+            return Invalid("ITINERARY_FINAL_MISMATCH:" + Canonical(locations[legs[^1].ToLocationId]) + ":" + Canonical(final));
         var verifiedStandardHub = standardHub && legs.Length != 0 &&
             new[] { locations[legs[0].FromLocationId].CountryCode }.Concat(legs.Select(l => locations[l.ToLocationId].CountryCode))
                 .SequenceEqual(hubCountries!);
