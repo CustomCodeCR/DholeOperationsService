@@ -204,18 +204,4 @@ internal static class OperationsRouteEditCoordinator
         db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.collaboration.changed.v1", JsonSerializer.Serialize(new { caseId = operation.Id })));
         return null;
     }
-
-    internal static async Task AssignPendingOriginAsync(HttpContext http, Guid caseId, Guid stageId, Guid actor, CancellationToken ct)
-    {
-        try
-        {
-            using var scope = http.RequestServices.CreateScope();
-            await scope.ServiceProvider.GetRequiredService<AssignStageHandler>().HandleAsync(new AssignStageCommand(caseId, stageId, actor), ct);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            http.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("OperationsRouteEdit")
-                .LogError(ex, "Origin route assignment queued for retry {CaseId}", caseId);
-        }
-    }
 }

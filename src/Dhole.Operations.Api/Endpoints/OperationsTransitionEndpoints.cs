@@ -1,5 +1,6 @@
 using System.Data;
 using System.Text.Json;
+using Dhole.Operations.Application.Cases;
 using Dhole.Operations.Api.Integrations;
 using Dhole.Operations.Api.Security;
 using Dhole.Operations.Domain.Models;
@@ -103,7 +104,7 @@ public static class OperationsTransitionEndpoints
                     evaluation.RuleSnapshotJson is null)
                     return Results.Conflict(new { code = "OPERATIONS_TRANSFER_CHECKLIST_REJECTED", evaluation });
 
-                var checklistBlocked = await OperationsStageChecklistGate.CheckAsync(db, operation, origin, actor.Value, null, ct);
+                var checklistBlocked = await OperationsStageChecklistGate.CheckAsync(db, operation, origin, actor.Value, null, ct, allowAutomaticHandoff: false);
                 if (checklistBlocked is not null) return checklistBlocked;
                 var transit = await db.CaseStages.SingleOrDefaultAsync(s =>
                     s.CaseId == id && s.DepartmentCode == "TRANSITO", ct);
@@ -133,6 +134,10 @@ public static class OperationsTransitionEndpoints
                 db.CaseTasks.Add(new OperationsCaseTask { CaseId = id, CaseStageId = transit.Id,
                     Title = "Pendiente de asignación a Tránsito", Details = "Resolver mediante el pool autorizado de Tránsito.",
                     CreatedBy = actor.Value, Status = "PENDING", Priority = 1 });
+                await db.SaveChangesAsync(ct);
+                await http.RequestServices.GetRequiredService<AssignStageHandler>().HandleAsync(
+                    new AssignStageCommand(id, transit.Id, actor.Value), ct);
+                receipt.ResultCaseVersion = operation.Version;
                 OperationsAuditWriter.Case(db, id, origin.Id, actor.Value, "operations.origin.transferred", null,
                     new { transferId = receipt.Id, transitStageId = transit.Id, receipt.RuleId, receipt.RuleVersion,
                         receipt.RuleFingerprint, receipt.ResultCaseVersion });

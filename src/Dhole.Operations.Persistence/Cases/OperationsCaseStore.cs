@@ -158,6 +158,8 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             await OperationsDestinationPlanning.ReconcileAsync(db, operation.Id, true, ct, creation: true);
             await db.SaveChangesAsync(ct);
         }
+        if (eligibility is not null)
+            await AssignStageAsync(new AssignStageCommand(operation.Id, documentationStage.Id, input.ActorUserId), ct);
         await OperationsChecklistSynchronizer.ReconcileAsync(db, operation.Id, ct);
         await db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
@@ -771,15 +773,22 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         if (routeCountries is not null)
         {
             var routing = await OperationsOpeningRouting.ResolveAsync(db, operation,
-                (ids, _, token) => routeCountries.ResolveLocationsAsync(ids, token), ct);
-            await OperationsRoutingExecutionStore.SaveOpeningPlanAsync(db, operation, routing, input.ActorUserId, ct);
+                routeCountries.ResolveRoutingLocationsAsync, ct, historical: true,
+                resolveIncoterms: routeCountries.ResolveRoutingIncotermsAsync);
+            var routingError = await OperationsRoutingExecutionStore.SaveOpeningPlanAsync(db, operation, routing, input.ActorUserId, ct);
+            if (routingError is not null) throw new InvalidOperationException(routingError);
         }
         else
         {
             await OperationsDestinationPlanning.ReconcileAsync(db, operation.Id, true, ct, creation: true);
         }
         await db.SaveChangesAsync(ct);
-        await OperationsChecklistSynchronizer.ReconcileAsync(db, operation.Id, ct);
+        var reviewerAssigned = eligibility is not null &&
+            await OperationsAutomaticAperturePool.TryAssignAsync(db, operation.Id, eligibility, ct);
+        if (eligibility is not null)
+            await AssignStageAsync(new AssignStageCommand(operation.Id, documentationStage.Id, input.ActorUserId), ct);
+        if (!reviewerAssigned)
+            await OperationsChecklistSynchronizer.ReconcileAsync(db, operation.Id, ct);
         await OperationsQuoteBindingSnapshot.EnqueueAsync(db, input.AcceptedOptionId, input.CompanyId,
                 input.AccountId, input.ActorUserId, Math.Max(1, explicitIds.Count), !processed, ct);
             await db.SaveChangesAsync(ct);
@@ -1051,15 +1060,15 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
 
     public async Task<StageAssignedResult?> AssignStageAsync(AssignStageCommand input, CancellationToken ct)
     {
-        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+        await using var transaction = db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct) : null;
         var stage = await db.CaseStages.SingleOrDefaultAsync(
             x => x.Id == input.StageId && x.CaseId == input.CaseId, ct);
         var operation = await db.Cases.SingleOrDefaultAsync(x => x.Id == input.CaseId, ct);
         if (stage is null || operation is null || stage.Status is "COMPLETED" or "SKIPPED" or "WAITING_ARRIVAL")
             return null;
 
-        var caseKey = "operations-collaboration:" + operation.Id.ToString("N");
-        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({caseKey}, 0));", ct);
+        await OperationsChecklistSynchronizer.LockAsync(db, operation.Id, ct);
         // Serialize assignments for this department: no simultaneous stale workload calculations.
         var regionalRoute = OperationsOriginRouting.IsRegionalRoad(operation.ModalityCode, operation.OriginCountryCode, operation.DestinationCountryCode) &&
             OperationsOriginRouting.IsRegionalRoadStage(stage.DepartmentCode);
@@ -1108,7 +1117,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                 Enqueue("operations.case.updated.v1", new { caseId = operation.Id, stageId = stage.Id,
                     version = operation.Version, teamId = stage.TeamId });
                 await db.SaveChangesAsync(ct);
-                await transaction.CommitAsync(ct);
+                if (transaction is not null) await transaction.CommitAsync(ct);
                 return null;
             }
         }
@@ -1483,9 +1492,9 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                 foreach (var candidate in candidates)
                 {
                     try { recipient = await eligibility.GetRecipientAsync(candidate.UserId, ct); }
-                    catch (HttpRequestException) when (input.RecoverValidatedOrigin)
+                    catch (HttpRequestException)
                     { eligibilityUnavailable = true; break; }
-                    catch (OperationCanceledException) when (input.RecoverValidatedOrigin && !ct.IsCancellationRequested)
+                    catch (OperationCanceledException) when (!ct.IsCancellationRequested)
                     { eligibilityUnavailable = true; break; }
                     if (recipient is not null) { selected = candidate; break; }
                 }
@@ -1517,7 +1526,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             await db.SaveChangesAsync(ct);
             if (selected is null)
             {
-                await transaction.CommitAsync(ct);
+                if (transaction is not null) await transaction.CommitAsync(ct);
                 return null;
             }
         }
@@ -1539,12 +1548,17 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                     await db.SaveChangesAsync(ct);
                 }
             }
-            if ((regionalRoad || isOrigin || workflowStage) && stage.TeamId == null)
+            if ((regionalRoad || isOrigin || transitHandoff || workflowStage) && stage.TeamId == null)
             {
                 var teamIds = pools.Select(p => p.Team.Id).Distinct().ToArray();
                 if (teamIds.Length == 1)
                 {
                     stage.TeamId = teamIds[0];
+                    if (stage.DepartmentCode == "FINANZAS" && stage.Status == "PENDING")
+                    {
+                        stage.Status = "READY";
+                        stage.StartedAtUtc = DateTimeOffset.UtcNow;
+                    }
                     stage.Version++;
                     operation.Version++;
                     operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
@@ -1578,8 +1592,13 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                 // Persist one actionable reason, independent of whether anyone is eligible to receive an alert.
                 const string pendingAction = "operations.workflow.assignment.pending";
                 var reason = pools.Count == 0 ? "NO_MATCHING_RULE" :
-                    candidates.Count == 0 ? "NO_AVAILABLE_MEMBER" : "NO_AUTHORIZED_MEMBER";
-                if (!await db.CaseAuditEntries.AnyAsync(a => a.CaseStageId == stage.Id && a.ActionCode == pendingAction, ct))
+                    candidates.Count == 0 ? "NO_AVAILABLE_MEMBER" :
+                    eligibilityUnavailable || eligibility is null ? "AUTH_UNAVAILABLE" : "NO_AUTHORIZED_MEMBER";
+                var lastPending = await db.CaseAuditEntries.AsNoTracking()
+                    .Where(a => a.CaseStageId == stage.Id && a.ActionCode == pendingAction)
+                    .OrderByDescending(a => a.OccurredAtUtc).ThenByDescending(a => a.Id)
+                    .Select(a => a.AfterJson).FirstOrDefaultAsync(ct);
+                if (lastPending is null || JsonNode.Parse(lastPending)?["reason"]?.GetValue<string>() != reason)
                 {
                     OperationsAuditWriter.Case(db, operation.Id, stage.Id, input.ActorUserId, pendingAction,
                         null, new { stage.DepartmentCode, stage.TeamId, reason });
@@ -1603,7 +1622,10 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                     var count = 0;
                     foreach (var supervisor in supervisors)
                     {
-                        var contact = await eligibility.GetRecipientAsync(supervisor, ct);
+                        OperationsAssignmentRecipient? contact;
+                        try { contact = await eligibility.GetRecipientAsync(supervisor, ct); }
+                        catch (HttpRequestException) { break; }
+                        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { break; }
                         if (contact is null) continue;
                         db.OutboxMessages.Add(OperationsOutboxFactory.CreateWorkflowPendingNotification(
                             operation.Id, operation.Idtra, stage.DepartmentCode, stage.Id, supervisor));
@@ -1639,7 +1661,9 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                     var notified = new List<Guid>();
                     foreach (var supervisor in supervisors)
                     {
-                        if (await eligibility.GetRecipientAsync(supervisor, ct) is null) continue;
+                        try { if (await eligibility.GetRecipientAsync(supervisor, ct) is null) continue; }
+                        catch (HttpRequestException) { break; }
+                        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { break; }
                         db.OutboxMessages.Add(OperationsOutboxFactory.CreateTransitNotification(
                             operation.Id, operation.Idtra, transfer?.Id ?? automaticFclTransit!.EventId, supervisor, pending: true));
                         notified.Add(supervisor);
@@ -1652,7 +1676,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                     }
                 }
             }
-            await transaction.CommitAsync(ct);
+            if (transaction is not null) await transaction.CommitAsync(ct);
             return null;
         }
         if (repairing)
@@ -1732,13 +1756,9 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         Enqueue("operations.case.assigned.v1",
             new { caseId = operation.Id, stageId = stage.Id, actorId = input.ActorUserId, version = operation.Version });
         await db.SaveChangesAsync(ct);
-        if (regionalRoad || terrestrialOrigin || workflowStage)
-        {
-            // Generate the receiving checklist in the assignment transaction, not on a later refresh.
-            await OperationsChecklistSynchronizer.ReconcileAsync(db, operation.Id, ct);
-            await db.SaveChangesAsync(ct);
-        }
-        await transaction.CommitAsync(ct);
+        await OperationsChecklistSynchronizer.ReconcileAsync(db, operation.Id, ct);
+        await db.SaveChangesAsync(ct);
+        if (transaction is not null) await transaction.CommitAsync(ct);
         return new StageAssignedResult(assignment.Id, selected.TeamId, selected.UserId, selected.RelativeLoad);
     }
 

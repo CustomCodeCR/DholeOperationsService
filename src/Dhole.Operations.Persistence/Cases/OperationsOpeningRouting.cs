@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Dhole.Operations.Domain.Models;
 using Dhole.Operations.Domain.Services;
@@ -11,7 +12,8 @@ public static class OperationsOpeningRouting
         Func<Guid[], OperationsItineraryPolicy.RouteAnchor[], CancellationToken,
             Task<IReadOnlyDictionary<Guid, OperationsItineraryPolicy.Location>?>> resolveLocations,
         CancellationToken ct, bool draft = false, bool historical = false,
-        Func<CancellationToken, string?[], Task<IReadOnlyDictionary<string, string>>>? resolveIncoterms = null)
+        Func<CancellationToken, string?[], Task<IReadOnlyDictionary<string, string>>>? resolveIncoterms = null,
+        RoutingInput? proposed = null, OperationsItineraryLeg[]? visibleItinerary = null)
     {
         OpeningRoutingPlan Pending(string reason) => new(new(operation.Id, operation.Version, [], [], [reason]), null, [], Guid.Empty);
         var snapshot = await OperationsRoutingExecutionStore.ReadCurrentSnapshotAsync(db, operation, ct);
@@ -80,9 +82,39 @@ public static class OperationsOpeningRouting
                 OriginCountryCode = operation.OriginCountryCode, DestinationCountryCode = operation.DestinationCountryCode,
                 OpeningDataJson = opening.ToJsonString() };
         }
+        var registeredLegs = visibleItinerary ?? await db.ItineraryLegs.AsNoTracking()
+            .Where(l => l.CaseId == operation.Id && l.Status != "CANCELLED").OrderBy(l => l.Sequence).ToArrayAsync(ct);
+        var input = proposed;
+        if (input is null && !draft)
+        {
+            var saved = await db.RoutingExecutions.AsNoTracking().Where(r => r.CaseId == operation.Id)
+                .Select(r => r.PlanJson).SingleOrDefaultAsync(ct);
+            input = saved is null ? null : JsonSerializer.Deserialize<DynamicRoutingPlan>(saved)?.Input;
+        }
+        bool SameLeg(OperationsItineraryLeg registered, RoutingInputLeg leg, int index) =>
+            registered.Id == leg.Id && registered.FromLocationId == leg.FromLocationId && registered.ToLocationId == leg.ToLocationId &&
+            registered.TransportCode == leg.Transport && registered.DestinationKind == leg.DestinationKind &&
+            registered.DestinationServiceLineId == leg.ServiceLineId && registered.Sequence == index + 1;
+        if (input is not null && registeredLegs.Any(registered =>
+            (registered.Status != "DRAFT" || registered.ActualDepartureAtUtc.HasValue || registered.ActualArrivalAtUtc.HasValue ||
+                registered.DestinationExecutionJson is not null || registered.DestinationDraftJson is not null) &&
+            !input.Legs.Where((leg, index) => SameLeg(registered, leg, index)).Any()))
+            return Pending("ROUTING_EXECUTED_PREFIX_IMMUTABLE");
+        var legs = input is null ? registeredLegs : input.Legs.Select((leg, index) =>
+            registeredLegs.SingleOrDefault(l => SameLeg(l, leg, index)) ?? new OperationsItineraryLeg
+            {
+                Id = leg.Id, CaseId = operation.Id, Sequence = index + 1, FromLocationId = leg.FromLocationId,
+                ToLocationId = leg.ToLocationId, TransportCode = leg.Transport,
+                DestinationKind = leg.DestinationKind, DestinationServiceLineId = leg.ServiceLineId
+            }).ToArray();
+        var firstLeg = legs.FirstOrDefault();
+        var explicitShipment = input?.Legs.FirstOrDefault()?.Shipment;
+        var itineraryMode = firstLeg is null ? null : explicitShipment ??
+            (firstLeg.TransportCode == "AIR" ? "AIR" : null);
         string? verifiedTerm = null;
-        var resolved = OperationsCommercialRoutingScope.FromOpening(facts, services, accepted, historicalCosts: historicalCosts);
-        if (historical && resolveIncoterms is not null && (resolved.Commercial is null || resolved.ReviewReasons.Contains("INCOTERM_UNRESOLVED")))
+        var resolved = OperationsCommercialRoutingScope.FromOpening(facts, services, accepted, historicalCosts: historicalCosts,
+            itineraryMode: itineraryMode, itineraryTransport: firstLeg?.TransportCode);
+        if (resolveIncoterms is not null && (resolved.Commercial is null || resolved.ReviewReasons.Contains("INCOTERM_UNRESOLVED")))
         {
             var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(facts.OpeningDataJson));
             var values = await resolveIncoterms(ct, [opening.ToJsonString()]);
@@ -92,7 +124,8 @@ public static class OperationsOpeningRouting
             {
                 verifiedTerm = term;
                 resolved = OperationsCommercialRoutingScope.FromOpening(facts, services, accepted,
-                    historicalCosts: historicalCosts, verifiedTerm: verifiedTerm);
+                    historicalCosts: historicalCosts, verifiedTerm: verifiedTerm,
+                    itineraryMode: itineraryMode, itineraryTransport: firstLeg?.TransportCode);
             }
         }
         if (resolved.Commercial is null && resolved.ReviewReasons.Contains("INVALID_COMMERCIAL_SCOPE"))
@@ -118,7 +151,8 @@ public static class OperationsOpeningRouting
                 }
                 if (unresolved.Count > 0) return Pending("OPENING_LOCATION_IDENTITY_UNVERIFIED:" + string.Join(",", unresolved));
                 resolved = OperationsCommercialRoutingScope.FromOpening(facts, services, accepted,
-                    missing.ToDictionary(m => m.Role.ToLowerInvariant(), m => verified[m.Id].CanonicalId!.Value), historicalCosts, verifiedTerm);
+                    missing.ToDictionary(m => m.Role.ToLowerInvariant(), m => verified[m.Id].CanonicalId!.Value), historicalCosts, verifiedTerm,
+                    itineraryMode, firstLeg?.TransportCode);
             }
         }
         if (resolved.Commercial is not { } scope)
@@ -131,8 +165,6 @@ public static class OperationsOpeningRouting
         var anchors = new[] { (scope.Pol, "POL"), (scope.Poe, "POE"), (scope.Pod ?? scope.Poe, "POD") }
             .DistinctBy(x => x.Item1.Id)
             .Select(x => new OperationsItineraryPolicy.RouteAnchor(x.Item1.Id, x.Item2, x.Item1.Name, x.Item1.Country, x.Item1.Code)).ToArray();
-        var legs = await db.ItineraryLegs.AsNoTracking().Where(l => l.CaseId == operation.Id && l.Status != "CANCELLED")
-            .OrderBy(l => l.Sequence).ToArrayAsync(ct);
         var ids = anchors.Select(a => a.Id).Concat(legs.SelectMany(l => new[] { l.FromLocationId, l.ToLocationId })).Distinct().ToArray();
         var locations = await resolveLocations(ids, anchors, ct);
         if (locations is null) return Pending("LOCATION_CATALOG_UNAVAILABLE");
@@ -142,8 +174,10 @@ public static class OperationsOpeningRouting
         var teams = await db.Teams.AsNoTracking().Where(t => t.CompanyId == operation.CompanyId && t.IsActive).ToArrayAsync(ct);
         var teamIds = teams.Select(t => t.Id).ToArray();
         var rules = await db.AssignmentRules.AsNoTracking().Where(r => teamIds.Contains(r.TeamId) && r.IsActive).ToArrayAsync(ct);
+        var shipments = input?.Legs.Where(l => l.Shipment is not null).ToDictionary(l => l.Id, l => l.Shipment!);
         var plan = OperationsDynamicRoutingPlan.Build(operation, OperationsCommercialRoutingScope.Resolve(scope),
-            legs, locations, teams, rules, rows.Select(s => s.Id).ToHashSet(), opening: true);
+            legs, locations, teams, rules, rows.Select(s => s.Id).ToHashSet(), shipments,
+            input?.EntryHubServiceLineId, opening: true) with { Input = input };
         return new(plan, scope, services, snapshot?.Id ?? Guid.Empty);
     }
 

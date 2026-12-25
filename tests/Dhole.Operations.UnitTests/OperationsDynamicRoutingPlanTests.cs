@@ -311,6 +311,28 @@ public sealed class OperationsDynamicRoutingPlanTests
     }
 
     [TestMethod]
+    [DataRow("FCL", "FOB", "CN", "CR", false)]
+    [DataRow("LCL", "CPT", "CN", "CR", true)]
+    public void ConfiguredCoverageUsesSpecificityThenPriority(string mode, string term, string from, string to, bool tie)
+    {
+        var s = new Scenario();
+        var pol = s.Point(from);
+        var poe = s.Point(to);
+        var generic = s.Team("TRANSITO", "Pool general");
+        var route = s.Team("TRANSITO", "Pool de ruta");
+        var second = s.Team("TRANSITO", "Segundo pool de ruta");
+        var scope = new QuotedRoutingScope(1, term, null, "IMPORT", mode, "MARITIME", pol, poe, null,
+            null, null, null, null, [], [], false, false, true, false, false, false, false, []);
+        var plan = OperationsDynamicRoutingPlan.Build(s.Case, OperationsCommercialRoutingScope.Resolve(scope), [],
+            s.Locations, s.Teams, [
+                new() { TeamId = generic.Id, DepartmentCode = "TRANSITO", Priority = 50 },
+                new() { TeamId = route.Id, DepartmentCode = "TRANSITO", ModalityCode = mode, OriginCountryCode = from, Priority = 10 },
+                new() { TeamId = second.Id, DepartmentCode = "TRANSITO", ModalityCode = mode, OriginCountryCode = from, Priority = tie ? 10 : 9 }
+            ], s.Services, opening: true);
+        Assert.AreEqual(tie ? (Guid?)null : route.Id, plan.Stages.Single(x => x.Kind == "TRANSIT").TeamId);
+    }
+
+    [TestMethod]
     public void MissingOrForeignTeamNeverBecomesOwner()
     {
         var s=new Scenario(); var cn=s.Point("CN"); var cr=s.Point("CR");

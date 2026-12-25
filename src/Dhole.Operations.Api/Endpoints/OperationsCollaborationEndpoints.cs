@@ -92,7 +92,7 @@ public static class OperationsCollaborationEndpoints
             var team = permissions.SingleOrDefault(t => t.Id == stage.TeamId);
             if (team is null || !(canRead || team.CanNote || team.CanCreateNote) ||
                 !await access.CanReadStageInstanceAsync(caseId, stage.Id, http.User, ct)) continue;
-            var stageWritable = writable && stage.Status is not ("COMPLETED" or "CANCELLED" or "SKIPPED" or "WAITING_ARRIVAL") &&
+            var stageWritable = writable && OperationsStageChecklistPolicy.IsActive(stage.Status) &&
                 (await access.CanEditAssignedStageAsync(stage.Id, http.User, ct) ||
                  stage.DepartmentCode == "DOCUMENTACION" && await access.CanWorkDocumentationAsync(caseId, http.User, ct));
             authorized.Add(new(stage.Id, team.Id, stage.DepartmentCode, team.Name,
@@ -156,11 +156,8 @@ public static class OperationsCollaborationEndpoints
 
     private static async Task<bool> Writable(OperationsDbContext db, Guid id, CancellationToken ct) =>
         await db.Cases.AnyAsync(c => c.Id == id && c.Status != "CANCELLED" && c.Status != "COMPLETED", ct);
-    private static async Task Lock(OperationsDbContext db, Guid id, CancellationToken ct)
-    {
-        var key = "operations-collaboration:" + id.ToString("N");
-        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0));", ct);
-    }
+    private static Task Lock(OperationsDbContext db, Guid id, CancellationToken ct) =>
+        OperationsChecklistSynchronizer.LockAsync(db, id, ct);
     // Storage delegates authorization back to the owner resource on every request.
     // A UUID alone never authorizes an attachment.
     internal static async Task<bool> CanAccessNoteAsync(Guid noteId, Guid? fileId, bool write, HttpContext http,
@@ -197,9 +194,12 @@ public static class OperationsCollaborationEndpoints
                 ? await db.CaseStages.AsNoTracking().Where(s => s.CaseId == id && s.DepartmentCode == "DOCUMENTACION" && s.Status != "SKIPPED" && s.Status != "CANCELLED").Select(s => s.Id).ToArrayAsync(ct)
                 : Array.Empty<Guid>();
             var editableStages = new List<Guid>();
-            foreach (var stage in followStages)
+            var activeStages = await db.StageInstances.AsNoTracking().Where(s => s.CaseId == id &&
+                (s.Status == "READY" || s.Status == "IN_PROGRESS" || s.Status == "PENDING_VALIDATION" || s.Status == "CHANGES_REQUIRED"))
+                .Select(s => s.Id).ToArrayAsync(ct);
+            foreach (var stage in followStages.Intersect(activeStages))
                 if (manageStages.Contains(stage) || await access.CanEditAssignedStageAsync(stage, http.User, ct)) editableStages.Add(stage);
-            foreach (var stage in adminDocumentStages)
+            foreach (var stage in adminDocumentStages.Intersect(activeStages))
                 if (!editableStages.Contains(stage)) editableStages.Add(stage);
             var legacy = await access.CanAccessLegacyOriginNotesAsync(id,http.User,ct);
             var stageNoteAccess = await NoteStagesAsync(id,http,access,db,permissions,ct);
@@ -673,8 +673,8 @@ public static class OperationsCollaborationEndpoints
                 await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);
                 await db.SaveChangesAsync(ct);
             }
+            await OperationsPreparationEndpoints.AssignQueuedReceiversAsync(id, http, db, ct);
             await tx.CommitAsync(ct);
-            await OperationsPreparationEndpoints.AssignQueuedTransitAsync(id, http, ct);
             return Results.Ok(new { task.Version });
         });
         return app;

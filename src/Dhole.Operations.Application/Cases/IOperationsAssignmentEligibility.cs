@@ -8,4 +8,4 @@ public interface IOperationsAssignmentEligibility
         => await IsEligibleAsync(userId, ct) ? new OperationsAssignmentRecipient(null) : null;
 }
 
-public sealed record OperationsAssignmentRecipient(string? Email);
+public sealed record OperationsAssignmentRecipient(string? Email, bool CanReviewAperturas = false);

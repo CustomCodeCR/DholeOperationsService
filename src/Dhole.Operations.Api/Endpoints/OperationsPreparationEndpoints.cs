@@ -16,26 +16,27 @@ namespace Dhole.Operations.Api.Endpoints;
 /// <summary>First functional v1.2 backend slice. No carrier calls or human-account provisioning.</summary>
 public static class OperationsPreparationEndpoints
 {
-    // Use the persisted receipt actor and authorized pool; failures remain retryable by the worker.
-    internal static async Task AssignQueuedTransitAsync(Guid id, HttpContext http, CancellationToken ct)
+    internal static async Task AssignQueuedReceiversAsync(Guid id, HttpContext http, OperationsDbContext db, CancellationToken ct)
     {
-        try
-        {
-            using var scope = http.RequestServices.CreateScope();
-            var assignmentDb = scope.ServiceProvider.GetRequiredService<OperationsDbContext>();
-            var pending = await (from stage in assignmentDb.CaseStages.AsNoTracking()
-                join entry in assignmentDb.CaseAuditEntries.AsNoTracking() on (Guid?)stage.Id equals entry.CaseStageId
-                where stage.CaseId == id && entry.CaseId == id && stage.DepartmentCode == "TRANSITO" && stage.Status == "PENDING" && stage.Case.Status == "ACTIVE" && entry.ActorUserId != null &&
-                    (entry.ActionCode == "operations.origin.fcl.transit.queued" || entry.ActionCode == "operations.origin.lcl.transit.queued" || entry.ActionCode == "operations.origin.road.transit.queued" || entry.ActionCode == "operations.origin.air.transit.queued")
-                orderby entry.OccurredAtUtc descending
-                select new { StageId = stage.Id, Actor = entry.ActorUserId!.Value }).FirstOrDefaultAsync(ct);
-            if (pending is not null)
-                await scope.ServiceProvider.GetRequiredService<AssignStageHandler>().HandleAsync(new AssignStageCommand(id, pending.StageId, pending.Actor), ct);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            http.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("OperationsTransitAssignment").LogError(ex, "Immediate Transit assignment failed for case {CaseId}", id);
-        }
+        var pending = await db.CaseStages.AsNoTracking()
+            .Where(stage => stage.CaseId == id && stage.Status == "PENDING" &&
+                !db.StageAssignments.Any(a => a.CaseStageId == stage.Id && a.ReleasedAtUtc == null))
+            .OrderBy(stage => stage.DepartmentCode).ThenBy(stage => stage.Id)
+            .Select(stage => new
+            {
+                stage.Id,
+                Actor = db.CaseAuditEntries.Where(entry => entry.CaseId == id && stage.Id == entry.CaseStageId &&
+                    entry.ActorUserId != null && (entry.ActionCode == "operations.workflow.stage.queued" ||
+                    entry.ActionCode == "operations.origin.fcl.transit.queued" || entry.ActionCode == "operations.origin.lcl.transit.queued" ||
+                    entry.ActionCode == "operations.origin.road.transit.queued" || entry.ActionCode == "operations.origin.air.transit.queued"))
+                    .OrderByDescending(entry => entry.OccurredAtUtc).ThenByDescending(entry => entry.Id)
+                    .Select(entry => entry.ActorUserId).FirstOrDefault()
+            })
+            .Where(stage => stage.Actor != null && stage.Actor != Guid.Empty).ToArrayAsync(ct);
+        if (pending.Length == 0) return;
+        var handler = http.RequestServices.GetRequiredService<AssignStageHandler>();
+        foreach (var stage in pending)
+            await handler.HandleAsync(new AssignStageCommand(id, stage.Id, stage.Actor!.Value), ct);
     }
 
     public sealed record NewCarrierConnection(Guid CompanyId, string CarrierCode, string Environment, Guid? SrmProviderId);
@@ -289,8 +290,8 @@ public static class OperationsPreparationEndpoints
                     await db.SaveChangesAsync(ct);
                 }
             }
+            if (unifiedOrigin) await AssignQueuedReceiversAsync(id, http, db, ct);
             await tx.CommitAsync(ct);
-            if (unifiedOrigin) await AssignQueuedTransitAsync(id, http, ct);
             return Results.Ok(new { progress.StatusCode, progress.Version, duplicate = false });
         });
 

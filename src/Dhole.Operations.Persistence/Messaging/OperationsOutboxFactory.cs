@@ -247,7 +247,10 @@ public static class OperationsOutboxFactory
         var assigned = await db.StageAssignments.AsNoTracking()
             .Where(a => a.CaseStage.CaseId == operation.Id && a.CaseStage.Case.CompanyId == operation.CompanyId &&
                 a.ReleasedAtUtc == null && a.CaseStage.Status != "COMPLETED" && a.CaseStage.Status != "SKIPPED")
-            .Select(a => a.UserId).Distinct().ToArrayAsync(ct);
+            .Select(a => a.UserId)
+            .Union(db.RoutingExecutionStages.AsNoTracking().Where(s => s.CaseId == operation.Id && s.AssigneeId != null &&
+                (s.Status == "READY" || s.Status == "IN_PROGRESS")).Select(s => s.AssigneeId!.Value))
+            .ToArrayAsync(ct);
         foreach (var recipient in assigned.Append(operation.ExecutiveUserId).Where(x => x != Guid.Empty).Distinct())
         {
             db.OutboxMessages.Add(Create(NotificationRequested, JsonSerializer.Serialize(new

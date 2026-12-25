@@ -6,9 +6,11 @@ using System.Text.Json;
 using Dhole.Operations.Api.Endpoints;
 using Dhole.Operations.Api.Integrations;
 using Dhole.Operations.Api.Security;
+using Dhole.Operations.Application.Cases;
 using Dhole.Operations.Domain.Models;
 using Dhole.Operations.Domain.Services;
 using Dhole.Operations.Persistence;
+using Dhole.Operations.Persistence.Cases;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -391,6 +393,7 @@ public sealed class ConsolidationItineraryHttpPostgresTests
             new OperationsTeamMember { TeamId = transitTeam.Id, Team = transitTeam, UserId = actor, RoleCode = OperationsTeamResponsibility.Operator },
             new OperationsTeamMember { TeamId = destinationTeam.Id, Team = destinationTeam, UserId = destinationActor, RoleCode = OperationsTeamResponsibility.Operator },
             new OperationsStageAssignment { CaseStageId = transit.Id, TeamId = transitTeam.Id, UserId = actor, AssignedBy = actor, AssignedPoints = 1m });
+        db.AssignmentRules.Add(new OperationsAssignmentRule { TeamId = destinationTeam.Id, DepartmentCode = "COSTA_RICA", IsActive = true });
         await db.SaveChangesAsync();
         async Task Reconcile()
         {
@@ -408,6 +411,9 @@ public sealed class ConsolidationItineraryHttpPostgresTests
         builder.Services.AddScoped<OperationsCaseAccess>();
         builder.Services.AddScoped<OperationsAssignedUserLabels>();
         builder.Services.AddScoped<OperationsItineraryCatalog>();
+        builder.Services.AddScoped<IOperationsCaseStore, OperationsCaseStore>();
+        builder.Services.AddScoped<AssignStageHandler>();
+        builder.Services.AddSingleton<IOperationsAssignmentEligibility>(new EligibleReceiver(destinationActor));
         builder.Services.AddHttpClient();
         builder.Services.AddAuthentication("test").AddScheme<AuthenticationSchemeOptions, TestAuth>("test", _ => {});
         builder.Services.AddAuthorization();
@@ -479,7 +485,9 @@ public sealed class ConsolidationItineraryHttpPostgresTests
         using (var handed = await client.PostAsJsonAsync(path + "/transit/handoff", new { expectedCaseVersion = currentVersion }))
             Assert.AreEqual(HttpStatusCode.OK, handed.StatusCode, await handed.Content.ReadAsStringAsync());
         Assert.AreEqual("COMPLETED", (await db.CaseStages.AsNoTracking().SingleAsync(x => x.Id == transit.Id)).Status);
-        Assert.AreEqual("PENDING", (await db.CaseStages.AsNoTracking().SingleAsync(x => x.Id == destination.Id)).Status);
+        Assert.AreEqual("READY", (await db.CaseStages.AsNoTracking().SingleAsync(x => x.Id == destination.Id)).Status);
+        Assert.AreEqual(destinationActor, (await db.StageAssignments.SingleAsync(a => a.CaseStageId == destination.Id && a.ReleasedAtUtc == null)).UserId);
+        Assert.IsTrue(await db.CaseTasks.AnyAsync(t => t.CaseStageId == destination.Id && t.RuleCode != null));
         Assert.AreEqual("COMPLETED", (await TaskRow("TRANSIT_2027_DESTINATION_HANDOVER")).Status);
         Assert.AreEqual("PENDING", (await TaskRow("TRANSIT_2027_ARRIVAL_NOTICE")).Status);
         Assert.AreEqual("DRAFT", (await db.ItineraryLegs.AsNoTracking().SingleAsync(x => x.Id == road.Id)).Status);
@@ -488,6 +496,11 @@ public sealed class ConsolidationItineraryHttpPostgresTests
         using (var retry = await client.PostAsJsonAsync(path + "/transit/handoff", new { expectedCaseVersion = currentVersion }))
             Assert.AreEqual(HttpStatusCode.OK, retry.StatusCode, await retry.Content.ReadAsStringAsync());
         Assert.AreEqual(1, await db.CaseAuditEntries.CountAsync(x => x.CaseId == operation.Id && x.ActionCode == "operations.transit.destination.transferred"));
+    }
+
+    private sealed class EligibleReceiver(Guid receiver) : IOperationsAssignmentEligibility
+    {
+        public Task<bool> IsEligibleAsync(Guid userId, CancellationToken ct) => Task.FromResult(userId == receiver);
     }
 
     private sealed class PricingHandler : HttpMessageHandler

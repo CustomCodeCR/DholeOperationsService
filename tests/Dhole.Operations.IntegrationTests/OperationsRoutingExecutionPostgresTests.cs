@@ -7,6 +7,7 @@ using Dhole.Operations.Domain.Models;
 using Dhole.Operations.Domain.Services;
 using Dhole.Operations.Persistence;
 using Dhole.Operations.Persistence.Cases;
+using OpeningRouting = Dhole.Operations.Persistence.Cases.OperationsOpeningRouting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -25,6 +26,7 @@ public sealed class OperationsRoutingExecutionPostgresTests
     [TestMethod]
     [DataRow("wrong-team", "EQUIPO_INCORRECTO", "CORRECTO")]
     [DataRow("wrong-operator", "OPERATIVO_INCORRECTO", "CORRECTO")]
+    [DataRow("empty-checklist", "RUTA_INCOMPLETA", "CORRECTO")]
     [DataRow("manual", "RUTA_INCOMPLETA", "CORRECTO")]
     [DataRow("progress", "EQUIPO_INCORRECTO", "REVISION_POR_PROGRESO")]
     [DataRow("dynamic-progress", "EQUIPO_INCORRECTO", "CORRECTO")]
@@ -45,7 +47,7 @@ public sealed class OperationsRoutingExecutionPostgresTests
         var transit = new OperationsTeam { CompanyId = operation.CompanyId, DepartmentCode = "TRANSITO", Name = "Tránsito",
             Members = [new() { UserId = available, CapacityPoints = 100 }] };
         var origin = new OperationsTeam { CompanyId = operation.CompanyId, DepartmentCode = "COORDINACION_ORIGEN", Name = "Origen" };
-        if (scenario == "manual") transit.Members.Add(new() { UserId = user, CapacityPoints = 2 });
+        if (scenario is "manual" or "empty-checklist") transit.Members.Add(new() { UserId = user, CapacityPoints = 2 });
         var pol = new RoutingScopePoint(Guid.NewGuid(), "Shanghai", "CNSHA", "CN");
         var poe = new RoutingScopePoint(Guid.NewGuid(), "Balboa", "PABLB", "PA");
         operation.OpeningDataJson = JsonSerializer.Serialize(new { incoterm = "CIF", operationDirection = "IMPORT",
@@ -109,10 +111,10 @@ public sealed class OperationsRoutingExecutionPostgresTests
             var planned = plan.Stages.Single();
             previousStage = new OperationsRoutingExecutionStage { CaseId = operation.Id, PlanStageId = planned.Id,
                 Sequence = 1, Kind = planned.Kind, Status = scenario == "dynamic-progress" ? "IN_PROGRESS" : "READY", AssigneeId = user,
-                TeamId = scenario == "wrong-operator" ? transit.Id : origin.Id,
-                DepartmentCode = scenario is "wrong-operator" or "dynamic-progress" ? "TRANSITO" : "COORDINACION_ORIGEN",
-                PlanJson = scenario == "dynamic-progress" ? JsonSerializer.Serialize(planned) : "{}",
-                ChecklistJson = scenario == "dynamic-progress" ? JsonSerializer.Serialize(
+                TeamId = scenario is "wrong-operator" or "empty-checklist" ? transit.Id : origin.Id,
+                DepartmentCode = scenario is "wrong-operator" or "dynamic-progress" or "empty-checklist" ? "TRANSITO" : "COORDINACION_ORIGEN",
+                PlanJson = scenario is "dynamic-progress" or "empty-checklist" ? JsonSerializer.Serialize(planned) : "{}",
+                ChecklistJson = scenario is "dynamic-progress" or "wrong-operator" ? JsonSerializer.Serialize(
                     OperationsRoutingExecutionPolicy.Checklist(planned, scope.Commercial!, [])) : "[]",
                 TransitTrackingJson = scenario is "progress" or "dynamic-progress" ? "{}" : null };
             db.AddRange(previousStage, new OperationsRoutingExecution { CaseId = operation.Id, State = "ACTIVE",
@@ -121,14 +123,31 @@ public sealed class OperationsRoutingExecutionPostgresTests
         await db.SaveChangesAsync(ct);
         db.ChangeTracker.Clear();
 
-        Task<OperationsRoutingReconciliation.Row?> Apply() => OperationsRoutingReconciliation.ReconcileAsync(db,
-            operation.Id, null, true, (record, token) => legacyProgress
-                ? Dhole.Operations.Persistence.Cases.OperationsOpeningRouting.ResolveAsync(db, record,
+        async Task<OpeningRoutingPlan> Resolve(OperationsCase record, CancellationToken token, bool readOnly)
+        {
+            if (readOnly)
+                Assert.AreEqual("on", await db.Database.SqlQueryRaw<string>(
+                    """SELECT current_setting('transaction_read_only') AS "Value" """).SingleAsync(token));
+            return legacyProgress
+                ? await OpeningRouting.ResolveAsync(db, record,
                     (_, _, _) => Task.FromResult<IReadOnlyDictionary<Guid, OperationsItineraryPolicy.Location>?>(locations),
                     token, historical: true, resolveIncoterms: (_, _) => Task.FromResult<IReadOnlyDictionary<string, string>>(
                         new Dictionary<string, string> { ["INC-TEST-CATALOG"] = "CIF" }))
-                : Task.FromResult(routing), new EligibleOperators(), ct);
-        var row = await Apply();
+                : routing;
+        }
+        Task<OperationsRoutingReconciliation.Row?> Reconcile(bool apply, long? version = null) =>
+            OperationsRoutingReconciliation.ReconcileAsync(db, operation.Id, null, apply,
+                (record, token) => Resolve(record, token, !apply), new EligibleOperators(), ct, version);
+
+        var diagnosis = await Reconcile(false);
+        Assert.IsFalse(diagnosis?.Changed ?? false);
+        Assert.IsFalse(await db.CaseAuditEntries.AnyAsync(a => a.CaseId == operation.Id, ct));
+        var casePayload = JsonSerializer.Serialize(new { caseId = operation.Id });
+        Assert.IsFalse(await db.OutboxMessages.AnyAsync(m => EF.Functions.JsonContains(m.PayloadJson, casePayload), ct));
+        db.ChangeTracker.Clear();
+        Assert.IsNull(await Reconcile(true, operation.Version + 1));
+        db.ChangeTracker.Clear();
+        var row = await Reconcile(true, diagnosis?.Version);
         if (scenario == "draft")
         {
             Assert.IsNull(row);
@@ -146,9 +165,9 @@ public sealed class OperationsRoutingExecutionPostgresTests
         }
         Assert.IsTrue(row.Changed);
         Assert.AreEqual(transit.Id, row.After.TeamId);
-        Assert.AreEqual(scenario == "manual" ? user : available, row.After.OperatorId);
+        Assert.AreEqual(scenario is "manual" or "empty-checklist" ? user : available, row.After.OperatorId);
         db.ChangeTracker.Clear();
-        var second = await Apply();
+        var second = await Reconcile(true);
         Assert.IsNotNull(second);
         Assert.IsFalse(second.Changed);
         Assert.AreEqual("CORRECTO", second.Result);
@@ -157,6 +176,12 @@ public sealed class OperationsRoutingExecutionPostgresTests
         var payload = JsonSerializer.Serialize(new { caseId = operation.Id, version = row.Version });
         Assert.AreEqual(1, await db.OutboxMessages.CountAsync(m => m.EventName == "operations.case.updated.v1" &&
             EF.Functions.JsonContains(m.PayloadJson, payload), ct));
+        if (scenario == "empty-checklist")
+        {
+            var repaired = await db.RoutingExecutionStages.SingleAsync(stage => stage.Id == previousStage!.Id, ct);
+            Assert.AreNotEqual("[]", repaired.ChecklistJson);
+            Assert.AreEqual("READY", repaired.Status);
+        }
         if (legacyAssignment is not null)
             Assert.IsNotNull((await db.StageAssignments.SingleAsync(a => a.Id == legacyAssignment.Id, ct)).ReleasedAtUtc);
         if (adoptedId.HasValue)
@@ -171,8 +196,169 @@ public sealed class OperationsRoutingExecutionPostgresTests
             Assert.IsTrue(await db.InternalNotes.AnyAsync(n => n.CaseStageId == futureId && n.Body == "Nota futura", ct));
         }
         if (previousStage is not null)
-            Assert.AreEqual(scenario switch { "wrong-operator" => "READY", "dynamic-progress" => "IN_PROGRESS", _ => "SUPERSEDED" },
+            Assert.AreEqual(scenario switch { "wrong-operator" or "empty-checklist" => "READY", "dynamic-progress" => "IN_PROGRESS", _ => "SUPERSEDED" },
                 (await db.RoutingExecutionStages.SingleAsync(s => s.Id == previousStage.Id, ct)).Status);
+    }
+
+    [TestMethod]
+    [DataRow("MANUAL", "FCL", "FOB", "MARITIME", "CN", "CR", false)]
+    [DataRow("MANUAL", "MULTIMODAL", "CPT", "MARITIME", "CN", "CR", false)]
+    [DataRow("MANUAL", "LTL", "DAT", "ROAD", "HN", "NI", false)]
+    [DataRow("AUTOMATIC", "LCL", "CIF", "MARITIME", "CN", "CR", false)]
+    [DataRow("AUTOMATIC", "FCL", "CFR", "MARITIME", "CN", "CR", true)]
+    [DataRow("MANUAL", "FTL", "CPT", "ROAD", "GT", "CR", false)]
+    [DataRow("MANUAL", "LTL", "DAP", "ROAD", "HN", "NI", false)]
+    [DataRow("AUTOMATIC", "AIR", "CIP", "AIR", "US", "CR", false)]
+    public async Task PreparedRouteKeepsVerifiedInputAcrossOpeningTypes(string aperture, string shipment, string term,
+        string transport, string from, string to, bool historical)
+    {
+        var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
+        if (string.IsNullOrWhiteSpace(connection)) Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
+        await using var db = new OperationsDbContext(new DbContextOptionsBuilder<OperationsDbContext>().UseNpgsql(connection).Options);
+        await db.Database.MigrateAsync();
+        var ct = CancellationToken.None;
+        var pol = new RoutingScopePoint(Guid.NewGuid(), "POL", "POL", from);
+        var poe = new RoutingScopePoint(Guid.NewGuid(), "POE", "POE", to);
+        var termId = Guid.NewGuid().ToString();
+        var operation = new OperationsCase
+        {
+            CompanyId = Guid.NewGuid(), ModalityCode = shipment, ApertureType = aperture, Status = "APERTURA_VALIDADA",
+            Idtra = "QA" + Guid.NewGuid().ToString("N")[..24], OriginCountryCode = from, DestinationCountryCode = to,
+            OpeningDataJson = JsonSerializer.Serialize(new { incoterm = termId, shipmentType = shipment,
+                transportType = shipment == "MULTIMODAL" ? shipment : transport,
+                operationDirection = transport == "ROAD" ? "REGIONAL" : "IMPORT",
+                polCatalogId = pol.Id, poeCatalogId = poe.Id, services = Array.Empty<object>() })
+        };
+        var opening = new OperationsCaseStage { CaseId = operation.Id, DepartmentCode = "APERTURAS", Status = "COMPLETED" };
+        operation.Stages.Add(opening);
+        db.Cases.Add(operation);
+        var freight = !historical && term != "CIF";
+        var service = new OperationsCaseServiceLine { CaseId = operation.Id, ServiceCode = "INT_TRANSPORT", ServiceName = "Flete", Source = "OPERATIONS_ADDED" };
+        if (freight) db.CaseServiceLines.Add(service);
+        if (aperture == "AUTOMATIC")
+        {
+            var quote = Guid.NewGuid(); var option = Guid.NewGuid();
+            operation.SourceQuoteId = quote; operation.SourceQuoteOptionId = option;
+            var accepted = new QuotedRoutingScope(1, term, null, "IMPORT", shipment, transport, pol, poe, null,
+                null, null, null, null, freight ? ["INT_TRANSPORT"] : [], [], false, freight, freight, false, false, false, !freight, []);
+            db.AddRange(new OperationsAcceptedQuoteSnapshot { CaseId = operation.Id, QuoteId = quote,
+                AcceptedOptionId = option, CommercialRevision = 1, EventId = Guid.NewGuid(),
+                SnapshotJson = historical ? """{"services":[]}""" : JsonSerializer.Serialize(new { commercialRoutingScope = accepted }, new JsonSerializerOptions(JsonSerializerDefaults.Web)) },
+                new OperationsCaseQuoteLink { CaseId = operation.Id, QuoteId = quote, QuoteOptionId = option,
+                    Status = "ACCEPTED", IsPrimary = true, SnapshotVersion = 1 });
+        }
+        var owners = new[] {
+            ("COORDINACION_ORIGEN", OperationsOriginRouting.FclTeam),
+            ("COORDINACION_ORIGEN", OperationsOriginRouting.LclAirTeam),
+            ("COORDINACION_ORIGEN", OperationsOriginRouting.CentralAmericaTeam),
+            ("TRANSITO", "Tránsito"), ("COSTA_RICA", "Operaciones Costa Rica")
+        };
+        var actor = Guid.NewGuid();
+        foreach (var (department, name) in owners)
+            db.Teams.Add(new OperationsTeam { CompanyId = operation.CompanyId, DepartmentCode = department, Name = name,
+                Members = [new() { UserId = actor, IsAvailable = true, CapacityPoints = 10 }] });
+        await db.SaveChangesAsync(ct);
+        var terminal = transport == "AIR" ? "APT" : "CY";
+        var locations = new Dictionary<Guid, OperationsItineraryPolicy.Location>
+        { [pol.Id] = new(pol.Id, pol.Name, from, terminal), [poe.Id] = new(poe.Id, poe.Name, to, terminal) };
+        Task<IReadOnlyDictionary<Guid, OperationsItineraryPolicy.Location>?> Locations(Guid[] ids,
+            OperationsItineraryPolicy.RouteAnchor[] anchors, CancellationToken token) => Task.FromResult<IReadOnlyDictionary<Guid, OperationsItineraryPolicy.Location>?>(locations);
+        Task<IReadOnlyDictionary<string, string>> Incoterms(CancellationToken token, string?[] documents) =>
+            Task.FromResult<IReadOnlyDictionary<string, string>>(new Dictionary<string, string> { [termId] = term });
+        var leg = new RoutingInputLeg(Guid.NewGuid(), pol.Id, poe.Id, transport, "NONE", null, shipment == "MULTIMODAL" ? "FCL" : shipment);
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        var proposal = await OpeningRouting.ResolveAsync(db, operation, Locations, ct, historical: true,
+            resolveIncoterms: Incoterms, proposed: new([leg], null));
+        Assert.IsFalse(proposal.Plan.RequiresReview, string.Join(",", proposal.Plan.ReviewReasons));
+        Assert.AreEqual(term, proposal.Commercial?.Incoterm);
+        Assert.IsNull(await OperationsRoutingExecutionStore.SaveOpeningPlanAsync(db, operation, proposal, actor, ct));
+        var approval = await OpeningRouting.ResolveAsync(db, operation, Locations, ct, historical: true, resolveIncoterms: Incoterms);
+        Assert.AreEqual(leg.Id, approval.Plan.Segments.Single().Id);
+        Assert.IsNull(await OperationsRoutingExecutionStore.StartOpeningAsync(db, operation, approval, actor, ct, new EligibleOperators()));
+        await db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
+        var active = await db.RoutingExecutionStages.SingleAsync(s => s.CaseId == operation.Id && s.Status == "READY", ct);
+        Assert.AreEqual(actor, active.AssigneeId);
+        Assert.IsNotNull(active.TeamId);
+        Assert.IsNotEmpty(JsonSerializer.Deserialize<RoutingExecutionCheck[]>(active.ChecklistJson)!);
+    }
+
+    [TestMethod]
+    [DataRow(false, false, "NO_AVAILABLE_MEMBER")]
+    [DataRow(true, false, "NO_AUTHORIZED_MEMBER")]
+    [DataRow(true, true, "AUTH_UNAVAILABLE")]
+    public async Task MissingOperatorKeepsTeamAndRecordsActualCause(bool available, bool authFailure, string expected)
+    {
+        var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
+        if (string.IsNullOrWhiteSpace(connection)) Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
+        await using var db = new OperationsDbContext(new DbContextOptionsBuilder<OperationsDbContext>().UseNpgsql(connection).Options);
+        await db.Database.MigrateAsync();
+        var ct = CancellationToken.None;
+        var operation = new OperationsCase { CompanyId = Guid.NewGuid(), Idtra = "QA" + Guid.NewGuid().ToString("N")[..24],
+            ModalityCode = "LCL", Status = "OPEN" };
+        var team = new OperationsTeam { CompanyId = operation.CompanyId, DepartmentCode = "TRANSITO", Name = "Tránsito",
+            Members = [new() { UserId = Guid.NewGuid(), IsAvailable = available, CapacityPoints = 10 }] };
+        var stage = new OperationsRoutingExecutionStage { CaseId = operation.Id, TeamId = team.Id, Status = "READY",
+            DepartmentCode = "TRANSITO", Kind = "TRANSIT", Sequence = 1, PlanStageId = Guid.NewGuid() };
+        db.AddRange(operation, team, stage);
+        await db.SaveChangesAsync(ct);
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        var eligibility = new UnavailableOperators(authFailure);
+        Assert.IsNull(await OperationsRoutingExecutionStore.AssignOperatorAsync(db, operation, stage, eligibility, ct));
+        await db.SaveChangesAsync(ct);
+        Assert.IsNull(await OperationsRoutingExecutionStore.AssignOperatorAsync(db, operation, stage, eligibility, ct));
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+        Assert.AreEqual(team.Id, stage.TeamId);
+        Assert.AreEqual(expected, await OperationsRoutingExecutionStore.PendingOperatorReasonAsync(db, operation.Id, stage.Id, ct));
+        Assert.AreEqual(1, await db.CaseAuditEntries.CountAsync(a => a.CaseStageId == stage.Id, ct));
+    }
+
+    private sealed class UnavailableOperators(bool authFailure) : IOperationsAssignmentEligibility
+    {
+        public Task<bool> IsEligibleAsync(Guid userId, CancellationToken ct) => authFailure
+            ? Task.FromException<bool>(new HttpRequestException("Auth unavailable")) : Task.FromResult(false);
+    }
+
+    [TestMethod]
+    public async Task UnchangedPreparedRouteActivatesAndSupersedesUntouchedLegacyStagesInOneTransaction()
+    {
+        var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
+        if (string.IsNullOrWhiteSpace(connection)) Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
+        await using var db = new OperationsDbContext(new DbContextOptionsBuilder<OperationsDbContext>().UseNpgsql(connection).Options);
+        await db.Database.MigrateAsync();
+        var ct = CancellationToken.None;
+        var actor = Guid.NewGuid();
+        var operation = new OperationsCase
+        {
+            CompanyId = Guid.NewGuid(), ModalityCode = "FCL", Status = "APERTURA_VALIDADA",
+            Idtra = "QA" + Guid.NewGuid().ToString("N")[..24]
+        };
+        var team = new OperationsTeam { CompanyId = operation.CompanyId, DepartmentCode = "TRANSITO", Name = "Tránsito",
+            Members = [new() { UserId = actor, CapacityPoints = 10, IsAvailable = true }] };
+        var legacy = new OperationsCaseStage { CaseId = operation.Id, DepartmentCode = "COORDINACION_ORIGEN", Status = "PENDING" };
+        operation.Stages.Add(legacy);
+        db.AddRange(operation, team);
+        await db.SaveChangesAsync(ct);
+        var pol = new RoutingScopePoint(Guid.NewGuid(), "Shanghai", "CNSHA", "CN");
+        var poe = new RoutingScopePoint(Guid.NewGuid(), "Caldera", "CRCAL", "CR");
+        var stage = new DynamicRoutingStage(Guid.NewGuid(), 1, "TRANSIT", poe.Id, poe.Name, "CR", null, "MARITIME",
+            "FCL", "TRANSITO", team.Id, team.Name, "PENDING", null, null, null, null, null, false, null);
+        var commercial = new QuotedRoutingScope(1, "CIF", null, "IMPORT", "FCL", "MARITIME", pol, poe, null,
+            null, null, null, null, [], [], false, false, true, true, false, false, false, []);
+        var routing = new OpeningRoutingPlan(new(operation.Id, operation.Version, [stage], [team.Id], []), commercial, [], Guid.Empty);
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        Assert.IsNull(await OperationsRoutingExecutionStore.SaveOpeningPlanAsync(db, operation, routing, actor, ct));
+        var prepared = await db.RoutingExecutionStages.SingleAsync(s => s.CaseId == operation.Id, ct);
+        Assert.IsNull(await OperationsRoutingExecutionStore.StartOpeningAsync(db, operation, routing, actor, ct, new EligibleOperators()));
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+        db.ChangeTracker.Clear();
+        Assert.AreEqual("SKIPPED", (await db.CaseStages.SingleAsync(s => s.Id == legacy.Id, ct)).Status);
+        var facet = await OperationsCaseListFilters.Project(db.Cases.Where(c => c.Id == operation.Id), db).SingleAsync(ct);
+        Assert.AreEqual(prepared.Id, facet.StageId);
+        Assert.AreEqual(actor, facet.OperatorId);
+        Assert.IsFalse(await OperationsCaseListFilters.UnassignedStages(db).AnyAsync(s => s.CaseId == operation.Id, ct));
     }
 
     [TestMethod]
@@ -221,7 +407,9 @@ public sealed class OperationsRoutingExecutionPostgresTests
     }
 
     [TestMethod]
-    public async Task ActivatedRepeatedHubsTransferAtomicallyWithRealOwnerAndChecklist()
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ActivatedRepeatedHubsTransferAtomicallyWithRealOwnerAndChecklist(bool authUnavailable)
     {
         var connection=Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
         if(string.IsNullOrWhiteSpace(connection)) Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
@@ -247,7 +435,10 @@ public sealed class OperationsRoutingExecutionPostgresTests
             DepartmentCode="PANAMA",Kind="HUB",TeamId=team.Id,ChecklistJson=checks};
         var second=new OperationsRoutingExecutionStage {CaseId=operation.Id,PlanStageId=Guid.NewGuid(),Sequence=2,
             DepartmentCode="PANAMA",Kind="HUB",TeamId=team.Id,ChecklistJson=checks};
-        db.AddRange(team,operation,snapshot,route,first,second,new OperationsCaseQuoteLink{
+        var financeTeam = new OperationsTeam { CompanyId = company, DepartmentCode = "FINANZAS", Name = "Finanzas",
+            Members = [new() { UserId = actor, CapacityPoints = 5 }] };
+        var documentation = new OperationsCaseStage { CaseId = operation.Id, Status = "COMPLETED", DepartmentCode = "DOCUMENTACION" };
+        db.AddRange(team,operation,snapshot,route,first,second,financeTeam,documentation,new OperationsCaseQuoteLink{
             CaseId=operation.Id,QuoteId=quote,QuoteOptionId=option,QuoteNumber="QA",IsPrimary=true,Status="ACCEPTED",
             SnapshotVersion=1,LinkedBy=actor});
         await db.SaveChangesAsync();
@@ -272,7 +463,9 @@ public sealed class OperationsRoutingExecutionPostgresTests
             new Claim(ClaimTypes.NameIdentifier,actor.ToString()),new Claim("company_id",companyId.ToString()),
             new Claim("scope","operations.case.read operations.destination.read operations.destination.update operations.destination.pa operations.workflow.transfer dhole.operations.collaboration.complete-task")
         },"integration-test"));
-        using var provider = new ServiceCollection().AddSingleton<IOperationsAssignmentEligibility, EligibleOperators>().BuildServiceProvider();
+        IOperationsAssignmentEligibility financeEligibility = authUnavailable ? new UnavailableOperators(true) : new EligibleOperators();
+        using var provider = new ServiceCollection().AddSingleton<IOperationsAssignmentEligibility, EligibleOperators>()
+            .AddSingleton(new AssignStageHandler(new OperationsCaseStore(db, financeEligibility))).BuildServiceProvider();
         var access=new OperationsCaseAccess(db);var http=new DefaultHttpContext {User=User(company), RequestServices=provider};
         Assert.IsTrue(await access.CanReadAsync(operation.Id,http.User,CancellationToken.None));
         Assert.IsFalse(await access.CanReadAsync(operation.Id,User(Guid.NewGuid()),CancellationToken.None));
@@ -286,10 +479,20 @@ public sealed class OperationsRoutingExecutionPostgresTests
         var check=await OperationsRoutingExecutionEndpoints.CommandAsync(operation.Id,first.Id,
             new(operation.Version,first.Version,Guid.NewGuid(),"CHECK","CHECK","Confirmed"),http,db,access,CancellationToken.None);
         Assert.AreEqual(200,((IStatusCodeHttpResult)check).StatusCode);
-        var advanced=await OperationsRoutingExecutionEndpoints.CommandAsync(operation.Id,first.Id,Advance(),http,db,access,CancellationToken.None);
-        Assert.AreEqual(200,((IStatusCodeHttpResult)advanced).StatusCode);
+        var competingCommand = Advance() with { RequestId = Guid.NewGuid() };
+        await using var concurrentDb = new OperationsDbContext(new DbContextOptionsBuilder<OperationsDbContext>().UseNpgsql(connection).Options);
+        var responses = await Task.WhenAll(
+            OperationsRoutingExecutionEndpoints.CommandAsync(operation.Id, first.Id, Advance(), http, db, access, CancellationToken.None),
+            OperationsRoutingExecutionEndpoints.CommandAsync(operation.Id, first.Id, competingCommand, http, concurrentDb,
+                new OperationsCaseAccess(concurrentDb), CancellationToken.None));
+        CollectionAssert.AreEquivalent(new[] { 200, 409 }, responses.Cast<IStatusCodeHttpResult>()
+            .Select(x => x.StatusCode!.Value).ToArray());
+        await db.Entry(first).ReloadAsync();
+        await db.Entry(second).ReloadAsync();
+        await db.Entry(operation).ReloadAsync();
+        await db.Entry(route).ReloadAsync();
         Assert.AreEqual("COMPLETED",first.Status); Assert.AreEqual("READY",second.Status); Assert.AreEqual(actor,second.AssigneeId);
-        var replay=await OperationsRoutingExecutionEndpoints.CommandAsync(operation.Id,first.Id,Advance(),http,db,access,CancellationToken.None);
+        var replay=await OperationsRoutingExecutionEndpoints.CommandAsync(operation.Id,first.Id,Advance() with { RequestId = first.TransferRequestId!.Value },http,db,access,CancellationToken.None);
         Assert.AreEqual(200,((IStatusCodeHttpResult)replay).StatusCode);
         Assert.IsFalse(await access.CanEditAssignedStageAsync(first.Id, http.User, CancellationToken.None));
         Assert.IsTrue(await access.CanEditAssignedStageAsync(second.Id, http.User, CancellationToken.None));
@@ -298,7 +501,38 @@ public sealed class OperationsRoutingExecutionPostgresTests
         Assert.AreEqual(second.Id, facet.StageId);
         Assert.AreEqual(actor, facet.OperatorId);
         Assert.IsFalse(await db.CaseStages.AnyAsync(s=>s.CaseId==operation.Id && s.DepartmentCode=="PANAMA"));
-        Assert.IsTrue(await db.CaseAuditEntries.AnyAsync(a=>a.CaseId==operation.Id && a.ActionCode=="operations.routing.stage.advance"));
+        Assert.AreEqual(1, await db.CaseAuditEntries.CountAsync(a => a.CaseId == operation.Id && a.ActionCode == "operations.routing.stage.advance"));
+
+        var task = new OperationsCaseTask { CaseId = operation.Id, CaseStageId = second.Id, OwnerTeamId = team.Id,
+            IsBlocking = true, Status = "PENDING", Title = "Revisar recepción" };
+        db.Add(task);
+        await db.SaveChangesAsync();
+        static void AssertStatus(IResult result, int status) =>
+            Assert.AreEqual(status, ((IStatusCodeHttpResult)result).StatusCode);
+        var command = new OperationsRoutingExecutionEndpoints.StageCommand(operation.Version, second.Version, Guid.NewGuid(), "CHECK", "CHECK", "Recepción confirmada");
+        AssertStatus(await OperationsRoutingExecutionEndpoints.CommandAsync(operation.Id, second.Id, command, http, db, access, CancellationToken.None), 200);
+        Assert.AreEqual("IN_PROGRESS", second.Status);
+        var finish = command with { Action = "ADVANCE", ExpectedCaseVersion = operation.Version, ExpectedStageVersion = second.Version };
+        AssertStatus(await OperationsRoutingExecutionEndpoints.CommandAsync(operation.Id, second.Id, finish, http, db, access, CancellationToken.None), 409);
+        Assert.IsFalse(await db.CaseStages.AnyAsync(s => s.CaseId == operation.Id && s.DepartmentCode == "FINANZAS"));
+        task.Status = "COMPLETED";
+        await db.SaveChangesAsync();
+        AssertStatus(await OperationsRoutingExecutionEndpoints.CommandAsync(operation.Id, second.Id, finish, http, db, access, CancellationToken.None), 200);
+        var finance = await db.CaseStages.AsNoTracking().SingleAsync(s => s.CaseId == operation.Id && s.DepartmentCode == "FINANZAS");
+        Assert.AreEqual("READY", finance.Status);
+        Assert.AreEqual(financeTeam.Id, finance.TeamId);
+        Assert.AreEqual("COMPLETED", route.State);
+        Assert.AreEqual(authUnavailable ? 0 : 1, await db.StageAssignments.CountAsync(a => a.CaseStageId == finance.Id && a.ReleasedAtUtc == null));
+        if (authUnavailable)
+        {
+            var pending = await db.CaseAuditEntries.AsNoTracking()
+                .Where(a => a.CaseStageId == finance.Id && a.ActionCode == "operations.workflow.assignment.pending")
+                .Select(a => a.AfterJson).SingleAsync();
+            using var receipt = JsonDocument.Parse(pending!);
+            Assert.AreEqual("AUTH_UNAVAILABLE", receipt.RootElement.GetProperty("reason").GetString());
+            await new OperationsCaseStore(db, new EligibleOperators()).AssignStageAsync(new(operation.Id, finance.Id, actor), CancellationToken.None);
+            Assert.AreEqual(1, await db.StageAssignments.CountAsync(a => a.CaseStageId == finance.Id && a.ReleasedAtUtc == null));
+        }
     }
 
     [TestMethod]
@@ -387,7 +621,7 @@ public sealed class OperationsRoutingExecutionPostgresTests
         var stage=new DynamicRoutingStage(Guid.NewGuid(),1,"HUB",point.Id,point.Name,"PA",Guid.NewGuid(),"ROAD","FTL",
             "PANAMA",team.Id,team.Name,"PLANNED",null,null,null,null,null,false,null);
         var plan=new DynamicRoutingPlan(operation.Id,operation.Version,[stage],[team.Id],[]);
-        var result=await OperationsRoutingExecutionEndpoints.PrepareAsync(db,operation,plan,snapshot.Id,scope,actor,CancellationToken.None);
+        var result=await OperationsRoutingExecutionEndpoints.PrepareAsync(db,operation,plan,snapshot.Id,scope,actor,new EligibleOperators(),CancellationToken.None);
         Assert.AreEqual(409,((IStatusCodeHttpResult)result).StatusCode);
         using var rejection=JsonDocument.Parse(JsonSerializer.Serialize(((IValueHttpResult)result).Value));
         Assert.AreEqual("ROUTING_LEGACY_EXECUTION_EXISTS",rejection.RootElement.GetProperty("code").GetString());

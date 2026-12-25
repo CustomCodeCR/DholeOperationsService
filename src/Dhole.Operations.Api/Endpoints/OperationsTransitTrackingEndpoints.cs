@@ -38,6 +38,11 @@ internal static class OperationsTransitTrackingEndpoints
     private static async Task Changed(OperationsDbContext db, OperationsCase c, OperationsCaseStage s, CancellationToken ct)
     {
         c.Version++; c.UpdatedAtUtc = DateTimeOffset.UtcNow; s.Version++;
+        if (s.Status == "READY")
+        {
+            s.Status = "IN_PROGRESS";
+            s.StartedAtUtc ??= c.UpdatedAtUtc;
+        }
         db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
             JsonSerializer.Serialize(new { caseId = c.Id, stageId = s.Id, version = c.Version, status = c.Status })));
         await db.SaveChangesAsync(ct);
@@ -103,13 +108,16 @@ internal static class OperationsTransitTrackingEndpoints
             {
                 var plan = JsonSerializer.Deserialize<DynamicRoutingStage>(routing.PlanJson)!;
                 var editableRouting = await CanWrite(access, h, stage, ct);
+                var leg = await db.ItineraryLegs.AsNoTracking().SingleOrDefaultAsync(l => l.CaseId == id &&
+                    l.Id == plan.LegId && l.Status != "CANCELLED", ct);
                 var arrival = OperationsRoutingExecutionEndpoints.ReadChecks(routing)
                     .FirstOrDefault(c => c.Code == "ROUTE_ARRIVAL")?.ActualAt;
                 h.Response.Headers.CacheControl = "private, no-store";
                 return Results.Ok(new { caseId = id, caseVersion = c.Version, stageId = stage.Id,
                     ownerDepartment = stage.DepartmentCode, transport = plan.Transport, canEdit = editableRouting,
-                    hasLegs = false, departureAt = plan.ActualStart, arrivalAt = arrival ?? plan.ActualEnd,
-                    legacyEta = data.LegacyEta ?? plan.PlannedEnd, stageStatus = stage.Status,
+                    hasLegs = leg is not null, departureAt = leg?.ActualDepartureAtUtc ?? plan.ActualStart,
+                    arrivalAt = arrival ?? leg?.ActualArrivalAtUtc ?? plan.ActualEnd,
+                    legacyEta = leg?.EstimatedArrivalAtUtc ?? plan.EstimatedEnd ?? data.LegacyEta ?? plan.PlannedEnd, stageStatus = stage.Status,
                     canConfirmArrival = false, canHandoff = false, canReviewOrigin = false,
                     handoffCompleted = stage.Status == "COMPLETED", panamaHandoffPending = false,
                     observations = data.Observations });
@@ -164,7 +172,7 @@ internal static class OperationsTransitTrackingEndpoints
                 await OperationsStageChecklistGate.LockAsync(db, id, ct);
                 var stage = await Stage(db, id, ct, panama: panama, stageId: stageId);
                 var c = await db.Cases.SingleOrDefaultAsync(x => x.Id == id, ct);
-                if (stage is null || c is null || !await CanWrite(access, h, stage, ct)) return Results.Forbid();
+                if (stage is null || c is null) return Results.Forbid();
                 var data = TransitTracking.Read(stage.TransitTrackingJson);
                 var previous = data.Observations.FirstOrDefault(x => x.RequestId == input.RequestId);
                 if (previous is not null)
@@ -172,6 +180,7 @@ internal static class OperationsTransitTrackingEndpoints
                         previous.Location == input.Location?.Trim() && previous.Detail == input.Detail?.Trim() && previous.OccurredAt == input.OccurredAt &&
                         previous.NextUpdateAt == input.NextUpdateAt && previous.Reference == input.Reference?.Trim() && previous.LegacyEta == input.LegacyEta
                         ? Results.Ok(new { caseId = id, caseVersion = c.Version, duplicate = true }) : Conflict("OPERATIONS_TRANSIT_REQUEST_REUSED");
+                if (!await CanWrite(access, h, stage, ct)) return Results.Forbid();
                 if (c.Version != input.ExpectedCaseVersion) return Conflict();
                 var now = DateTimeOffset.UtcNow;
                 var routingPlan = stage is OperationsRoutingExecutionStage routing
@@ -180,7 +189,9 @@ internal static class OperationsTransitTrackingEndpoints
                     !OperationsTransitTrackingPolicy.Valid(routingPlan?.Transport ?? (panama ? "ROAD" : Mode(c)), input.Status, input.Kind, input.Location, input.Detail, input.Reference, input.OccurredAt, input.NextUpdateAt, now,
                         input.LegacyEta.HasValue || input.Status != (data.Observations.LastOrDefault()?.Status ?? "IN_TRANSIT")))
                     return Results.BadRequest(new { code = "OPERATIONS_TRANSIT_TRACKING_INVALID" });
-                var hasLegs = routingPlan is null && await db.ItineraryLegs.AnyAsync(x => x.CaseId == id && x.Status != "CANCELLED", ct);
+                var routedLegId = routingPlan?.LegId;
+                var hasLegs = await db.ItineraryLegs.AnyAsync(x => x.CaseId == id && x.Status != "CANCELLED" &&
+                    (routingPlan == null || x.Id == routedLegId), ct);
                 if (input.LegacyEta.HasValue && hasLegs) return Conflict("OPERATIONS_TRANSIT_USE_LEG_ESTIMATES");
                 var route = OperationsPanamaHandoffPolicy.Route(await db.ItineraryLegs.AsNoTracking().Where(l => l.CaseId == id && l.Status != "CANCELLED").ToArrayAsync(ct));
                 if (routingPlan is null && !panama && stage.DepartmentCode == "TRANSITO" && route != null && OperationsPanamaHandoffPolicy.Arrived(route.Entry, now))
@@ -279,6 +290,7 @@ internal static class OperationsTransitTrackingEndpoints
                 {
                     await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);
                     await db.SaveChangesAsync(ct);
+                    await OperationsPreparationEndpoints.AssignQueuedReceiversAsync(id, h, db, ct);
                 }
                 await tx.CommitAsync(ct);
                 return Results.Ok(new { caseId = id, caseVersion = c.Version, duplicate = false });
@@ -327,6 +339,7 @@ internal static class OperationsTransitTrackingEndpoints
                     await db.SaveChangesAsync(ct);
                     await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);
                     await db.SaveChangesAsync(ct);
+                    await OperationsPreparationEndpoints.AssignQueuedReceiversAsync(id, h, db, ct);
                     await tx.CommitAsync(ct);
                     return Results.Ok(new { caseId = id, caseVersion = c.Version });
                 }
@@ -357,7 +370,9 @@ internal static class OperationsTransitTrackingEndpoints
                 OperationsAuditWriter.Case(db, id, destination.Id, actor.Value, "operations.workflow.stage.queued", null, new { department });
                 db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.collaboration.changed.v1",
                     JsonSerializer.Serialize(new { caseId = id })));
-                await Changed(db, c, stage, ct); await tx.CommitAsync(ct);
+                await Changed(db, c, stage, ct);
+                await OperationsPreparationEndpoints.AssignQueuedReceiversAsync(id, h, db, ct);
+                await tx.CommitAsync(ct);
                 return Results.Ok(new { caseId = id, caseVersion = c.Version, duplicate = false });
             }
             catch (DbUpdateConcurrencyException) { return Conflict(); }

@@ -109,7 +109,8 @@ public sealed class OperationsInboxConsumer(
         var lockId = validId ? eventId : OperationsRealtimeEnvelope.QuarantineId(stream, entry.Id.ToString());
         var key = "operations-realtime:" + lockId.ToString("N");
         await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0));", ct);
-        var published = false;
+        string? publishPayload = null;
+        var entryId = entry.Id.ToString();
         var duplicate = false;
         var quarantined = false;
         if (!validId || projection is null)
@@ -127,7 +128,13 @@ public sealed class OperationsInboxConsumer(
                 if (receipt.EventName != type ||
                     OperationsRealtimeEnvelope.ReceiptFingerprint(receipt.Payload) != projection.Fingerprint)
                     quarantined = await QuarantineAsync(db, stream, entry.Id.ToString(), "EVENT_ID_CONFLICT", ct);
-                else duplicate = true;
+                else
+                {
+                    duplicate = true;
+                    using var saved = JsonDocument.Parse(receipt.Payload);
+                    if (saved.RootElement.TryGetProperty("streamEntryId", out var source) && source.GetString() == entryId)
+                        publishPayload = receipt.Payload;
+                }
             }
             else
             {
@@ -135,25 +142,28 @@ public sealed class OperationsInboxConsumer(
                 // Collaboration invalidations do not recursively regenerate work.
                 if (projection.CaseId is Guid caseId && type != "operations.case.collaboration.changed.v1" && config.GetValue<bool>("OperationsChecklist:Enabled"))
                     await OperationsChecklistSynchronizer.ReconcileAsync(db,caseId,ct);
-                var safePayload = JsonSerializer.Serialize(new { projectionVersion = 1, caseId = projection.CaseId, teamId = projection.TeamId,
-                    version = projection.Version, scheduleId = projection.ScheduleId, inventoryId = projection.InventoryId, fingerprint = projection.Fingerprint });
+                publishPayload = JsonSerializer.Serialize(new { projectionVersion = 1, caseId = projection.CaseId, teamId = projection.TeamId,
+                    version = projection.Version, scheduleId = projection.ScheduleId, inventoryId = projection.InventoryId,
+                    fingerprint = projection.Fingerprint, streamEntryId = entryId });
                 var message = new InboxMessage {
                     ConsumerService = ConsumerService, SourceService = "DholeOperationsService",
                     EventId = eventId, EventType = type, EventName = type, Status = InboxMessageStatus.Processed,
                     ProcessedAtUtc = DateTime.UtcNow, CreatedAtUtc = DateTime.UtcNow
                 };
                 db.InboxMessages.Add(message);
-                db.Entry(message).Property("PayloadJson").CurrentValue = safePayload;
-                // A retry may send the same invalidation again if commit fails.
-                // REST reconciliation is authoritative; no domain side effect here.
-                await redis.GetSubscriber().PublishAsync(RedisChannel.Literal("dhole.operations.realtime"),
-                    JsonSerializer.Serialize(new { eventId, type, payload = safePayload }));
-                published = true;
+                db.Entry(message).Property("PayloadJson").CurrentValue = publishPayload;
             }
         }
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
-        if (published) Processed.Add(1);
+        // REST must see the committed projection when SignalR prompts a read.
+        // If publish or ACK fails, the same stream entry can send the invalidation again.
+        if (publishPayload is not null)
+        {
+            await redis.GetSubscriber().PublishAsync(RedisChannel.Literal("dhole.operations.realtime"),
+                JsonSerializer.Serialize(new { eventId, type, payload = publishPayload }));
+            Processed.Add(1);
+        }
         if (duplicate) Duplicates.Add(1);
         if (quarantined) Quarantined.Add(1);
     }

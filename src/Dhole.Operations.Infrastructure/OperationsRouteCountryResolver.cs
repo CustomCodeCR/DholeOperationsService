@@ -13,14 +13,20 @@ namespace Dhole.Operations.Infrastructure;
 public sealed class OperationsRouteCountryResolver : IOperationsRouteCountryResolver, IDisposable
 {
     private readonly GrpcChannel? channel;
+    private readonly OperationsIncotermCatalog? incoterms;
 
-    public OperationsRouteCountryResolver(IConfiguration configuration)
+    public OperationsRouteCountryResolver(IConfiguration configuration, OperationsIncotermCatalog? incoterms = null)
     {
+        this.incoterms = incoterms;
         var address = configuration["Grpc:Clients:Config:Address"];
         if (Uri.TryCreate(address, UriKind.Absolute, out var uri) &&
             uri.Scheme is ("http" or "https") && string.IsNullOrEmpty(uri.UserInfo))
             channel = GrpcChannel.ForAddress(uri);
     }
+
+    public Task<IReadOnlyDictionary<string, string>> ResolveRoutingIncotermsAsync(CancellationToken ct, string?[] documents) =>
+        incoterms?.ResolveRoutingAsync(ct, documents) ??
+        Task.FromResult<IReadOnlyDictionary<string, string>>(new Dictionary<string, string>());
 
     public async Task<string?> ResolveAsync(Guid locationId, string role, CancellationToken ct)
     {

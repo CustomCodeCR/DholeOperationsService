@@ -36,9 +36,14 @@ public sealed class OperationsOriginAssignmentWorker(
                         .OrderBy(s => s.StartedAtUtc).Select(s => s.CaseId).ToArrayAsync(stoppingToken);
                     foreach (var caseId in unstaffed)
                     {
-                        using var dispatch = scopeFactory.CreateScope();
-                        await OperationsRoutingExecutionStore.RetryOperatorAsync(dispatch.ServiceProvider.GetRequiredService<OperationsDbContext>(),
-                            caseId, dispatch.ServiceProvider.GetRequiredService<IOperationsAssignmentEligibility>(), stoppingToken);
+                        try
+                        {
+                            using var dispatch = scopeFactory.CreateScope();
+                            await OperationsRoutingExecutionStore.RetryOperatorAsync(dispatch.ServiceProvider.GetRequiredService<OperationsDbContext>(),
+                                caseId, dispatch.ServiceProvider.GetRequiredService<IOperationsAssignmentEligibility>(), stoppingToken);
+                        }
+                        catch (Exception error) when (!stoppingToken.IsCancellationRequested)
+                        { logger.LogWarning(error, "Unable to recover routing assignment for case {CaseId}", caseId); }
                     }
                 }
                 // Retired Origin/Transit coverage is never a valid operational responsibility.

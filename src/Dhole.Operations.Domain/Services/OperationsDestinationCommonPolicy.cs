@@ -187,7 +187,9 @@ public static class OperationsDestinationCommonPolicy
             var leg = active.FirstOrDefault(l => l.Id == plan.LegId);
             var arrival = predecessor is null ? null : System.Text.Json.JsonSerializer
                 .Deserialize<RoutingExecutionCheck[]>(predecessor.ChecklistJson)?.FirstOrDefault(c => c.Code == "ROUTE_ARRIVAL")?.ActualAt;
-            var scope = Build(null, predecessor, plan.Transport, leg?.EstimatedArrivalAtUtc ?? inboundTracking.LegacyEta ?? plan.PlannedEnd,
+            var inboundPlan = predecessor is null ? null : System.Text.Json.JsonSerializer.Deserialize<DynamicRoutingStage>(predecessor.PlanJson);
+            var scope = Build(null, predecessor, plan.Transport, leg?.EstimatedArrivalAtUtc ?? inboundPlan?.EstimatedEnd ??
+                plan.EstimatedEnd ?? inboundTracking.LegacyEta ?? plan.PlannedEnd,
                 leg?.ActualArrivalAtUtc ?? arrival ?? inboundTracking.LegacyArrivalAt ?? plan.ActualEnd, plan.LocationId, plan.LocationLabel, plan);
             return [scope];
         }

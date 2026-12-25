@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Dhole.Operations.Domain.Models;
 using Dhole.Operations.Domain.Services;
 
 namespace Dhole.Operations.UnitTests;
@@ -11,6 +12,25 @@ public sealed class OperationsCommercialRoutingScopeTests
         RoutingScopePoint poe, RoutingScopePoint? pod = null) =>
         new(1, term, term, "Import", mode, transport, pol, poe, pod, null, null, null, null,
             [], [], false, false, false, true, false, false, true, []);
+
+    [TestMethod]
+    [DataRow("CR", "GT", true, false, false)]
+    [DataRow("GT", "CR", false, true, false)]
+    [DataRow("HN", "NI", false, false, true)]
+    public void RegionalCustomsUsesTheVerifiedSideOfTheTransport(string from, string to,
+        bool origin, bool destination, bool requiresReview)
+    {
+        var operation = new OperationsCase
+        {
+            ModalityCode = "LTL", OriginCountryCode = from, DestinationCountryCode = to,
+            OpeningDataJson = JsonSerializer.Serialize(new { operationDirection = "REGIONAL", incoterm = "CPT",
+                polCatalogId = Guid.NewGuid(), poeCatalogId = Guid.NewGuid() })
+        };
+        var scope = OperationsCommercialRoutingScope.FromOpening(operation, [new("CUSTOMS_CR", "Aduana Costa Rica")]);
+        Assert.AreEqual(origin, scope.Commercial?.Origin);
+        Assert.AreEqual(destination, scope.Commercial?.Destination);
+        Assert.AreEqual(requiresReview, scope.ReviewReasons.Contains("SERVICE_LOCATION_UNRESOLVED"));
+    }
 
     [TestMethod]
     [DataRow("CIF")]

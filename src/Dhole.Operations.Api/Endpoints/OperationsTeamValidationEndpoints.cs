@@ -28,6 +28,21 @@ public static class OperationsTeamValidationEndpoints
         db.TeamMembers.AsNoTracking().AnyAsync(m => m.UserId == actor && m.TeamId == teamId &&
             m.Team.IsActive && m.Team.CompanyId == companyId && m.Team.DepartmentCode == "APERTURAS" && m.IsSupervisor, ct);
 
+    internal static IQueryable<OperationsApertureValidation> ReviewableValidations(OperationsDbContext db, HttpContext http)
+    {
+        var actor = OperationsCaseAccess.UserId(http.User);
+        if (!actor.HasValue || !OperationsCaseAccess.HasScope(http.User, "operations.aperture.validation.review"))
+            return db.ApertureValidations.Where(v => false);
+        var global = OperationsCaseAccess.IsSystemAdministrator(http.User) || OperationsCaseAccess.HasGlobalCaseAccess(http.User);
+        return db.ApertureValidations.Where(v => v.Status == "PENDING" && v.CaseStage.DepartmentCode == "APERTURAS" &&
+            v.CaseStage.Status == "PENDING_VALIDATION" && v.CaseStage.Case.Status == "PENDING_VALIDATION" &&
+            (global || db.TeamMembers.Any(m => m.UserId == actor && m.Team.IsActive &&
+                (m.TeamId == v.TeamId && v.UserId == actor ||
+                 m.TeamId == v.CaseStage.TeamId && v.TeamId == v.CaseStage.TeamId && m.IsSupervisor &&
+                 m.Team.DepartmentCode == "APERTURAS" && m.Team.CompanyId == v.CaseStage.Case.CompanyId))) &&
+            !db.ApertureValidations.Any(previous => previous.CaseStageId == v.CaseStageId && previous.Status == "PENDING" && previous.Slot < v.Slot));
+    }
+
     public static IEndpointRouteBuilder MapOperationsTeamValidationEndpoints(this IEndpointRouteBuilder app)
     {
         var api = app.MapGroup("/api/operations").RequireAuthorization();
@@ -95,14 +110,12 @@ public static class OperationsTeamValidationEndpoints
             var canAssign = actor.HasValue && (admin || (OperationsCaseAccess.HasScope(http.User, "operations.aperture.validation.assign") &&
                 (global || OperationsCaseAccess.HasScope(http.User, "operations.team.manage")) &&
                 await access.ResolveCompanyIdAsync(http.User, ct) == stage.CompanyId));
+            var reviewable = ReviewableValidations(db, http);
             var validators = await db.ApertureValidations.AsNoTracking()
                 .Where(v => v.CaseStageId == stage.Id).OrderBy(v => v.Slot)
                 .Select(v => new { v.Id, v.TeamId, v.UserId, v.Slot, v.Status,
                     v.AssignedAtUtc, v.ReviewedAtUtc, v.Comment,
-                    CanReview = mayReview && v.Status == "PENDING" &&
-                        ((v.UserId == actor && db.TeamMembers.Any(m => m.TeamId == v.TeamId && m.UserId == v.UserId && m.Team.IsActive)) ||
-                         (supervisoryReview && (admin || global || v.TeamId == stage.TeamId))) &&
-                        !db.ApertureValidations.Any(previous => previous.CaseStageId == v.CaseStageId && previous.Status == "PENDING" && previous.Slot < v.Slot),
+                    CanReview = reviewable.Any(candidate => candidate.Id == v.Id),
                     SupervisoryReview = supervisoryReview && v.UserId != actor && (admin || global || v.TeamId == stage.TeamId) }).ToArrayAsync(ct);
             return Results.Ok(new { stage = new { stage.Id, stage.Status, stage.TeamId }, requiredReviewers = 1, validators, canAssign,
                 reviewBlockedReason = validators.Any(v => v.CanReview) ? null :
@@ -166,10 +179,13 @@ public static class OperationsTeamValidationEndpoints
             var key = "apertures-pool:" + operation.CompanyId.ToString("N");
             await db.Database.ExecuteSqlInterpolatedAsync(
                 $"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0));", ct);
+            await OperationsStageChecklistGate.LockAsync(db, caseId, ct);
+            await db.Entry(operation).ReloadAsync(ct);
             var stage = await db.CaseStages.SingleOrDefaultAsync(s =>
                 s.CaseId == caseId && s.DepartmentCode == "APERTURAS", ct);
             if (stage is null) return Results.NotFound();
-            if (operation.Status is "CANCELLED" or "COMPLETED" or "APERTURA_VALIDADA" ||
+            if ((!manager && operation.Status != "DRAFT") ||
+                operation.Status is "CANCELLED" or "COMPLETED" or "APERTURA_VALIDADA" ||
                 stage.Status is "COMPLETED" or "SKIPPED" or "CHANGES_REQUIRED")
                 return Results.Conflict(new { code = "APERTURE_NOT_ASSIGNABLE" });
             if (operation.ApertureType == "MANUAL" && (operation.Status == "DRAFT" || operation.OpeningDataJson != "{}"))
@@ -187,48 +203,15 @@ public static class OperationsTeamValidationEndpoints
             if (existing.Length > 0)
                 return Results.Ok(new { stageId = stage.Id, assigned = existing, duplicate = true });
 
-            var rules = await db.AssignmentRules.AsNoTracking().Where(r =>
-                r.IsActive && r.Team.IsActive && r.Team.CompanyId == operation.CompanyId &&
-                r.DepartmentCode == "APERTURAS" &&
-                (r.ModalityCode == null || r.ModalityCode == operation.ModalityCode) &&
-                (r.OriginCountryCode == null || r.OriginCountryCode == operation.OriginCountryCode) &&
-                (r.DestinationCountryCode == null ||
-                    r.DestinationCountryCode == operation.DestinationCountryCode))
-                .Select(r => new { r.TeamId, r.Priority }).ToArrayAsync(ct);
-            var teamIds = rules.Select(r => r.TeamId).Distinct().ToArray();
-            var teamsQuery = db.Teams.AsNoTracking().Include(t => t.Members).Where(t =>
-                t.IsActive && t.CompanyId == operation.CompanyId && t.DepartmentCode == "APERTURAS");
-            if (input.TeamId.HasValue)
-                teamsQuery = teamsQuery.Where(t => t.Id == input.TeamId.Value);
-            else if (teamIds.Length > 0)
-                teamsQuery = teamsQuery.Where(t => teamIds.Contains(t.Id));
-            var teams = await teamsQuery.ToArrayAsync(ct);
-            if (input.TeamId.HasValue && teams.Length == 0)
+            if (input.TeamId is Guid chosenTeam && !await db.Teams.AsNoTracking().AnyAsync(t =>
+                t.Id == chosenTeam && t.IsActive && t.CompanyId == operation.CompanyId && t.DepartmentCode == "APERTURAS", ct))
                 return Results.BadRequest(new { code = "APERTURE_TEAM_NOT_AVAILABLE",
                     message = "El equipo seleccionado no existe, no pertenece a Aperturas o está inactivo." });
-            var workloads = await db.ApertureValidations.AsNoTracking()
-                .Where(v => v.Status == "PENDING" && v.CaseStage.Case.CompanyId == operation.CompanyId &&
-                    v.CaseStage.Status == "PENDING_VALIDATION" && v.CaseStage.Case.Status == "PENDING_VALIDATION" &&
-                    !db.ApertureValidations.Any(previous => previous.CaseStageId == v.CaseStageId && previous.Status == "PENDING" && previous.Slot < v.Slot))
-                .GroupBy(v => v.UserId).Select(g => new {
-                    UserId = g.Key, Points = g.Sum(v => v.CaseStage.Case.ComplexityPoints)
-                }).ToDictionaryAsync(x => x.UserId, x => x.Points, ct);
-            var candidates = teams.SelectMany(team => team.Members
-                .Where(member => member.IsAvailable && member.CapacityPoints > 0)
-                .Select(member => new AperturePoolMember(team.Id, member.UserId,
-                    member.CapacityPoints, workloads.GetValueOrDefault(member.UserId),
-                    rules.Where(r => r.TeamId == team.Id).Select(r => r.Priority)
-                        .DefaultIfEmpty(0).Max()))).ToList();
             AperturePoolMember? selected;
             try
             {
-                while ((selected = OperationsDualPoolScoring.SelectSingle(candidates,
-                    operation.ComplexityPoints)) is not null)
-                {
-                    if (await auth.IsEligibleAsync(selected.UserId,
-                        http.Request.Headers.Authorization.ToString(), ct, requireReview: true)) break;
-                    candidates.RemoveAll(x => x.UserId == selected.UserId);
-                }
+                selected = await OperationsAutomaticAperturePool.SelectReviewerAsync(db, operation, input.TeamId ?? stage.TeamId,
+                    (userId, token) => auth.IsEligibleAsync(userId, http.Request.Headers.Authorization.ToString(), token, requireReview: true), ct);
             }
             catch (UnauthorizedAccessException) { return Results.Forbid(); }
             catch (HttpRequestException) {
@@ -263,6 +246,8 @@ public static class OperationsTeamValidationEndpoints
                 "operations.aperture.validation.assigned.v1",
                 JsonSerializer.Serialize(new { caseId, stageId = stage.Id, operation.CompanyId,
                     version = operation.Version })));
+            await db.SaveChangesAsync(ct);
+            await OperationsChecklistSynchronizer.ReconcileAsync(db, caseId, ct);
             await db.SaveChangesAsync(ct);
             await tx.CommitAsync(ct);
             return Results.Ok(new { stageId = stage.Id, teamId = selected.TeamId,
@@ -378,6 +363,11 @@ public static class OperationsTeamValidationEndpoints
                 JsonSerializer.Serialize(new { caseId, stageId = stage.Id, operation.CompanyId,
                     version = operation.Version, status = operation.Status })));
             await db.SaveChangesAsync(ct);
+            if (approved)
+            {
+                await OperationsChecklistSynchronizer.ReconcileAsync(db, caseId, ct);
+                await db.SaveChangesAsync(ct);
+            }
             await tx.CommitAsync(ct);
             var routingAssigned = approved && await db.RoutingExecutionStages.AnyAsync(s =>
                 s.CaseId == caseId && (s.Status == "READY" || s.Status == "IN_PROGRESS") && s.AssigneeId.HasValue, ct);

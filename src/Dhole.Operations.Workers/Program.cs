@@ -3,7 +3,7 @@ using Dhole.Operations.Application.DependencyInjection;
 using Dhole.Operations.Persistence.DependencyInjection;
 using Dhole.Operations.Workers.Services;
 
-var reconcileRouting = args is ["--reconcile-routing-staging", _];
+var reconcileRouting = args is ["--reconcile-routing-staging", "diagnose" or "apply"];
 var builder = Host.CreateApplicationBuilder(reconcileRouting ? [] : args);
 builder.Services.AddOperationsApplication();
 builder.Services.AddHttpClient<Dhole.Operations.Application.Cases.IOperationsAssignmentEligibility, Dhole.Operations.Infrastructure.OperationsAssignmentEligibility>(client => client.Timeout = TimeSpan.FromSeconds(8));
@@ -15,13 +15,12 @@ builder.Services.AddSingleton<Dhole.Operations.Infrastructure.OperationsIncoterm
 if (reconcileRouting)
 {
     if (Environment.GetEnvironmentVariable("DHOLE_ROUTING_RECONCILIATION_STAGING") != "1" ||
-        !builder.Configuration.GetValue<bool>("OperationsRoutingExecution:Enabled") ||
-        !Guid.TryParse(args[1], out var draftCaseId))
+        !builder.Configuration.GetValue<bool>("OperationsRoutingExecution:Enabled"))
         throw new InvalidOperationException("The staging reconciliation invocation is invalid.");
     builder.Logging.ClearProviders();
     using var host = builder.Build();
-    using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(4));
-    await OperationsRoutingReconciliationJob.RunAsync(host.Services, draftCaseId, timeout.Token);
+    using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(12));
+    await OperationsRoutingReconciliationJob.RunAsync(host.Services, args[1] == "apply", timeout.Token);
     return;
 }
 builder.Services.AddHostedService<DatabaseMigrationService>();
@@ -31,7 +30,6 @@ builder.Services.AddHttpClient("auth-operations-team-permissions", client => cli
 builder.Services.AddHostedService<OperationsTeamPermissionSyncWorker>();
 builder.Services.AddHostedService<OperationsInboxConsumer>();
 builder.Services.AddHostedService<OperationsChecklistBackfillWorker>();
-builder.Services.AddHttpClient("auth-operations-pool", client => client.Timeout = TimeSpan.FromSeconds(8));
 builder.Services.AddHostedService<OperationsAutomaticAperturePoolWorker>();
 builder.Services.AddHostedService<OperationsOriginAssignmentWorker>();
 builder.Services.AddHostedService<OperationsArrivalNoticeWorker>();

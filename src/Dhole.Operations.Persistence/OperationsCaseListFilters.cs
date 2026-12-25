@@ -39,7 +39,9 @@ public static class OperationsCaseListFilters
         var facets = db.Database.SqlQueryRaw<Facet>("""
             SELECT c.id AS case_id, stage.id AS stage_id, effective.code AS status_code,
                 c.financial_status_code AS financial_status_code,
-                COALESCE(stage.assignee_id, assignment.user_id, validator.user_id) AS operator_id,
+                CASE WHEN stage.is_routing_stage THEN stage.assignee_id
+                    WHEN c.aperture_type = 'AUTOMATIC' AND stage.department_code = 'APERTURAS' THEN validator.user_id
+                    ELSE assignment.user_id END AS operator_id,
                 origin.actual_departure_at_utc AS actual_departure,
                 CASE
                     WHEN effective.code = 'CANCELLED' THEN 90
@@ -72,16 +74,19 @@ public static class OperationsCaseListFilters
                     ELSE 80
                 END AS operational_block
             FROM operations.operations_cases c
+            LEFT JOIN operations.operations_routing_executions execution ON execution.case_id = c.id
             CROSS JOIN LATERAL (
                 SELECT COALESCE(bool_or(s.department_code = 'COORDINACION_ORIGEN' AND s.status = 'COMPLETED'), false) AS origin_closed,
                     COALESCE(bool_or(s.department_code = 'TRANSITO' AND s.status = 'COMPLETED'), false) AS transit_completed,
-                    COALESCE(bool_or(s.department_code = 'TRANSITO' AND s.status NOT IN ('COMPLETED', 'SKIPPED')), false) AS transit_open,
+                    COALESCE(bool_or(s.department_code = 'TRANSITO' AND s.status NOT IN ('COMPLETED', 'SKIPPED', 'CANCELLED', 'SUPERSEDED')), false) AS transit_open,
                     COALESCE(bool_or(s.department_code = 'APERTURAS' AND s.status NOT IN ('COMPLETED', 'SKIPPED')), false) AS opening_open,
                     COALESCE(bool_or(s.department_code = ANY ({0}) AND s.status = 'COMPLETED'), false) AS destination_completed
                 FROM operations.operations_case_stages s WHERE s.case_id = c.id
+                    AND (s.is_routing_stage OR execution.state IS NULL OR execution.state = 'PREPARED'
+                        OR s.department_code IN ('APERTURAS', 'DOCUMENTACION', 'FINANZAS'))
             ) route
             LEFT JOIN LATERAL (
-                SELECT s.id, s.department_code, s.status, s.destination_common_json, s.assignee_id
+                SELECT s.id, s.department_code, s.status, s.destination_common_json, s.assignee_id, s.is_routing_stage
                 FROM operations.operations_case_stages s
                 CROSS JOIN LATERAL (
                     SELECT s.department_code = ANY ({0}) AS destination,
@@ -91,8 +96,10 @@ public static class OperationsCaseListFilters
                 ) flags
                 CROSS JOIN LATERAL (
                     SELECT CASE
-                        WHEN s.is_routing_stage AND s.status IN ('READY', 'IN_PROGRESS') THEN -1
-                        WHEN s.is_routing_stage THEN 6
+                        WHEN s.is_routing_stage AND execution.state = 'ACTIVE' AND s.status IN ('READY', 'IN_PROGRESS') THEN -1
+                        WHEN s.is_routing_stage AND execution.state = 'COMPLETED' AND s.status = 'COMPLETED' THEN 5
+                        WHEN s.is_routing_stage OR s.status IN ('SKIPPED', 'CANCELLED') THEN 6
+                        WHEN flags.cargo AND execution.state IN ('ACTIVE', 'COMPLETED') THEN 6
                         WHEN flags.cargo AND flags.active THEN 0
                         WHEN s.status = 'PENDING' AND (
                             (s.department_code = 'COORDINACION_ORIGEN' AND NOT route.opening_open)
@@ -107,6 +114,7 @@ public static class OperationsCaseListFilters
                 ) responsibility
                 WHERE s.case_id = c.id AND responsibility.rank < 6 AND ({1} = '00000000-0000-0000-0000-000000000000'::uuid OR s.team_id = {1})
                 ORDER BY responsibility.rank,
+                    CASE WHEN s.is_routing_stage THEN s.sequence END DESC NULLS LAST,
                     CASE WHEN flags.destination THEN 3 WHEN s.department_code = 'TRANSITO' THEN 2
                         WHEN s.department_code = 'COORDINACION_ORIGEN' THEN 1 ELSE 0 END DESC,
                     (s.status = 'IN_PROGRESS') DESC, s.started_at_utc DESC NULLS LAST, s.department_code COLLATE "C", s.id
@@ -173,6 +181,17 @@ public static class OperationsCaseListFilters
                join f in facets on c.Id equals f.CaseId
                select f;
     }
+
+    public static IQueryable<OperationsCaseStage> UnassignedStages(OperationsDbContext db) =>
+        db.StageInstances.Where(s =>
+            (s.Case.Status == "ACTIVE" || s.Case.Status == "OPEN" || s.Case.Status == "APERTURA_VALIDADA") &&
+            s.DepartmentCode != "APERTURAS" && s.DepartmentCode != "DOCUMENTACION" &&
+            (s is OperationsRoutingExecutionStage
+                ? (s.Status == "READY" || s.Status == "IN_PROGRESS") && ((OperationsRoutingExecutionStage)s).AssigneeId == null
+                : (s.Status == "PENDING" || s.Status == "READY" || s.Status == "IN_PROGRESS") &&
+                  (s.DepartmentCode == "FINANZAS" ||
+                   !db.RoutingExecutions.Any(r => r.CaseId == s.CaseId && r.State != "PREPARED")) &&
+                  !db.StageAssignments.Any(a => a.CaseStageId == s.Id && a.ReleasedAtUtc == null)));
 
     // Caller supplies the ACL-filtered stage instances. A management review is
     // independent of the logistical or financial progression and never rewrites it.

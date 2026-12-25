@@ -30,8 +30,6 @@ env:
   # Read-only acceptance of the separately reported Panama transfer regression.
   OPERATIONS_ARRIVAL_NOTICE_QA_CASE_ID: '7526575a-3b36-49ff-9f17-8f79524078e4'
   OPERATIONS_TRANSIT_HANDOFF_QA_CASE_ID: '5e5258a6-a5a1-4b64-8eee-397c72ad10bd'
-  # Prepare the reported draft without activating its stages, confined to staging.
-  OPERATIONS_ROUTING_QA_CASE_ID: 'c344a359-7ba8-416f-b85e-c7a330dcec33'
   DHOLE_NETWORK: dhole-staging
   COMPOSE_PROJECT: dhole-staging
 jobs:
@@ -231,17 +229,22 @@ jobs:
           echo "Operations Pricing acceptance CRM endpoint and service key configured (values hidden)."
           # Keep failures observable without echoing credentials or the env file.
           docker logs --since 3m "$WORKER_ID" 2>&1 | grep -E 'Pricing acceptance|Accepted quotation|Definitive quote acceptance|CRM account|Inbox poll failed|CRM acceptance' | tail -n 20 || true
+      - name: Diagnose all cases in staging (read only)
+        run: |
+          [[ -n "${DHOLE_DEPLOY_LEASE_PID:-}" && -f "${DHOLE_DEPLOY_LEASE_READY:-/nonexistent}" ]] && kill -0 "$DHOLE_DEPLOY_LEASE_PID" 2>/dev/null && [[ "$(awk '{print $22}' "/proc/$DHOLE_DEPLOY_LEASE_PID/stat" 2>/dev/null)" == "$DHOLE_DEPLOY_LEASE_START" ]] || { echo "::error::Deployment lease lost; refusing host changes"; exit 1; }
+          bash scripts/reconcile_routing_staging.sh diagnose
+
+      - name: Apply only versioned recovery candidates in staging
+        run: |
+          [[ -n "${DHOLE_DEPLOY_LEASE_PID:-}" && -f "${DHOLE_DEPLOY_LEASE_READY:-/nonexistent}" ]] && kill -0 "$DHOLE_DEPLOY_LEASE_PID" 2>/dev/null && [[ "$(awk '{print $22}' "/proc/$DHOLE_DEPLOY_LEASE_PID/stat" 2>/dev/null)" == "$DHOLE_DEPLOY_LEASE_START" ]] || { echo "::error::Deployment lease lost; refusing host changes"; exit 1; }
+          bash scripts/reconcile_routing_staging.sh apply
+
       - name: Verify Operations SQL tables and migration history
         run: |
           [[ -n "${DHOLE_DEPLOY_LEASE_PID:-}" && -f "${DHOLE_DEPLOY_LEASE_READY:-/nonexistent}" ]] && kill -0 "$DHOLE_DEPLOY_LEASE_PID" 2>/dev/null && [[ "$(awk '{print $22}' "/proc/$DHOLE_DEPLOY_LEASE_PID/stat" 2>/dev/null)" == "$DHOLE_DEPLOY_LEASE_START" ]] || { echo "::error::Deployment lease lost; refusing host changes"; exit 1; }
           bash scripts/verify_operations_schema.sh
           bash scripts/verify_assignment_recovery.sh after
           bash scripts/verify_routing_execution_staging.sh
-
-      - name: Reconcile all active routing assignments in staging
-        run: |
-          [[ -n "${DHOLE_DEPLOY_LEASE_PID:-}" && -f "${DHOLE_DEPLOY_LEASE_READY:-/nonexistent}" ]] && kill -0 "$DHOLE_DEPLOY_LEASE_PID" 2>/dev/null && [[ "$(awk '{print $22}' "/proc/$DHOLE_DEPLOY_LEASE_PID/stat" 2>/dev/null)" == "$DHOLE_DEPLOY_LEASE_START" ]] || { echo "::error::Deployment lease lost; refusing host changes"; exit 1; }
-          bash scripts/reconcile_routing_staging.sh
 
       - name: Record 300 second deployment SLO
         if: always()

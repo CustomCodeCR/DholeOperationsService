@@ -1,3 +1,27 @@
+## [1.36.14] - 2026-12-25
+
+- Diagnostica todo el inventario en modo de solo lectura antes de aplicar correcciones de rutas, checklists y asignaciones por versión.
+- Verifica auditoría, Outbox e invariantes de staging y conserva los expedientes que requieren revisión autorizada.
+
+## [1.36.13] - 2026-12-25
+
+- Expone la etapa y revisión del espacio operativo, junto con los permisos, operativos elegibles y bloqueos de transferencia.
+
+## [1.36.12] - 2026-12-25
+
+- Mantiene los permisos de ejecución por etapa activa y persiste el relevo a Finanzas junto al cierre operativo.
+- Comparte ETD y ETA con el responsable del tramo y publica las invalidaciones de realtime después de confirmar Inbox y checklists.
+
+## [1.36.11] - 2026-12-25
+
+- Comparte la resolución de rutas entre aperturas, vista previa y aprobación. Conserva los tramos verificados y la cobertura configurada por modalidad y país.
+- Registra la causa de la asignación pendiente y permite transferir aperturas manuales validadas sin cotización vinculada.
+
+## [1.36.10] - 2026-12-25
+
+- Asigna revisores y materializa checklists en la creación automática. Activa las rutas preparadas al validar la apertura o completar una apertura manual.
+- Comparte la proyección de responsabilidad entre listado, panel y expediente. Persiste los relevos y la asignación receptora en una transacción.
+
 ## [1.36.9] - 2026-12-25
 
 - Reusa el relevo efectivo de itinerarios Panamá y Costa Rica al adoptar etapas antiguas. Conserva el vínculo original de los tramos y la identidad de las etapas terminadas.
