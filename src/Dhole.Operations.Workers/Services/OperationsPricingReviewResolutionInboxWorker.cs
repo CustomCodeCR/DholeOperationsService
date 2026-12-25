@@ -1,9 +1,11 @@
 using System.Data;
 using System.Text.Json;
 using CustomCodeFramework.Messaging.Inbox;
+using Dhole.Operations.Application.Cases;
 using Dhole.Operations.Domain.Models;
 using Dhole.Operations.Persistence;
 using Dhole.Operations.Persistence.Audit;
+using Dhole.Operations.Persistence.Cases;
 using Dhole.Operations.Persistence.Messaging;
 using Microsoft.EntityFrameworkCore;
 using StackExchange.Redis;
@@ -266,6 +268,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
         var db = scope.ServiceProvider.GetRequiredService<OperationsDbContext>();
         await using var tx = await db.Database.BeginTransactionAsync(
             IsolationLevel.ReadCommitted, ct);
+        await OperationsChecklistSynchronizer.LockAsync(db, decision.CaseId, ct);
         var caseKey = "operations-quote-discrepancy:" + decision.CaseId.ToString("N");
         await db.Database.ExecuteSqlInterpolatedAsync(
             $"SELECT pg_advisory_xact_lock(hashtextextended({caseKey}, 0));", ct);
@@ -372,6 +375,29 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                 JsonSerializer.Serialize(new { caseId = operation.Id,
                     reviewId = request.Id, request.Status, alertId = alert.Id,
                     alert.Severity, version = operation.Version })));
+        }
+
+        var approvedServicesChanged = db.ChangeTracker.Entries<OperationsCaseServiceLine>().Any(entry =>
+            entry.Entity.CaseId == operation.Id && (entry.Property(x => x.RequiresPricingReview).IsModified ||
+                entry.Property(x => x.ReviewStatus).IsModified &&
+                entry.Entity.ReviewStatus is ("RESOLVED_NO_PRICE_CHANGE" or "RESOLVED_MODIFIED")));
+        if (approvedServicesChanged && operation.Status is not ("CANCELLED" or "COMPLETED") &&
+            await db.RoutingExecutions.SingleOrDefaultAsync(r => r.CaseId == operation.Id && r.State != "COMPLETED", ct) is { } route)
+        {
+            await db.SaveChangesAsync(ct);
+            var resolver = scope.ServiceProvider.GetRequiredService<IOperationsRouteCountryResolver>();
+            var routing = await OperationsOpeningRouting.ResolveAsync(db, operation, resolver.ResolveRoutingLocationsAsync, ct,
+                historical: true, resolveIncoterms: resolver.ResolveRoutingIncotermsAsync, modifiedServices: true);
+            var eligibility = scope.ServiceProvider.GetRequiredService<IOperationsAssignmentEligibility>();
+            var routingError = await OperationsRoutingModification.ApplyAsync(db, operation, routing, decision.DecidedBy.Value, eligibility, ct);
+            if (routingError is not null)
+            {
+                route.Fingerprint = "";
+                route.Version++;
+                OperationsAuditWriter.Case(db, operation.Id, null, decision.DecidedBy,
+                    "operations.routing.modification.review-required", null, new { routingError, routing.Plan.ReviewReasons });
+            }
+            await OperationsChecklistSynchronizer.ReconcileAsync(db, operation.Id, ct);
         }
 
         var receipt = new InboxMessage

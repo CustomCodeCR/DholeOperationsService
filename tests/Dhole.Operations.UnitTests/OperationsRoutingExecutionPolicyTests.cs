@@ -8,6 +8,27 @@ namespace Dhole.Operations.UnitTests;
 public sealed class OperationsRoutingExecutionPolicyTests
 {
     [TestMethod]
+    public void OnlyRoutingInputsTriggerOperationalReassignment()
+    {
+        const string previous = """{"poe":"Entry","operationDirection":"IMPORT","services":[{"serviceCode":"FREIGHT","quantity":1}]}""";
+        var operation = new OperationsCase { ModalityCode = "LCL", OpeningDataJson =
+            """{"poe":"Entry","operationDirection":"IMPORT","services":[{"serviceCode":"FREIGHT","quantity":2}],"actualWeightValue":15,"length":2}""" };
+        Assert.IsFalse(OperationsRoutingExecutionPolicy.ModificationChangesRoute(operation, previous, "LCL", null, null));
+        operation.OpeningDataJson = previous.Replace("IMPORT", "EXPORT", StringComparison.Ordinal);
+        Assert.IsTrue(OperationsRoutingExecutionPolicy.ModificationChangesRoute(operation, previous, "LCL", null, null));
+    }
+
+    [TestMethod]
+    public void RecalculationKeepsCompletedChecksAndIntroducesNewRequirements()
+    {
+        var completed = new RoutingExecutionCheck("OLD", "Previous", true, false, false, CompletedBy: Guid.NewGuid());
+        var planned = new RoutingExecutionCheck("NEW", "New", true, false, false);
+        var checks = OperationsRoutingExecutionPolicy.ReconcileChecklist([completed], [planned]);
+        CollectionAssert.AreEqual(new[] { "NEW" }, OperationsRoutingExecutionPolicy.Pending(checks));
+        Assert.AreEqual(completed, checks.Single(c => c.Code == "OLD"));
+    }
+
+    [TestMethod]
     public void OnlyBlockingChecksPreventTransfer()
     {
         var checks=new RoutingExecutionCheck[] {

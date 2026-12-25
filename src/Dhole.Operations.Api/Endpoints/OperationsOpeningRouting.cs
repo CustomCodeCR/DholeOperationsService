@@ -9,11 +9,13 @@ internal static class OperationsOpeningRouting
 {
     internal static async Task<OpeningRoutingPlan> ResolveAsync(OperationsDbContext db, OperationsItineraryCatalog catalog,
         OperationsCase operation, string authorization, CancellationToken ct, bool draft = false,
-        RoutingInput? proposed = null, OperationsItineraryLeg[]? visibleItinerary = null)
+        RoutingInput? proposed = null, OperationsItineraryLeg[]? visibleItinerary = null,
+        string? previousOpening = null, string? previousTransport = null)
     {
         return await Persistence.Cases.OperationsOpeningRouting.ResolveAsync(db, operation,
             (ids, anchors, token) => catalog.ResolveAsync(ids, authorization, token, anchors), ct, draft, historical: true,
-            resolveIncoterms: catalog.ResolveIncotermsAsync, proposed: proposed, visibleItinerary: visibleItinerary);
+            resolveIncoterms: catalog.ResolveIncotermsAsync, proposed: proposed, visibleItinerary: visibleItinerary,
+            previousOpening: previousOpening, previousTransport: previousTransport);
     }
 
     internal static object Project(OpeningRoutingPlan routing) => new

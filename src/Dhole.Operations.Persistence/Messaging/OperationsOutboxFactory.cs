@@ -115,6 +115,17 @@ public static class OperationsOutboxFactory
         }));
     }
 
+    public static OutboxMessage CreateRoutingChangedNotification(Guid caseId, string idtra, long routeVersion, Guid userId) =>
+        Create(NotificationRequested, JsonSerializer.Serialize(new
+        {
+            notificationType = "operations.routing.changed", channel = "System", entityType = "OperationsCase",
+            entityId = caseId.ToString("D"), subject = $"Ruta operativa actualizada: {idtra}",
+            body = $"Cambió la estructura operativa del expediente {idtra}.",
+            idempotencyKey = $"operations:routing:changed:{caseId:D}:{routeVersion}:{userId:D}",
+            recipients = new[] { new { userId = userId.ToString("D") } },
+            payload = new { caseId, route = $"/operations/cases/{caseId:D}" }
+        }));
+
     public static OutboxMessage CreateWorkflowPendingNotification(Guid caseId, string idtra, string department,
         Guid stageId, Guid userId, string? email = null)
     {

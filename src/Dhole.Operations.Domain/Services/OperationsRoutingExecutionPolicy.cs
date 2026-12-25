@@ -21,6 +21,35 @@ public static class OperationsRoutingExecutionPolicy
         "incoterm","incotermName","operationDirection","operationType","shipmentType","transportType","services",
         "serviceSelections","pickupAddress","pickupLocations","deliveryLocations","inlandLocations","sharedItineraryId",
         "entryCountryCode","portHandlingMode"];
+    public static bool ModificationChangesRoute(OperationsCase operation, string previousOpening, string previousModality,
+        string? previousOrigin, string? previousDestination)
+    {
+        if (previousModality != operation.ModalityCode || previousOrigin != operation.OriginCountryCode ||
+            previousDestination != operation.DestinationCountryCode) return true;
+        var previous = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(previousOpening));
+        var current = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
+        return RouteFields.Concat(["operationDirection", "operationType", "entryCountryCode", "serviceSelections", "polCatalogCode", "poeCatalogCode", "podCatalogCode", "incotermId",
+                "incotermCode", "incotermCatalogCode", "equipment"]).Except(["services", "serviceSelections"]).Any(field =>
+            !JsonNode.DeepEquals(previous[field], current[field])) ||
+            !ServiceKeys(previous).SetEquals(ServiceKeys(current));
+
+        static HashSet<string> ServiceKeys(JsonObject opening) =>
+            new[] { opening["services"], opening["serviceSelections"] }.OfType<JsonArray>()
+                .SelectMany(rows => rows.OfType<JsonObject>()).Select(row =>
+                    (row["serviceId"] ?? row["catalogServiceId"] ?? row["id"] ?? row["serviceCode"] ?? row["code"])?.ToString())
+                .OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+    }
+
+    public static RoutingExecutionCheck[] ReconcileChecklist(RoutingExecutionCheck[] previous, RoutingExecutionCheck[] current)
+    {
+        var completed = previous.Where(c => c.CompletedBy.HasValue).ToDictionary(c => c.Code);
+        return current.Select(check => completed.TryGetValue(check.Code, out var earlier) &&
+                earlier.TransitionOnly == check.TransitionOnly && (!check.RequiresActual || earlier.ActualAt.HasValue)
+            ? check with { CompletedBy = earlier.CompletedBy, CompletedAt = earlier.CompletedAt,
+                ActualAt = earlier.ActualAt, Evidence = earlier.Evidence }
+            : check).Concat(completed.Values.Where(c => !current.Any(n => n.Code == c.Code))).ToArray();
+    }
+
     public static string Fingerprint(OperationsCase operation, Guid snapshotId)
     {
         var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
