@@ -277,6 +277,8 @@ public sealed class OperationsCargoDetailHttpPostgresTests
         builder.Services.AddScoped<OperationsCrmAccountResolver>();
         builder.Services.AddScoped<OperationsAssignedUserLabels>();
         builder.Services.AddScoped<OperationsItineraryCatalog>();
+        builder.Services.AddScoped<IOperationsCaseStore, OperationsCaseStore>();
+        builder.Services.AddScoped<AssignStageHandler>();
         builder.Services.AddSingleton<IOperationsAssignmentEligibility, TestEligibility>();
         builder.Services.AddAuthentication("test").AddScheme<AuthenticationSchemeOptions, TestAuth>("test", _ => {});
         builder.Services.AddAuthorization();
@@ -374,6 +376,8 @@ public sealed class OperationsCargoDetailHttpPostgresTests
         builder.Services.AddScoped<OperationsCrmAccountResolver>();
         builder.Services.AddScoped<OperationsAssignedUserLabels>();
         builder.Services.AddScoped<OperationsItineraryCatalog>();
+        builder.Services.AddScoped<IOperationsCaseStore, OperationsCaseStore>();
+        builder.Services.AddScoped<AssignStageHandler>();
         builder.Services.AddSingleton<IOperationsAssignmentEligibility,TestEligibility>();
         builder.Services.AddAuthentication("test").AddScheme<AuthenticationSchemeOptions,TestAuth>("test",_=>{});
         builder.Services.AddAuthorization();
