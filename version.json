@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "1.43.0",
-  "ecosystemVersion": "7.45.0",
-  "releaseId": "DH-20261225-PROGRESSIVE-COST-VALIDATION-7450",
-  "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261225-PROGRESSIVE-COST-VALIDATION-7450"
+  "version": "1.43.1",
+  "ecosystemVersion": "7.45.1",
+  "releaseId": "DH-20261225-REVERT-PROGRESSIVE-COST-VALIDATION-7451",
+  "releaseStatus": "candidate-ci-production-pending",
+  "businessReleaseId": "DH-20261225-REVERT-PROGRESSIVE-COST-VALIDATION-7451"
 }

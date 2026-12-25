@@ -208,18 +208,11 @@ public static class OperationsClosureEndpoints
             .Select(x => new { x.Id, x.Status, x.CheckedAtUtc, x.CommercialRevision, x.QuotedAmount, x.ActualAmount }).ToArrayAsync(ct);
         var activeAssignments = await db.StageAssignments.AsNoTracking().Where(x => x.CaseStage.CaseId == id && x.ReleasedAtUtc == null)
             .OrderBy(x => x.Id).Select(x => new { x.Id, x.CaseStage.DepartmentCode, x.UserId }).ToArrayAsync(ct);
-        var route = await db.RoutingExecutions.AsNoTracking().Where(x => x.CaseId == id && x.State != "PREPARED")
-            .Select(x => new { x.State, x.Version }).SingleOrDefaultAsync(ct);
-        var routingStages = await db.RoutingExecutionStages.AsNoTracking().Where(s => s.CaseId == id)
-            .OrderBy(s => s.Sequence).ThenBy(s => s.Id).Select(s => new { s.Id, s.Sequence, s.Kind, s.Version,
-                Status = s.State }).ToArrayAsync(ct);
-        var dynamicComplete = route?.State == "COMPLETED" && routingStages.Any(s => s.Status == "COMPLETED") &&
-            routingStages.All(s => s.Status is "COMPLETED" or "SUPERSEDED" or "SKIPPED");
         var blockers = new List<string>();
         if (operation.Status != "ACTIVE") blockers.Add("CASE_NOT_ACTIVE");
         if (stages.Any(s => s.DepartmentCode != "FINANZAS" && s.Status is not ("COMPLETED" or "SKIPPED")) ||
-            (route is null ? !stages.Any(s => s.DepartmentCode == "COORDINACION_ORIGEN" && s.Status == "COMPLETED") ||
-              !OperationsTransportOwnership.TransitSatisfied(operation,fullStages) : !dynamicComplete) ||
+            !stages.Any(s => s.DepartmentCode == "COORDINACION_ORIGEN" && s.Status == "COMPLETED") ||
+            !OperationsTransportOwnership.TransitSatisfied(operation,fullStages) ||
             !stages.Any(s => s.DepartmentCode == "DOCUMENTACION" && s.Status == "COMPLETED") ||
             activeAssignments.Any(a => a.DepartmentCode != "FINANZAS"))
             blockers.Add("OPERATIONAL_STAGES_INCOMPLETE");
@@ -236,7 +229,7 @@ public static class OperationsClosureEndpoints
                 directDestinationComplete=OperationsTransportOwnership.TransitSatisfied(operation,fullStages) && checks.Length>0 && checks.All(c=>c.Complete);
             }
         }
-        if (!dynamicComplete && !directDestinationComplete && (legs.Length == 0 || legs.Any(l => l.Status != "COMPLETED" || l.ActualDepartureAtUtc == null ||
+        if (!directDestinationComplete && (legs.Length == 0 || legs.Any(l => l.Status != "COMPLETED" || l.ActualDepartureAtUtc == null ||
             l.ActualArrivalAtUtc == null || l.ActualArrivalAtUtc < l.ActualDepartureAtUtc ||
             (l.DestinationKind != "NONE" && l.DestinationExecutionJson == null)) ||
             !legs.Any(l => l.DestinationKind == "FINAL" && l.ToCountryCode == operation.DestinationCountryCode &&
@@ -246,19 +239,15 @@ public static class OperationsClosureEndpoints
         if (docs.Length == 0 || docs.Any(d => d.Status != "APPROVED" || d.OwnerStageId == null))
             blockers.Add("DOCUMENTATION_INCOMPLETE");
         if (tasks.Any(t => t.Status is not ("COMPLETED" or "SKIPPED" or "CANCELLED"))) blockers.Add("TASKS_INCOMPLETE");
-        var commercial = await OperationsTransitCommercialGate.BlockerAsync(db, operation, new(AllCosts: true), ct, closing: true);
-        if (commercial == OperationsTransitCommercialGate.CommercialPending ||
-            reviews.Any(r => r.ResolvedAtUtc == null || r.Status is "PENDING_PRICING" or "REVIEWING" or "REJECTED") ||
-            discrepancies.Any(r => r.Status is "PENDING_PRICING" or "REVIEWING" or "REJECTED") ||
+        if (reviews.Any(r => r.ResolvedAtUtc == null || r.Status is "PENDING_PRICING" or "REVIEWING" or "REJECTED") ||
+            discrepancies.Any(r => r.ResolvedAtUtc == null || r.Status is "PENDING_PRICING" or "REVIEWING" or "REJECTED") ||
             alerts.Any(a => a.ResolvedAtUtc == null) || links.Any(l => l.Status == "PENDING_LINK"))
             blockers.Add("COMMERCIAL_REVIEW_INCOMPLETE");
-        if (commercial is OperationsTransitCommercialGate.CostsPending or OperationsTransitCommercialGate.CostAssignmentRequired)
-            blockers.Add(commercial);
         if (!stages.Any(s => s.DepartmentCode == "FINANZAS" && s.Status is ("READY" or "IN_PROGRESS" or "COMPLETED")))
             blockers.Add("FINANCIAL_STAGE_NOT_READY");
         // The fingerprint never leaves the API except in an internal audit receipt.
         var fingerprint = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(
-            new { stages, legs, docs, tasks, reviews, discrepancies, alerts, links, costs, activeAssignments, route, routingStages }))));
+            new { stages, legs, docs, tasks, reviews, discrepancies, alerts, links, costs, activeAssignments }))));
         return new(blockers.ToArray(), fingerprint);
     }
 }

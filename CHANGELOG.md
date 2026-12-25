@@ -1,3 +1,7 @@
+## [1.43.1] - 2026-12-25
+
+- Revierte la Fase 7 en producción y restaura el comportamiento comercial y operativo de la versión anterior.
+
 ## [1.43.0] - 2026-12-25
 
 - Valida costos exigibles por etapa y tramo en traspasos y cierre, con responsabilidad y autorizaciones vigentes.
