@@ -427,12 +427,16 @@ public static class OperationsCommercialReviewEndpoints
                 return Results.Ok(new { reviewId = recovered.Id, recovered.Status, duplicate = false });
             }
 
-            // Explicit versioned amendment of the same business request.
-            var activeId = input.ReviewId ?? await db.QuoteDiscrepancyReviews.AsNoTracking()
+            // A stale caller may not reopen another review while this linked QUO has an active request.
+            var activeId = await db.QuoteDiscrepancyReviews.AsNoTracking()
                 .Where(x => x.CaseId == caseId && x.QuoteId == snapshot.QuoteId && x.AcceptedOptionId == snapshot.AcceptedOptionId &&
-                    (x.Status == "PENDING_PRICING" || x.Status == "REVIEWING" ||
-                     (x.Status == "RESOLVED_NO_PRICE_CHANGE" && x.Fingerprint == comparison.Fingerprint)))
-                .OrderBy(x => x.Status == "RESOLVED_NO_PRICE_CHANGE").ThenBy(x => x.RequestedAtUtc)
+                    (x.Status == "PENDING_PRICING" || x.Status == "REVIEWING"))
+                .OrderBy(x => x.RequestedAtUtc).Select(x => (Guid?)x.Id).FirstOrDefaultAsync(ct);
+            if (activeId.HasValue && input.ReviewId.HasValue && input.ReviewId != activeId)
+                return Results.Conflict(new { code = "OPERATIONS_PRICING_REVIEW_ALREADY_OPEN", openReviewId = activeId });
+            activeId ??= input.ReviewId ?? await db.QuoteDiscrepancyReviews.AsNoTracking()
+                .Where(x => x.CaseId == caseId && x.QuoteId == snapshot.QuoteId && x.AcceptedOptionId == snapshot.AcceptedOptionId &&
+                    x.Status == "RESOLVED_NO_PRICE_CHANGE" && x.Fingerprint == comparison.Fingerprint)
                 .Select(x => (Guid?)x.Id).FirstOrDefaultAsync(ct);
             if (activeId is Guid reviewId)
             {
@@ -442,6 +446,10 @@ public static class OperationsCommercialReviewEndpoints
                 var amended = await db.QuoteDiscrepancyReviews.SingleOrDefaultAsync(x =>
                     x.Id == reviewId && x.CaseId == caseId &&
                     x.QuoteId == snapshot.QuoteId && x.AcceptedOptionId == snapshot.AcceptedOptionId, ct);
+                if (input.RespondToCorrection && amended?.Status == "RESOLVED_NO_PRICE_CHANGE" &&
+                    input.ExpectedAmendmentVersion == amended.AmendmentVersion - 1 &&
+                    !comparison.Differences.Any() && ReviewRows(amended).Length == 0)
+                    return Results.Ok(new { reviewId, amended.Status, duplicate = true });
                 if (amended is null || (amended.Status is not ("PENDING_PRICING" or "REVIEWING") &&
                     (amended.Status != "RESOLVED_NO_PRICE_CHANGE" || amended.Fingerprint != comparison.Fingerprint)))
                     return Results.Conflict(new { code = "OPERATIONS_REVIEW_NOT_PENDING" });
@@ -919,6 +927,8 @@ public static class OperationsCommercialReviewEndpoints
             x.CaseId == operation.Id && x.QuoteId == snapshot.QuoteId && x.AcceptedOptionId == snapshot.AcceptedOptionId &&
             (x.Status == "PENDING_PRICING" || x.Status == "REVIEWING"), ct);
         if (review is null) return linked;
+        if (!linked && await db.QuoteDiscrepancyReviews.AsNoTracking().AnyAsync(x =>
+            x.CaseId == operation.Id && x.Fingerprint == review.Fingerprint, ct)) return false;
         var queued = await QueueOperationalChangeAsync(db, operation, snapshot, review, http.User, ct);
         if (queued is null || queued.Id != serviceReview.Id) return linked;
         review = queued;
