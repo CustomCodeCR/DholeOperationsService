@@ -100,9 +100,10 @@ public static class OperationsDestinationCommonEndpoints
                 var read=await OperationsRelationalRead.DestinationAsync(db,id,stage.Id,stage.Version,stage.DestinationCommonJson,OperationsRelationalRead.Enabled(config,"Destination"),ct);
                 var progress=Policy.Read(read.Payload);
                 var canEdit=await CanEdit(operation,stage,http,access,ct);
-                foreach(var scope in scopes)
+                foreach(var planned in scopes)
                 {
-                    var value=progress.GetValueOrDefault(scope.Key)??Policy.Empty();
+                    var value=progress.GetValueOrDefault(planned.Key)??Policy.Empty();
+                    var scope=Policy.ApplyRecordedDates(planned,value);
                     var checks=Policy.Evaluate(scope,value,data.Documents,data.Stages,data.Tasks,now);
                     var documentation=data.Stages.SingleOrDefault(s=>s.DepartmentCode=="DOCUMENTACION");
                     var releaseTask=data.Tasks.FirstOrDefault(t=>t.CaseStageId==documentation?.Id && t.RuleCode=="DOC_2027_RELEASE" && t.Status=="COMPLETED");
@@ -278,6 +279,7 @@ public static class OperationsDestinationCommonEndpoints
                 var progress=new Policy.Progress(fields,units,now,input.Validate,labels,previous.Tax,previous.OperationalStatusCode);
                 if(previous.Tax is not null && (!input.Partial || suppliedFields.Any(key=>key.StartsWith("REG_TAX_",StringComparison.Ordinal)&&FieldChanged(key))) && !Policy.TaxMatches(progress))
                     return Results.Conflict(new {code="OPERATIONS_REGIONAL_TAX_ALREADY_CONFIRMED"});
+                scope=Policy.ApplyRecordedDates(scope,progress);
                 var checks=Policy.Evaluate(scope,progress,data.Documents,data.Stages,data.Tasks,now);
                 var pending=checks.Where(c=>!c.Complete).ToArray();
                 if(input.Validate && pending.Length>0)

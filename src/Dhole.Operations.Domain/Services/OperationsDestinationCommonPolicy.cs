@@ -180,7 +180,9 @@ public static class OperationsDestinationCommonPolicy
             var plan = System.Text.Json.JsonSerializer.Deserialize<DynamicRoutingStage>(dynamicStage.PlanJson);
             if (plan is null || plan.Country != country) return [];
             var predecessor = stages.OfType<OperationsRoutingExecutionStage>()
-                .FirstOrDefault(s => s.Sequence == dynamicStage.Sequence - 1 && s.PlanStageId == plan.PreviousStageId);
+                .FirstOrDefault(s => plan.LegId.HasValue && s.Sequence == dynamicStage.Sequence - 1 &&
+                    s.PlanStageId == plan.PreviousStageId &&
+                    JsonSerializer.Deserialize<DynamicRoutingStage>(s.PlanJson)?.LegId == plan.LegId);
             var inboundTracking = TransitTracking.Read(predecessor?.TransitTrackingJson);
             var leg = active.FirstOrDefault(l => l.Id == plan.LegId);
             var arrival = predecessor is null ? null : System.Text.Json.JsonSerializer
@@ -236,8 +238,11 @@ public static class OperationsDestinationCommonPolicy
             if(scope.RegionalCrPartial) Add("REG_CR_SERVICES","Servicios parciales a cargo de Regional","service-list",15);
             Add("EXPORT_LOCAL_DATE","Fecha real de gestión local","date",8);
             Add("EXPORT_COORDINATION_NOTE","Gestión local realizada","text",8);
-            Add("EXPORT_HANDOFF_DATE","Fecha real de transferencia","date",8);
-            Add("EXPORT_HANDOFF_REFERENCE","Referencia y resultado de transferencia al equipo del tramo","text",8);
+            if (scope.Key != "routing")
+            {
+                Add("EXPORT_HANDOFF_DATE","Fecha real de transferencia","date",8);
+                Add("EXPORT_HANDOFF_REFERENCE","Referencia y resultado de transferencia al equipo del tramo","text",8);
+            }
             if (scope.Country=="PA") AddPanamaFields(scope,fields);
             if (IsRegional(scope))
             {
@@ -267,6 +272,11 @@ public static class OperationsDestinationCommonPolicy
         }
         Add("PREALERT_REFERENCE","Referencia de prealerta recibida","text",1);
         Add("DOCUMENT_REVIEW_REFERENCE","Revisión documental y resultado","text",1);
+        if (scope.Key == "routing")
+        {
+            Add("ROUTING_ETA", "Fecha estimada de llegada", "date", 1);
+            Add("ROUTING_ACTUAL_ARRIVAL", "Fecha y hora de llegada real", "instant", 1);
+        }
         Add("ETA_CONFIRMATION_REFERENCE","Confirmación de ETA (referencia)","text",1);
         Add("CLIENT_ARRIVAL_NOTICE_REFERENCE","Notificación de llegada al cliente (referencia)","text",1);
         Add("ARRIVAL_COORDINATION_REFERENCE","Coordinación de llegada (referencia)","text",1);
@@ -603,9 +613,18 @@ public static class OperationsDestinationCommonPolicy
             remaining < 0 ? "EXPIRED" : remaining == 0 ? "DUE_TODAY" : remaining <= 3 ? "DUE_SOON" : "OK");
     }
 
+    public static Scope ApplyRecordedDates(Scope scope, Progress progress) => scope.Key == "routing"
+        ? scope with
+        {
+            Eta = scope.Eta ?? OperationsItineraryCalendarPolicy.Encode(Date(progress.Fields.GetValueOrDefault("ROUTING_ETA"))),
+            Arrival = scope.Arrival ?? Instant(progress.Fields.GetValueOrDefault("ROUTING_ACTUAL_ARRIVAL"))
+        }
+        : scope;
+
     public static Check[] Evaluate(Scope scope, Progress data, IReadOnlyCollection<OperationsDocument> docs,
         IReadOnlyCollection<OperationsCaseStage> stages, IReadOnlyCollection<OperationsCaseTask> tasks, DateTimeOffset now)
     {
+        scope = ApplyRecordedDates(scope, data);
         var result = new List<Check>(); var today = LocalDate(now,scope.Country);
         string Get(string code) => data.Fields.TryGetValue(code,out var value) ? value : "";
         bool Has(params string[] codes) => codes.All(c=>!string.IsNullOrWhiteSpace(Get(c)));
@@ -616,8 +635,9 @@ public static class OperationsDestinationCommonPolicy
             var localDate = Date(Get("EXPORT_LOCAL_DATE"));
             var handoffDate = Date(Get("EXPORT_HANDOFF_DATE"));
             Add(IsRegional(scope)?"REG-10":scope.Country=="PA"?"PAN-07":"CRC-08",IsRegional(scope)?"Confirmar transferencia de exportación regional":scope.Country=="PA"?"Confirmar transferencia de exportación":"Coordinar exportaciones marítimas y aéreas",
-                localDate.HasValue && handoffDate.HasValue && localDate.Value <= handoffDate.Value && handoffDate.Value <= today &&
-                Has("EXPORT_COORDINATION_NOTE","EXPORT_HANDOFF_REFERENCE"));
+                localDate.HasValue && localDate.Value <= today && Has("EXPORT_COORDINATION_NOTE") &&
+                (scope.Key == "routing" || handoffDate.HasValue && localDate.Value <= handoffDate.Value &&
+                    handoffDate.Value <= today && Has("EXPORT_HANDOFF_REFERENCE")));
             if(IsRegional(scope))
             {
                 Add("REG-01","Confirmar cobertura regional",(scope.Transport is "MARITIME" or "ROAD" or "AIR") &&
