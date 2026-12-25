@@ -1,3 +1,7 @@
+## [1.36.15] - 2026-12-25
+
+- Verifica en staging el operativo efectivo del relevo a Panamá y registra los motivos de las correcciones omitidas.
+
 ## [1.36.14] - 2026-12-25
 
 - Diagnostica todo el inventario en modo de solo lectura antes de aplicar correcciones de rutas, checklists y asignaciones por versión.

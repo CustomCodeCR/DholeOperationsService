@@ -180,7 +180,10 @@ if [[ "$COMPOSE_PROJECT" == "dhole-staging" && -n "${OPERATIONS_TRANSIT_HANDOFF_
   [[ "$handoff_case" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] || { echo "Invalid Transit QA case identifier" >&2; exit 1; }
   handoff_sql="
     SELECT s.department_code, s.status, s.team_id IS NOT NULL,
-      (SELECT count(*) FROM operations.operations_stage_assignments x WHERE x.case_stage_id=s.id AND x.released_at_utc IS NULL),
+      CASE WHEN s.is_routing_stage THEN
+        CASE WHEN s.status IN ('READY','IN_PROGRESS') AND s.assignee_id IS NOT NULL THEN 1 ELSE 0 END
+        ELSE (SELECT count(*) FROM operations.operations_stage_assignments x WHERE x.case_stage_id=s.id AND x.released_at_utc IS NULL)
+      END,
       (SELECT count(*) FROM operations.operations_case_tasks t WHERE t.case_stage_id=s.id AND t.rule_code='TRANSIT_2027_DESTINATION_HANDOVER' AND t.status='COMPLETED'),
       (SELECT count(*) FROM operations.operations_case_tasks t WHERE t.case_stage_id=s.id AND t.rule_code='TRANSIT_2027_DESTINATION_HANDOVER' AND t.status IN ('PENDING','IN_PROGRESS'))
     FROM operations.operations_case_stages s
@@ -200,7 +203,7 @@ if [[ "$COMPOSE_PROJECT" == "dhole-staging" && -n "${OPERATIONS_TRANSIT_HANDOFF_
     fi
     [[ "$attempt" == "4" ]] || sleep 10
   done
-  echo "Transit acceptance (department|stage_status|has_team|active_assignments|completed_handoff_checks|pending_handoff_checks):"
+  echo "Transit acceptance (department|stage_status|has_team|effective_operators|completed_handoff_checks|pending_handoff_checks):"
   printf '%s\n' "$handoff_result"
   echo "Transit acceptance (leg_sequence|transport|destination_kind|country|leg_status|has_actual_departure|has_actual_arrival|verified_service):"
   read_qa "$leg_sql"
