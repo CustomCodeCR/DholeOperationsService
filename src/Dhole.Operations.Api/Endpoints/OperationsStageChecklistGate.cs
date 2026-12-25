@@ -80,7 +80,7 @@ internal static class OperationsStageChecklistGate
         OperationsCaseStage stage, Guid actor, string? transitionRule, CancellationToken ct)
     {
         if (stage.DepartmentCode is not ("APERTURAS" or "DOCUMENTACION" or "FINANZAS") &&
-            await OperationsRoutingExecutionStore.OwnsExecutionAsync(db,operation.Id,ct))
+            await OperationsRoutingExecutionStore.HasPlanAsync(db,operation.Id,ct))
             return Results.Conflict(new {code="ROUTING_USE_DYNAMIC_EXECUTION"});
         await OperationsChecklistSynchronizer.ReconcileAsync(db, operation.Id, ct);
         await db.SaveChangesAsync(ct);

@@ -58,12 +58,13 @@ public static class OperationsRoutingExecutionPolicy
         var data = new JsonObject { ["shipmentType"] = stage.Shipment, ["transportType"] = stage.Transport,
             ["incoterm"] = commercial.Pickup ? commercial.Incoterm : null };
         var selected = services.Where(s => commercial.Pickup || !OperationsOpeningDraftPolicy.IsPickupService(s.Code,s.Name)).ToArray();
-        var department = stage.Kind == "ORIGIN" ? "COORDINACION_ORIGEN" :
+        var departure = stage.Kind == "ORIGIN" || (stage.Kind == "REGIONAL" && stage.Sequence == 1 && (commercial.Origin || commercial.International));
+        var department = departure ? "COORDINACION_ORIGEN" :
             stage.Kind is "TRANSIT" or "REGIONAL" ? "TRANSITO" : OperationsItineraryPolicy.DestinationDepartment(stage.Country);
         var rules = OperationsChecklistPolicy.Rules(department,stage.Shipment ?? commercial.ShipmentMode,
             stage.Country,data.ToJsonString(),selected,commercial.Pol.Country,[stage.Transport],stage.TeamName)
             .Where(r => r.Code != "TRANSIT_2027_DESTINATION_HANDOVER" && !OperationsChecklistPolicy.IsRetiredRule(r.Code))
-            .Where(r => stage.Kind != "ORIGIN" || commercial.International || r.Code is not
+            .Where(r => !departure || commercial.International || r.Code is not
                 ("ORIGIN_BOOKING" or "ORIGIN_2027_SPACE" or "ORIGIN_2027_FREE_DAYS" or "ORIGIN_2027_FLIGHT" or "ORIGIN_2027_ROAD_CARRIER"))
             .Where(r => commercial.Origin || commercial.International || r.Code is not
                 ("TRANSIT_2027_HANDOVER" or "TRANSIT_2027_ORIGIN_REVIEW" or "TRANSIT_2027_BIMODAL_BOOKING"))

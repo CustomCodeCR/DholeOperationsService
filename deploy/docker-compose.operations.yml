@@ -63,6 +63,7 @@ services:
       # Panama handoff recovery requires both workflow and itinerary flags.
       OperationsItinerary__Enabled: ${OPERATIONS_ITINERARY_ENABLED:-false}
       OperationsWorkflow2027__Enabled: ${OPERATIONS_WORKFLOW_2027_ENABLED:-false}
+      OperationsRoutingExecution__Enabled: ${OPERATIONS_ROUTING_EXECUTION_ENABLED:-false}
       # Destination recovery diagnoses only until explicitly enabled.
       OperationsDestinationRecovery__Apply: ${OPERATIONS_DESTINATION_RECOVERY_APPLY:-true}
       OperationsDestinationRecovery__CaseId: ${OPERATIONS_DESTINATION_RECOVERY_CASE_ID:-}

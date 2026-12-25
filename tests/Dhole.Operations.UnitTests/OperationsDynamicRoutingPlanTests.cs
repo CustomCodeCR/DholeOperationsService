@@ -49,6 +49,54 @@ public sealed class OperationsDynamicRoutingPlanTests
     }
 
     [TestMethod]
+    [DataRow("EXW", "IMPORT", "FCL", "MARITIME", "CN,CR", "ORIGIN,TRANSIT,DESTINATION")]
+    [DataRow("EXW", "IMPORT", "FCL", "MULTIMODAL", "CN,PA,CR", "ORIGIN,TRANSIT,HUB,DESTINATION")]
+    [DataRow("CIF", "IMPORT", "FCL", "MARITIME", "CN,CR", "TRANSIT,DESTINATION")]
+    [DataRow("CIF", "IMPORT", "FCL", "MULTIMODAL", "CN,PA,CR", "TRANSIT,HUB,DESTINATION")]
+    [DataRow("CIF", "IMPORT", "LCL", "MULTIMODAL", "CN,PA,CR,HN", "TRANSIT,HUB,HUB,REGIONAL")]
+    [DataRow("CPT", "EXPORT", "FCL", "MARITIME", "CR,CN", "ORIGIN,TRANSIT")]
+    [DataRow("CPT", "EXPORT", "FTL", "ROAD", "CR,GT", "REGIONAL")]
+    [DataRow("CPT", "TRANSITDOMESTIC", "FTL", "ROAD", "HN,NI", "REGIONAL")]
+    [DataRow("CPT", "TRANSITDOMESTIC", "LTL", "ROAD", "HN,NI", "REGIONAL")]
+    [DataRow("CPT", "IMPORT", "FTL", "ROAD", "PA,CR", "ORIGIN,DESTINATION")]
+    [DataRow("CPT", "IMPORT", "LTL", "ROAD", "PA,CR", "ORIGIN,DESTINATION")]
+    [DataRow("EXW", "IMPORT", "AIR", "AIR", "US,CR", "ORIGIN,TRANSIT,DESTINATION")]
+    [DataRow("EXW", "IMPORT", "AIRCONSOL", "AIR", "US,CR", "ORIGIN,TRANSIT,DESTINATION")]
+    public void OpeningAuthorityUsesActualRouteAndContractedServices(string term, string direction, string shipment,
+        string transport, string countries, string expected)
+    {
+        var s = new Scenario();
+        s.Pools();
+        s.Team("COORDINACION_ORIGEN", OperationsOriginRouting.LclAirTeam);
+        var route = countries.Split(',');
+        var points = route.Select((country, i) => s.Point(country, transport == "AIR" ? "APT" :
+            transport == "ROAD" || i > 1 ? "SD" : "CY")).ToArray();
+        s.Case.ModalityCode = transport == "MULTIMODAL" ? transport : shipment;
+        s.Case.OpeningDataJson = JsonSerializer.Serialize(new {
+            incoterm = term, operationDirection = direction, shipmentType = shipment, transportType = transport,
+            polCatalogId = points[0].Id, poeCatalogId = points[1].Id,
+            podCatalogId = points.Length > 2 ? points[^1].Id : (Guid?)null
+        });
+        var services = new List<OperationsChecklistPolicy.Service>();
+        if (term != "CIF") services.Add(new("INT_TRANSPORT", "Transporte"));
+        if (expected.EndsWith("DESTINATION", StringComparison.Ordinal)) services.Add(new("DELIVERY", "Entrega"));
+        // A third-country consolidation needs a registered CR terminal and physical legs.
+        if (points.Length == 4)
+        {
+            s.Leg(points[0], points[1], "MARITIME");
+            s.Leg(points[1], points[2], "ROAD");
+            s.Leg(points[2], points[3], "ROAD", "FINAL");
+        }
+        var scope = OperationsCommercialRoutingScope.FromOpening(s.Case, services);
+        var plan = OperationsDynamicRoutingPlan.Build(s.Case, scope, s.Legs, s.Locations, s.Teams, [], s.Services, opening: true);
+        Assert.IsFalse(plan.RequiresReview, string.Join(",", plan.ReviewReasons));
+        CollectionAssert.AreEqual(expected.Split(','), plan.Stages.Select(stage => stage.Kind).ToArray());
+        if (transport == "AIR") Assert.AreEqual(OperationsOriginRouting.LclAirTeam, plan.Stages[0].TeamName);
+        if (route[0] == "PA") Assert.AreEqual("Operaciones Panamá", plan.Stages[0].TeamName);
+        if (route[0] == "CR" && shipment == "FCL") Assert.AreEqual(OperationsOriginRouting.CostaRicaOriginTeam, plan.Stages[0].TeamName);
+    }
+
+    [TestMethod]
     [DataRow("CIF", false, false)]
     [DataRow("CIF", true, false)]
     [DataRow("CFR", true, false)]

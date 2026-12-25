@@ -1,3 +1,4 @@
+using Dhole.Operations.Application.Cases;
 using Dhole.Operations.Api.Integrations;
 using Dhole.Operations.Api.Security;
 using Dhole.Operations.Domain.Models;
@@ -14,6 +15,8 @@ public static class OperationsDynamicRoutingEndpoints
         string DestinationKind, Guid? ServiceLineId, string? Shipment);
     public sealed record PreviewRequest(long ExpectedCaseVersion, ProposedLeg[] Legs, Guid? EntryHubServiceLineId = null);
 
+    public sealed record RecoveryRequest(long ExpectedCaseVersion);
+
     public static void Map(IEndpointRouteBuilder api)
     {
         api.MapGet("/cases/{id:guid}/routing-plan", (Guid id, HttpContext http, OperationsDbContext db,
@@ -26,7 +29,38 @@ public static class OperationsDynamicRoutingEndpoints
             OperationsCaseAccess access, OperationsItineraryCatalog catalog, IConfiguration configuration, CancellationToken ct) =>
             configuration.GetValue<bool>("OperationsRoutingExecution:Enabled") && OperationsCaseAccess.HasScope(http.User,"dhole.operations.workflow.prepare")
                 ? Preview(id,request,http,db,access,catalog,ct,true) : Task.FromResult<IResult>(Results.Forbid()));
+        api.MapPost("/cases/{id:guid}/routing-plan/recover", RecoverAsync);
         OperationsRoutingExecutionEndpoints.Map(api);
+    }
+
+    private static async Task<IResult> RecoverAsync(Guid id, RecoveryRequest request, HttpContext http,
+        OperationsDbContext db, OperationsCaseAccess access, OperationsItineraryCatalog catalog, IConfiguration configuration, CancellationToken ct)
+    {
+        var actor = OperationsCaseAccess.UserId(http.User);
+        if (actor is null || !configuration.GetValue<bool>("OperationsRoutingExecution:Enabled") ||
+            !OperationsCaseAccess.HasScope(http.User, "dhole.operations.workflow.prepare") ||
+            !OperationsCaseAccess.HasScope(http.User, "operations.assignment.manage") ||
+            !await access.CanReadAsync(id, http.User, ct) ||
+            !await access.IsCaseLeadershipAsync(id, http.User, ct) && !OperationsCaseAccess.IsSystemAdministrator(http.User))
+            return Results.Forbid();
+
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        await OperationsStageChecklistGate.LockAsync(db, id, ct);
+        var operation = await db.Cases.SingleOrDefaultAsync(c => c.Id == id, ct);
+        if (operation is null) return Results.NotFound();
+        if (await OperationsRoutingExecutionStore.OwnsExecutionAsync(db, id, ct))
+            return Results.Ok(new { caseId = id, caseVersion = operation.Version, duplicate = true });
+        if (operation.Version != request.ExpectedCaseVersion || operation.Status is not ("ACTIVE" or "OPEN" or "APERTURA_VALIDADA"))
+            return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" });
+        var routing = await OperationsOpeningRouting.ResolveAsync(db, catalog, operation, http.Request.Headers.Authorization.ToString(), ct);
+        var result = await OperationsRoutingExecutionStore.StartOpeningAsync(db, operation, routing, actor.Value, ct,
+            http.RequestServices.GetService<IOperationsAssignmentEligibility>());
+        if (result is not null) return Results.Conflict(new { code = result, routing.Plan.ReviewReasons });
+        operation.Version++;
+        operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
+        await db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
+        return Results.Ok(new { caseId = id, caseVersion = operation.Version, duplicate = false, teamId = routing.Plan.Stages[0].TeamId });
     }
 
     private static async Task<IResult> Preview(Guid id, PreviewRequest? request, HttpContext http,
@@ -91,9 +125,6 @@ public static class OperationsDynamicRoutingEndpoints
             services.Select(s => s.Id).ToHashSet(),shipment,request?.EntryHubServiceLineId,opening: true);
         if (persist)
         {
-            if (accepted.Commercial is { } acceptedScope && !manualScope &&
-                !OperationsRoutingExecutionPolicy.MatchesAcceptedRoute(operation,acceptedScope,locations))
-                return Results.Conflict(new {code="ROUTING_COMMERCIAL_ROUTE_MISMATCH"});
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null) return Results.Forbid();
             return await OperationsRoutingExecutionEndpoints.PrepareAsync(db,operation,plan,snapshot?.Id ?? Guid.Empty,commercial,actor.Value,ct);

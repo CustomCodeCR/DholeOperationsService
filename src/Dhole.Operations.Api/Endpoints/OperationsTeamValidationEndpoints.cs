@@ -356,19 +356,20 @@ public static class OperationsTeamValidationEndpoints
                 stage.Status = "COMPLETED";
                 stage.CompletedAtUtc = DateTimeOffset.UtcNow;
                 operation.Status = "APERTURA_VALIDADA";
-                var routingPrepared = await OperationsRoutingExecutionStore.HasPlanAsync(db,caseId,ct);
-                if (routingPrepared)
+                var eligibility = http.RequestServices.GetService<IOperationsAssignmentEligibility>();
+                var prepared = await db.RoutingExecutions.SingleOrDefaultAsync(r => r.CaseId == caseId, ct);
+                if (prepared is not null && (!configuration.GetValue<bool>("OperationsRoutingExecution:Enabled") ||
+                    await OperationsRoutingExecutionStore.CurrentAsync(db, operation, prepared, ct)))
                 {
                     if (!configuration.GetValue<bool>("OperationsRoutingExecution:Enabled")) return Results.Conflict(new { code = "ROUTING_EXECUTION_DISABLED" });
-                    var routingError = await OperationsRoutingExecutionStore.ActivateAsync(db,operation,actor.Value,ct);
+                    var routingError = await OperationsRoutingExecutionStore.ActivateAsync(db,operation,actor.Value,ct,eligibility);
                     if (routingError is not null) return Results.Conflict(new { code = routingError });
                 }
-                else if (configuration.GetValue<bool>("OperationsRoutingExecution:Enabled") &&
-                    !await db.CaseStages.AnyAsync(s => s.CaseId == caseId && s.DepartmentCode == "COORDINACION_ORIGEN", ct))
+                else if (configuration.GetValue<bool>("OperationsRoutingExecution:Enabled"))
                 {
                     var routing = await OperationsOpeningRouting.ResolveAsync(db, itineraryCatalog, operation,
                         http.Request.Headers.Authorization.ToString(), ct);
-                    var routingError = await OperationsRoutingExecutionStore.StartOpeningAsync(db, operation, routing, actor.Value, ct);
+                    var routingError = await OperationsRoutingExecutionStore.StartOpeningAsync(db, operation, routing, actor.Value, ct, eligibility);
                     if (routingError is not null)
                         return Results.Conflict(new { code = routingError, routing.Plan.ReviewReasons });
                 }
