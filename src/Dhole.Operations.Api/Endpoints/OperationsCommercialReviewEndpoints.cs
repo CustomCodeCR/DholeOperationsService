@@ -618,10 +618,14 @@ public static class OperationsCommercialReviewEndpoints
         {
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null) return Results.Forbid();
-            if (input.CatalogServiceId.HasValue && await db.Cases.AnyAsync(x => x.Id == caseId &&
-                x.SourceQuoteId.HasValue && x.SourceQuoteOptionId.HasValue, ct) &&
+            if (await db.Cases.AnyAsync(x => x.Id == caseId && x.SourceQuoteId.HasValue && x.SourceQuoteOptionId.HasValue, ct) &&
                 await OperationsCostRevisionReference.LoadAsync(db, caseId, ct) is not null)
+            {
+                if (!await access.CanReadAsync(caseId, http.User, ct)) return Results.Forbid();
+                if (!input.QuoteProposal && !input.CatalogServiceId.HasValue)
+                    return Results.BadRequest(new { code = "OPERATIONS_SERVICE_REFERENCE_UNVERIFIED" });
                 input = input with { QuoteProposal = true };
+            }
             if (input.QuoteProposal)
                 return await AddQuoteServiceProposalAsync(caseId, input, actor.Value, http, access, db, catalog, ct);
             if (input.CatalogServiceId.HasValue)
@@ -898,7 +902,6 @@ public static class OperationsCommercialReviewEndpoints
         OperationsDbContext db, IConfiguration configuration, CancellationToken ct)
     {
         if (operation.SourceQuoteId is null || operation.SourceQuoteOptionId is null ||
-            !OperationsCaseAccess.HasScope(http.User, "operations.cost.read") ||
             !await CanRequestDiscrepancyAsync(operation, http, access, db, ct)) return false;
         var key = "operations-quote-discrepancy:" + operation.Id.ToString("N");
         await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0));", ct);
@@ -907,13 +910,13 @@ public static class OperationsCommercialReviewEndpoints
         var comparison = await CompareAuthorizedAsync(operation, snapshot, http, db, ct);
         var review = OperationsQuoteComparison.CreateExwPickupReview(operation, snapshot, comparison,
             serviceReview.Id, serviceReview.RequestedBy, serviceReview.RequestedAtUtc, CostThreshold(configuration));
-        if (review is null || await db.QuoteDiscrepancyReviews.AnyAsync(x => x.CaseId == operation.Id &&
-            (x.Fingerprint == review.Fingerprint || (x.QuoteId == review.QuoteId && x.AcceptedOptionId == review.AcceptedOptionId &&
-                (x.Status == "PENDING_PRICING" || x.Status == "REVIEWING"))), ct)) return false;
-        // The same business ID links the local service and commercial review. Pricing
-        // receives only the canonical discrepancy event, whose ServiceId is the review ID.
-        db.QuoteDiscrepancyReviews.Add(review);
-        db.OutboxMessages.Add(OperationsOutboxFactory.CreateQuoteDiscrepancyReview(operation, review, snapshot));
+        var linked = await db.QuoteDiscrepancyReviews.AsNoTracking().AnyAsync(x => x.Id == serviceReview.Id &&
+            x.CaseId == operation.Id && x.QuoteId == snapshot.QuoteId && x.AcceptedOptionId == snapshot.AcceptedOptionId &&
+            (x.Status == "PENDING_PRICING" || x.Status == "REVIEWING"), ct);
+        if (review is null) return linked;
+        var queued = await QueueOperationalChangeAsync(db, operation, snapshot, review, http.User, ct);
+        if (queued is null || queued.Id != serviceReview.Id) return linked;
+        review = queued;
         OperationsAuditWriter.Case(db, operation.Id, null, review.RequestedBy, "operations.pricing-review.exw-routed",
             null, new { reviewId = review.Id, review.CommercialRevision, review.Fingerprint });
         return true;
