@@ -1,3 +1,8 @@
+## [1.36.11] - 2026-12-25
+
+- Comparte la resolución de rutas entre aperturas, vista previa y aprobación. Conserva los tramos verificados y la cobertura configurada por modalidad y país.
+- Registra la causa de la asignación pendiente y permite transferir aperturas manuales validadas sin cotización vinculada.
+
 ## [1.36.10] - 2026-12-25
 
 - Asigna revisores y materializa checklists en la creación automática. Activa las rutas preparadas al validar la apertura o completar una apertura manual.

@@ -11,5 +11,8 @@ public interface IOperationsRouteCountryResolver
     Task<IReadOnlyDictionary<Guid, OperationsItineraryPolicy.Location>?> ResolveRoutingLocationsAsync(Guid[] ids,
         OperationsItineraryPolicy.RouteAnchor[] anchors, CancellationToken ct) => ResolveLocationsAsync(ids, ct);
 
+    Task<IReadOnlyDictionary<string, string>> ResolveRoutingIncotermsAsync(CancellationToken ct, string?[] documents) =>
+        Task.FromResult<IReadOnlyDictionary<string, string>>(new Dictionary<string, string>());
+
     Task<string?> ResolveAsync(Guid locationId, string role, CancellationToken ct);
 }

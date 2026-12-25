@@ -28,6 +28,25 @@ public sealed class OperationsOriginTransferPostgresTests
     }
 
     [TestMethod]
+    [DataRow("MANUAL", "SKIPPED", true)]
+    [DataRow("MANUAL", "COMPLETED", true)]
+    [DataRow("MANUAL", "PENDING", false)]
+    [DataRow("AUTOMATIC", "COMPLETED", false)]
+    public async Task OnlyValidatedManualOpeningCanTransferWithoutQuote(string aperture, string openingStatus, bool expected)
+    {
+        await using var db = Db();
+        var ct = CancellationToken.None;
+        await db.Database.MigrateAsync(ct);
+        var operation = new OperationsCase { CompanyId = Guid.NewGuid(), Idtra = "QA" + Guid.NewGuid().ToString("N")[..24],
+            ModalityCode = "FCL", Status = "OPEN", ApertureType = aperture };
+        operation.Stages.Add(new OperationsCaseStage { CaseId = operation.Id, DepartmentCode = "APERTURAS", Status = openingStatus });
+        db.Cases.Add(operation);
+        await db.SaveChangesAsync(ct);
+        Assert.AreEqual(expected, await OperationsTransitCommercialGate.CanTransferAsync(db, operation, ct));
+        Assert.IsFalse(await OperationsTransitCommercialGate.IsReadyAsync(db, operation, ct));
+    }
+
+    [TestMethod]
     [DataRow("PENDING", false, "AUTOMATIC", true, false)]
     [DataRow("IN_PROGRESS", false, "AUTOMATIC", true, false)]
     [DataRow("PENDING", true, "AUTOMATIC", true, false)]

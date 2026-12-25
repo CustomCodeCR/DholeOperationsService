@@ -63,6 +63,9 @@ public sealed class OperationsIncotermCatalog : IDisposable
             var codes = new[] { item.Value, item.Name, item.Slug, item.Code }.Select(Code)
                 .Where(code => code is not null).Distinct().ToArray();
             if (codes.Length == 1) result[key] = codes[0]!;
+            else if (codes.Length == 0 && item.Code?.Trim().ToUpperInvariant() is { } configuredCode &&
+                Regex.IsMatch(configuredCode, @"^[A-Z]{3}$"))
+                result[key] = configuredCode;
         }
         return result;
     }

@@ -10,11 +10,16 @@ public sealed record DynamicRoutingStage(Guid Id, int Sequence, string Kind, Gui
     DateTimeOffset? ActualEnd, Guid? PreviousStageId, bool RequiresTeamTransfer, Guid? HubServiceLineId);
 public sealed record DynamicRoutingSegment(Guid Id, int Sequence, Guid FromLocationId, Guid ToLocationId,
     string FromCountry, string ToCountry, string Transport, string? Shipment, bool Provisional);
+public sealed record RoutingInputLeg(Guid Id, Guid FromLocationId, Guid ToLocationId, string Transport,
+    string DestinationKind, Guid? ServiceLineId, string? Shipment);
+public sealed record RoutingInput(RoutingInputLeg[] Legs, Guid? EntryHubServiceLineId);
+
 public sealed record DynamicRoutingPlan(Guid CaseId, long CaseVersion, DynamicRoutingStage[] Stages,
     Guid[] ParticipatingTeamIds, string[] ReviewReasons)
 {
     public bool RequiresReview => ReviewReasons.Length != 0;
     public DynamicRoutingSegment[] Segments { get; init; } = [];
+    public RoutingInput? Input { get; init; }
 }
 
 /// <summary>Read-only physical plan. Stage identity is instance-based, never the legacy department key.</summary>
@@ -146,17 +151,18 @@ public static class OperationsDynamicRoutingPlan
             OperationsItineraryLeg? leg, bool dates, Guid? hubService = null)
         {
             var (department,name) = Ownership(kind,transport,mode,from,to);
-            OperationsTeam[] candidates = name is null ? [] : eligible.Where(t => t.DepartmentCode == department &&
-                string.Equals(t.Name,name,StringComparison.OrdinalIgnoreCase)).ToArray();
-            if (candidates.Length == 0 && mode is not null)
-            {
-                // An explicit configured coverage rule may resolve a nonstandard pool; never use generic fallback.
-                var matching = rules.Where(r => r.IsActive && r.DepartmentCode == department &&
-                    r.ModalityCode == mode && r.OriginCountryCode == from && r.DestinationCountryCode == to).ToArray();
-                var ids = matching.Select(r => r.TeamId).Distinct().ToArray();
-                candidates = eligible.Where(t => ids.Contains(t.Id) && t.DepartmentCode == department).ToArray();
-            }
-            var team = candidates.Length == 1 ? candidates[0] : null;
+            var departmentTeams = eligible.Where(t => t.DepartmentCode == department).ToArray();
+            var preferred = departmentTeams.Where(t => string.Equals(t.Name, name, StringComparison.OrdinalIgnoreCase)).ToArray();
+            var eligibleIds = departmentTeams.Select(t => t.Id).ToHashSet();
+            var matching = rules.Where(r => r.IsActive && r.DepartmentCode == department && eligibleIds.Contains(r.TeamId) &&
+                (r.ModalityCode == null || r.ModalityCode == mode) &&
+                (r.OriginCountryCode == null || r.OriginCountryCode == from) &&
+                (r.DestinationCountryCode == null || r.DestinationCountryCode == to))
+                .GroupBy(r => (Specificity: (r.ModalityCode == null ? 0 : 1) +
+                    (r.OriginCountryCode == null ? 0 : 1) + (r.DestinationCountryCode == null ? 0 : 1), r.Priority))
+                .OrderByDescending(g => g.Key.Specificity).ThenByDescending(g => g.Key.Priority).FirstOrDefault();
+            var candidates = matching is null ? preferred : departmentTeams.Where(t => matching.Any(r => r.TeamId == t.Id)).ToArray();
+            var team = candidates.Length == 1 ? candidates[0] : candidates.Intersect(preferred).Take(2).ToArray() is [var standard] ? standard : null;
             if (team is null) review.Add("TEAM_COVERAGE_UNRESOLVED:" + kind + ":" + point.CountryCode);
             var previous = stages.LastOrDefault();
             var id = Stable(operation.Id,kind,leg?.Id ?? Canonical(point),Canonical(point));
@@ -173,7 +179,7 @@ public static class OperationsDynamicRoutingPlan
                 leg.TransportCode == "MARITIME" && commercialMode is ("FCL" or "LCL") ? commercialMode :
                 leg.TransportCode == "ROAD" && commercialMode is ("FTL" or "LTL") ? commercialMode :
                 leg.TransportCode == "ROAD" && commercialMode == "LCL" ? "LTL" :
-                leg.TransportCode == "ROAD" && standardHub && commercialMode == "FCL" ? "FTL" : null);
+                leg.TransportCode == "ROAD" && (standardHub || scope.Inland) && commercialMode == "FCL" ? "FTL" : null);
             if ((leg.TransportCode,mode) is ("AIR","AIR") or ("MARITIME","FCL" or "LCL") or ("ROAD","FTL" or "LTL")) return mode;
             review.Add("LEG_SHIPMENT_UNRESOLVED:" + leg.Id); return null;
         }

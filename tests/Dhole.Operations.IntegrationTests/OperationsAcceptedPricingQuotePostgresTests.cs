@@ -92,7 +92,7 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
     [DataRow("AirConsol")]
     [DataRow("Lcl")]
     [DataRow("LclCatalog")]
-    public async Task AirHistoricalQuotePreservesVerifiedRouteAndWaitsForCommercialScope(string mode)
+    public async Task AirHistoricalQuotePreservesVerifiedRouteAndWaitsForLocationCatalog(string mode)
     {
         await using var db = Db();
         await db.Database.MigrateAsync();
@@ -127,7 +127,7 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         Assert.IsTrue(opening.RootElement.GetProperty("requiresPickup").GetBoolean());
         var route = await db.RoutingExecutions.SingleAsync(r => r.CaseId == created.Id, ct);
         Assert.AreEqual("PREPARED", route.State);
-        CollectionAssert.AreEqual(new[] { "ACCEPTED_SCOPE_UNRESOLVED" },
+        CollectionAssert.AreEqual(new[] { "LOCATION_CATALOG_UNAVAILABLE" },
             JsonSerializer.Deserialize<DynamicRoutingPlan>(route.PlanJson)!.ReviewReasons);
         Assert.IsFalse(await db.CaseStages.AnyAsync(s => s.CaseId == created.Id && s.DepartmentCode == "COORDINACION_ORIGEN", ct));
         Assert.IsFalse(await db.RoutingExecutionStages.AnyAsync(s => s.CaseId == created.Id, ct));

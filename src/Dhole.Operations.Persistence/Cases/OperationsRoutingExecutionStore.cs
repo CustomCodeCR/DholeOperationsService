@@ -44,15 +44,19 @@ public static class OperationsRoutingExecutionStore
         return teams.Length == ids.Length && teams.All(t => !OperationsOriginRouting.IsRetiredTeam(t.DepartmentCode,t.Name));
     }
     public static async Task<Guid?> AssignOperatorAsync(OperationsDbContext db, OperationsCase operation,
-        OperationsRoutingExecutionStage stage, IOperationsAssignmentEligibility? eligibility, CancellationToken ct)
+        OperationsRoutingExecutionStage stage, IOperationsAssignmentEligibility? eligibility, CancellationToken ct, Guid? preferOperator = null)
     {
-        if (eligibility is null) return null;
+        if (eligibility is null) return await RecordPendingOperatorAsync(db, stage, "AUTH_UNAVAILABLE", ct);
         var key = operation.CompanyId.ToString("N") + ":routing-operators";
         await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0));", ct);
         var members = (await db.TeamMembers.AsNoTracking().Where(m => m.TeamId == stage.TeamId && m.IsAvailable &&
             !m.IsSupervisor && m.CapacityPoints > 0 && m.Team.IsActive && m.Team.CompanyId == operation.CompanyId)
             .ToArrayAsync(ct)).Where(m => !OperationsTeamResponsibility.IsLeadership(m.RoleCode)).ToArray();
-        if (members.Length == 0) return null;
+        var availablePreferred = preferOperator.HasValue && await db.TeamMembers.AnyAsync(m => m.TeamId == stage.TeamId &&
+            m.UserId == preferOperator && m.IsAvailable && m.Team.IsActive && m.Team.CompanyId == operation.CompanyId, ct);
+        if (members.Length == 0 && !availablePreferred)
+            return await RecordPendingOperatorAsync(db, stage, "NO_AVAILABLE_MEMBER", ct);
+        members = members.Where(m => m.UserId != preferOperator).ToArray();
         var users = members.Select(m => m.UserId).ToArray();
         var legacy = await db.StageAssignments.AsNoTracking().Where(a => a.ReleasedAtUtc == null && users.Contains(a.UserId) &&
             a.CaseStage.Case.CompanyId == operation.CompanyId && a.CaseStage.Case.Status != "CANCELLED" &&
@@ -67,16 +71,37 @@ public static class OperationsRoutingExecutionStore
             select new { User = pool.Key, Points = pool.Sum(c => c.ComplexityPoints) }).ToDictionaryAsync(x => x.User, x => x.Points, ct);
         var candidates = members.Select(m => new AperturePoolMember(stage.TeamId!.Value, m.UserId, m.CapacityPoints,
             legacy.GetValueOrDefault(m.UserId) + dynamicLoad.GetValueOrDefault(m.UserId), 0)).ToList();
-        while (OperationsDualPoolScoring.SelectSingle(candidates, operation.ComplexityPoints) is { } candidate)
+        try
         {
-            try
+            if (availablePreferred && await eligibility.IsEligibleAsync(preferOperator!.Value, ct))
+                return preferOperator;
+            while (OperationsDualPoolScoring.SelectSingle(candidates, operation.ComplexityPoints) is { } candidate)
             {
                 if (await eligibility.IsEligibleAsync(candidate.UserId, ct)) return candidate.UserId;
+                candidates.Remove(candidate);
             }
-            catch (HttpRequestException) { return null; }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return null; }
-            candidates.Remove(candidate);
         }
+        catch (HttpRequestException) { return await RecordPendingOperatorAsync(db, stage, "AUTH_UNAVAILABLE", ct); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        { return await RecordPendingOperatorAsync(db, stage, "AUTH_UNAVAILABLE", ct); }
+        return await RecordPendingOperatorAsync(db, stage, "NO_AUTHORIZED_MEMBER", ct);
+    }
+
+    private const string AssignmentPendingAction = "operations.routing.operator.pending";
+
+    public static async Task<string?> PendingOperatorReasonAsync(OperationsDbContext db, Guid caseId, Guid stageId, CancellationToken ct)
+    {
+        var payload = await db.CaseAuditEntries.AsNoTracking().Where(a => a.CaseId == caseId && a.CaseStageId == stageId &&
+            a.ActionCode == AssignmentPendingAction).OrderByDescending(a => a.OccurredAtUtc).ThenByDescending(a => a.Id)
+            .Select(a => a.AfterJson).FirstOrDefaultAsync(ct);
+        return payload is null ? null : JsonNode.Parse(payload)?["reason"]?.GetValue<string>();
+    }
+
+    private static async Task<Guid?> RecordPendingOperatorAsync(OperationsDbContext db, OperationsRoutingExecutionStage stage,
+        string reason, CancellationToken ct)
+    {
+        if (await PendingOperatorReasonAsync(db, stage.CaseId, stage.Id, ct) != reason)
+            OperationsAuditWriter.Case(db, stage.CaseId, stage.Id, null, AssignmentPendingAction, null, new { stage.TeamId, reason });
         return null;
     }
 
@@ -90,13 +115,14 @@ public static class OperationsRoutingExecutionStore
         var operation = await db.Cases.SingleOrDefaultAsync(c => c.Id == caseId && c.Status != "CANCELLED" && c.Status != "COMPLETED", ct);
         if (route is null || stage is null || operation is null || !await CurrentAsync(db, operation, route, ct)) return;
         stage.AssigneeId = await AssignOperatorAsync(db, operation, stage, eligibility, ct);
-        if (!stage.AssigneeId.HasValue) return;
+        if (!db.ChangeTracker.HasChanges()) return;
         stage.Version++;
         route.Version++;
         operation.Version++;
         operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
-        OperationsAuditWriter.Case(db, caseId, null, operation.CreatedBy, "operations.routing.operator.recovered", null,
-            new { routingStageId = stage.Id, stage.TeamId, stage.AssigneeId, source = "DISPATCH_POOL" });
+        if (stage.AssigneeId.HasValue)
+            OperationsAuditWriter.Case(db, caseId, stage.Id, operation.CreatedBy, "operations.routing.operator.recovered", null,
+                new { routingStageId = stage.Id, stage.TeamId, stage.AssigneeId, source = "DISPATCH_POOL" });
         db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
             JsonSerializer.Serialize(new { caseId, version = operation.Version, companyId = operation.CompanyId })));
         await db.SaveChangesAsync(ct);
@@ -200,6 +226,14 @@ public static class OperationsRoutingExecutionStore
         {
             if (!materialize || !OperationsRoutingExecutionPolicy.PrefixPreserved(prior, plan, reconcile))
                 return "ROUTING_EXECUTED_PREFIX_IMMUTABLE";
+            if (!reconcile && JsonSerializer.Deserialize<DynamicRoutingPlan>(route.PlanJson) is { } previousPlan)
+            {
+                var operatedLegs = prior.Where(s => s.Status is "READY" or "IN_PROGRESS" or "COMPLETED")
+                    .Select(s => JsonSerializer.Deserialize<DynamicRoutingStage>(s.PlanJson)?.LegId).OfType<Guid>().ToHashSet();
+                if (!previousPlan.Segments.Where(s => operatedLegs.Contains(s.Id))
+                    .SequenceEqual(plan.Segments.Where(s => operatedLegs.Contains(s.Id))))
+                    return "ROUTING_EXECUTED_PREFIX_IMMUTABLE";
+            }
             foreach (var ready in prior.Where(s => s.Status is "READY" or "IN_PROGRESS"))
             {
                 var proposed = plan.Stages.Single(s => s.Id == ready.PlanStageId);
@@ -293,7 +327,7 @@ public static class OperationsRoutingExecutionStore
         if (stages.Length == 0 || stages.Any(s => s.Status != "PENDING") ||
             !await TeamsValidAsync(db,operation.CompanyId,stages.Select(s=>s.TeamId!.Value),ct)) return "ROUTING_TEAM_REVIEW_REQUIRED";
         var first = stages[0]; first.Status = "READY"; first.StartedAtUtc = DateTimeOffset.UtcNow; first.Version++;
-        first.AssigneeId = preserveOperator ?? await AssignOperatorAsync(db,operation,first,eligibility,ct);
+        first.AssigneeId = await AssignOperatorAsync(db, operation, first, eligibility, ct, preserveOperator);
         route.State = "ACTIVE"; route.Version++;
         OperationsAuditWriter.Case(db,operation.Id,null,actor,"operations.routing.activated",null,
             new { routingStageId = first.Id,first.TeamId,first.AssigneeId, assignmentPending = first.AssigneeId is null, route.Version });

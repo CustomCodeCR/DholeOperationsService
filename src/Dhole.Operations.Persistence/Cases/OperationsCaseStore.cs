@@ -773,7 +773,8 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         if (routeCountries is not null)
         {
             var routing = await OperationsOpeningRouting.ResolveAsync(db, operation,
-                routeCountries.ResolveRoutingLocationsAsync, ct);
+                routeCountries.ResolveRoutingLocationsAsync, ct, historical: true,
+                resolveIncoterms: routeCountries.ResolveRoutingIncotermsAsync);
             var routingError = await OperationsRoutingExecutionStore.SaveOpeningPlanAsync(db, operation, routing, input.ActorUserId, ct);
             if (routingError is not null) throw new InvalidOperationException(routingError);
         }

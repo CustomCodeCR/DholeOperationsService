@@ -45,7 +45,8 @@ public static class OperationsAutomaticAperturePool
         {
             if (locations is null) return false;
             var routing = await OperationsOpeningRouting.ResolveAsync(db, operation,
-                locations.ResolveRoutingLocationsAsync, ct);
+                locations.ResolveRoutingLocationsAsync, ct, historical: true,
+                resolveIncoterms: locations.ResolveRoutingIncotermsAsync);
             var routingError = await OperationsRoutingExecutionStore.StartOpeningAsync(db, operation, routing, approved.UserId, ct, eligibility);
             if (routingError is not null) return false;
             await db.ApertureValidations.Where(v => v.CaseStageId == stage.Id && v.Status == "PENDING" &&

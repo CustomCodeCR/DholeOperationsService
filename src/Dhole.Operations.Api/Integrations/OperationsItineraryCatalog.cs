@@ -2,11 +2,16 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Dhole.Operations.Domain.Services;
+using Dhole.Operations.Infrastructure;
 
 namespace Dhole.Operations.Api.Integrations;
 
-public sealed class OperationsItineraryCatalog(IHttpClientFactory factory, IConfiguration configuration)
+public sealed class OperationsItineraryCatalog(IHttpClientFactory factory, IConfiguration configuration, OperationsIncotermCatalog? incoterms = null)
 {
+    internal Task<IReadOnlyDictionary<string, string>> ResolveIncotermsAsync(CancellationToken ct, string?[] documents) =>
+        incoterms?.ResolveRoutingAsync(ct, documents) ??
+        Task.FromResult<IReadOnlyDictionary<string, string>>(new Dictionary<string, string>());
+
     public sealed record ProfileSelection(string CountryCode, string Kind);
     public sealed record DestinationProfile(string CountryCode, string Kind, string State, Guid? ProfileId, int? Version, string[] Fields);
 
