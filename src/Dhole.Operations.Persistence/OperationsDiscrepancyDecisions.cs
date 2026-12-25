@@ -9,7 +9,8 @@ namespace Dhole.Operations.Persistence;
 public static class OperationsDiscrepancyDecisions
 {
     public const string AuthorizationAction = "operations.pricing-review.difference-authorized";
-    public sealed record Authorization(Guid QuoteId, Guid AcceptedOptionId, Guid ReviewId, OperationsQuoteComparison.Row Row);
+    public sealed record Authorization(Guid QuoteId, Guid AcceptedOptionId, Guid ReviewId, OperationsQuoteComparison.Row Row,
+        int? CommercialRevision = null, long? AmendmentVersion = null, long? PricingVersion = null);
 
     public static string Identity(OperationsQuoteComparison.Row row) => JsonSerializer.Serialize(row with
     {
@@ -20,11 +21,20 @@ public static class OperationsDiscrepancyDecisions
 
     private const string ChangeAction = "operations.commercial-field.changed";
     public sealed record FieldChange(string Field, string? Current, string? ReferenceFingerprint,
-        OperationsQuoteComparison.ChangeSource Source);
+        OperationsQuoteComparison.ChangeSource Source, bool? ValuesChanged = null);
 
-    public static bool SameValue(OperationsQuoteComparison.Row current, OperationsQuoteComparison.Row historical) =>
-        Identity(current with { CostValue = historical.CostValue is null ? null : current.CostValue,
+    public static bool SameValue(OperationsQuoteComparison.Row current, OperationsQuoteComparison.Row historical)
+    {
+        if (current.Field != historical.Field) return false;
+        if (current.CostValue is { } cost && historical.CostValue is { } previous)
+            return string.Equals(cost.CurrencyCode, previous.CurrencyCode, StringComparison.OrdinalIgnoreCase) &&
+                cost.Quoted == previous.Quoted && cost.Actual == previous.Actual &&
+                current.AdditionalCost == historical.AdditionalCost && current.SourceCostId == historical.SourceCostId;
+        if (current.CatalogChange is { } catalog && historical.CatalogChange is { } previousCatalog)
+            return catalog == previousCatalog;
+        return Identity(current with { CostValue = historical.CostValue is null ? null : current.CostValue,
             MeasurementValue = historical.MeasurementValue is null ? null : current.MeasurementValue }) == Identity(historical);
+    }
 
     public static string? ActorName(ClaimsPrincipal principal)
     {
@@ -53,7 +63,14 @@ public static class OperationsDiscrepancyDecisions
         var source = new OperationsQuoteComparison.ChangeSource(check.CheckedBy, teamId, team, stage,
             check.CheckedAtUtc, prior, check.StageId, ActorName(principal), country, segment, service, check.Reason);
         OperationsAuditWriter.Case(db, check.CaseId, null, check.CheckedBy, ChangeAction,
-            new { field, previous = prior }, new FieldChange(field, null, null, source));
+            new { field, previous = prior }, new FieldChange(field, null, null, source,
+                entry.State == EntityState.Added || previous.ActualAmount != check.ActualAmount ||
+                previous.QuotedAmount != check.QuotedAmount ||
+                !string.Equals(previous.CurrencyCode, check.CurrencyCode, StringComparison.OrdinalIgnoreCase) ||
+                previous.ExtraQuantity != check.ExtraQuantity || previous.ExtraUnitCost != check.ExtraUnitCost ||
+                previous.ExtraDescription != check.ExtraDescription || previous.ExtraSupplierName != check.ExtraSupplierName ||
+                previous.ExtraArea != check.ExtraArea || previous.ExtraChargeBasis != check.ExtraChargeBasis ||
+                previous.ExtraCostDetailType != check.ExtraCostDetailType || previous.ExtraSourceCostId != check.ExtraSourceCostId));
     }
 
     public static async Task RecordChangesAsync(OperationsDbContext db, OperationsCase operation,
@@ -74,7 +91,8 @@ public static class OperationsDiscrepancyDecisions
         foreach (var row in after)
         {
             var old = before[row.Field].FirstOrDefault();
-            if (old?.Current == row.Current && old?.ReferenceFingerprint == row.ReferenceFingerprint) continue;
+            if (old?.Current == row.Current && old?.ReferenceFingerprint == row.ReferenceFingerprint &&
+                old?.MeasurementValue == row.MeasurementValue) continue;
             var source = new OperationsQuoteComparison.ChangeSource(actor, teamId, team, stage,
                 DateTimeOffset.UtcNow, old?.Current, stageId, ActorName(principal), Reason: reason);
             OperationsAuditWriter.Case(db, operation.Id, null, actor, ChangeAction,
@@ -113,7 +131,7 @@ public static class OperationsDiscrepancyDecisions
             if (row.Change is { } cost)
                 return change?.Source.ActorId == cost.ActorId && change.Source.AtUtc.ToUnixTimeMilliseconds() == cost.AtUtc.ToUnixTimeMilliseconds()
                     ? row with { Change = change.Source } : row;
-            return change is not null && change.Current == row.Current && change.ReferenceFingerprint == row.ReferenceFingerprint
+            return change is not null && change.Current == row.Current
                 ? row with { Change = change.Source } : row;
         }).ToArray();
         var stageIds = rows.Where(x => x.Change?.StageId is not null).Select(x => x.Change!.StageId!.Value).Distinct().ToArray();
@@ -144,10 +162,12 @@ public static class OperationsDiscrepancyDecisions
             .Select(x => JsonSerializer.Deserialize<FieldChange>(x.AfterJson!)!)
             .Concat(db.CaseAuditEntries.Local.Where(x => x.CaseId == snapshot.CaseId && x.ActionCode == ChangeAction &&
                 db.Entry(x).State == EntityState.Added).Select(x => JsonSerializer.Deserialize<FieldChange>(x.AfterJson!)!))
+            .Where(x => x.ValuesChanged != false)
             .GroupBy(x => x.Field).ToDictionary(x => x.Key, x => x.Max(row => row.Source.AtUtc));
         var authorized = history.Where(x => x.ActionCode == AuthorizationAction)
             .Select(x => (Value: JsonSerializer.Deserialize<Authorization>(x.AfterJson!)!, x.OccurredAtUtc))
             .Where(x => x.Value.QuoteId == snapshot.QuoteId && x.Value.AcceptedOptionId == snapshot.AcceptedOptionId &&
+                (!x.Value.CommercialRevision.HasValue || x.Value.CommercialRevision <= snapshot.CommercialRevision) &&
                 currentChanges.GetValueOrDefault(x.Value.Row.Field) <= x.OccurredAtUtc)
             .Select(x => x.Value.Row).ToLookup(x => x.Field);
         return OperationsQuoteComparison.BuildResult(snapshot, comparison.Rows.Select(row =>
