@@ -16,7 +16,7 @@ internal static class OperationsItineraryRouteEdit
 {
     internal static async Task<string?> ApplyAsync(OperationsDbContext db, OperationsCase operation, JsonObject previous,
         string oldTransport, string newTransport, Guid actor, OperationsItineraryCatalog catalog,
-        string authorization, CancellationToken ct)
+        string authorization, CancellationToken ct, bool routed = false)
     {
         var next = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
         var legs = await db.ItineraryLegs.Where(l => l.CaseId == operation.Id && l.Status != "CANCELLED")
@@ -37,7 +37,8 @@ internal static class OperationsItineraryRouteEdit
                 OperationsAuditWriter.Case(db, operation.Id, leg.TransitStageId, actor, "operations.itinerary.draft.superseded",
                     new { leg.Id, leg.PlanRequestId, leg.Sequence, status = "DRAFT" }, new { leg.Status, leg.Version, reason });
             }
-            var stages = await db.CaseStages.Where(s => s.CaseId == operation.Id).ToArrayAsync(ct);
+            var stages = routed ? Array.Empty<OperationsCaseStage>() :
+                await db.CaseStages.Where(s => s.CaseId == operation.Id).ToArrayAsync(ct);
             var retired = stages.Where(s => s.Status is ("WAITING_ARRIVAL" or "PENDING") &&
                 (s.DepartmentCode == "TRANSITO" && newTransport is ("ROAD" or "AIR") ||
                 OperationsItineraryPolicy.DestinationCountry(s.DepartmentCode) is string country &&
@@ -87,8 +88,8 @@ internal static class OperationsItineraryRouteEdit
         Guid Canonical(Guid id) => locations[id].CanonicalId ?? id;
         var newFinal = OperationsWorkflow2027Policy.SupportedDestination(operation.DestinationCountryCode, operation)
             ? OperationsItineraryPolicy.DestinationDepartment(operation.DestinationCountryCode!) : null;
-        var finalStage = newFinal is null ? null :
-            db.CaseStages.Local.FirstOrDefault(s => s.CaseId == operation.Id && s.DepartmentCode == newFinal) ??
+        var finalStage = routed || newFinal is null ? null :
+            db.Set<OperationsCaseStage>().Local.FirstOrDefault(s => s.CaseId == operation.Id && s.DepartmentCode == newFinal) ??
             await db.CaseStages.SingleOrDefaultAsync(s => s.CaseId == operation.Id && s.DepartmentCode == newFinal, ct);
         var proposals = new List<OperationsItineraryPolicy.LegInput>(legs.Length);
         for (var i = 0; i < legs.Length; i++)
@@ -103,7 +104,7 @@ internal static class OperationsItineraryRouteEdit
             if (Canonical(from) == Canonical(to) || !OperationsItineraryEditPolicy.CanRevise(leg, Canonical(from), Canonical(to), mode))
                 return await SupersedeUnexecutedAsync("OPERATIONS_ORIGIN_ROUTE_ITINERARY_REVIEW_REQUIRED");
             var destinationStage = leg.DestinationStageId;
-            if (leg.DestinationKind == "FINAL" && leg.ToCountryCode != locations[to].CountryCode)
+            if (!routed && leg.DestinationKind == "FINAL" && leg.ToCountryCode != locations[to].CountryCode)
             {
                 if (finalStage is null || finalStage.Status == "SKIPPED" ||
                     leg.ActualArrivalAtUtc.HasValue || leg.Status == "COMPLETED")

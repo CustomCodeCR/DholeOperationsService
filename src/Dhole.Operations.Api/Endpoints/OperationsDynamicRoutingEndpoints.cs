@@ -89,7 +89,9 @@ public static class OperationsDynamicRoutingEndpoints
         var rules = await db.AssignmentRules.AsNoTracking().Where(r => teamIds.Contains(r.TeamId) && r.IsActive).ToArrayAsync(ct);
         var serviceIds = await db.CaseServiceLines.AsNoTracking().Where(s => s.CaseId == id && !s.RequiresPricingReview)
             .Select(s => s.Id).ToArrayAsync(ct);
-        var plan = OperationsDynamicRoutingPlan.Build(operation,scope,legs,locations,teams,rules,serviceIds.ToHashSet(),shipment,request?.EntryHubServiceLineId);
+        var plan = OperationsDynamicRoutingPlan.Build(operation,scope,legs,locations,teams,rules,serviceIds.ToHashSet(),shipment,request?.EntryHubServiceLineId) with { Input = request is null ? null :
+            new(request.Legs.Select(l => new RoutingInputLeg(l.Id, l.FromLocationId, l.ToLocationId, l.Transport,
+                l.DestinationKind, l.ServiceLineId, l.Shipment)).ToArray(), request.EntryHubServiceLineId) };
         if (persist)
         {
             if (!OperationsRoutingExecutionPolicy.MatchesAcceptedRoute(operation,commercial,locations))

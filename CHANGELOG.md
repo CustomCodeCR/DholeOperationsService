@@ -1,3 +1,7 @@
+## [1.39.0] - 2026-12-25
+
+- Recalcula etapas, equipos y checklists de rutas dinámicas al modificar hechos operativos o aprobar servicios, con historial y notificaciones.
+
 ## [1.38.0] - 2026-12-25
 
 - Distingue peso y volumen físicos y cobrables en datos de carga y conciliación, con valores manuales auditados.
