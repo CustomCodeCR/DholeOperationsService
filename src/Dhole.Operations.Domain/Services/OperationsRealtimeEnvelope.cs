@@ -15,7 +15,7 @@ public static class OperationsRealtimeEnvelope
     // This stream also carries Pricing review commands for their own consumer group.
     public static bool IsSeparateBusinessEvent(string type) => type is
         "pricing.operations-review.resolved.v1" or "pricing.operations-review.revision-saved.v1" or
-        "pricing.operations-review.recovery-requested.v1";
+        "pricing.operations-review.recovery-requested.v1" or "pricing.operations-review.started.v1";
 
     public sealed record WireEvent(Guid Id, string Type, string Payload);
     public static WireEvent? ParseWire(Func<string, string> field)

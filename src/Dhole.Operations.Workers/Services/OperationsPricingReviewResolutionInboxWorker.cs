@@ -26,6 +26,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
 {
     private const string EventType = "pricing.operations-review.resolved.v1";
     private const string RevisionSavedEvent = "pricing.operations-review.revision-saved.v1";
+    private const string StartedEvent = "pricing.operations-review.started.v1";
     private const string RecoveryEvent = "pricing.operations-review.recovery-requested.v1";
     private const string LegacyExwReason = "Servicio de recolección requerido por cambio operativo a EXW.";
     private sealed record RecoveryRequest(
@@ -65,7 +66,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                 foreach (var entry in pending.Concat(fresh).DistinctBy(x => x.Id))
                 {
                     var eventType = Field(entry, "message_type");
-                    if (eventType is not (EventType or RevisionSavedEvent or RecoveryEvent))
+                    if (eventType is not (EventType or RevisionSavedEvent or StartedEvent or RecoveryEvent))
                     {
                         await dbRedis.StreamAcknowledgeAsync(stream, group, entry.Id);
                         continue;
@@ -252,13 +253,14 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
             new JsonSerializerOptions(JsonSerializerDefaults.Web) {
                 PropertyNameCaseInsensitive = true
             }) ?? throw new InvalidOperationException("Empty Pricing review decision.");
+        var started = eventType == StartedEvent;
         if (decision.PricingReviewId == Guid.Empty ||
             decision.OperationsRequestId == Guid.Empty ||
             decision.CaseId == Guid.Empty || decision.CompanyId == Guid.Empty ||
             decision.ServiceId == Guid.Empty || decision.DecidedBy is null ||
-            decision.DecidedBy == Guid.Empty || decision.Version < 2 ||
-            decision.Status is not (
-                "NO_PRICE_CHANGE_REQUIRED" or "REVISION_REQUIRED" or "REJECTED" or "PARTIAL_VALIDATION" or "CORRECTION_REQUESTED"))
+            decision.DecidedBy == Guid.Empty || decision.Version < (started ? 1 : 2) ||
+            (started ? decision.Status != "REVIEW_STARTED" : decision.Status is not (
+                "NO_PRICE_CHANGE_REQUIRED" or "REVISION_REQUIRED" or "REJECTED" or "PARTIAL_VALIDATION" or "CORRECTION_REQUESTED")))
             throw new InvalidOperationException("Invalid Pricing decision or reviewer.");
         if (eventType == RevisionSavedEvent && (decision.Status != "REVISION_REQUIRED" ||
             decision.SavedRevision is null or < 2 || decision.Costs is null))
@@ -304,6 +306,22 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
             {
                 logger.LogInformation("Ignoring superseded Pricing decision {EventId}", eventId);
             }
+            else if (started)
+            {
+                if (discrepancy.Status == "PENDING_PRICING" && decision.Version >= discrepancy.LatestPricingVersion &&
+                    operation.Status is not ("CANCELLED" or "COMPLETED"))
+                {
+                    discrepancy.Status = "REVIEWING";
+                    discrepancy.PricingRequestId = decision.PricingReviewId;
+                    operation.Version++;
+                    operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
+                    OperationsAuditWriter.Case(db, operation.Id, null, decision.DecidedBy.Value,
+                        "operations.pricing-review.started", new { status = "PENDING_PRICING" },
+                        new { reviewId = discrepancy.Id, discrepancy.Status, discrepancy.AmendmentVersion });
+                    db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
+                        JsonSerializer.Serialize(new { caseId = operation.Id, version = operation.Version })));
+                }
+            }
             else if (eventType == RevisionSavedEvent)
             {
                 // Older producers sent a draft on save. Acknowledge the transport,
@@ -338,7 +356,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                         discrepancy.Status, version = operation.Version })));
             }
         }
-        else if (eventType == RevisionSavedEvent)
+        else if (eventType is RevisionSavedEvent or StartedEvent)
             throw new InvalidOperationException("Only a persisted quote discrepancy can reconcile a saved revision.");
         else if (request.QuoteId != decision.QuoteId || request.AcceptedOptionId != decision.AcceptedOptionId)
             throw new InvalidOperationException("Pricing resolution cannot match a persisted service review.");

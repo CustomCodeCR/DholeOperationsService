@@ -34,7 +34,8 @@ public static class OperationsDiscrepancyDecisions
     }
 
     public static void RecordCostChange(OperationsDbContext db, OperationsCostCheck check, ClaimsPrincipal principal,
-        Guid? teamId = null, string? stage = null)
+        Guid? teamId = null, string? stage = null, string? country = null,
+        string? segment = null, string? service = null, string? team = null)
     {
         var entry = db.Entry(check);
         var previous = (OperationsCostCheck)entry.OriginalValues.ToObject();
@@ -49,8 +50,8 @@ public static class OperationsDiscrepancyDecisions
         var field = "cost:" + check.LineId;
         var prior = entry.State == EntityState.Added ? null :
             FormattableString.Invariant($"{previous.CurrencyCode} {previous.ActualAmount}");
-        var source = new OperationsQuoteComparison.ChangeSource(check.CheckedBy, teamId, null, stage,
-            check.CheckedAtUtc, prior, check.StageId, ActorName(principal));
+        var source = new OperationsQuoteComparison.ChangeSource(check.CheckedBy, teamId, team, stage,
+            check.CheckedAtUtc, prior, check.StageId, ActorName(principal), country, segment, service);
         OperationsAuditWriter.Case(db, check.CaseId, null, check.CheckedBy, ChangeAction,
             new { field, previous = prior }, new FieldChange(field, null, null, source));
     }
@@ -95,8 +96,7 @@ public static class OperationsDiscrepancyDecisions
             var change = changes[row.Field].FirstOrDefault();
             if (row.Change is { } cost)
                 return change?.Source.ActorId == cost.ActorId && change.Source.AtUtc.ToUnixTimeMilliseconds() == cost.AtUtc.ToUnixTimeMilliseconds()
-                    ? row with { Change = cost with { Previous = change.Source.Previous, ActorName = change.Source.ActorName,
-                        TeamId = change.Source.TeamId, Stage = change.Source.Stage } } : row;
+                    ? row with { Change = change.Source } : row;
             return change is not null && change.Current == row.Current && change.ReferenceFingerprint == row.ReferenceFingerprint
                 ? row with { Change = change.Source } : row;
         }).ToArray();
@@ -112,7 +112,7 @@ public static class OperationsDiscrepancyDecisions
             var stage = source.StageId is Guid stageId ? stages.GetValueOrDefault(stageId) : null;
             var team = source.TeamId ?? stage?.TeamId;
             return row with { Change = source with { Stage = source.Stage ?? stage?.DepartmentCode, TeamId = team,
-                Team = team is Guid id ? teams.GetValueOrDefault(id) : null } };
+                Team = source.Team ?? (team is Guid id ? teams.GetValueOrDefault(id) : null) } };
         }).ToArray() };
     }
 
