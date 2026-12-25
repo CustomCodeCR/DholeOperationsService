@@ -98,7 +98,12 @@ public static class OperationsCaseWorkspaceEndpoints
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null) return Results.Forbid();
             if (!await access.CanReadAsync(id, http.User, ct))
-                return Results.Ok(new { caseId = id, tabs = new[] { new { code = "DOCUMENTACION", accessLevel = await access.CanWorkDocumentationAsync(id, http.User, ct) ? "EDITABLE" : "READ_ONLY" } } });
+            {
+                var stageId = await db.CaseStages.AsNoTracking().Where(s => s.CaseId == id && s.DepartmentCode == "DOCUMENTACION" &&
+                    s.Status != "SKIPPED" && s.Status != "CANCELLED").Select(s => (Guid?)s.Id).SingleOrDefaultAsync(ct);
+                return Results.Ok(new { caseId = id, tabs = new[] { new { code = "DOCUMENTACION", stageId,
+                    accessLevel = await access.CanWorkDocumentationAsync(id, http.User, ct) ? "EDITABLE" : "READ_ONLY" } } });
+            }
             var operation = await db.Cases.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct);
             if (operation is null) return Results.NotFound();
             var directNonMaritime = OperationsTransportOwnership.Transport(operation) is ("ROAD" or "AIR") &&
