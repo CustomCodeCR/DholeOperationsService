@@ -16,7 +16,8 @@ public static class OperationsQuoteComparison
     public sealed record CatalogChangeEvidence(Guid OriginalId, Guid RequestedId);
     public sealed record CostValue(string CurrencyCode, decimal Quoted, decimal Actual);
     public sealed record ChangeSource(Guid ActorId, Guid? TeamId, string? Team, string? Stage,
-        DateTimeOffset AtUtc, string? Previous, Guid? StageId = null, string? ActorName = null);
+        DateTimeOffset AtUtc, string? Previous, Guid? StageId = null, string? ActorName = null,
+        string? Country = null, string? Segment = null, string? Service = null);
     public sealed record Row(string Field, string Label, string? Quoted, string? Current, string Status,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         string? ReferenceFingerprint = null,
