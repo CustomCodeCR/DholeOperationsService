@@ -1,3 +1,7 @@
+## [1.37.0] - 2026-12-25
+
+- Concilia discrepancias por campo contra el IDTRA vigente y conserva las validaciones, atribución e historial comercial.
+
 ## [1.36.15] - 2026-12-25
 
 - Verifica en staging el operativo efectivo del relevo a Panamá y registra los motivos de las correcciones omitidas.

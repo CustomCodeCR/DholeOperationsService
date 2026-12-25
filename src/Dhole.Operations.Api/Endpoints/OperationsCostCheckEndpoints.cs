@@ -182,6 +182,7 @@ public static class OperationsCostCheckEndpoints
             check.StageId = stageId; check.Status = "ADDITIONAL"; check.CurrencyCode = currency;
             check.QuotedAmount = 0; check.ActualAmount = input.Amount; check.Difference = input.Amount;
             check.Reason = reason; check.CheckedBy = actor.Value; check.CheckedAtUtc = DateTimeOffset.UtcNow;
+            OperationsDiscrepancyDecisions.RecordCostChange(db, check);
             operation.Version++; operation.UpdatedAtUtc = check.CheckedAtUtc;
             OperationsAuditWriter.Case(db, id, stageId, actor.Value, "operations.pickup-cost.recorded", null,
                 new { snapshotId = snapshot.Id, snapshot.CommercialRevision, check.ActualAmount, check.CurrencyCode, check.Reason });
@@ -242,6 +243,7 @@ public static class OperationsCostCheckEndpoints
             check.QuotedAmount = row.CostAmount!.Value; check.ActualAmount = evaluated.ActualAmount!.Value;
             check.Difference = evaluated.Difference!.Value; check.Reason = reason;
             check.CheckedBy = actor.Value; check.CheckedAtUtc = DateTimeOffset.UtcNow;
+            OperationsDiscrepancyDecisions.RecordCostChange(db, check);
             operation.Version++; operation.UpdatedAtUtc = check.CheckedAtUtc;
             OperationsAuditWriter.Case(db, id, stageId, actor.Value, "operations.cost.checked", before,
                 new { snapshotId = snapshot.Id, snapshot.CommercialRevision, area, caseWideLeadership = allCosts, check.LineId, check.Status, check.CurrencyCode,
@@ -320,6 +322,7 @@ public static class OperationsCostCheckEndpoints
         check.ExtraChargeBasis = basis; check.ExtraQuantity = extra.Quantity; check.ExtraUnitCost = extra.UnitCost;
         check.ExtraSourceCostId = extra.SourceCostId; check.ExtraCostDetailType = extra.CostDetailType;
         check.Reason = reason; check.CheckedBy = actor; check.CheckedAtUtc = DateTimeOffset.UtcNow;
+        OperationsDiscrepancyDecisions.RecordCostChange(db, check);
         operation.Version++; operation.UpdatedAtUtc = check.CheckedAtUtc;
         OperationsAuditWriter.Case(db, caseId, stageId, actor, "operations.additional-cost.recorded", before,
             new { snapshotId = snapshot.Id, snapshot.CommercialRevision, check.LineId, check.ExtraDescription, check.ExtraSupplierName,

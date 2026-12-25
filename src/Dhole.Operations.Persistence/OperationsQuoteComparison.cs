@@ -14,6 +14,9 @@ public static class OperationsQuoteComparison
     public sealed record AdditionalCostEvidence(string Description, string SupplierName, string Area, string CurrencyCode,
         string CostDetailType, string ChargeBasis, decimal Quantity, decimal UnitCost);
     public sealed record CatalogChangeEvidence(Guid OriginalId, Guid RequestedId);
+    public sealed record CostValue(string CurrencyCode, decimal Quoted, decimal Actual);
+    public sealed record ChangeSource(Guid ActorId, Guid? TeamId, string? Team, string? Stage,
+        DateTimeOffset AtUtc, string? Previous, Guid? StageId = null);
     public sealed record Row(string Field, string Label, string? Quoted, string? Current, string Status,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         string? ReferenceFingerprint = null,
@@ -30,7 +33,11 @@ public static class OperationsQuoteComparison
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         OperationsCargoCommercialEvidence.DraftLine[]? CargoDraft = null,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-        OperationsCargoCommercialEvidence.EquipmentWeightGroup[]? EquipmentWeightDraft = null);
+        OperationsCargoCommercialEvidence.EquipmentWeightGroup[]? EquipmentWeightDraft = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        ChangeSource? Change = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        CostValue? CostValue = null);
     public sealed record Result(bool HasSnapshot, string Fingerprint, IReadOnlyList<Row> Rows)
     {
         public IEnumerable<Row> Differences => Rows.Where(x => x.Status == "CHANGED");
@@ -520,7 +527,7 @@ public static class OperationsQuoteComparison
         catch (JsonException) { return false; }
     }
 
-    private static Result BuildResult(OperationsAcceptedQuoteSnapshot snapshot, IReadOnlyList<Row> rows)
+    public static Result BuildResult(OperationsAcceptedQuoteSnapshot snapshot, IReadOnlyList<Row> rows)
     {
         var changes = rows.Where(x => x.Status == "CHANGED").ToArray();
         var fingerprint = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
@@ -530,7 +537,7 @@ public static class OperationsQuoteComparison
                     // review fingerprints. Catalog identity is already bound by
                     // ReferenceFingerprint; the extra charge's cost and payee by
                     // AdditionalCost. Reconciliation checks SourceCostId separately.
-                    CatalogChange = null, SourceCostId = null, ConfirmedCostIds = null
+                    CatalogChange = null, SourceCostId = null, ConfirmedCostIds = null, Change = null, CostValue = null
                 }).ToArray() }))));
         return new(true, fingerprint, rows);
     }
@@ -562,7 +569,7 @@ public static class OperationsQuoteComparison
                 actual += " (diferencia " + check.Difference.ToString("+0.####;-0.####;0", CultureInfo.InvariantCulture) +
                     "; motivo: " + check.Reason + ")";
             rows.Add(new("cost:" + line.Id, "Costo · " + (Label(line.Description) ?? "Rubro"), Amount(check.QuotedAmount),
-                actual, check.Status));
+                actual, check.Status, Change: new(check.CheckedBy, null, null, null, check.CheckedAtUtc, null, check.StageId), CostValue: new(check.CurrencyCode, check.QuotedAmount, check.ActualAmount)));
         }
         if (!OperationsCommercialSnapshotReader.Costs(snapshot.SnapshotJson, false).Any(OperationsCostRevisionReference.IsPickup) &&
             byId.TryGetValue(OperationsCostRevisionReference.UnquotedPickupLine, out var pickup) &&
@@ -571,7 +578,8 @@ public static class OperationsQuoteComparison
         {
             var amount = pickup.ActualAmount.ToString("0.####", CultureInfo.InvariantCulture);
             rows.Add(new("cost:" + OperationsCostRevisionReference.UnquotedPickupLine, "Costo · Recolecta",
-                null, pickup.CurrencyCode + " " + amount + " (diferencia +" + amount + "; motivo: " + pickup.Reason + ")", "CHANGED"));
+                null, pickup.CurrencyCode + " " + amount + " (diferencia +" + amount + "; motivo: " + pickup.Reason + ")", "CHANGED",
+                Change: new(pickup.CheckedBy, null, null, null, pickup.CheckedAtUtc, null, pickup.StageId), CostValue: new(pickup.CurrencyCode, pickup.QuotedAmount, pickup.ActualAmount)));
         }
         var acceptedIds = OperationsCommercialSnapshotReader.Costs(snapshot.SnapshotJson, false).Select(x => x.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var extra in byId.Values.OrderBy(x => x.LineId, StringComparer.Ordinal))
@@ -589,7 +597,8 @@ public static class OperationsQuoteComparison
                 AdditionalCost: new(extra.ExtraDescription, extra.ExtraSupplierName, extra.ExtraArea, extra.CurrencyCode,
                     extra.ExtraCostDetailType ?? (extra.ExtraArea == "ORIGIN" ? "OriginCharge" : extra.ExtraArea == "TRANSIT" ? "Freight" : "DestinationCharge"), extra.ExtraChargeBasis,
                     extra.ExtraQuantity.Value, extra.ExtraUnitCost.Value),
-                SourceCostId: extra.ExtraSourceCostId));
+                SourceCostId: extra.ExtraSourceCostId,
+                Change: new(extra.CheckedBy, null, null, null, extra.CheckedAtUtc, null, extra.StageId), CostValue: new(extra.CurrencyCode, extra.QuotedAmount, extra.ActualAmount)));
         }
         var confirmedCostIds = rows.Where(x => x.Status == "MATCH" && x.Field.StartsWith("cost:", StringComparison.Ordinal))
             .Select(x => x.Field[5..]).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x, StringComparer.Ordinal).ToArray();

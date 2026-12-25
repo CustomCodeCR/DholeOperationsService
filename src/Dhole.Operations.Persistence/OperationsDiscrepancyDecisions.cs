@@ -1,0 +1,129 @@
+using System.Text.Json;
+using Dhole.Operations.Domain.Models;
+using Dhole.Operations.Persistence.Audit;
+using Microsoft.EntityFrameworkCore;
+
+namespace Dhole.Operations.Persistence;
+
+public static class OperationsDiscrepancyDecisions
+{
+    public const string AuthorizationAction = "operations.pricing-review.difference-authorized";
+    public sealed record Authorization(Guid QuoteId, Guid AcceptedOptionId, Guid ReviewId, OperationsQuoteComparison.Row Row);
+
+    public static string Identity(OperationsQuoteComparison.Row row) => JsonSerializer.Serialize(row with
+    {
+        Label = "", ConfirmedCostIds = null, Change = null,
+        Current = row.Field.StartsWith("cost:", StringComparison.Ordinal)
+            ? row.Current?.Split("; motivo: ", 2, StringSplitOptions.None)[0] : row.Current
+    });
+
+    private const string ChangeAction = "operations.commercial-field.changed";
+    public sealed record FieldChange(string Field, string? Current, string? ReferenceFingerprint,
+        OperationsQuoteComparison.ChangeSource Source);
+
+    public static bool SameValue(OperationsQuoteComparison.Row current, OperationsQuoteComparison.Row historical) =>
+        Identity(historical.CostValue is null ? current with { CostValue = null } : current) == Identity(historical);
+
+    public static void RecordCostChange(OperationsDbContext db, OperationsCostCheck check)
+    {
+        var entry = db.Entry(check);
+        var previous = (OperationsCostCheck)entry.OriginalValues.ToObject();
+        if (entry.State != EntityState.Added && previous.ActualAmount == check.ActualAmount &&
+            previous.QuotedAmount == check.QuotedAmount && previous.Status == check.Status &&
+            previous.CurrencyCode == check.CurrencyCode && previous.ExtraQuantity == check.ExtraQuantity &&
+            previous.ExtraUnitCost == check.ExtraUnitCost && previous.ExtraDescription == check.ExtraDescription &&
+            previous.ExtraSupplierName == check.ExtraSupplierName && previous.ExtraArea == check.ExtraArea &&
+            previous.ExtraChargeBasis == check.ExtraChargeBasis && previous.ExtraCostDetailType == check.ExtraCostDetailType &&
+            previous.ExtraSourceCostId == check.ExtraSourceCostId) return;
+        var field = "cost:" + check.LineId;
+        var prior = entry.State == EntityState.Added ? null :
+            FormattableString.Invariant($"{previous.CurrencyCode} {previous.ActualAmount}");
+        var source = new OperationsQuoteComparison.ChangeSource(check.CheckedBy, null, null, null,
+            check.CheckedAtUtc, prior, check.StageId);
+        OperationsAuditWriter.Case(db, check.CaseId, null, check.CheckedBy, ChangeAction,
+            new { field, previous = prior }, new FieldChange(field, null, null, source));
+    }
+
+    public static async Task RecordChangesAsync(OperationsDbContext db, OperationsCase operation,
+        Guid actor, string stage, Guid? stageId, Guid? teamId, CancellationToken ct, string? openingJson = null)
+    {
+        var entry = db.Entry(operation);
+        var previous = (OperationsCase)entry.OriginalValues.ToObject();
+        var current = (OperationsCase)entry.CurrentValues.ToObject();
+        current.OpeningDataJson = openingJson ?? operation.OpeningDataJson;
+        if (previous.OpeningDataJson == current.OpeningDataJson && previous.CargoDetailJson == current.CargoDetailJson &&
+            previous.ModalityCode == current.ModalityCode && previous.AccountId == current.AccountId) return;
+        var snapshot = await OperationsCostRevisionReference.LoadAsync(db, operation.Id, ct);
+        if (snapshot is null) return;
+        var before = OperationsQuoteComparison.Compare(previous, snapshot).Rows.ToLookup(x => x.Field);
+        var after = OperationsQuoteComparison.Compare(current, snapshot).Rows;
+        foreach (var row in after)
+        {
+            var old = before[row.Field].FirstOrDefault();
+            if (old?.Current == row.Current && old?.ReferenceFingerprint == row.ReferenceFingerprint) continue;
+            var source = new OperationsQuoteComparison.ChangeSource(actor, teamId, null, stage,
+                DateTimeOffset.UtcNow, old?.Current, stageId);
+            OperationsAuditWriter.Case(db, operation.Id, null, actor, ChangeAction,
+                new { row.Field, previous = old?.Current }, new FieldChange(row.Field, row.Current, row.ReferenceFingerprint, source));
+        }
+    }
+
+    public static async Task<OperationsQuoteComparison.Result> WithSourcesAsync(OperationsDbContext db, Guid caseId,
+        OperationsQuoteComparison.Result comparison, CancellationToken ct)
+    {
+        if (!comparison.Differences.Any()) return comparison;
+        var history = await db.CaseAuditEntries.AsNoTracking()
+            .Where(x => x.CaseId == caseId && x.ActionCode == ChangeAction && x.AfterJson != null)
+            .OrderByDescending(x => x.OccurredAtUtc).Select(x => x.AfterJson!).ToArrayAsync(ct);
+        var changes = db.CaseAuditEntries.Local.Where(x => x.CaseId == caseId && x.ActionCode == ChangeAction)
+            .OrderByDescending(x => x.OccurredAtUtc).Select(x => x.AfterJson!).Concat(history)
+            .Select(x => JsonSerializer.Deserialize<FieldChange>(x)!).ToLookup(x => x.Field);
+        var rows = comparison.Rows.Select(row =>
+        {
+            if (row.Status != "CHANGED") return row;
+            var change = changes[row.Field].FirstOrDefault();
+            if (row.Change is { } cost)
+                return change?.Source.ActorId == cost.ActorId && change.Source.AtUtc.ToUnixTimeMilliseconds() == cost.AtUtc.ToUnixTimeMilliseconds()
+                    ? row with { Change = cost with { Previous = change.Source.Previous } } : row;
+            return change is not null && change.Current == row.Current && change.ReferenceFingerprint == row.ReferenceFingerprint
+                ? row with { Change = change.Source } : row;
+        }).ToArray();
+        var stageIds = rows.Where(x => x.Change?.StageId is not null).Select(x => x.Change!.StageId!.Value).Distinct().ToArray();
+        var stages = await db.Set<OperationsCaseStage>().AsNoTracking().Where(x => x.CaseId == caseId && stageIds.Contains(x.Id))
+            .ToDictionaryAsync(x => x.Id, ct);
+        var teamIds = rows.Select(x => x.Change?.TeamId).Concat(stages.Values.Select(x => x.TeamId))
+            .OfType<Guid>().Distinct().ToArray();
+        var teams = await db.Teams.AsNoTracking().Where(x => teamIds.Contains(x.Id)).ToDictionaryAsync(x => x.Id, x => x.Name, ct);
+        return comparison with { Rows = rows.Select(row =>
+        {
+            if (row.Change is not { } source) return row;
+            var stage = source.StageId is Guid stageId ? stages.GetValueOrDefault(stageId) : null;
+            var team = source.TeamId ?? stage?.TeamId;
+            return row with { Change = source with { Stage = source.Stage ?? stage?.DepartmentCode, TeamId = team,
+                Team = team is Guid id ? teams.GetValueOrDefault(id) : null } };
+        }).ToArray() };
+    }
+
+    public static async Task<OperationsQuoteComparison.Result> ExcludeAuthorizedAsync(OperationsDbContext db,
+        OperationsAcceptedQuoteSnapshot? snapshot, OperationsQuoteComparison.Result comparison, CancellationToken ct)
+    {
+        if (snapshot is null || !comparison.Differences.Any()) return comparison;
+        var history = await db.CaseAuditEntries.AsNoTracking()
+            .Where(x => x.CaseId == snapshot.CaseId && x.AfterJson != null &&
+                (x.ActionCode == AuthorizationAction || x.ActionCode == ChangeAction))
+            .Select(x => new { x.ActionCode, x.AfterJson, x.OccurredAtUtc }).ToArrayAsync(ct);
+        var currentChanges = history.Where(x => x.ActionCode == ChangeAction)
+            .Select(x => JsonSerializer.Deserialize<FieldChange>(x.AfterJson!)!)
+            .Concat(db.CaseAuditEntries.Local.Where(x => x.CaseId == snapshot.CaseId && x.ActionCode == ChangeAction &&
+                db.Entry(x).State == EntityState.Added).Select(x => JsonSerializer.Deserialize<FieldChange>(x.AfterJson!)!))
+            .GroupBy(x => x.Field).ToDictionary(x => x.Key, x => x.Max(row => row.Source.AtUtc));
+        var authorized = history.Where(x => x.ActionCode == AuthorizationAction)
+            .Select(x => (Value: JsonSerializer.Deserialize<Authorization>(x.AfterJson!)!, x.OccurredAtUtc))
+            .Where(x => x.Value.QuoteId == snapshot.QuoteId && x.Value.AcceptedOptionId == snapshot.AcceptedOptionId &&
+                currentChanges.GetValueOrDefault(x.Value.Row.Field) <= x.OccurredAtUtc)
+            .Select(x => x.Value.Row).ToLookup(x => x.Field);
+        return OperationsQuoteComparison.BuildResult(snapshot, comparison.Rows.Select(row =>
+            row.Status == "CHANGED" && authorized[row.Field].Any(old => SameValue(row, old))
+                ? row with { Status = "AUTHORIZED" } : row).ToArray());
+    }
+}
