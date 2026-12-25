@@ -294,6 +294,8 @@ internal static class OperationsTransitTrackingEndpoints
                     OperationsPanamaHandoffPolicy.Arrived(connection.Entry, handoffNow))
                 {
                     var stages = await db.CaseStages.Where(x => x.CaseId == id).ToArrayAsync(ct);
+                    var commercial = await OperationsTransitCommercialGate.BlockerAsync(db, c, new(stage.Id, connection.Entry.Id), ct);
+                    if (commercial is not null) return Conflict(commercial);
                     if (!await OperationsPanamaHandoff.ApplyAsync(db, c, connection, stages, actor.Value, handoffNow, ct))
                         return Conflict("OPERATIONS_PANAMA_HANDOFF_BLOCKED");
                     c.Version++; c.UpdatedAtUtc = handoffNow;
@@ -324,7 +326,8 @@ internal static class OperationsTransitTrackingEndpoints
                 var destination = await db.CaseStages.SingleOrDefaultAsync(x => x.CaseId == id && x.DepartmentCode == department, ct);
                 if ((final is not null && destination?.Id != final.DestinationStageId) ||
                     destination is not null && destination.Status is not ("WAITING_ARRIVAL" or "PENDING")) return Conflict("OPERATIONS_DESTINATION_UNVERIFIED");
-                var blocked = await OperationsStageChecklistGate.CheckAsync(db, c, stage, actor.Value, "TRANSIT_2027_DESTINATION_HANDOVER", ct);
+                var blocked = await OperationsStageChecklistGate.CheckAsync(db, c, stage, actor.Value, "TRANSIT_2027_DESTINATION_HANDOVER", ct,
+                    currentSegment: final?.Id);
                 if (blocked is not null) return blocked;
                 if (destination is null) { destination = new OperationsCaseStage { CaseId = id, DepartmentCode = department, Status = "PENDING" }; db.CaseStages.Add(destination); }
                 else { destination.Status = "PENDING"; destination.Version++; }

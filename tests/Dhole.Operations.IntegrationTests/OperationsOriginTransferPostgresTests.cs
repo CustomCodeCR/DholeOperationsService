@@ -28,6 +28,70 @@ public sealed class OperationsOriginTransferPostgresTests
     }
 
     [TestMethod]
+    public async Task CostBoundaryAllowsFutureDiscrepancyAndHonorsCurrentAuthorization()
+    {
+        await using var db = Db();
+        var ct = CancellationToken.None;
+        await db.Database.MigrateAsync(ct);
+        var actor = Guid.NewGuid();
+        var quoteId = Guid.NewGuid();
+        var optionId = Guid.NewGuid();
+        var originCost = Guid.NewGuid();
+        var destinationCost = Guid.NewGuid();
+        var operation = new OperationsCase { CompanyId = Guid.NewGuid(), Idtra = "QA" + Guid.NewGuid().ToString("N")[..24],
+            Status = "ACTIVE", ModalityCode = "FCL", OriginCountryCode = "CN", DestinationCountryCode = "HN",
+            SourceQuoteId = quoteId, SourceQuoteOptionId = optionId };
+        var originTeam = new OperationsTeam { CompanyId = operation.CompanyId, DepartmentCode = "COORDINACION_ORIGEN", Name = "Origen" };
+        var destinationDepartment = Dhole.Operations.Domain.Services.OperationsItineraryPolicy.DestinationDepartment("HN");
+        var destinationTeam = new OperationsTeam { CompanyId = operation.CompanyId, DepartmentCode = destinationDepartment, Name = "Destino" };
+        var origin = new OperationsCaseStage { CaseId = operation.Id, DepartmentCode = originTeam.DepartmentCode, TeamId = originTeam.Id, Status = "READY" };
+        var destination = new OperationsCaseStage { CaseId = operation.Id, DepartmentCode = destinationDepartment, TeamId = destinationTeam.Id, Status = "PENDING" };
+        db.Teams.AddRange(originTeam, destinationTeam);
+        db.Cases.Add(operation);
+        db.Set<OperationsCaseStage>().AddRange(origin, destination);
+        db.CaseQuoteLinks.Add(new OperationsCaseQuoteLink { CaseId = operation.Id, QuoteId = quoteId, QuoteOptionId = optionId,
+            IsPrimary = true, Status = "ACCEPTED", SnapshotVersion = 1, LinkedBy = actor });
+        var snapshot = new OperationsAcceptedQuoteSnapshot { CaseId = operation.Id, QuoteId = quoteId, AcceptedOptionId = optionId,
+            EventId = Guid.NewGuid(), CommercialRevision = 1, AcceptedAtUtc = DateTimeOffset.UtcNow,
+            SnapshotJson = System.Text.Json.JsonSerializer.Serialize(new { shipmentMode = "FCL", costLines = new[] {
+                new { rateDetailId = originCost, costDetailType = "OriginCharge", chargeBasis = "PerShipment", currencyCode = "USD", quantity = 1, unitCost = 10 },
+                new { rateDetailId = destinationCost, costDetailType = "DestinationCharge", chargeBasis = "PerShipment", currencyCode = "USD", quantity = 1, unitCost = 20 }
+            } }) };
+        db.AcceptedQuoteSnapshots.Add(snapshot);
+        await db.SaveChangesAsync(ct);
+        var fromOrigin = new OperationsTransitCommercialGate.Boundary(origin.Id);
+        Assert.AreEqual(OperationsTransitCommercialGate.CostsPending,
+            await OperationsTransitCommercialGate.BlockerAsync(db, operation, fromOrigin, ct));
+
+        var check = new OperationsCostCheck { CaseId = operation.Id, SnapshotId = snapshot.Id, CommercialRevision = 1,
+            LineId = originCost.ToString("D"), StageId = origin.Id, Status = "CHANGED", CurrencyCode = "USD",
+            QuotedAmount = 10, ActualAmount = 12, Difference = 2, Reason = "Importe confirmado", CheckedBy = actor };
+        var future = new OperationsCostCheck { CaseId = operation.Id, SnapshotId = snapshot.Id, CommercialRevision = 1,
+            LineId = destinationCost.ToString("D"), StageId = destination.Id, Status = "CHANGED", CurrencyCode = "USD",
+            QuotedAmount = 20, ActualAmount = 25, Difference = 5, Reason = "Importe confirmado", CheckedBy = actor };
+        db.Set<OperationsCostCheck>().AddRange(check, future);
+        var evidence = OperationsQuoteComparison.WithCostChecks(OperationsQuoteComparison.Compare(operation, snapshot), snapshot, [check, future]);
+        var review = new OperationsQuoteDiscrepancyReview { CaseId = operation.Id, QuoteId = quoteId, AcceptedOptionId = optionId,
+            CommercialRevision = 1, Fingerprint = evidence.Fingerprint, RequestedBy = actor,
+            DifferencesJson = System.Text.Json.JsonSerializer.Serialize(evidence.Differences) };
+        db.QuoteDiscrepancyReviews.Add(review);
+        var row = evidence.Differences.Single(x => x.Field == "cost:" + check.LineId);
+        Dhole.Operations.Persistence.Audit.OperationsAuditWriter.Case(db, operation.Id, null, actor,
+            OperationsDiscrepancyDecisions.AuthorizationAction, null,
+            new OperationsDiscrepancyDecisions.Authorization(quoteId, optionId, review.Id, row, 1, 0, 2));
+        await db.SaveChangesAsync(ct);
+        Assert.IsNull(await OperationsTransitCommercialGate.BlockerAsync(db, operation, fromOrigin, ct));
+        Assert.AreEqual(OperationsTransitCommercialGate.CostsPending,
+            await OperationsTransitCommercialGate.BlockerAsync(db, operation, new(AllCosts: true), ct));
+
+        check.ActualAmount = 13;
+        check.Difference = 3;
+        await db.SaveChangesAsync(ct);
+        Assert.AreEqual(OperationsTransitCommercialGate.CostsPending,
+            await OperationsTransitCommercialGate.BlockerAsync(db, operation, fromOrigin, ct));
+    }
+
+    [TestMethod]
     [DataRow("PENDING", false, "AUTOMATIC", true, false)]
     [DataRow("IN_PROGRESS", false, "AUTOMATIC", true, false)]
     [DataRow("PENDING", true, "AUTOMATIC", true, false)]

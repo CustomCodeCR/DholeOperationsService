@@ -1161,7 +1161,7 @@ public static class OperationsCommercialReviewEndpoints
         if (actor is null) return false;
         if (await access.CanValidateAllCostsAsync(operation.Id, http.User, ct)) return true;
         if (OperationsCaseAccess.HasScope(http.User, "operations.cost.validate") &&
-            ((await OperationsCostResponsibility.LoadAsync(db, operation, http, access, ct)).Stages.Any(x => x.CanValidate) ||
+            ((await OperationsCostAccess.LoadAsync(db, operation, http, access, ct)).Stages.Any(x => x.CanValidate) ||
              (await OperationsCostCheckEndpoints.EditableAreas(db, operation, http, access, ct)).Count > 0)) return true;
         if (!(OperationsCaseAccess.HasScope(http.User, "operations.case.update") ||
             OperationsCaseAccess.HasScope(http.User, "operations.origin.update") ||
