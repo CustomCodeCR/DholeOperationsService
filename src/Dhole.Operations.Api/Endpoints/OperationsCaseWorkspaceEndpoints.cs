@@ -977,9 +977,10 @@ public static class OperationsCaseWorkspaceEndpoints
             }
             var operation = await db.Cases.SingleOrDefaultAsync(x => x.Id == id, ct);
             var stage = await OriginStages(db, id, stageId).SingleOrDefaultAsync(ct);
-            if (stage is null && input.GeneralEdit)
-                stage = await db.RoutingExecutionStages.Where(s => s.CaseId == id && s.Kind == "ORIGIN" && s.Status != "SUPERSEDED")
-                    .OrderBy(s => s.Sequence).FirstOrDefaultAsync(ct);
+            if (input.GeneralEdit && (stage is null || stage.Status == "SKIPPED"))
+                stage = await db.RoutingExecutionStages.Where(s => s.CaseId == id && s.Status != "SUPERSEDED" &&
+                    (s.Kind == "ORIGIN" || s.Status == "READY" || s.Status == "IN_PROGRESS"))
+                    .OrderByDescending(s => s.Kind == "ORIGIN").ThenBy(s => s.Sequence).FirstOrDefaultAsync(ct) ?? stage;
             if (operation is null || stage is null) return Results.NotFound();
             if (operation.Status is "CANCELLED" or "COMPLETED") return Results.Forbid();
             var dynamicStage = stage is OperationsRoutingExecutionStage;
@@ -1561,7 +1562,7 @@ public static class OperationsCaseWorkspaceEndpoints
                 if (outcome.Error is not null) return outcome.Error;
             }
             await OperationsDiscrepancyDecisions.RecordChangesAsync(db, operation, actor.Value, stage.DepartmentCode, stage.Id, stage.TeamId, http.User, ct);
-            if (newPickupReview is null && (classificationChanged || input.Route is { Count: > 0 } || input.Incoterm is not null ||
+            if (newPickupReview is null && (classificationChanged || input.Route is { Count: > 0 } || input.Incoterm is not null || input.OperationType is not null ||
                 input.CarrierId.HasValue || input.AgentId.HasValue || input.Airline is not null || input.Equipment is not null || input.Cargo?.Equipment is not null ||
                 input.OriginDetails?.Keys.Any(k => k is "carrier" or "roadCarrier" or "airlineId") == true))
                 await OperationsCommercialReviewEndpoints.TryQueueRouteCommercialReviewAsync(operation, previousData.ToJsonString(),

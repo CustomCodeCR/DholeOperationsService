@@ -101,8 +101,7 @@ public static class OperationsRoutingModification
                     row.StartedAtUtc = now;
                     changed = true;
                 }
-                if (changed)
-                    row.AssigneeId = await OperationsRoutingExecutionStore.AssignOperatorAsync(db, operation, row, eligibility, ct,
+                row.AssigneeId = await OperationsRoutingExecutionStore.AssignOperatorAsync(db, operation, row, eligibility, ct,
                         assignee ?? active?.AssigneeId);
                 changed |= row.AssigneeId != assignee;
             }
@@ -143,7 +142,7 @@ public static class OperationsRoutingModification
         IOperationsAssignmentEligibility eligibility, CancellationToken ct)
     {
         var supervisors = await db.TeamMembers.AsNoTracking().Where(m => changedTeams.Contains(m.TeamId) &&
-            m.Team.IsActive && m.Team.CompanyId == operation.CompanyId && m.IsAvailable)
+            m.Team.IsActive && m.Team.CompanyId == operation.CompanyId)
             .Select(m => new { m.UserId, m.IsSupervisor, m.RoleCode }).ToArrayAsync(ct);
         var recipients = supervisors.Where(m => m.IsSupervisor || OperationsTeamResponsibility.IsLeadership(m.RoleCode))
             .Select(m => m.UserId).Concat(stages.Where(s => s.TeamId.HasValue && changedTeams.Contains(s.TeamId.Value))
