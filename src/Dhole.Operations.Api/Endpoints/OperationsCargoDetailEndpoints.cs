@@ -16,7 +16,7 @@ namespace Dhole.Operations.Api.Endpoints;
 
 public static class OperationsCargoDetailEndpoints
 {
-    public record Edit(long ExpectedVersion, Guid? TeamId, Line[] Lines, bool Confirm = false, string? Stage = null, EquipmentEdit[]? Equipment = null);
+    public record Edit(long ExpectedVersion, Guid? TeamId, Line[] Lines, bool Confirm = false, string? Stage = null, EquipmentEdit[]? Equipment = null, OperationsCargoOverrides? Measurements = null);
     private record TeamChoice(Guid Id, string Name);
     private record CargoAccess(bool CanEdit, bool CanConfirm, TeamChoice[] Teams);
 
@@ -102,6 +102,11 @@ public static class OperationsCargoDetailEndpoints
             var opening = OperationsOriginDetails.ReadShared(openingData);
             var modality = Modality(operation.ModalityCode,opening);
             var equipment = EquipmentFor(operation.Id,opening);
+            var previousMeasurements = OperationsCargoOverrides.Read(openingData);
+            var measurements = input.Measurements ?? previousMeasurements;
+            var measurementsChanged = measurements != previousMeasurements;
+            if (input.Measurements is not null && (!OperationsCargoOverrides.Applies(modality) || !measurements.IsValid()))
+                return (false,Results.BadRequest(new { code = "OPERATIONS_CARGO_MEASUREMENTS_INVALID" }));
             var before = Read(operation.CargoDetailJson);
             var factor = before?.AirFactor ?? AirFactor(config);
             var next = new Detail(modality,factor,input.Lines);
@@ -123,15 +128,26 @@ public static class OperationsCargoDetailEndpoints
                     next = next with { ConfirmedAtUtc = DateTimeOffset.UtcNow, ConfirmedBy = actor };
             }
             var json = JsonSerializer.Serialize(next);
-            if (json == operation.CargoDetailJson) return (false,null);
-            if (bool.TryParse(config["OperationsRelational:CargoRelationalFirstWriteEnabled"],out var relationalFirst) && relationalFirst)
+            var linesChanged = json != operation.CargoDetailJson && !(before is null && next.Lines.Length == 0);
+            if (!linesChanged && !measurementsChanged) return (false,null);
+            if (linesChanged && bool.TryParse(config["OperationsRelational:CargoRelationalFirstWriteEnabled"],out var relationalFirst) && relationalFirst)
             {
                 var projected = await OperationsRelationalCargoWrite.PrepareAsync(db,operation.Id,operation.Version,operation.CargoDetailJson,json,ct);
                 if (projected is null)
                     return (false,Results.Conflict(new { code = "OPERATIONS_RELATIONAL_CARGO_NOT_RECONCILED" }));
                 operation.CargoDetailJson = projected;
             }
-            else operation.CargoDetailJson=json;
+            else if (linesChanged) operation.CargoDetailJson=json;
+            if (measurementsChanged)
+            {
+                var previousTotals = ProjectMeasurements(opening, before ?? new Detail(modality,factor,[]), equipment);
+                openingData[OperationsCargoOverrides.Key] = JsonSerializer.SerializeToNode(measurements);
+                operation.OpeningDataJson = openingData.ToJsonString();
+                var currentTotals = ProjectMeasurements(openingData, next, equipment);
+                OperationsAuditWriter.Case(db,operation.Id,null,actor,"operations.cargo.measurements.updated",
+                    new { teamId, mode = modality, overrides = previousMeasurements, totals = previousTotals },
+                    new { teamId, mode = modality, overrides = measurements, totals = currentTotals });
+            }
             await OperationsDiscrepancyDecisions.RecordChangesAsync(db, operation, actor, input.Stage ?? "APERTURAS",
                 null, teamId, http.User, ct, openingData.ToJsonString());
             OperationsAuditWriter.Case(db,operation.Id,null,actor,"operations.cargo.detail.updated",
@@ -357,6 +373,16 @@ public static class OperationsCargoDetailEndpoints
         return new(edit,confirm,teams);
     }
 
+    private static Totals ProjectMeasurements(JsonObject opening, Detail detail, Equipment[] equipment)
+    {
+        var rows = Validate(detail,equipment.Select(e=>e.Id).ToHashSet());
+        var totals = Sum(rows,detail.Modality,detail.AirFactor);
+        if (rows.Length == 0)
+            totals = totals with { GrossKg = OperationsCargoMeasurements.Positive(opening["actualWeightKg"]) ?? OperationsCargoMeasurements.Positive(opening["weightKg"]),
+                VolumeCbm = OperationsCargoMeasurements.Positive(opening["volumeCbm"]) };
+        return OperationsCargoOverrides.Read(opening).Apply(totals,detail.Modality,detail.AirFactor);
+    }
+
     private static object Project(OperationsCase operation,IConfiguration config,CargoAccess permissions)
     {
         var opening=OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
@@ -367,7 +393,8 @@ public static class OperationsCargoDetailEndpoints
         var rows=detail.Lines.Length==0 ? Array.Empty<CalculatedLine>() : Validate(detail,equipment.Select(x=>x.Id).ToHashSet());
         return new { operation.Version, detail.Modality, detail.AirFactor, detail.ConfirmedAtUtc, detail.ConfirmedBy, permissions.CanEdit, permissions.CanConfirm, permissions.Teams, lines=rows,
             equipment=equipment.Select(e=>new { equipment=e, totals=Sum(rows.Where(r=>r.Line.EquipmentId==e.Id),detail.Modality,detail.AirFactor) }),
-            totals=rows.Length==0 ? null : Sum(rows,detail.Modality,detail.AirFactor),
+            measurements = OperationsCargoOverrides.Applies(modality) ? OperationsCargoOverrides.Read(opening) : null,
+            totals=rows.Length==0 && !OperationsCargoOverrides.Applies(modality) ? null : ProjectMeasurements(opening,detail,equipment),
             legacyTotals=new { packageCount=opening["packageCount"], grossKg=opening["actualWeightKg"] ?? opening["weightKg"],
                 estimatedKg=opening["estimatedWeightKg"] ?? opening["quotedWeightKg"], volumeCbm=opening["volumeCbm"],
                 volumeValue=opening["volumeValue"], volumeUnit=opening["volumeUnit"], weightValue=opening["weightValue"], weightUnit=opening["weightUnit"] },

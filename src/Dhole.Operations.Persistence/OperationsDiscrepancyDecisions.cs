@@ -13,7 +13,7 @@ public static class OperationsDiscrepancyDecisions
 
     public static string Identity(OperationsQuoteComparison.Row row) => JsonSerializer.Serialize(row with
     {
-        Label = "", ConfirmedCostIds = null, Change = null,
+        Label = "", ConfirmedCostIds = null, Change = null, MeasurementManual = null,
         Current = row.Field.StartsWith("cost:", StringComparison.Ordinal)
             ? row.Current?.Split("; motivo: ", 2, StringSplitOptions.None)[0] : row.Current
     });
@@ -23,7 +23,8 @@ public static class OperationsDiscrepancyDecisions
         OperationsQuoteComparison.ChangeSource Source);
 
     public static bool SameValue(OperationsQuoteComparison.Row current, OperationsQuoteComparison.Row historical) =>
-        Identity(historical.CostValue is null ? current with { CostValue = null } : current) == Identity(historical);
+        Identity(current with { CostValue = historical.CostValue is null ? null : current.CostValue,
+            MeasurementValue = historical.MeasurementValue is null ? null : current.MeasurementValue }) == Identity(historical);
 
     private static string? ActorName(ClaimsPrincipal principal)
     {

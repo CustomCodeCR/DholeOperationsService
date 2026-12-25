@@ -251,7 +251,10 @@ public static class OperationsCostRevisionReference
                         CopyNested("cargo", "cargoLinesJson");
                         break;
                     case "cargoChargeableKg":
-                        CopyNested("cargo", "airChargeableWeightKg");
+                        CopyNested("cargo", "airChargeableWeightKg", "chargeableWeightKg", "kgPerCbm");
+                        break;
+                    case "cargoChargeableCbm":
+                        CopyNested("cargo", "chargeableVolumeCbm", "kgPerCbm");
                         break;
                     case "cargoOverweightUnits":
                         CopyNested("cargo", "overweightUnits", "overweightThresholdKg", "overweight");
