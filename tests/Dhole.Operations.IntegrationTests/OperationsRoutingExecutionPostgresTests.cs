@@ -501,8 +501,11 @@ public sealed class OperationsRoutingExecutionPostgresTests
         Assert.AreEqual(authUnavailable ? 0 : 1, await db.StageAssignments.CountAsync(a => a.CaseStageId == finance.Id && a.ReleasedAtUtc == null));
         if (authUnavailable)
         {
-            Assert.IsTrue(await db.CaseAuditEntries.AnyAsync(a => a.CaseStageId == finance.Id &&
-                a.ActionCode == "operations.workflow.assignment.pending" && a.AfterJson!.Contains("AUTH_UNAVAILABLE")));
+            var pending = await db.CaseAuditEntries.AsNoTracking()
+                .Where(a => a.CaseStageId == finance.Id && a.ActionCode == "operations.workflow.assignment.pending")
+                .Select(a => a.AfterJson).SingleAsync();
+            using var receipt = JsonDocument.Parse(pending!);
+            Assert.AreEqual("AUTH_UNAVAILABLE", receipt.RootElement.GetProperty("reason").GetString());
             await new OperationsCaseStore(db, new EligibleOperators()).AssignStageAsync(new(operation.Id, finance.Id, actor), CancellationToken.None);
             Assert.AreEqual(1, await db.StageAssignments.CountAsync(a => a.CaseStageId == finance.Id && a.ReleasedAtUtc == null));
         }
