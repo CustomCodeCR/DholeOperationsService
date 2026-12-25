@@ -49,7 +49,7 @@ public static class OperationsCommercialRoutingScope
     public static ResolvedRoutingScope FromOpening(OperationsCase operation, IEnumerable<OperationsChecklistPolicy.Service> services,
         QuotedRoutingScope? accepted = null, IReadOnlyDictionary<string, Guid>? verifiedLocations = null,
         string[]? historicalCosts = null, string? verifiedTerm = null,
-        string? itineraryMode = null, string? itineraryTransport = null)
+        string? itineraryMode = null, string? itineraryTransport = null, bool modification = false)
     {
         var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
         string? Text(string key) => opening[key] is JsonValue value && !string.IsNullOrWhiteSpace(value.ToString())
@@ -98,8 +98,8 @@ public static class OperationsCommercialRoutingScope
         var codes = rows.Select(s => s.Code.Trim().ToUpperInvariant()).Distinct().ToArray();
         var costs = accepted?.CostDetailTypes ?? historicalCosts ?? [];
         bool Has(string code) => codes.Contains(code);
-        var pickup = accepted?.Pickup == true || term == "EXW" || rows.Any(s => OperationsOpeningDraftPolicy.IsPickupService(s.Code, s.Name));
-        var delivery = accepted?.Delivery == true || rows.Any(s => OperationsOpeningDraftPolicy.IsDeliveryService(s.Code, s.Name));
+        var pickup = (!modification && accepted?.Pickup == true) || term == "EXW" || rows.Any(s => OperationsOpeningDraftPolicy.IsPickupService(s.Code, s.Name));
+        var delivery = (!modification && accepted?.Delivery == true) || rows.Any(s => OperationsOpeningDraftPolicy.IsDeliveryService(s.Code, s.Name));
         var freight = accepted?.International == true || costs.Contains("Freight") || Has("INT_TRANSPORT") &&
             (accepted is null || !accepted.ServiceCodes.Contains("INT_TRANSPORT"));
         var customsDirection = direction;
@@ -114,9 +114,9 @@ public static class OperationsCommercialRoutingScope
                 _ => direction
             };
         }
-        var origin = accepted?.Origin == true || pickup || Has("PACKING") || costs.Contains("OriginCharge") ||
+        var origin = (!modification && accepted?.Origin == true) || pickup || Has("PACKING") || costs.Contains("OriginCharge") ||
             (customsDirection == "IMPORT" && Has("CUSTOMS_FOREIGN") || customsDirection == "EXPORT" && Has("CUSTOMS_CR"));
-        var destination = accepted?.Destination == true || delivery || Has("RECEPTION") || Has("STORAGE") || Has("INVENTORY_CONTROL") || Has("PICKING") ||
+        var destination = (!modification && accepted?.Destination == true) || delivery || Has("RECEPTION") || Has("STORAGE") || Has("INVENTORY_CONTROL") || Has("PICKING") ||
             Has("EXONERATION") || costs.Contains("DestinationCharge") ||
             (customsDirection == "IMPORT" && Has("CUSTOMS_CR") || customsDirection == "EXPORT" && Has("CUSTOMS_FOREIGN"));
         var review = new List<string>();
@@ -132,7 +132,7 @@ public static class OperationsCommercialRoutingScope
         return Resolve(new(1, term, Text("incotermName"), direction, shipment, transport, pol, poe,
             pod.Id != Guid.Empty || Text("pod") is not null ? pod : null, Text("carrierRoute"), Text("pickupAddress"),
             opening["pickupLocations"]?.ToJsonString(), opening["deliveryLocations"]?.ToJsonString(),
-            codes, costs, pickup, origin, freight, destination, delivery, delivery || costs.Contains("InlandTransport") || accepted?.Inland == true,
+            codes, costs, pickup, origin, freight, destination, delivery, delivery || costs.Contains("InlandTransport") || (!modification && accepted?.Inland == true),
             !freight && term is ("CFR" or "CIF"), review.ToArray()));
     }
 

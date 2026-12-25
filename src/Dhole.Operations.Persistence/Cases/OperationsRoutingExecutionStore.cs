@@ -35,7 +35,8 @@ public static class OperationsRoutingExecutionStore
         var plan = JsonSerializer.Deserialize<DynamicRoutingPlan>(route.PlanJson);
         if (plan is null || plan.Stages is null || plan.RequiresReview) return false;
         var hubs = plan.Stages.Where(s=>s.HubServiceLineId.HasValue).Select(s=>s.HubServiceLineId!.Value).Distinct().ToArray();
-        return hubs.Length == await db.CaseServiceLines.CountAsync(s=>s.CaseId==operation.Id && !s.RequiresPricingReview && hubs.Contains(s.Id),ct);
+        return hubs.Length == await db.CaseServiceLines.CountAsync(s=>s.CaseId==operation.Id && (!s.RequiresPricingReview ||
+            s.ReviewStatus == "RESOLVED_NO_PRICE_CHANGE" || s.ReviewStatus == "RESOLVED_MODIFIED") && hubs.Contains(s.Id),ct);
     }
     public static async Task<bool> TeamsValidAsync(OperationsDbContext db, Guid company, IEnumerable<Guid> teamIds, CancellationToken ct)
     {
