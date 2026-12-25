@@ -28,8 +28,8 @@ public sealed record OperationsCargoOverrides(decimal? PhysicalVolumeCbm = null,
         var physicalVolume = PhysicalVolumeCbm ?? totals.VolumeCbm;
         var physicalWeight = PhysicalWeightKg ?? totals.GrossKg;
         var volumetric = mode == "AIR" ? physicalVolume * 1_000_000m / airFactor : null;
-        var billableWeight = ChargeableWeightKg ?? (volumetric.HasValue && physicalWeight.HasValue
-            ? Math.Max(volumetric.Value, physicalWeight.Value) : physicalWeight ?? volumetric);
+        var billableWeight = ChargeableWeightKg ?? (mode != "AIR" ? physicalWeight :
+            volumetric.HasValue && physicalWeight.HasValue ? Math.Max(volumetric.Value, physicalWeight.Value) : null);
         var billableVolume = ChargeableVolumeCbm ?? (mode == "AIR" ? physicalVolume :
             OperationsCargoDetail.MaxKnown(PhysicalVolumeCbm ?? totals.ChargeableVolumeCbm ?? physicalVolume,
                 billableWeight / (kgPerCbm is > 0 ? kgPerCbm.Value : mode == "LTL" ? 330m : 500m)));
