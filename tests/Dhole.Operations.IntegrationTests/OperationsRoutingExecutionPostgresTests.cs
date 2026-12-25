@@ -23,7 +23,7 @@ public sealed class OperationsRoutingExecutionPostgresTests
     }
 
     [TestMethod]
-    public async Task ManualOpeningPersistsPreviewTeamAndChecklistWithoutQuote()
+    public async Task CifOpeningPersistsTransitPanamaAndCostaRicaWithoutOrigin()
     {
         var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
         if (string.IsNullOrWhiteSpace(connection)) Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
@@ -36,24 +36,29 @@ public sealed class OperationsRoutingExecutionPostgresTests
         var team = new OperationsTeam { CompanyId = operation.CompanyId, DepartmentCode = "TRANSITO", Name = "Tránsito",
             Members = [new OperationsTeamMember { UserId = actor, CapacityPoints = 2 },
                 new OperationsTeamMember { UserId = weightedOperator, CapacityPoints = 20 }] };
-        db.Teams.Add(team);
+        var panama = new OperationsTeam { CompanyId = operation.CompanyId, DepartmentCode = "PANAMA", Name = "Operaciones Panamá" };
+        var costaRica = new OperationsTeam { CompanyId = operation.CompanyId, DepartmentCode = "COSTA_RICA", Name = "Operaciones Costa Rica" };
+        db.Teams.AddRange(team, panama, costaRica);
         await db.SaveChangesAsync();
         var pol = new RoutingScopePoint(Guid.NewGuid(), "Shanghai", "CNSHA", "CN");
-        var poe = new RoutingScopePoint(Guid.NewGuid(), "Caldera", "CRCAL", "CR");
+        var poe = new RoutingScopePoint(Guid.NewGuid(), "Balboa", "PABLB", "PA");
+        var pod = new RoutingScopePoint(Guid.NewGuid(), "San José", "CRSJO", "CR");
         operation.OpeningDataJson = JsonSerializer.Serialize(new { incoterm = "CIF", operationDirection = "IMPORT",
-            polCatalogId = pol.Id, poeCatalogId = poe.Id });
+            polCatalogId = pol.Id, poeCatalogId = poe.Id, podCatalogId = pod.Id });
         var scope = OperationsCommercialRoutingScope.FromOpening(operation, []);
-        var points = new[] { pol, poe }.ToDictionary(p => p.Id,
-            p => new OperationsItineraryPolicy.Location(p.Id, p.Name, p.Country!, "CY"));
-        var plan = OperationsDynamicRoutingPlan.Build(operation, scope, [], points, [team], [], new HashSet<Guid>(), opening: true);
+        var points = new[] { pol, poe, pod }.ToDictionary(p => p.Id,
+            p => new OperationsItineraryPolicy.Location(p.Id, p.Name, p.Country!, p == pod ? "SD" : "CY"));
+        var plan = OperationsDynamicRoutingPlan.Build(operation, scope, [], points, [team, panama, costaRica], [], new HashSet<Guid>(), opening: true);
         Assert.IsFalse(plan.RequiresReview, string.Join(",", plan.ReviewReasons));
         var created = await new OperationsCaseStore(db, new EligibleOperators()).CreateManualAsync(new CreateManualCaseCommand(
             operation.CompanyId, Guid.NewGuid(), actor, "FCL", 1, 1m, actor, "CN", "CR", operation.OpeningDataJson,
             SendDirectlyToOrigin: true, Routing: new(plan, scope.Commercial, [], Guid.Empty)), CancellationToken.None);
         db.ChangeTracker.Clear();
         Assert.AreEqual(operation.Id, created.Id);
-        var persisted = await db.RoutingExecutionStages.SingleAsync(s => s.CaseId == created.Id);
-        Assert.AreEqual(plan.Stages[0].TeamId, persisted.TeamId);
+        var stages = await db.RoutingExecutionStages.Where(s => s.CaseId == created.Id).OrderBy(s => s.Sequence).ToArrayAsync();
+        CollectionAssert.AreEqual(new[] { "TRANSIT", "HUB", "DESTINATION" }, stages.Select(s => s.Kind).ToArray());
+        CollectionAssert.AreEqual(new[] { team.Id, panama.Id, costaRica.Id }, stages.Select(s => s.TeamId).ToArray());
+        var persisted = stages[0];
         Assert.AreEqual("READY", persisted.State);
         Assert.AreEqual(weightedOperator, persisted.AssigneeId);
         Assert.IsTrue(JsonSerializer.Deserialize<RoutingExecutionCheck[]>(persisted.ChecklistJson)!

@@ -1,5 +1,6 @@
 using Dhole.Operations.Application.Cases;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Dhole.Operations.Domain.Models;
 using Dhole.Operations.Domain.Services;
 using Dhole.Operations.Persistence.Audit;
@@ -32,7 +33,7 @@ public static class OperationsRoutingExecutionStore
         if ((await CurrentSnapshotAsync(db,operation,ct) ?? Guid.Empty) != route.SnapshotId ||
             route.Fingerprint != OperationsRoutingExecutionPolicy.Fingerprint(operation,route.SnapshotId)) return false;
         var plan = JsonSerializer.Deserialize<DynamicRoutingPlan>(route.PlanJson);
-        if (plan is null || plan.Stages is null) return false;
+        if (plan is null || plan.Stages is null || plan.RequiresReview) return false;
         var hubs = plan.Stages.Where(s=>s.HubServiceLineId.HasValue).Select(s=>s.HubServiceLineId!.Value).Distinct().ToArray();
         return hubs.Length == await db.CaseServiceLines.CountAsync(s=>s.CaseId==operation.Id && !s.RequiresPricingReview && hubs.Contains(s.Id),ct);
     }
@@ -155,28 +156,65 @@ public static class OperationsRoutingExecutionStore
                 new { status = previousStatus, stage.TeamId, assignmentIds = assignments.Where(a => a.CaseStageId == stage.Id).Select(a => a.Id) },
                 new { stage.Status, replacementTeamId = routing.Plan.Stages[0].TeamId });
         }
+        var error = await SaveOpeningPlanAsync(db, operation, routing, actor, ct);
+        return error ?? await ActivateAsync(db, operation, actor, ct, eligibility);
+    }
+
+    public static async Task<string?> SaveOpeningPlanAsync(OperationsDbContext db, OperationsCase operation,
+        OpeningRoutingPlan routing, Guid actor, CancellationToken ct)
+    {
+        var route = await db.RoutingExecutions.SingleOrDefaultAsync(r => r.CaseId == operation.Id, ct);
         var plan = routing.Plan with { CaseId = operation.Id, CaseVersion = operation.Version };
-        var existing = await db.RoutingExecutions.SingleOrDefaultAsync(r => r.CaseId == operation.Id, ct);
-        if (existing is null)
+        var materialize = !plan.RequiresReview && plan.Stages.Length > 0 && routing.Commercial is not null;
+        var prior = await db.RoutingExecutionStages.Where(s => s.CaseId == operation.Id && s.State != "SUPERSEDED").ToArrayAsync(ct);
+        if (route?.State == "COMPLETED") return "ROUTING_ALREADY_COMPLETED";
+        if (route?.State == "ACTIVE")
         {
-            existing = new OperationsRoutingExecution { CaseId = operation.Id };
-            db.RoutingExecutions.Add(existing);
+            if (!materialize || !OperationsRoutingExecutionPolicy.PrefixPreserved(prior, plan))
+                return "ROUTING_EXECUTED_PREFIX_IMMUTABLE";
+            foreach (var ready in prior.Where(s => s.State == "READY"))
+            {
+                var proposed = plan.Stages.Single(s => s.Id == ready.PlanStageId);
+                var previous = JsonSerializer.Deserialize<RoutingExecutionCheck[]>(ready.ChecklistJson) ?? [];
+                var current = OperationsRoutingExecutionPolicy.Checklist(proposed, routing.Commercial!, routing.Services);
+                if (!previous.Select(c => (c.Code, c.Blocking, c.TransitionOnly, c.RequiresActual)).ToHashSet()
+                    .SetEquals(current.Select(c => (c.Code, c.Blocking, c.TransitionOnly, c.RequiresActual))))
+                    return "ROUTING_ACTIVE_CHECKLIST_REVIEW_REQUIRED";
+            }
+        }
+        if (route is null)
+        {
+            route = new OperationsRoutingExecution { CaseId = operation.Id };
+            db.RoutingExecutions.Add(route);
         }
         else
         {
-            if (existing.State != "PREPARED") return "ROUTING_ALREADY_ACTIVE";
-            var prior = await db.RoutingExecutionStages.Where(s => s.CaseId == operation.Id && s.State != "SUPERSEDED").ToArrayAsync(ct);
-            if (prior.Any(s => s.State != "PENDING")) return "ROUTING_LEGACY_PROGRESS_REVIEW_REQUIRED";
-            foreach (var row in prior) { row.State = "SUPERSEDED"; row.Version++; }
+            var previous = JsonSerializer.Deserialize<DynamicRoutingPlan>(route.PlanJson);
+            var planUnchanged = previous is not null &&
+                JsonNode.DeepEquals(JsonSerializer.SerializeToNode(previous with { CaseVersion = plan.CaseVersion }), JsonSerializer.SerializeToNode(plan));
+            var pendingChecksUnchanged = prior.Where(row => row.State == "PENDING").All(row =>
+                materialize && plan.Stages.FirstOrDefault(s => s.Id == row.PlanStageId) is { } planned &&
+                JsonNode.DeepEquals(JsonNode.Parse(row.ChecklistJson),
+                    JsonSerializer.SerializeToNode(OperationsRoutingExecutionPolicy.Checklist(planned, routing.Commercial!, routing.Services))));
+            if (route.Fingerprint == OperationsRoutingExecutionPolicy.Fingerprint(operation, routing.SnapshotId) &&
+                planUnchanged && pendingChecksUnchanged) return null;
+
+            foreach (var row in prior.Where(s => s.State == "PENDING")) { row.State = "SUPERSEDED"; row.Version++; }
             await db.SaveChangesAsync(ct);
+            route.Version++;
         }
-        existing.SnapshotId = routing.SnapshotId;
-        existing.Fingerprint = OperationsRoutingExecutionPolicy.Fingerprint(operation, routing.SnapshotId);
-        existing.PlanJson = JsonSerializer.Serialize(plan);
-        AddStages(db, operation, plan.Stages, routing.Commercial, routing.Services);
+        route.SnapshotId = routing.SnapshotId;
+        route.Fingerprint = OperationsRoutingExecutionPolicy.Fingerprint(operation, routing.SnapshotId);
+        route.PlanJson = JsonSerializer.Serialize(plan);
+        if (materialize)
+            AddStages(db, operation, plan.Stages.Where(p => !prior.Any(s =>
+                s.State is ("READY" or "COMPLETED") && s.PlanStageId == p.Id)), routing.Commercial!, routing.Services);
+        OperationsAuditWriter.Case(db, operation.Id, null, actor, "operations.routing.plan.prepared", null,
+            new { route.Version, route.State, plan.ReviewReasons });
         await db.SaveChangesAsync(ct);
-        return await ActivateAsync(db, operation, actor, ct, eligibility);
+        return null;
     }
+
     public static async Task<string?> ActivateAsync(OperationsDbContext db, OperationsCase operation, Guid actor, CancellationToken ct, IOperationsAssignmentEligibility? eligibility = null)
     {
         var route = await db.RoutingExecutions.SingleOrDefaultAsync(r => r.CaseId == operation.Id,ct);

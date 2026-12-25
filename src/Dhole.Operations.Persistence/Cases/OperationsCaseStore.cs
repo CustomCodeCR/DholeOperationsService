@@ -166,7 +166,12 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             if (routingError is not null) throw new ArgumentException(routingError);
             operation.Version++;
         }
-        else if (input.Routing is null)
+        else if (input.Routing is { } routing)
+        {
+            var routingError = await OperationsRoutingExecutionStore.SaveOpeningPlanAsync(db, operation, routing, input.ActorUserId, ct);
+            if (routingError is not null) throw new ArgumentException(routingError);
+        }
+        else
         {
             await OperationsDestinationPlanning.ReconcileAsync(db, operation.Id, true, ct, creation: true);
             await db.SaveChangesAsync(ct);
@@ -781,7 +786,16 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         });
 
         await db.SaveChangesAsync(ct);
-        await OperationsDestinationPlanning.ReconcileAsync(db, operation.Id, true, ct, creation: true);
+        if (routeCountries is not null)
+        {
+            var routing = await OperationsOpeningRouting.ResolveAsync(db, operation,
+                (ids, _, token) => routeCountries.ResolveLocationsAsync(ids, token), ct);
+            await OperationsRoutingExecutionStore.SaveOpeningPlanAsync(db, operation, routing, input.ActorUserId, ct);
+        }
+        else
+        {
+            await OperationsDestinationPlanning.ReconcileAsync(db, operation.Id, true, ct, creation: true);
+        }
         await db.SaveChangesAsync(ct);
         await OperationsChecklistSynchronizer.ReconcileAsync(db, operation.Id, ct);
         await OperationsQuoteBindingSnapshot.EnqueueAsync(db, input.AcceptedOptionId, input.CompanyId,

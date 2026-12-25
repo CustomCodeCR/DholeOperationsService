@@ -37,6 +37,33 @@ public sealed class OperationsRouteCountryResolver : IOperationsRouteCountryReso
         return ReadVerifiedCountry(item.MetadataJson);
     }
 
+    public async Task<IReadOnlyDictionary<Guid, OperationsItineraryPolicy.Location>?> ResolveLocationsAsync(Guid[] ids, CancellationToken ct)
+    {
+        if (channel is null || ids.Length is < 1 or > 41 || ids.Contains(Guid.Empty)) return null;
+        var client = new ConfigCatalogGrpc.ConfigCatalogGrpcClient(channel);
+        try
+        {
+            var locations = await Task.WhenAll(ids.Select(async id =>
+            {
+                var response = await client.GetCatalogItemByIdAsync(
+                    new GetCatalogItemByIdGrpcRequest { CatalogItemId = id.ToString("D") },
+                    deadline: DateTime.UtcNow.AddSeconds(5), cancellationToken: ct);
+                var item = response.Item;
+                if (!response.Found || item is null || !item.IsActive || !Guid.TryParse(item.Id, out var actual) || actual != id ||
+                    !new[] { "pol", "poe", "pod" }.Any(role => IsRoleGroup(role, item.CatalogGroupSlug)) ||
+                    string.IsNullOrWhiteSpace(item.Name) || item.Name.Length > 250) return null;
+                var country = ReadVerifiedCountry(item.MetadataJson);
+                if (country is null) return null;
+                using var metadata = JsonDocument.Parse(item.MetadataJson);
+                var terminal = metadata.RootElement.TryGetProperty("terminalType", out var value) && value.ValueKind == JsonValueKind.String
+                    ? value.GetString()?.Trim().ToUpperInvariant() : null;
+                return terminal is "CY" or "APT" or "SD" ? new OperationsItineraryPolicy.Location(id, item.Name, country, terminal) : null;
+            }));
+            return locations.Any(l => l is null) ? null : locations.OfType<OperationsItineraryPolicy.Location>().ToDictionary(l => l.Id);
+        }
+        catch (Grpc.Core.RpcException) when (!ct.IsCancellationRequested) { return null; }
+    }
+
     public static bool IsRoleGroup(string role, string? group) =>
         role is ("pol" or "poe" or "pod") &&
         (string.Equals(group, role, StringComparison.OrdinalIgnoreCase) ||

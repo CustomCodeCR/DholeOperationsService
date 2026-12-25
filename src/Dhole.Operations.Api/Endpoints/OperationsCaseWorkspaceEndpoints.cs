@@ -561,7 +561,7 @@ public static class OperationsCaseWorkspaceEndpoints
         // commercial snapshot, CRM executive and validated workflow are immutable here.
         api.MapPatch("/cases/{id:guid}", async (
             Guid id, UpdateCaseRequest request, HttpContext http,
-            OperationsCaseAccess access, OperationsDbContext db, OperationsCrmAccountResolver crm, OperationsOpeningCatalogValidator catalog, IHttpClientFactory clients, IConfiguration configuration, CancellationToken ct) =>
+            OperationsCaseAccess access, OperationsDbContext db, OperationsCrmAccountResolver crm, OperationsOpeningCatalogValidator catalog, IHttpClientFactory clients, IConfiguration configuration, OperationsItineraryCatalog itineraryCatalog, CancellationToken ct) =>
         {
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null || !await CanEditApertureAsync(
@@ -730,9 +730,6 @@ public static class OperationsCaseWorkspaceEndpoints
                 if (outcome.Error is not null) return outcome.Error;
                 cargoChanged = outcome.Changed;
             }
-            var routingPlan = await db.RoutingExecutions.SingleOrDefaultAsync(r=>r.CaseId==id,ct);
-            if (routingPlan is not null && !await OperationsRoutingExecutionStore.CurrentAsync(db,operation,routingPlan,ct))
-                OperationsAuditWriter.Case(db,id,null,actor.Value,"operations.routing.review.required",null,new {routingPlan.Version,reason="ROUTING_INPUT_CHANGED"});
             operation.Version++;
             operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
             OperationsAuditWriter.Case(db, id, null, actor.Value, "operations.case.updated",
@@ -747,6 +744,10 @@ public static class OperationsCaseWorkspaceEndpoints
             try
             {
                 await db.SaveChangesAsync(ct);
+                var routing = await OperationsOpeningRouting.ResolveAsync(db, itineraryCatalog, operation,
+                    http.Request.Headers.Authorization.ToString(), ct);
+                var routingError = await OperationsRoutingExecutionStore.SaveOpeningPlanAsync(db, operation, routing, actor.Value, ct);
+                if (routingError is not null) return Results.Conflict(new { code = routingError, routing.Plan.ReviewReasons });
                 if (before.ModalityCode != operation.ModalityCode)
                 {
                     await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);

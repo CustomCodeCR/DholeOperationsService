@@ -171,8 +171,8 @@ public static class OperationsEndpoints
 
         api.MapPost("/cases", async (
             NewCaseRequest request, HttpContext http, CreateManualCaseHandler handler,
-            OperationsCaseAccess access, OperationsCrmAccountResolver crm, OperationsOpeningCatalogValidator catalogValidator, AssignStageHandler originAssigner, OperationsDbContext db,
-            ILoggerFactory loggerFactory, IHttpClientFactory clients, IConfiguration configuration, OperationsItineraryCatalog itineraryCatalog, CancellationToken ct) =>
+            OperationsCaseAccess access, OperationsCrmAccountResolver crm, OperationsOpeningCatalogValidator catalogValidator, OperationsDbContext db,
+            IHttpClientFactory clients, IConfiguration configuration, OperationsItineraryCatalog itineraryCatalog, CancellationToken ct) =>
         {
             var actor = OperationsCaseAccess.UserId(http.User);
             var company = await access.ResolveCompanyIdAsync(http.User, ct);
@@ -244,30 +244,16 @@ public static class OperationsEndpoints
                         initialCargo=new(initial.EquipmentIds,detail with { Lines=validated.Lines! });
                     }
                 }
-                var routing = configuration.GetValue<bool>("OperationsRoutingExecution:Enabled")
-                    ? await OperationsOpeningRouting.ResolveAsync(db, itineraryCatalog, new OperationsCase {
+                var routing = await OperationsOpeningRouting.ResolveAsync(db, itineraryCatalog, new OperationsCase {
                         CompanyId = request.CompanyId, ModalityCode = request.ModalityCode, OpeningDataJson = openingData,
                         OriginCountryCode = request.OriginCountryCode, DestinationCountryCode = request.DestinationCountryCode
-                    }, http.Request.Headers.Authorization.ToString(), ct, draft: true)
-                    : null;
+                    }, http.Request.Headers.Authorization.ToString(), ct, draft: true);
                 var result = await handler.HandleAsync(
                     new CreateManualCaseCommand(request.CompanyId,
                         request.AccountId, crmAccount.ExecutiveUserId!.Value, request.ModalityCode,
                         request.Priority, request.ComplexityPoints, actor.Value,
                         request.OriginCountryCode, request.DestinationCountryCode,
                         openingData, SendDirectlyToOrigin: true, QuoteRateId: request.QuoteRateId, InitialCargo: initialCargo, Routing: routing), ct);
-                if (routing is null)
-                {
-                    try
-                    {
-                        await originAssigner.HandleAsync(new AssignStageCommand(result.Id, result.InitialStageId, actor.Value), ct);
-                    }
-                    catch (Exception ex) when (ex is not OperationCanceledException)
-                    {
-                        loggerFactory.CreateLogger("OperationsManualOrigin").LogWarning(ex,
-                            "Origin assignment pending for {CaseId}; worker will reconcile", result.Id);
-                    }
-                }
                 return Results.Created($"/api/operations/cases/{result.Id}", result);
             }
             catch (ArgumentException e) { return Results.BadRequest(new { error = e.Message }); }
