@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "1.37.0",
-  "ecosystemVersion": "7.39.0",
-  "releaseId": "DH-20261225-COMMERCIAL-DISCREPANCY-7390",
+  "version": "1.38.0",
+  "ecosystemVersion": "7.40.0",
+  "releaseId": "DH-20261225-CARGO-MEASUREMENTS-7400",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261225-COMMERCIAL-DISCREPANCY-7390"
+  "businessReleaseId": "DH-20261225-CARGO-MEASUREMENTS-7400"
 }

@@ -8,7 +8,7 @@ namespace Dhole.Operations.Domain.Services;
 public static class OperationsCargoCommercialEvidence
 {
     public record Profile(long? Packages, decimal? GrossKg, decimal? VolumeCbm,
-        string? Dimensions, string? Stackability, decimal? ChargeableKg, long? OverweightUnits);
+        string? Dimensions, string? Stackability, decimal? ChargeableKg, long? OverweightUnits, decimal? ChargeableVolumeCbm = null);
 
     private static string N(decimal n) => n.ToString("0.######", CultureInfo.InvariantCulture);
     private static JsonElement Get(JsonElement row, string name) =>
@@ -55,8 +55,8 @@ public static class OperationsCargoCommercialEvidence
             Number(cargo,"weightKg") is > 0 and var weight ? weight : null,
             Number(cargo,"volumeCbm") is > 0 and var volume ? volume : null,
             DimensionsOf(sizes.ToArray(),false),DimensionsOf(sizes.ToArray(),true),
-            Number(cargo,"airChargeableWeightKg") is > 0 and var chargeable ? chargeable : null,
-            overweight is >= 0 and <= long.MaxValue ? (long)overweight : null);
+            (Number(cargo,"chargeableWeightKg") ?? Number(cargo,"airChargeableWeightKg")) is > 0 and var chargeable ? chargeable : null,
+            overweight is >= 0 and <= long.MaxValue ? (long)overweight : null, Number(cargo,"chargeableVolumeCbm"));
     }
 
     public record DraftLine(long Quantity, decimal GrossKg, decimal LengthCm, decimal WidthCm,
@@ -107,10 +107,10 @@ public static class OperationsCargoCommercialEvidence
         return offset==weights.Length ? result.ToArray() : null;
     }
 
-    public static Profile Actual(OperationsCargoDetail.Detail detail, IReadOnlySet<Guid> equipmentIds, decimal? overweightThreshold)
+    public static Profile Actual(OperationsCargoDetail.Detail detail, IReadOnlySet<Guid> equipmentIds, decimal? overweightThreshold, OperationsCargoOverrides? measurements = null, decimal? kgPerCbm = null)
     {
         var rows = OperationsCargoDetail.Validate(detail,equipmentIds);
-        var totals = OperationsCargoDetail.Sum(rows,detail.Modality,detail.AirFactor);
+        var totals = (measurements ?? new()).Apply(OperationsCargoDetail.Sum(rows,detail.Modality,detail.AirFactor),detail.Modality,detail.AirFactor,kgPerCbm);
         var sizes = rows.Select(row =>
         {
             var s = row.Line.Size;
@@ -124,6 +124,6 @@ public static class OperationsCargoCommercialEvidence
             if (weights.All(w => w.HasValue)) overweight = weights.LongCount(w => w > overweightThreshold);
         }
         return new(rows.Length > 0 ? totals.Packages : null,totals.GrossKg,totals.VolumeCbm,
-            DimensionsOf(sizes,false),DimensionsOf(sizes,true),totals.ChargeableKg,overweight);
+            DimensionsOf(sizes,false),DimensionsOf(sizes,true),totals.ChargeableKg,overweight,totals.ChargeableVolumeCbm);
     }
 }

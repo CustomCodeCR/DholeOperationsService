@@ -6,6 +6,23 @@ namespace Dhole.Operations.UnitTests;
 [TestClass]
 public sealed class OperationsCargoDetailTests
 {
+    [TestMethod]
+    [DataRow("LCL")]
+    [DataRow("LTL")]
+    [DataRow("AIR")]
+    public void ManualCommercialMeasuresDoNotChangeThePhysicalTotals(string mode)
+    {
+        var source = Sum(Validate(new Detail(mode, 6000m, [NewLine()]), new HashSet<Guid>()), mode, 6000m);
+        var automatic = new OperationsCargoOverrides().Apply(source, mode, 6000m);
+        var manual = new OperationsCargoOverrides(ChargeableVolumeCbm: 8m, ChargeableWeightKg: 850m)
+            .Apply(source, mode, 6000m);
+        Assert.AreEqual(automatic.GrossKg, manual.GrossKg);
+        Assert.AreEqual(automatic.VolumeCbm, manual.VolumeCbm);
+        Assert.AreEqual(8m, manual.ChargeableVolumeCbm);
+        Assert.AreEqual(850m, manual.ChargeableKg);
+        Assert.AreEqual(automatic, new OperationsCargoOverrides().Apply(source, mode, 6000m));
+    }
+
     private static Line NewLine(Guid? equipment=null) => new(Guid.NewGuid(),equipment,null,null,"Carga",null,"BOX","Caja",
         3,new(350,"KG"),new(300,"KG"),null,new(120,100,150,"CM"),true);
 

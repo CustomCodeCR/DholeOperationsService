@@ -25,7 +25,7 @@ public static class OperationsCargoDetail
     }
     public record Totals(long Packages, decimal? GrossKg, decimal? NetKg, decimal? VolumeCbm,
         long? Stackable, long? NonStackable, IReadOnlyDictionary<string,long> PackagesByType,
-        decimal? VolumetricKg, decimal? ChargeableKg)
+        decimal? VolumetricKg, decimal? ChargeableKg, decimal? ChargeableVolumeCbm = null)
     {
         public decimal? GrossLb => GrossKg / 0.45359237m;
         public decimal? NetLb => NetKg / 0.45359237m;
@@ -59,7 +59,9 @@ public static class OperationsCargoDetail
 
     public static string Modality(string modality, JsonObject opening) =>
         (opening["shipmentType"]?.ToString() ?? modality).ToUpperInvariant() switch
-        { "AEREO" or "AÉREO" or "AIR" or "AIRCONSOL" => "AIR", var m => m };
+        { "AEREO" or "AÉREO" or "AIR" or "AIRCONSOL" => "AIR",
+          "LCL" when OperationsOriginTransport.Normalize(opening["transportType"]?.ToString(), "LCL") == "AIR" => "AIR",
+          var m => m };
     public static bool IsFull(string modality) => modality is "FCL" or "FTL";
 
     // LCL and AIR use the same loose cargo line contract. Preserve every identifier,
@@ -134,7 +136,7 @@ public static class OperationsCargoDetail
         CalculatedLine[] rows;
         try { rows=Validate(detail,equipment.Select(e=>e.Id).ToHashSet()); }
         catch (ArgumentException) { return opening; } // legacy incompatibility remains visible in cargo validation
-        var totals=Sum(rows,detail.Modality,detail.AirFactor);
+        var totals=OperationsCargoOverrides.Read(opening).Apply(Sum(rows,detail.Modality,detail.AirFactor),detail.Modality,detail.AirFactor);
         opening["packageCount"]=totals.Packages;opening["actualWeightKg"]=totals.GrossKg;
         opening["actualWeightValue"]=totals.GrossKg;opening["actualWeightUnit"]=totals.GrossKg.HasValue?"KG":null;
         opening["volumeCbm"]=totals.VolumeCbm;opening["volumeValue"]=totals.VolumeCbm;
@@ -206,6 +208,9 @@ public static class OperationsCargoDetail
         }).ToArray();
     }
 
+    internal static decimal? MaxKnown(decimal? a, decimal? b) =>
+        a.HasValue && b.HasValue ? Math.Max(a.Value, b.Value) : a ?? b;
+
     public static Totals Sum(IEnumerable<CalculatedLine> source, string modality, decimal airFactor)
     {
         var rows = source.ToArray();
@@ -214,11 +219,18 @@ public static class OperationsCargoDetail
         var gross = SumKnown(x => x.GrossKg);
         var cbm = SumKnown(x => x.VolumeCbm);
         decimal? volumetric = modality == "AIR" && cbm.HasValue ? cbm.Value * 1_000_000m / airFactor : null;
+        var reserved = modality is "LCL" or "LTL" ? SumKnown(row =>
+        {
+            if (row.Line.Size is not { Height: decimal height, Unit: string unit }) return row.VolumeCbm;
+            var cm = height * (unit switch { "M" => 100m, "CM" => 1m, "MM" => .1m, "IN" => 2.54m, "FT" => 30.48m, _ => 0m });
+            return cm > 0 && (row.Line.Stackable == false || cm >= 177.8m)
+                ? row.VolumeCbm * Math.Max(cm, 266m) / cm : row.VolumeCbm;
+        }) : null;
         return new(rows.Sum(x => (long)x.Line.Quantity),gross,SumKnown(x => x.NetKg),cbm,
             rows.Length > 0 && rows.All(x => x.Line.Stackable.HasValue) ? rows.Where(x => x.Line.Stackable == true).Sum(x => (long)x.Line.Quantity) : null,
             rows.Length > 0 && rows.All(x => x.Line.Stackable.HasValue) ? rows.Where(x => x.Line.Stackable == false).Sum(x => (long)x.Line.Quantity) : null,
             rows.Where(x => x.Line.PackageCode is not null).GroupBy(x => x.Line.PackageCode!).ToDictionary(g => g.Key,g => g.Sum(x => (long)x.Line.Quantity)),
-            volumetric,volumetric.HasValue && gross.HasValue ? Math.Max(volumetric.Value,gross.Value) : null);
+            volumetric,volumetric.HasValue && gross.HasValue ? Math.Max(volumetric.Value,gross.Value) : null, reserved);
     }
 
     public static bool PreservesEquipment(Detail? detail, JsonObject before, JsonObject after)
