@@ -168,8 +168,11 @@ public static class OperationsRoutingExecutionEndpoints
                 if(next is not null)
                 {
                     next.Status="READY"; next.StartedAtUtc=now; next.Version++;
-                    next.AssigneeId = await OperationsRoutingExecutionStore.AssignOperatorAsync(db, operation, next,
-                        http.RequestServices?.GetService<IOperationsAssignmentEligibility>(), ct);
+                    var eligibility = http.RequestServices.GetService<IOperationsAssignmentEligibility>();
+                    if (next.AssigneeId is not Guid owner || eligibility is null ||
+                        !await db.TeamMembers.AnyAsync(m => m.TeamId == next.TeamId && m.UserId == owner && m.IsAvailable, ct) ||
+                        !await eligibility.IsEligibleAsync(owner, ct))
+                        next.AssigneeId = await OperationsRoutingExecutionStore.AssignOperatorAsync(db, operation, next, eligibility, ct);
                 }
                 else route.State="COMPLETED";
                 await db.SaveChangesAsync(ct);
@@ -182,6 +185,8 @@ public static class OperationsRoutingExecutionEndpoints
             await tx.CommitAsync(ct);
             return Results.Ok(new {caseId=id,caseVersion=operation.Version,stageVersion=stage.Version,state=stage.Status,routeState=route.State});
         }
+        catch(HttpRequestException){return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);}
+        catch(OperationCanceledException) when (!ct.IsCancellationRequested){return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);}
         catch(DbUpdateConcurrencyException){return Results.Conflict(new {code="OPERATIONS_CASE_VERSION_CONFLICT"});}
         catch(PostgresException e) when(e.SqlState is "40001" or "40P01"){return Results.Conflict(new {code="OPERATIONS_CASE_VERSION_CONFLICT"});}
         catch(DbUpdateException e) when(e.InnerException is PostgresException p && p.SqlState is "23505" or "40001" or "40P01")

@@ -21,7 +21,6 @@ internal static class OperationsRoutingReconciliationJob
         var candidates = await OperationsRoutingReconciliation.Active(db).AsNoTracking().OrderBy(c => c.Idtra).ThenBy(c => c.Id)
             .Select(c => new Candidate(c.Id, c.Idtra, c.Version)).ToArrayAsync(ct);
         var initial = await ProcessAsync(services, candidates, ct);
-        var verification = await ProcessAsync(services, candidates, ct);
         var resolver = scope.ServiceProvider.GetRequiredService<IOperationsRouteCountryResolver>();
         var draftPrepared = await PrepareDraftAsync(db, resolver, draftCaseId, ct);
         db.ChangeTracker.Clear();
@@ -46,7 +45,26 @@ internal static class OperationsRoutingReconciliationJob
             evidence.Add(new { row.Idtra, row.Version, audit, outboxCount = outbox.Length,
                 streamPublished = outbox.Length > 0 && outbox.All(at => at.HasValue) });
         }
-        Console.WriteLine(JsonSerializer.Serialize(new { initial, verification, draft, draftPrepared, evidence,
+        var verification = await ProcessAsync(services, candidates, ct);
+        var pending = verification.Where(r => r.Result != "CORRECTO").Select(r => r.CaseId).ToArray();
+        var caseFacts = await db.Cases.AsNoTracking().Where(c => pending.Contains(c.Id))
+            .Select(c => new { c.Id, c.Idtra, c.OpeningDataJson, c.OriginCountryCode, c.DestinationCountryCode }).ToArrayAsync(ct);
+        var routeFacts = await db.ItineraryLegs.AsNoTracking().Where(l => pending.Contains(l.CaseId) && l.Status != "CANCELLED")
+            .OrderBy(l => l.Sequence).Select(l => new { l.CaseId, l.Id, l.FromLocationId, l.ToLocationId, l.FromLabel, l.ToLabel,
+                l.TransportCode, l.DestinationKind, l.Status, l.TransitStageId, l.DestinationStageId }).ToArrayAsync(ct);
+        var workspaceFacts = await db.CaseStages.AsNoTracking().Where(s => pending.Contains(s.CaseId) &&
+            s.DepartmentCode != "APERTURAS" && s.DepartmentCode != "DOCUMENTACION" && s.DepartmentCode != "FINANZAS")
+            .Select(s => new { s.CaseId, s.Id, s.DepartmentCode, s.Status, s.TeamId }).ToArrayAsync(ct);
+        var missingEvidence = caseFacts.Select(record =>
+        {
+            var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(record.OpeningDataJson));
+            return new { record.Idtra, record.OriginCountryCode, record.DestinationCountryCode,
+                opening = new[] { "incoterm", "incotermName", "operationDirection", "shipmentType", "transportType",
+                    "pol", "poe", "pod", "polCatalogCode", "poeCatalogCode", "podCatalogCode", "entryCountryCode" }
+                    .ToDictionary(k => k, k => opening[k]?.ToString()),
+                itinerary = routeFacts.Where(l => l.CaseId == record.Id), workspaces = workspaceFacts.Where(s => s.CaseId == record.Id) };
+        });
+        Console.WriteLine(JsonSerializer.Serialize(new { initial, verification, draft, draftPrepared, evidence, missingEvidence,
             idempotent = verification.All(row => !row.Changed) }, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
     }
 

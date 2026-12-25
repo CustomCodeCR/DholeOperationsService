@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using Dhole.Config.Contracts.Grpc;
 using Dhole.Operations.Application.Cases;
@@ -80,24 +82,22 @@ public sealed class OperationsRouteCountryResolver : IOperationsRouteCountryReso
                 var anchor = anchors.SingleOrDefault(a => a.Id == id);
                 if (anchor is null || string.IsNullOrWhiteSpace(anchor.Label) || anchor.Label.Length > 250) return null;
                 var role = anchor.Role.ToLowerInvariant();
-                var matches = new List<Guid>();
-                foreach (var group in new[] { role, "land-" + role })
-                {
-                    var response = await client.ResolveCatalogItemAsync(new ResolveCatalogItemGrpcRequest
+                var groups = await Task.WhenAll(new[] { role, "land-" + role }.Select(group =>
+                    client.GetActiveCatalogItemsByGroupAsync(new GetActiveCatalogItemsByGroupGrpcRequest
                     {
-                        CatalogGroupSlug = group,
-                        Value = anchor.Label
-                    }, deadline: DateTime.UtcNow.AddSeconds(5), cancellationToken: ct);
-                    var item = response.Item;
-                    // Reject fuzzy Config results for historical recovery.
-                    if (response.Found && item is not null && item.IsActive && IsRoleGroup(role, item.CatalogGroupSlug) &&
-                        new[] { item.Name, item.Value, item.Code, item.Slug }.Any(value =>
-                            string.Equals(value?.Trim(), anchor.Label.Trim(), StringComparison.OrdinalIgnoreCase)) &&
-                        (anchor.CountryCode is null || anchor.CountryCode == ReadVerifiedCountry(item.MetadataJson)) &&
-                        Guid.TryParse(item.Id, out var canonicalId))
-                        matches.Add(canonicalId);
-                }
-                if (matches.Distinct().ToArray() is not [var matched]) return null;
+                        CatalogGroupSlug = group
+                    }, deadline: DateTime.UtcNow.AddSeconds(5), cancellationToken: ct).ResponseAsync));
+                var candidates = groups.SelectMany(g => g.Items).Where(item => item.IsActive &&
+                    IsRoleGroup(role, item.CatalogGroupSlug) &&
+                    (anchor.CountryCode is null || anchor.CountryCode == ReadVerifiedCountry(item.MetadataJson))).ToArray();
+                var label = NormalizeLocation(anchor.Label);
+                var code = NormalizeLocation(anchor.Code);
+                var matches = candidates.Where(i => code.Length > 0 && NormalizeLocation(i.Code) == code).ToArray();
+                if (matches.Length == 0 && label.Length > 0)
+                    matches = candidates.Where(i => new[] { i.Name, i.Value, i.Code, i.Slug }
+                        .Any(value => NormalizeLocation(value) == label)).ToArray();
+                if (matches.Select(i => i.Id).Distinct().ToArray() is not [var match] || !Guid.TryParse(match, out var matched))
+                    return null;
                 var verified = await ResolveLocationsAsync([matched], ct);
                 if (verified is null) return null;
                 result.Add(id, verified[matched] with { Id = id, CanonicalId = matched });
@@ -106,6 +106,9 @@ public sealed class OperationsRouteCountryResolver : IOperationsRouteCountryReso
         }
         catch (Grpc.Core.RpcException) when (!ct.IsCancellationRequested) { return null; }
     }
+
+    private static string NormalizeLocation(string? value) => string.Concat((value ?? "").Normalize(NormalizationForm.FormD)
+        .Where(c => CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.NonSpacingMark && char.IsLetterOrDigit(c))).ToUpperInvariant();
 
     public static bool IsRoleGroup(string role, string? group) =>
         role is ("pol" or "poe" or "pod") &&

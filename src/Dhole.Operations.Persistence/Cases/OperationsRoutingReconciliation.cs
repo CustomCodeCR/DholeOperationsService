@@ -204,7 +204,7 @@ public static class OperationsRoutingReconciliation
         if (current is null || current.Status is not ("READY" or "IN_PROGRESS"))
             return (null, "LEGACY_CURRENT_WORKSPACE_UNVERIFIED");
         var legs = await db.ItineraryLegs.AsNoTracking().Where(l => l.CaseId == operation.Id && l.Status != "CANCELLED").ToArrayAsync(ct);
-        var mapped = new Dictionary<int, (OperationsCaseStage Legacy, DynamicRoutingStage Stage, string Checklist, string? Destination)>();
+        var mapped = new Dictionary<int, (OperationsCaseStage Legacy, DynamicRoutingStage Stage, string Checklist, string? Destination, string Status)>();
         var skipped = new List<OperationsCaseStage>();
         foreach (var row in legacy)
         {
@@ -215,10 +215,11 @@ public static class OperationsRoutingReconciliation
                 p.Kind is ("HUB" or "DESTINATION") && ownsLeg.Any(l => l.DestinationStageId == row.Id && l.Id == p.LegId) ||
                 p.Kind == "ORIGIN" && row.DepartmentCode == p.Department && ownsLeg.Length == 0 && p.LocationId == routing.Commercial!.Pol.Id
             ).Where(p => p.Department == row.DepartmentCode).ToArray();
-            if (!used)
+            if (!used && (row.Status is not ("PENDING" or "WAITING_ARRIVAL") || row.StartedAtUtc.HasValue || row.CompletedAtUtc.HasValue))
+                return (null, "LEGACY_CONCURRENT_OR_FINISHED_WORKSPACE:" + row.Id);
+            if (!used && matches.Length == 0)
             {
-                if (row.Status is not ("PENDING" or "WAITING_ARRIVAL") || row.StartedAtUtc.HasValue || row.CompletedAtUtc.HasValue ||
-                    ownsLeg.Length != 0 || await OperationsRoutingExecutionStore.HasProgressAsync(db, operation.Id, [row], ct))
+                if (ownsLeg.Length != 0 || await OperationsRoutingExecutionStore.HasProgressAsync(db, operation.Id, [row], ct))
                     return (null, "LEGACY_FUTURE_WORKSPACE_HAS_EVIDENCE:" + row.Id);
                 skipped.Add(row);
                 continue;
@@ -249,10 +250,11 @@ public static class OperationsRoutingReconciliation
                 if (saved.Values.SingleOrDefault() is { } progress)
                     destination = OperationsDestinationCommonPolicy.Serialize(new() { ["routing"] = progress });
             }
-            mapped.Add(match.Sequence, (row, match, JsonSerializer.Serialize(checks), destination));
+            mapped.Add(match.Sequence, (row, match, JsonSerializer.Serialize(checks), destination, used ? row.Status : "PENDING"));
         }
-        if (!mapped.Keys.Order().SequenceEqual(Enumerable.Range(1, mapped.Count)) ||
-            !mapped.TryGetValue(mapped.Count, out var active) || active.Legacy.Id != current.Id)
+        var executed = mapped.Where(x => x.Value.Status != "PENDING").Select(x => x.Key).Order().ToArray();
+        if (!executed.SequenceEqual(Enumerable.Range(1, executed.Length)) ||
+            !mapped.TryGetValue(executed.Length, out var active) || active.Legacy.Id != current.Id)
             return (null, "LEGACY_EXECUTED_PREFIX_DIFFERS:" + current.Id);
 
         var ids = legacy.Select(s => s.Id).ToArray();
@@ -276,12 +278,12 @@ public static class OperationsRoutingReconciliation
         foreach (var assignment in assignments) assignment.ReleasedAtUtc = now;
         await db.SaveChangesAsync(ct);
 
-        foreach (var (row, match, checklist, destination) in mapped.Values)
+        foreach (var (row, match, checklist, destination, status) in mapped.Values)
         {
             var previous = assignments.SingleOrDefault(a => a.CaseStageId == row.Id);
             var team = row.Status == "COMPLETED" ? row.TeamId : match.TeamId;
             var assignee = previous?.UserId;
-            if (row.Id == current.Id && assignee is Guid user && (
+            if (status != "COMPLETED" && assignee is Guid user && (
                 !await db.TeamMembers.AnyAsync(m => m.TeamId == team && m.UserId == user && m.IsAvailable, ct) ||
                 !await eligibility.IsEligibleAsync(user, ct))) assignee = null;
             var planJson = JsonSerializer.Serialize(match);
@@ -289,7 +291,7 @@ public static class OperationsRoutingReconciliation
             var updated = await db.Database.ExecuteSqlInterpolatedAsync($"""
                 UPDATE operations.operations_case_stages
                 SET is_routing_stage = true, plan_stage_id = {match.Id}, sequence = {match.Sequence},
-                    kind = {match.Kind}, team_id = {team}, assignee_id = {assignee},
+                    kind = {match.Kind}, team_id = {team}, assignee_id = {assignee}, status = {status},
                     plan_json = CAST({planJson} AS jsonb), checklist_json = CAST({checklist} AS jsonb),
                     destination_common_json = CAST({destination} AS jsonb), version = version + 1
                 WHERE id = {row.Id} AND version = {row.Version} AND NOT is_routing_stage

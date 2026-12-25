@@ -8,10 +8,10 @@ namespace Dhole.Operations.Api.Endpoints;
 internal static class OperationsOpeningRouting
 {
     internal static async Task<OpeningRoutingPlan> ResolveAsync(OperationsDbContext db, OperationsItineraryCatalog catalog,
-        OperationsCase operation, string authorization, CancellationToken ct, bool draft = false, bool historical = false)
+        OperationsCase operation, string authorization, CancellationToken ct, bool draft = false)
     {
         return await Persistence.Cases.OperationsOpeningRouting.ResolveAsync(db, operation,
-            (ids, anchors, token) => catalog.ResolveAsync(ids, authorization, token, anchors), ct, draft, historical);
+            (ids, anchors, token) => catalog.ResolveAsync(ids, authorization, token, anchors), ct, draft);
     }
 
     internal static object Project(OpeningRoutingPlan routing) => new

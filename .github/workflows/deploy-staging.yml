@@ -30,7 +30,7 @@ env:
   # Read-only acceptance of the separately reported Panama transfer regression.
   OPERATIONS_ARRIVAL_NOTICE_QA_CASE_ID: '7526575a-3b36-49ff-9f17-8f79524078e4'
   OPERATIONS_TRANSIT_HANDOFF_QA_CASE_ID: '5e5258a6-a5a1-4b64-8eee-397c72ad10bd'
-  # Evidence from the reported expediente, read-only and confined to staging.
+  # Prepare the reported draft without activating its stages, confined to staging.
   OPERATIONS_ROUTING_QA_CASE_ID: 'c344a359-7ba8-416f-b85e-c7a330dcec33'
   DHOLE_NETWORK: dhole-staging
   COMPOSE_PROJECT: dhole-staging
@@ -280,7 +280,7 @@ jobs:
           test -f "$source"
           printf '%s' "$REPORT_RECIPIENT" | base64 --decode > "$RUNNER_TEMP/routing-recipient.pem"
           recipient_digest="$(openssl x509 -in "$RUNNER_TEMP/routing-recipient.pem" -outform DER | sha256sum | cut -d' ' -f1)"
-          [[ "$recipient_digest" == "61f12188679aff7c3f590ba1a9a1c2804220122fc24ef2487dc07c06bef60ace" ]]
+          [[ "$recipient_digest" == "e0bd38eaf2ee24c724b6301ce9f8aa3cd45f8d0b417cf70f6d7756e8799048da" ]]
           openssl cms -encrypt -binary -aes-256-gcm -in "$source" -outform DER \
             -out "$RUNNER_TEMP/routing-reconciliation.cms" \
             -recip "$RUNNER_TEMP/routing-recipient.pem" -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256

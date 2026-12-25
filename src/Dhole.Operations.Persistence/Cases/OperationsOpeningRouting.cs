@@ -52,7 +52,12 @@ public static class OperationsOpeningRouting
                 foreach (var role in new[] { "pol", "poe", "pod" })
                 {
                     // A registered name may correspond to an edited terminal. Resolve it in Config.
-                    if (string.IsNullOrWhiteSpace(opening[role]?.ToString())) Fill(role + "CatalogId", quotedRoute[role + "Id"]);
+                    if (string.IsNullOrWhiteSpace(opening[role]?.ToString()) || string.Equals(opening[role]?.ToString(),
+                        quotedRoute[role + "Name"]?.ToString(), StringComparison.OrdinalIgnoreCase))
+                    {
+                        Fill(role + "CatalogId", quotedRoute[role + "Id"]);
+                        Fill(role + "CatalogCode", quotedRoute[role + "Code"]);
+                    }
                     Fill(role, quotedRoute[role + "Name"]);
                 }
             }
@@ -80,15 +85,23 @@ public static class OperationsOpeningRouting
             var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(facts.OpeningDataJson));
             var missing = new[] { ("pol", operation.OriginCountryCode), ("poe", opening["entryCountryCode"]?.ToString()),
                     ("pod", operation.DestinationCountryCode) }
-                .Where(point => !string.IsNullOrWhiteSpace(opening[point.Item1]?.ToString()) &&
+                .Where(point => (!string.IsNullOrWhiteSpace(opening[point.Item1]?.ToString()) ||
+                    !string.IsNullOrWhiteSpace(opening[point.Item1 + "CatalogCode"]?.ToString())) &&
                     (!Guid.TryParse(opening[point.Item1 + "CatalogId"]?.ToString(), out var id) || id == Guid.Empty))
                 .Select(point => new OperationsItineraryPolicy.RouteAnchor(Guid.NewGuid(), point.Item1.ToUpperInvariant(),
-                    opening[point.Item1]!.ToString().Trim(), OperationsOriginRouting.Country(point.Item2, null))).ToArray();
+                    opening[point.Item1]?.ToString().Trim() ?? opening[point.Item1 + "CatalogCode"]!.ToString(),
+                    OperationsOriginRouting.Country(point.Item2, null), opening[point.Item1 + "CatalogCode"]?.ToString())).ToArray();
             if (missing.Length > 0)
             {
-                var verified = await resolveLocations(missing.Select(m => m.Id).ToArray(), missing, ct);
-                if (verified is null || missing.Any(m => !verified.TryGetValue(m.Id, out var found) || !found.CanonicalId.HasValue))
-                    return Pending("OPENING_LOCATION_IDENTITY_UNVERIFIED:" + string.Join(",", missing.Select(m => m.Role)));
+                var verified = new Dictionary<Guid, OperationsItineraryPolicy.Location>();
+                var unresolved = new List<string>();
+                foreach (var anchor in missing)
+                {
+                    var result = await resolveLocations([anchor.Id], [anchor], ct);
+                    if (result?.GetValueOrDefault(anchor.Id) is { CanonicalId: not null } location) verified.Add(anchor.Id, location);
+                    else unresolved.Add(anchor.Role);
+                }
+                if (unresolved.Count > 0) return Pending("OPENING_LOCATION_IDENTITY_UNVERIFIED:" + string.Join(",", unresolved));
                 resolved = OperationsCommercialRoutingScope.FromOpening(facts, services, accepted,
                     missing.ToDictionary(m => m.Role.ToLowerInvariant(), m => verified[m.Id].CanonicalId!.Value), historicalCosts);
             }
@@ -102,7 +115,7 @@ public static class OperationsOpeningRouting
         }
         var anchors = new[] { (scope.Pol, "POL"), (scope.Poe, "POE"), (scope.Pod ?? scope.Poe, "POD") }
             .DistinctBy(x => x.Item1.Id)
-            .Select(x => new OperationsItineraryPolicy.RouteAnchor(x.Item1.Id, x.Item2, x.Item1.Name, x.Item1.Country)).ToArray();
+            .Select(x => new OperationsItineraryPolicy.RouteAnchor(x.Item1.Id, x.Item2, x.Item1.Name, x.Item1.Country, x.Item1.Code)).ToArray();
         var legs = await db.ItineraryLegs.AsNoTracking().Where(l => l.CaseId == operation.Id && l.Status != "CANCELLED")
             .OrderBy(l => l.Sequence).ToArrayAsync(ct);
         var ids = anchors.Select(a => a.Id).Concat(legs.SelectMany(l => new[] { l.FromLocationId, l.ToLocationId })).Distinct().ToArray();
