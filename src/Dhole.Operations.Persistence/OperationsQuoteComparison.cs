@@ -16,7 +16,7 @@ public static class OperationsQuoteComparison
     public sealed record CatalogChangeEvidence(Guid OriginalId, Guid RequestedId);
     public sealed record CostValue(string CurrencyCode, decimal Quoted, decimal Actual);
     public sealed record ChangeSource(Guid ActorId, Guid? TeamId, string? Team, string? Stage,
-        DateTimeOffset AtUtc, string? Previous, Guid? StageId = null);
+        DateTimeOffset AtUtc, string? Previous, Guid? StageId = null, string? ActorName = null);
     public sealed record Row(string Field, string Label, string? Quoted, string? Current, string Status,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         string? ReferenceFingerprint = null,
@@ -490,7 +490,8 @@ public static class OperationsQuoteComparison
                 var id = proposal.PricingServiceId!.Value;
                 var included = quotedServiceIds.Contains(id);
                 rows.Add(new("service:" + id.ToString("D"), "Servicio · " + proposal.ServiceName,
-                    included ? proposal.ServiceName : null, proposal.ServiceName, included ? "MATCH" : "CHANGED"));
+                    included ? proposal.ServiceName : null, proposal.ServiceName, included ? "MATCH" : "CHANGED",
+                    Change: included ? null : new(proposal.CreatedBy, null, null, null, proposal.CreatedAtUtc, null)));
             }
         // Optional fields absent in both records are not a discrepancy.
         rows.RemoveAll(x => x.Quoted is null && x.Current is null && x.Status != "MATCH" &&

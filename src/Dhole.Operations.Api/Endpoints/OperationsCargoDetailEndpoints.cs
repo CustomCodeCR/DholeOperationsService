@@ -133,7 +133,7 @@ public static class OperationsCargoDetailEndpoints
             }
             else operation.CargoDetailJson=json;
             await OperationsDiscrepancyDecisions.RecordChangesAsync(db, operation, actor, input.Stage ?? "APERTURAS",
-                null, teamId, ct, openingData.ToJsonString());
+                null, teamId, http.User, ct, openingData.ToJsonString());
             OperationsAuditWriter.Case(db,operation.Id,null,actor,"operations.cargo.detail.updated",
                 new { detail=before,teamId },new { detail=next,teamId });
             return (true,null);

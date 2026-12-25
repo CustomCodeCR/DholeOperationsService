@@ -290,7 +290,8 @@ public static class OperationsCommercialReviewEndpoints
             // grant alone does not confer the independent commercial-cost permission.
             if (!OperationsCaseAccess.HasScope(http.User, "operations.cost.read"))
                 history = history.Where(x => !ContainsCostChanges(x.DifferencesJson)).ToArray();
-            var current = history.FirstOrDefault(x => x.Fingerprint == comparison.Fingerprint);
+            var current = history.FirstOrDefault(x => x.Fingerprint == comparison.Fingerprint &&
+                (x.Status != "RESOLVED_NO_PRICE_CHANGE" || !comparison.Differences.Any()));
             // A new operational fingerprint does not close an existing request.
             // Query active requests independently of the bounded, permission-filtered history.
             // Only lifecycle metadata is exposed here, never another user's cost evidence.
@@ -421,8 +422,10 @@ public static class OperationsCommercialReviewEndpoints
             // Explicit versioned amendment of the same business request.
             var activeId = input.ReviewId ?? await db.QuoteDiscrepancyReviews.AsNoTracking()
                 .Where(x => x.CaseId == caseId && x.QuoteId == snapshot.QuoteId && x.AcceptedOptionId == snapshot.AcceptedOptionId &&
-                    (x.Status == "PENDING_PRICING" || x.Status == "REVIEWING"))
-                .OrderBy(x => x.RequestedAtUtc).Select(x => (Guid?)x.Id).FirstOrDefaultAsync(ct);
+                    (x.Status == "PENDING_PRICING" || x.Status == "REVIEWING" ||
+                     (x.Status == "RESOLVED_NO_PRICE_CHANGE" && x.Fingerprint == comparison.Fingerprint)))
+                .OrderBy(x => x.Status == "RESOLVED_NO_PRICE_CHANGE").ThenBy(x => x.RequestedAtUtc)
+                .Select(x => (Guid?)x.Id).FirstOrDefaultAsync(ct);
             if (activeId is Guid reviewId)
             {
                 if (!OperationsCaseAccess.HasScope(http.User, "operations.cost.read") ||
@@ -433,9 +436,10 @@ public static class OperationsCommercialReviewEndpoints
                 var amended = await db.QuoteDiscrepancyReviews.SingleOrDefaultAsync(x =>
                     x.Id == reviewId && x.CaseId == caseId &&
                     x.QuoteId == snapshot.QuoteId && x.AcceptedOptionId == snapshot.AcceptedOptionId, ct);
-                if (amended is null || amended.Status is not ("PENDING_PRICING" or "REVIEWING"))
+                if (amended is null || (amended.Status is not ("PENDING_PRICING" or "REVIEWING") &&
+                    (amended.Status != "RESOLVED_NO_PRICE_CHANGE" || amended.Fingerprint != comparison.Fingerprint)))
                     return Results.Conflict(new { code = "OPERATIONS_REVIEW_NOT_PENDING" });
-                if (amended.Fingerprint == comparison.Fingerprint)
+                if (amended.Fingerprint == comparison.Fingerprint && amended.Status != "RESOLVED_NO_PRICE_CHANGE")
                     return Results.Ok(new { reviewId, amended.Status, duplicate = true });
                 if (operation.Version != input.ExpectedVersion)
                     return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" });
@@ -932,7 +936,7 @@ public static class OperationsCommercialReviewEndpoints
                 "operations.pricing-review.customer-reference-unavailable", null, new { operation.SourceQuoteId });
             return;
         }
-        await OperationsDiscrepancyDecisions.RecordChangesAsync(db, operation, actor, "APERTURAS", null, null, ct);
+        await OperationsDiscrepancyDecisions.RecordChangesAsync(db, operation, actor, "APERTURAS", null, null, http.User, ct);
         OperationsQuoteComparison.Result comparison;
         try { comparison = await CompareAuthorizedAsync(operation, snapshot, http, db, ct); }
         catch (global::Grpc.Core.RpcException) when (!ct.IsCancellationRequested)
@@ -963,9 +967,11 @@ public static class OperationsCommercialReviewEndpoints
             await db.QuoteDiscrepancyReviews.Where(x => x.CaseId == operation.Id && x.QuoteId == snapshot.QuoteId &&
                 x.AcceptedOptionId == snapshot.AcceptedOptionId && (x.Status == "PENDING_PRICING" || x.Status == "REVIEWING"))
                 .OrderBy(x => x.RequestedAtUtc).FirstOrDefaultAsync(ct);
-        if (active?.Fingerprint == candidate.Fingerprint ||
-            await db.QuoteDiscrepancyReviews.AnyAsync(x => x.CaseId == operation.Id && x.Fingerprint == candidate.Fingerprint, ct))
-            return null;
+        var prior = await db.QuoteDiscrepancyReviews.SingleOrDefaultAsync(x =>
+            x.CaseId == operation.Id && x.Fingerprint == candidate.Fingerprint, ct);
+        if (active?.Fingerprint == candidate.Fingerprint || (prior is not null &&
+            (active is not null || prior.Status != "RESOLVED_NO_PRICE_CHANGE"))) return null;
+        active ??= prior;
         if (active is null)
         {
             active = candidate;
@@ -986,6 +992,7 @@ public static class OperationsCommercialReviewEndpoints
             active.DifferencesJson = candidate.DifferencesJson;
             active.Reason = candidate.Reason;
             active.Status = "PENDING_PRICING";
+            active.ResolvedAtUtc = null;
             active.DecisionReason = null;
         }
         db.OutboxMessages.Add(OperationsOutboxFactory.CreateQuoteDiscrepancyReview(operation, active, snapshot));

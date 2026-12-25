@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Security.Claims;
 using Dhole.Operations.Domain.Models;
 using Dhole.Operations.Persistence.Audit;
 using Microsoft.EntityFrameworkCore;
@@ -24,7 +25,14 @@ public static class OperationsDiscrepancyDecisions
     public static bool SameValue(OperationsQuoteComparison.Row current, OperationsQuoteComparison.Row historical) =>
         Identity(historical.CostValue is null ? current with { CostValue = null } : current) == Identity(historical);
 
-    public static void RecordCostChange(OperationsDbContext db, OperationsCostCheck check)
+    private static string? ActorName(ClaimsPrincipal principal)
+    {
+        var name = (principal.FindFirst(ClaimTypes.Name)?.Value ?? principal.FindFirst("name")?.Value ??
+            principal.Identity?.Name)?.Trim();
+        return string.IsNullOrEmpty(name) ? null : name[..Math.Min(name.Length, 160)];
+    }
+
+    public static void RecordCostChange(OperationsDbContext db, OperationsCostCheck check, ClaimsPrincipal principal)
     {
         var entry = db.Entry(check);
         var previous = (OperationsCostCheck)entry.OriginalValues.ToObject();
@@ -39,13 +47,13 @@ public static class OperationsDiscrepancyDecisions
         var prior = entry.State == EntityState.Added ? null :
             FormattableString.Invariant($"{previous.CurrencyCode} {previous.ActualAmount}");
         var source = new OperationsQuoteComparison.ChangeSource(check.CheckedBy, null, null, null,
-            check.CheckedAtUtc, prior, check.StageId);
+            check.CheckedAtUtc, prior, check.StageId, ActorName(principal));
         OperationsAuditWriter.Case(db, check.CaseId, null, check.CheckedBy, ChangeAction,
             new { field, previous = prior }, new FieldChange(field, null, null, source));
     }
 
     public static async Task RecordChangesAsync(OperationsDbContext db, OperationsCase operation,
-        Guid actor, string stage, Guid? stageId, Guid? teamId, CancellationToken ct, string? openingJson = null)
+        Guid actor, string stage, Guid? stageId, Guid? teamId, ClaimsPrincipal principal, CancellationToken ct, string? openingJson = null)
     {
         var entry = db.Entry(operation);
         var previous = (OperationsCase)entry.OriginalValues.ToObject();
@@ -62,7 +70,7 @@ public static class OperationsDiscrepancyDecisions
             var old = before[row.Field].FirstOrDefault();
             if (old?.Current == row.Current && old?.ReferenceFingerprint == row.ReferenceFingerprint) continue;
             var source = new OperationsQuoteComparison.ChangeSource(actor, teamId, null, stage,
-                DateTimeOffset.UtcNow, old?.Current, stageId);
+                DateTimeOffset.UtcNow, old?.Current, stageId, ActorName(principal));
             OperationsAuditWriter.Case(db, operation.Id, null, actor, ChangeAction,
                 new { row.Field, previous = old?.Current }, new FieldChange(row.Field, row.Current, row.ReferenceFingerprint, source));
         }
@@ -84,7 +92,7 @@ public static class OperationsDiscrepancyDecisions
             var change = changes[row.Field].FirstOrDefault();
             if (row.Change is { } cost)
                 return change?.Source.ActorId == cost.ActorId && change.Source.AtUtc.ToUnixTimeMilliseconds() == cost.AtUtc.ToUnixTimeMilliseconds()
-                    ? row with { Change = cost with { Previous = change.Source.Previous } } : row;
+                    ? row with { Change = cost with { Previous = change.Source.Previous, ActorName = change.Source.ActorName } } : row;
             return change is not null && change.Current == row.Current && change.ReferenceFingerprint == row.ReferenceFingerprint
                 ? row with { Change = change.Source } : row;
         }).ToArray();
