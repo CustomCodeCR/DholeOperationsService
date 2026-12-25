@@ -339,7 +339,7 @@ public sealed class OperationsCargoDetailHttpPostgresTests
         var to = Guid.NewGuid();
         await using var db = new OperationsDbContext(new DbContextOptionsBuilder<OperationsDbContext>().UseNpgsql(connection).Options);
         await db.Database.MigrateAsync();
-        var operation = new OperationsCase { CompanyId = company, CreatedBy = actor, ExecutiveUserId = actor,
+        var operation = new OperationsCase { CompanyId = company, CreatedBy = actor, ExecutiveUserId = Guid.NewGuid(),
             Idtra = "QA" + Guid.NewGuid().ToString("N")[..24], ModalityCode = "LCL", Status = "ACTIVE" };
         var team = new OperationsTeam { CompanyId = company, DepartmentCode = "TRANSITO", Name = "Tránsito",
             Members = [new() { UserId = actor }] };
@@ -391,7 +391,19 @@ public sealed class OperationsCargoDetailHttpPostgresTests
         var persisted = refreshed.GetProperty("transit").EnumerateArray().Single();
         StringAssert.StartsWith(persisted.GetProperty("estimatedDepartureAtUtc").GetString(), "2027-01-01");
         StringAssert.StartsWith(persisted.GetProperty("estimatedArrivalAtUtc").GetString(), "2027-01-03");
-        Assert.AreEqual(1, await db.CaseAuditEntries.CountAsync(a => a.CaseStageId == stage.Id && a.ActionCode == "operations.itinerary.estimates.updated"));
+        using var revised = await client.PostAsJsonAsync(path + $"/{legId}/estimates", new
+        {
+            expectedCaseVersion = refreshed.GetProperty("caseVersion").GetInt64(),
+            expectedLegVersion = persisted.GetProperty("version").GetInt64(), eta = "2027-01-04"
+        });
+        Assert.AreEqual(HttpStatusCode.OK, revised.StatusCode, await revised.Content.ReadAsStringAsync());
+        Assert.AreEqual(2, await db.CaseAuditEntries.CountAsync(a => a.CaseStageId == stage.Id && a.ActionCode == "operations.itinerary.estimates.updated"));
+        var expectedNotice = JsonSerializer.Serialize(new
+        {
+            entityId = operation.Id.ToString("D"), recipients = new[] { new { userId = actor.ToString("D") } }
+        });
+        Assert.IsTrue(await db.OutboxMessages.AnyAsync(m => m.EventName == "notifications.notification.requested" &&
+            EF.Functions.JsonContains(m.PayloadJson, expectedNotice)));
     }
 
     private sealed class AirlineStub(Guid first, Guid second) : HttpMessageHandler
