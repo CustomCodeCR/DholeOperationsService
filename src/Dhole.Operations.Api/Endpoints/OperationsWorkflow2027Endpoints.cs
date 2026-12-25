@@ -206,7 +206,7 @@ public static class OperationsWorkflow2027Endpoints
                     var finalArrival = leg.DestinationKind == "FINAL" && legs.Where(x => x.TransitStageId == transit.Id && x.Id != leg.Id).All(x => x.Status == "COMPLETED");
                     if (!automaticHandoff && !finalArrival && legs.Where(x => x.TransitStageId == transit.Id && x.Id != leg.Id).All(x => x.Status == "COMPLETED"))
                     {
-                        var checklistBlocked = await OperationsStageChecklistGate.CheckAsync(db, operation, transit, actor.Value, null, ct);
+                        var checklistBlocked = await OperationsStageChecklistGate.CheckAsync(db, operation, transit, actor.Value, null, ct, currentSegment: leg.Id);
                         if (checklistBlocked is not null) return checklistBlocked;
                     }
                     if (leg.DestinationKind != "NONE")
@@ -235,6 +235,11 @@ public static class OperationsWorkflow2027Endpoints
                     await db.SaveChangesAsync(ct);
                     await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);
                     await db.SaveChangesAsync(ct);
+                    var ownerId = OperationsPanamaHandoffPolicy.EffectiveOwnerStageId(leg, legs, regionalHub, now);
+                    var ownerLeg = legs.FirstOrDefault(x => x.Sequence == leg.Sequence - 1 && x.DestinationStageId == ownerId);
+                    var commercial = await OperationsTransitCommercialGate.BlockerAsync(db, operation,
+                        new(ownerId, ownerLeg?.Id ?? leg.Id), ct);
+                    if (commercial is not null) return Results.Conflict(new { code = commercial });
                     var handoffDone = regionalHub
                         ? await OperationsRegionalHubHandoff.ApplyAsync(db, operation, legs, leg, stages, actor.Value, now, ct)
                         : await OperationsPanamaHandoff.ApplyAsync(db, operation, route!, stages, actor.Value, now, ct);
@@ -352,8 +357,15 @@ public static class OperationsWorkflow2027Endpoints
                     return Results.Conflict(new {code="OPERATIONS_DESTINATION_CHECKLIST_INCOMPLETE"});
                 if(legs.Where(l=>l.DestinationStageId==stage.Id && l.Id!=leg.Id && l.Status!="CANCELLED").All(l=>l.DestinationExecutionJson!=null))
                 {
-                    var checklistBlocked = await OperationsStageChecklistGate.CheckAsync(db, operation, stage, actor.Value, null, ct);
+                    var checklistBlocked = await OperationsStageChecklistGate.CheckAsync(db, operation, stage, actor.Value, null, ct,
+                        currentSegment: leg.Id);
                     if (checklistBlocked is not null) return checklistBlocked;
+                }
+                else
+                {
+                    var commercial = await OperationsTransitCommercialGate.BlockerAsync(db, operation,
+                        new(stage.Id, leg.Id, AllCosts: leg.DestinationKind == "FINAL"), ct);
+                    if (commercial is not null) return Results.Conflict(new { code = commercial });
                 }
                 var now = DateTimeOffset.UtcNow;
                 leg.DestinationExecutionJson = JsonSerializer.Serialize(new { input.ProfileId, input.ProfileVersion,
