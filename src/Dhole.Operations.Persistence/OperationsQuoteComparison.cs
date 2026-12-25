@@ -17,7 +17,7 @@ public static class OperationsQuoteComparison
     public sealed record CostValue(string CurrencyCode, decimal Quoted, decimal Actual);
     public sealed record ChangeSource(Guid ActorId, Guid? TeamId, string? Team, string? Stage,
         DateTimeOffset AtUtc, string? Previous, Guid? StageId = null, string? ActorName = null,
-        string? Country = null, string? Segment = null, string? Service = null);
+        string? Country = null, string? Segment = null, string? Service = null, string? Reason = null);
     public sealed record Row(string Field, string Label, string? Quoted, string? Current, string Status,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         string? ReferenceFingerprint = null,
@@ -236,6 +236,11 @@ public static class OperationsQuoteComparison
             Label(Text(line, "Description"))).FirstOrDefault(name => name is not null);
     }
     public const string QuoteProposalSource = "QUOTE_PROPOSAL";
+    public const string QuoteRemovalPending = "PENDING_REMOVAL";
+    public const string QuoteRemovalResolved = "RESOLVED_REMOVAL";
+
+    public static bool IsServiceRemoval(OperationsCaseServiceLine line) =>
+        line.ReviewStatus is QuoteRemovalPending or QuoteRemovalResolved;
 
     public static bool TryReadQuotedServiceIds(string snapshotJson, out HashSet<Guid> ids)
     {
@@ -515,13 +520,17 @@ public static class OperationsQuoteComparison
         if (serviceProposals is not null && TryReadQuotedServiceIds(snapshot.SnapshotJson, out var quotedServiceIds))
             foreach (var proposal in serviceProposals.Where(x => x.CaseId == operation.Id &&
                 x.Source == QuoteProposalSource && x.PricingServiceId.HasValue)
+                .GroupBy(x => x.PricingServiceId).Select(x => x.OrderByDescending(y => y.CreatedAtUtc).First())
                 .OrderBy(x => x.PricingServiceId))
             {
                 var id = proposal.PricingServiceId!.Value;
                 var included = quotedServiceIds.Contains(id);
+                var remove = IsServiceRemoval(proposal);
+                var matches = included != remove;
                 rows.Add(new("service:" + id.ToString("D"), "Servicio · " + proposal.ServiceName,
-                    included ? proposal.ServiceName : null, proposal.ServiceName, included ? "MATCH" : "CHANGED",
-                    Change: included ? null : new(proposal.CreatedBy, null, null, null, proposal.CreatedAtUtc, null)));
+                    included ? proposal.ServiceName : null, remove ? null : proposal.ServiceName, matches ? "MATCH" : "CHANGED",
+                    Change: matches ? null : new(proposal.CreatedBy, null, null, null, proposal.CreatedAtUtc,
+                        remove ? proposal.ServiceName : null)));
             }
         // Optional fields absent in both records are not a discrepancy.
         rows.RemoveAll(x => x.Quoted is null && x.Current is null && x.Status != "MATCH" &&
