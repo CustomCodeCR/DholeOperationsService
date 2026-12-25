@@ -13,7 +13,7 @@ public static class OperationsAutomaticAperturePool
 {
     public static async Task<bool> TryAssignAsync(OperationsDbContext db, Guid caseId,
         Func<Guid, CancellationToken, Task<bool>> eligible, CancellationToken ct,
-        Func<Guid, string?>? emailForUser = null)
+        Func<Guid, string?>? emailForUser = null, bool useRouting = false)
     {
         var company = await db.Cases.AsNoTracking().Where(c => c.Id == caseId)
             .Select(c => (Guid?)c.CompanyId).SingleOrDefaultAsync(ct);
@@ -40,13 +40,17 @@ public static class OperationsAutomaticAperturePool
         var approved = existing.FirstOrDefault(v => v.Status == "APPROVED");
         if (approved is not null && existing.All(v => v.Status is "APPROVED" or "PENDING"))
         {
-            var origin = await db.CaseStages.SingleOrDefaultAsync(s => s.CaseId == caseId &&
-                s.DepartmentCode == "COORDINACION_ORIGEN", ct);
-            if (origin is null)
+            Guid? originStageId = null;
+            if (!useRouting)
             {
-                origin = new OperationsCaseStage { CaseId = caseId,
-                    DepartmentCode = "COORDINACION_ORIGEN", Status = "PENDING" };
-                db.CaseStages.Add(origin);
+                var origin = await db.CaseStages.SingleOrDefaultAsync(s => s.CaseId == caseId &&
+                    s.DepartmentCode == "COORDINACION_ORIGEN", ct);
+                if (origin is null)
+                {
+                    origin = new OperationsCaseStage { CaseId = caseId, DepartmentCode = "COORDINACION_ORIGEN", Status = "PENDING" };
+                    db.CaseStages.Add(origin);
+                }
+                originStageId = origin.Id;
             }
             await db.ApertureValidations.Where(v => v.CaseStageId == stage.Id && v.Status == "PENDING" &&
                 v.ReviewedAtUtc == null && v.Comment == null).ExecuteDeleteAsync(ct);
@@ -59,9 +63,9 @@ public static class OperationsAutomaticAperturePool
             OperationsAuditWriter.Case(db, caseId, stage.Id, approved.UserId,
                 "operations.aperture.validation.policy-reconciled",
                 existing.Select(v => new { v.Id, v.Slot, v.UserId, v.Status }).ToArray(),
-                new { approved.Id, requiredReviewers = 1, originStageId = origin.Id, source = "SingleReviewPolicy" });
+                new { approved.Id, requiredReviewers = 1, originStageId, source = "SingleReviewPolicy" });
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.validated.v1",
-                JsonSerializer.Serialize(new { caseId, stageId = stage.Id, originStageId = origin.Id,
+                JsonSerializer.Serialize(new { caseId, stageId = stage.Id, originStageId,
                     actorId = approved.UserId, operation.CompanyId, version = operation.Version })));
             await db.SaveChangesAsync(ct);
             await tx.CommitAsync(ct);

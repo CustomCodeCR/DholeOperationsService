@@ -1,3 +1,4 @@
+using Dhole.Operations.Application.Cases;
 using System.Text.Json;
 using Dhole.Operations.Api.Security;
 using Dhole.Operations.Domain.Models;
@@ -95,7 +96,7 @@ public static class OperationsRoutingExecutionEndpoints
             var route=await db.RoutingExecutions.AsNoTracking().SingleOrDefaultAsync(r=>r.CaseId==id,ct);
             if (operation is null || route is null) return Results.NotFound();
             http.Response.Headers.CacheControl="private, no-store";
-            var stages=await db.RoutingExecutionStages.AsNoTracking().Where(s=>s.CaseId==id).OrderBy(s=>s.Sequence).ToArrayAsync(ct);
+            var stages=await db.RoutingExecutionStages.AsNoTracking().Where(s=>s.CaseId==id && s.State!="SUPERSEDED").OrderBy(s=>s.Sequence).ToArrayAsync(ct);
             var visible=new List<OperationsRoutingExecutionStage>();
             foreach(var s in stages) if(await CanStageAsync(http,db,access,operation,s,false,ct)) visible.Add(s);
             return Results.Ok(new {caseId=id,caseVersion=operation.Version,route.State,route.Version,
@@ -196,9 +197,8 @@ public static class OperationsRoutingExecutionEndpoints
                 if(next is not null)
                 {
                     next.State="READY"; next.StartedAtUtc=now; next.Version++;
-                    next.AssigneeId=next.TeamId==stage.TeamId && stage.AssigneeId.HasValue &&
-                        await db.TeamMembers.AnyAsync(m=>m.TeamId==next.TeamId && m.UserId==stage.AssigneeId && m.IsAvailable,ct)
-                        ? stage.AssigneeId : await OperationsRoutingExecutionStore.SingleAvailableAsync(db,next.TeamId,ct);
+                    next.AssigneeId = await OperationsRoutingExecutionStore.AssignOperatorAsync(db, operation, next,
+                        http.RequestServices?.GetService<IOperationsAssignmentEligibility>(), ct);
                 }
                 else route.State="COMPLETED";
                 await db.SaveChangesAsync(ct);

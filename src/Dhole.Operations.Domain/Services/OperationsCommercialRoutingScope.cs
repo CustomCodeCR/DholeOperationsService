@@ -28,7 +28,7 @@ public sealed record ResolvedRoutingScope(
 /// Physical itinerary generation and binding of real team IDs are later phases.</summary>
 public static class OperationsCommercialRoutingScope
 {
-    private static readonly string[] Kinds = ["ORIGIN", "TRANSIT", "HUB", "REGIONAL", "DESTINATION"];
+    public static IReadOnlyList<string> StageKinds { get; } = Array.AsReadOnly(new[] { "ORIGIN", "TRANSIT", "HUB", "REGIONAL", "DESTINATION" });
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     public static ResolvedRoutingScope ReadAcceptedSnapshot(string? json)
@@ -59,8 +59,12 @@ public static class OperationsCommercialRoutingScope
         var poe = Point("poe", Text("entryCountryCode"));
         var pod = Point("pod", operation.DestinationCountryCode);
         if (pod.Id == Guid.Empty && Text("pod") is null) poe = poe with { Country = poe.Country ?? operation.DestinationCountryCode };
-        var shipment = OperationsOriginRouting.RoutingModality(operation.ModalityCode, Text("shipmentType")) ?? "";
+        var currentShipment = Text("shipmentType");
+        var modality = OperationsOriginRouting.RoutingModality(operation.ModalityCode);
+        var shipment = currentShipment is null ? modality : OperationsOriginRouting.RoutingModality(currentShipment);
         var transport = OperationsOriginTransport.Normalize(Text("transportType"), shipment);
+        var airConsolidation = transport == "AIR" && shipment == "LCL";
+        if (airConsolidation) shipment = "AIR";
         if (transport == "MULTIMODAL") transport = OperationsOriginTransport.Normalize(null, shipment);
         var terms = Regex.Matches((Text("incoterm") + " " + Text("incotermName")).ToUpperInvariant(),
             @"(?<![A-Z])(?:EXW|FCA|FAS|FOB|CFR|CIF|CPT|CIP|DAP|DPU|DDP)(?![A-Z])")
@@ -81,6 +85,8 @@ public static class OperationsCommercialRoutingScope
             Has("EXONERATION") || costs.Contains("DestinationCharge") ||
             (direction == "IMPORT" && Has("CUSTOMS_CR") || direction == "EXPORT" && Has("CUSTOMS_FOREIGN"));
         var review = new List<string>();
+        if (modality != "MULTIMODAL" && modality != shipment && !(airConsolidation && modality == "LCL") ||
+            !OperationsOriginTransport.IsValid(transport, shipment)) review.Add("SHIPMENT_TRANSPORT_CONFLICT");
         if (term is null) review.Add("INCOTERM_UNRESOLVED");
         if (term is ("FAS" or "FOB" or "CFR" or "CIF") && transport != "MARITIME") review.Add("INCOTERM_TRANSPORT_CONFLICT");
         if (direction is not ("IMPORT" or "EXPORT" or "OTHER" or "TRANSITDOMESTIC")) review.Add("OPERATION_TYPE_UNRESOLVED");
@@ -161,7 +167,7 @@ public static class OperationsCommercialRoutingScope
         }
         if (stages.Count == 0) review.Add("NO_LOCATED_OPERATIONAL_SERVICE");
         return new(scope, stages.FirstOrDefault()?.Start, stages.LastOrDefault()?.End, stages.ToArray(),
-            review.Count == 0 ? Kinds.Except(stages.Select(x => x.Kind), StringComparer.Ordinal).ToArray() : [], review.Distinct().ToArray());
+            review.Count == 0 ? StageKinds.Except(stages.Select(x => x.Kind), StringComparer.Ordinal).ToArray() : [], review.Distinct().ToArray());
     }
 
     private static RoutingScopePoint Normalize(RoutingScopePoint point) =>

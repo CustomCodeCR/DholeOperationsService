@@ -22,6 +22,9 @@ BEGIN READ ONLY;
 SELECT 'cases_total',count(*) FROM operations.operations_cases
 UNION ALL SELECT 'cases_without_dynamic_execution',count(*) FROM operations.operations_cases c WHERE NOT EXISTS (SELECT 1 FROM operations.operations_routing_executions r WHERE r.case_id=c.id)
 UNION ALL SELECT 'manual_cases_without_dynamic_execution',count(*) FROM operations.operations_cases c WHERE c.aperture_type='MANUAL' AND NOT EXISTS (SELECT 1 FROM operations.operations_routing_executions r WHERE r.case_id=c.id)
+UNION ALL SELECT 'active_cases_without_dynamic_execution',count(*) FROM operations.operations_cases c WHERE c.status IN ('ACTIVE','OPEN','APERTURA_VALIDADA') AND NOT EXISTS (SELECT 1 FROM operations.operations_routing_executions r WHERE r.case_id=c.id)
+UNION ALL SELECT 'ready_routes_without_operator',count(*) FROM operations.operations_routing_execution_stages s JOIN operations.operations_cases c ON c.id=s.case_id WHERE s.state='READY' AND s.assignee_id IS NULL AND c.status NOT IN ('CANCELLED','COMPLETED')
+UNION ALL SELECT 'legacy_stages_recovered',count(*) FROM operations.operations_case_audit_entries a WHERE a.action_code='operations.routing.recovered.legacy-stage'
 UNION ALL SELECT 'accepted_snapshots_v1',count(*) FROM operations.operations_accepted_quote_snapshots WHERE snapshot_json->'commercialRoutingScope'->>'schemaVersion'='1'
 UNION ALL SELECT 'accepted_snapshots_without_v1',count(*) FROM operations.operations_accepted_quote_snapshots WHERE (snapshot_json->'commercialRoutingScope'->>'schemaVersion') IS DISTINCT FROM '1'
 UNION ALL SELECT 'routes_prepared',count(*) FROM operations.operations_routing_executions WHERE state='PREPARED'

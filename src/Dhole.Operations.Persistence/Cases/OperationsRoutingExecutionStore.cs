@@ -1,3 +1,4 @@
+using Dhole.Operations.Application.Cases;
 using System.Text.Json;
 using Dhole.Operations.Domain.Models;
 using Dhole.Operations.Domain.Services;
@@ -41,12 +42,66 @@ public static class OperationsRoutingExecutionStore
         var teams = await db.Teams.AsNoTracking().Where(t => ids.Contains(t.Id) && t.CompanyId == company && t.IsActive).ToArrayAsync(ct);
         return teams.Length == ids.Length && teams.All(t => !OperationsOriginRouting.IsRetiredTeam(t.DepartmentCode,t.Name));
     }
-    public static async Task<Guid?> SingleAvailableAsync(OperationsDbContext db, Guid team, CancellationToken ct)
+    public static async Task<Guid?> AssignOperatorAsync(OperationsDbContext db, OperationsCase operation,
+        OperationsRoutingExecutionStage stage, IOperationsAssignmentEligibility? eligibility, CancellationToken ct)
     {
-        var users = await db.TeamMembers.AsNoTracking().Where(m => m.TeamId == team && m.IsAvailable && !m.IsSupervisor)
-            .Select(m => m.UserId).Distinct().Take(2).ToArrayAsync(ct);
-        return users.Length == 1 ? users[0] : null;
+        if (eligibility is null) return null;
+        var key = operation.CompanyId.ToString("N") + ":routing-operators";
+        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0));", ct);
+        var members = (await db.TeamMembers.AsNoTracking().Where(m => m.TeamId == stage.TeamId && m.IsAvailable &&
+            !m.IsSupervisor && m.CapacityPoints > 0 && m.Team.IsActive && m.Team.CompanyId == operation.CompanyId)
+            .ToArrayAsync(ct)).Where(m => !OperationsTeamResponsibility.IsLeadership(m.RoleCode)).ToArray();
+        if (members.Length == 0) return null;
+        var users = members.Select(m => m.UserId).ToArray();
+        var legacy = await db.StageAssignments.AsNoTracking().Where(a => a.ReleasedAtUtc == null && users.Contains(a.UserId) &&
+            a.CaseStage.Case.CompanyId == operation.CompanyId && a.CaseStage.Case.Status != "CANCELLED" &&
+            a.CaseStage.Case.Status != "COMPLETED" && a.CaseStage.Status != "COMPLETED" && a.CaseStage.Status != "SKIPPED")
+            .GroupBy(a => a.UserId).Select(g => new { User = g.Key, Points = g.Sum(a => a.AssignedPoints) }).ToDictionaryAsync(x => x.User, x => x.Points, ct);
+        var dynamicLoad = await (from owner in db.RoutingExecutionStages.AsNoTracking()
+            join c in db.Cases.AsNoTracking() on owner.CaseId equals c.Id
+            where owner.CaseId != operation.Id && owner.State == "READY" && owner.AssigneeId.HasValue &&
+                users.Contains(owner.AssigneeId.Value) && c.CompanyId == operation.CompanyId &&
+                c.Status != "CANCELLED" && c.Status != "COMPLETED"
+            group c by owner.AssigneeId!.Value into pool
+            select new { User = pool.Key, Points = pool.Sum(c => c.ComplexityPoints) }).ToDictionaryAsync(x => x.User, x => x.Points, ct);
+        var candidates = members.Select(m => new AperturePoolMember(stage.TeamId, m.UserId, m.CapacityPoints,
+            legacy.GetValueOrDefault(m.UserId) + dynamicLoad.GetValueOrDefault(m.UserId), 0)).ToList();
+        while (OperationsDualPoolScoring.SelectSingle(candidates, operation.ComplexityPoints) is { } candidate)
+        {
+            try
+            {
+                if (await eligibility.IsEligibleAsync(candidate.UserId, ct)) return candidate.UserId;
+            }
+            catch (HttpRequestException) { return null; }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return null; }
+            candidates.Remove(candidate);
+        }
+        return null;
     }
+
+    public static async Task RetryOperatorAsync(OperationsDbContext db, Guid caseId, IOperationsAssignmentEligibility eligibility, CancellationToken ct)
+    {
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        var key = "operations-collaboration:" + caseId.ToString("N");
+        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0));", ct);
+        var route = await db.RoutingExecutions.SingleOrDefaultAsync(r => r.CaseId == caseId && r.State == "ACTIVE", ct);
+        var stage = await db.RoutingExecutionStages.SingleOrDefaultAsync(s => s.CaseId == caseId && s.State == "READY" && s.AssigneeId == null, ct);
+        var operation = await db.Cases.SingleOrDefaultAsync(c => c.Id == caseId && c.Status != "CANCELLED" && c.Status != "COMPLETED", ct);
+        if (route is null || stage is null || operation is null || !await CurrentAsync(db, operation, route, ct)) return;
+        stage.AssigneeId = await AssignOperatorAsync(db, operation, stage, eligibility, ct);
+        if (!stage.AssigneeId.HasValue) return;
+        stage.Version++;
+        route.Version++;
+        operation.Version++;
+        operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
+        OperationsAuditWriter.Case(db, caseId, null, operation.CreatedBy, "operations.routing.operator.recovered", null,
+            new { routingStageId = stage.Id, stage.TeamId, stage.AssigneeId, source = "DISPATCH_POOL" });
+        db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
+            JsonSerializer.Serialize(new { caseId, version = operation.Version, companyId = operation.CompanyId })));
+        await db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
+    }
+
     public static void AddStages(OperationsDbContext db, OperationsCase operation, IEnumerable<DynamicRoutingStage> stages,
         QuotedRoutingScope commercial, OperationsChecklistPolicy.Service[] services)
     {
@@ -58,32 +113,71 @@ public static class OperationsRoutingExecutionStore
     }
 
     public static async Task<string?> StartOpeningAsync(OperationsDbContext db, OperationsCase operation,
-        OpeningRoutingPlan routing, Guid actor, CancellationToken ct)
+        OpeningRoutingPlan routing, Guid actor, CancellationToken ct, IOperationsAssignmentEligibility? eligibility = null)
     {
         if (routing.Plan.RequiresReview || routing.Commercial is null || routing.Plan.Stages.Length == 0)
             return "ROUTING_PLAN_REVIEW_REQUIRED";
         if (!await TeamsValidAsync(db, operation.CompanyId, routing.Plan.ParticipatingTeamIds, ct))
             return "ROUTING_TEAM_REVIEW_REQUIRED";
-        var plannedDestinations = await db.CaseStages.Where(s => s.CaseId == operation.Id && s.Status == "WAITING_ARRIVAL" &&
-            !db.StageAssignments.Any(a => a.CaseStageId == s.Id) &&
-            !db.CaseTasks.Any(t => t.CaseStageId == s.Id && (t.CreatedBy != Guid.Empty || t.Status != "PENDING")))
-            .ToArrayAsync(ct);
-        foreach (var stage in plannedDestinations.Where(s => OperationsItineraryPolicy.DestinationCountry(s.DepartmentCode) is not null))
+        var legacy = await db.CaseStages.Where(s => s.CaseId == operation.Id &&
+            s.DepartmentCode != "APERTURAS" && s.DepartmentCode != "DOCUMENTACION" && s.DepartmentCode != "FINANZAS" &&
+            s.Status != "SKIPPED").ToArrayAsync(ct);
+        var legacyIds = legacy.Select(s => s.Id).ToArray();
+        var assignments = await db.StageAssignments.Where(a => legacyIds.Contains(a.CaseStageId) && a.ReleasedAtUtc == null).ToArrayAsync(ct);
+        if (legacy.Any(s => s.Status is not ("PENDING" or "WAITING_ARRIVAL" or "READY") || s.StartedAtUtc.HasValue ||
+                s.CompletedAtUtc.HasValue || s.ManagementValidationPending || s.TransitTrackingJson != null || s.DestinationCommonJson != null) ||
+            assignments.Any(a => routing.Plan.ParticipatingTeamIds.Contains(a.TeamId)) ||
+            await db.CaseAuditEntries.AnyAsync(a => a.CaseStageId.HasValue && legacyIds.Contains(a.CaseStageId.Value) &&
+                (a.ActionCode.Contains("manually") || a.ActionCode.Contains("manual") && a.ActionCode.Contains("assign") ||
+                 a.ActionCode == "operations.origin.weight.confirmed" || a.ActionCode == "operations.origin.planning.updated"), ct) ||
+            await db.OriginProgress.AnyAsync(p => legacyIds.Contains(p.CaseStageId) &&
+                (p.Version > 1 || p.ActualDepartureAtUtc.HasValue || p.EvidenceStorageFileId.HasValue), ct) ||
+            await db.CaseTasks.AnyAsync(t => t.CaseStageId.HasValue && legacyIds.Contains(t.CaseStageId.Value) &&
+                (t.RuleCode == null || t.Status != "PENDING" || t.AssignedUserId.HasValue), ct) ||
+            await db.CaseMilestones.AnyAsync(m => m.CaseStageId.HasValue && legacyIds.Contains(m.CaseStageId.Value) && m.ActualAtUtc.HasValue, ct) ||
+            await db.Documents.AnyAsync(d => d.CaseId == operation.Id && d.OwnerStageId.HasValue && legacyIds.Contains(d.OwnerStageId.Value), ct) ||
+            await db.InternalNotes.AnyAsync(n => n.CaseId == operation.Id && n.CaseStageId.HasValue && legacyIds.Contains(n.CaseStageId.Value), ct))
+            return "ROUTING_LEGACY_PROGRESS_REVIEW_REQUIRED";
+        foreach (var stage in legacy)
         {
+            var previousStatus = stage.Status;
+            foreach (var assignment in assignments.Where(a => a.CaseStageId == stage.Id))
+            {
+                var evidence = JsonSerializer.Serialize(new { assignment.TeamId, assignment.UserId, assignmentSource = "OperationsPool" });
+                if (!await db.CaseAuditEntries.AnyAsync(a => a.CaseStageId == stage.Id &&
+                    a.ActionCode == "operations.stage.assigned" && a.AfterJson != null && EF.Functions.JsonContains(a.AfterJson, evidence), ct))
+                    return "ROUTING_LEGACY_ASSIGNMENT_REVIEW_REQUIRED";
+                assignment.ReleasedAtUtc = DateTimeOffset.UtcNow;
+            }
             stage.Status = "SKIPPED";
             stage.Version++;
-            OperationsAuditWriter.Case(db, operation.Id, stage.Id, actor, "operations.routing.replaced.waiting-stage",
-                new { status = "WAITING_ARRIVAL" }, new { stage.Status });
+            OperationsAuditWriter.Case(db, operation.Id, stage.Id, actor, "operations.routing.recovered.legacy-stage",
+                new { status = previousStatus, stage.TeamId, assignmentIds = assignments.Where(a => a.CaseStageId == stage.Id).Select(a => a.Id) },
+                new { stage.Status, replacementTeamId = routing.Plan.Stages[0].TeamId });
         }
         var plan = routing.Plan with { CaseId = operation.Id, CaseVersion = operation.Version };
-        db.RoutingExecutions.Add(new OperationsRoutingExecution { CaseId = operation.Id, SnapshotId = routing.SnapshotId,
-            Fingerprint = OperationsRoutingExecutionPolicy.Fingerprint(operation, routing.SnapshotId),
-            PlanJson = JsonSerializer.Serialize(plan) });
+        var existing = await db.RoutingExecutions.SingleOrDefaultAsync(r => r.CaseId == operation.Id, ct);
+        if (existing is null)
+        {
+            existing = new OperationsRoutingExecution { CaseId = operation.Id };
+            db.RoutingExecutions.Add(existing);
+        }
+        else
+        {
+            if (existing.State != "PREPARED") return "ROUTING_ALREADY_ACTIVE";
+            var prior = await db.RoutingExecutionStages.Where(s => s.CaseId == operation.Id && s.State != "SUPERSEDED").ToArrayAsync(ct);
+            if (prior.Any(s => s.State != "PENDING")) return "ROUTING_LEGACY_PROGRESS_REVIEW_REQUIRED";
+            foreach (var row in prior) { row.State = "SUPERSEDED"; row.Version++; }
+            await db.SaveChangesAsync(ct);
+        }
+        existing.SnapshotId = routing.SnapshotId;
+        existing.Fingerprint = OperationsRoutingExecutionPolicy.Fingerprint(operation, routing.SnapshotId);
+        existing.PlanJson = JsonSerializer.Serialize(plan);
         AddStages(db, operation, plan.Stages, routing.Commercial, routing.Services);
         await db.SaveChangesAsync(ct);
-        return await ActivateAsync(db, operation, actor, ct);
+        return await ActivateAsync(db, operation, actor, ct, eligibility);
     }
-    public static async Task<string?> ActivateAsync(OperationsDbContext db, OperationsCase operation, Guid actor, CancellationToken ct)
+    public static async Task<string?> ActivateAsync(OperationsDbContext db, OperationsCase operation, Guid actor, CancellationToken ct, IOperationsAssignmentEligibility? eligibility = null)
     {
         var route = await db.RoutingExecutions.SingleOrDefaultAsync(r => r.CaseId == operation.Id,ct);
         if (route is null || route.State != "PREPARED") return "ROUTING_PLAN_NOT_PREPARED";
@@ -95,10 +189,10 @@ public static class OperationsRoutingExecutionStore
         if (stages.Length == 0 || stages.Any(s => s.State != "PENDING") ||
             !await TeamsValidAsync(db,operation.CompanyId,stages.Select(s=>s.TeamId),ct)) return "ROUTING_TEAM_REVIEW_REQUIRED";
         var first = stages[0]; first.State = "READY"; first.StartedAtUtc = DateTimeOffset.UtcNow; first.Version++;
-        first.AssigneeId = await SingleAvailableAsync(db,first.TeamId,ct);
+        first.AssigneeId = await AssignOperatorAsync(db,operation,first,eligibility,ct);
         route.State = "ACTIVE"; route.Version++;
         OperationsAuditWriter.Case(db,operation.Id,null,actor,"operations.routing.activated",null,
-            new { routingStageId = first.Id,first.TeamId,first.AssigneeId,route.Version });
+            new { routingStageId = first.Id,first.TeamId,first.AssigneeId, assignmentPending = first.AssigneeId is null, route.Version });
         db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
             JsonSerializer.Serialize(new { caseId = operation.Id, version = operation.Version+1, companyId = operation.CompanyId })));
         return null;

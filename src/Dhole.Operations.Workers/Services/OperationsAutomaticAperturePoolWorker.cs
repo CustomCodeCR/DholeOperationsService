@@ -51,7 +51,7 @@ public sealed class OperationsAutomaticAperturePoolWorker(IServiceScopeFactory s
                     try
                     {
                         if (await OperationsAutomaticAperturePool.TryAssignAsync(
-                            scope.ServiceProvider.GetRequiredService<OperationsDbContext>(), id, Eligible, stoppingToken, EmailForUser))
+                            scope.ServiceProvider.GetRequiredService<OperationsDbContext>(), id, Eligible, stoppingToken, EmailForUser, configuration.GetValue<bool>("OperationsRoutingExecution:Enabled")))
                             assigned++;
                     }
                     catch (HttpRequestException) { throw; } // retry whole cycle on Auth failure, fail closed

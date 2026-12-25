@@ -28,6 +28,19 @@ public sealed class OperationsOriginAssignmentWorker(
             {
                 using var scope = scopeFactory.CreateScope();
                 var db = scope.ServiceProvider.GetRequiredService<OperationsDbContext>();
+                if (configuration.GetValue<bool>("OperationsRoutingExecution:Enabled"))
+                {
+                    var unstaffed = await db.RoutingExecutionStages.AsNoTracking().Where(s =>
+                        s.State == "READY" && s.AssigneeId == null && db.Cases.Any(c => c.Id == s.CaseId &&
+                            c.Status != "CANCELLED" && c.Status != "COMPLETED"))
+                        .OrderBy(s => s.StartedAtUtc).Select(s => s.CaseId).ToArrayAsync(stoppingToken);
+                    foreach (var caseId in unstaffed)
+                    {
+                        using var dispatch = scopeFactory.CreateScope();
+                        await OperationsRoutingExecutionStore.RetryOperatorAsync(dispatch.ServiceProvider.GetRequiredService<OperationsDbContext>(),
+                            caseId, dispatch.ServiceProvider.GetRequiredService<IOperationsAssignmentEligibility>(), stoppingToken);
+                    }
+                }
                 // Retired Origin/Transit coverage is never a valid operational responsibility.
                 var obsoleteTeams = (await db.Teams.AsNoTracking().Where(t => t.DepartmentCode == "COORDINACION_ORIGEN")
                     .Select(t => new { t.Id, t.DepartmentCode, t.Name }).ToArrayAsync(stoppingToken))

@@ -1,3 +1,7 @@
+## [1.36.3] - 2026-12-24
+
+- Unifica el despacho y el relevo operativo con el plan de ruta, la elegibilidad y la carga laboral. Agrega recuperación auditada de asignaciones automáticas incompatibles sin actividad y diagnóstico en staging.
+
 ## [1.36.2] - 2026-12-24
 
 - Aperturas manuales y automáticas usan el mismo plan operativo. CIF/CFR separa seguimiento y contratación. Persiste los responsables y el checklist de las etapas aplicables.

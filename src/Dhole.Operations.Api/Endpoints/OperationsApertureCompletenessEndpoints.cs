@@ -104,17 +104,9 @@ public static class OperationsApertureCompletenessEndpoints
                         TeamName = db.Teams.Where(t => t.Id == s.TeamId).Select(t => t.Name).FirstOrDefault() }).FirstOrDefaultAsync(ct);
                 if (owner is not null && (execution!.State != "PREPARED" || await OperationsRoutingExecutionStore.CurrentAsync(db, record, execution, ct)))
                     routing = owner;
-                else if (execution is not null)
-                    routing = new { reviewReasons = new[] { "ROUTING_PLAN_REVIEW_REQUIRED" } };
                 else
-                {
-                    var legacy = await db.CaseStages.AsNoTracking().Where(s => s.CaseId == id &&
-                        s.DepartmentCode == "COORDINACION_ORIGEN" && s.Status != "SKIPPED")
-                        .Select(s => new { s.TeamId, TeamName = db.Teams.Where(t => t.Id == s.TeamId)
-                            .Select(t => t.Name).FirstOrDefault() }).SingleOrDefaultAsync(ct);
-                    routing = legacy ?? OperationsOpeningRouting.Project(await OperationsOpeningRouting.ResolveAsync(db, catalog, record,
+                    routing = OperationsOpeningRouting.Project(await OperationsOpeningRouting.ResolveAsync(db, catalog, record,
                         http.Request.Headers.Authorization.ToString(), ct));
-                }
             }
             http.Response.Headers.CacheControl = "private, no-store";
             return Results.Ok(new { caseId = record.Id, record.ApertureType,

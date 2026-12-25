@@ -8,13 +8,14 @@ using Dhole.Operations.Domain.Models;
 using Dhole.Operations.Domain.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.Extensions.Configuration;
 using Npgsql;
 
 namespace Dhole.Operations.Persistence.Cases;
 
 /// <summary>Transactional Operations writes. External CRM/Pricing/Storage identifiers are references only.</summary>
 public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssignmentEligibility? eligibility = null,
-    IOperationsRouteCountryResolver? routeCountries = null) : IOperationsCaseStore
+    IOperationsRouteCountryResolver? routeCountries = null, IConfiguration? configuration = null) : IOperationsCaseStore
 {
     private async Task<bool> RecoverHistoricalQuoteDocumentsAsync(OperationsCase target,
         CreateAcceptedQuoteCaseCommand input, CancellationToken ct)
@@ -161,7 +162,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         await db.SaveChangesAsync(ct);
         if (startRouting)
         {
-            var routingError = await OperationsRoutingExecutionStore.StartOpeningAsync(db, operation, input.Routing!, input.ActorUserId, ct);
+            var routingError = await OperationsRoutingExecutionStore.StartOpeningAsync(db, operation, input.Routing!, input.ActorUserId, ct, eligibility);
             if (routingError is not null) throw new ArgumentException(routingError);
             operation.Version++;
         }
@@ -1061,6 +1062,8 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         if (stage is null || operation is null || stage.Status is "COMPLETED" or "SKIPPED" or "WAITING_ARRIVAL")
             return null;
 
+        var caseKey = "operations-collaboration:" + operation.Id.ToString("N");
+        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({caseKey}, 0));", ct);
         // Serialize assignments for this department: no simultaneous stale workload calculations.
         var regionalRoute = OperationsOriginRouting.IsRegionalRoad(operation.ModalityCode, operation.OriginCountryCode, operation.DestinationCountryCode) &&
             OperationsOriginRouting.IsRegionalRoadStage(stage.DepartmentCode);
@@ -1073,7 +1076,18 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         if (operation.Status is "CANCELLED" or "COMPLETED" ||
             stage.Status is "COMPLETED" or "SKIPPED" or "WAITING_ARRIVAL" or "CANCELLED")
             return null;
+        if (stage.DepartmentCode is not ("APERTURAS" or "DOCUMENTACION" or "FINANZAS") &&
+            await OperationsRoutingExecutionStore.HasPlanAsync(db, operation.Id, ct)) return null;
         var activeAssignment = await db.StageAssignments.SingleOrDefaultAsync(x => x.CaseStageId == stage.Id && x.ReleasedAtUtc == null, ct);
+        if (stage.DepartmentCode == "COORDINACION_ORIGEN" && activeAssignment is null && stage.StartedAtUtc is null &&
+            configuration?.GetValue<bool>("OperationsRoutingExecution:Enabled") == true)
+        {
+            using var opening = JsonDocument.Parse(operation.OpeningDataJson);
+            var snapshot = await OperationsRoutingExecutionStore.ReadCurrentSnapshotAsync(db, operation, ct);
+            if (IntProperty(opening.RootElement, "openingValidationVersion") >= 10 ||
+                OperationsCommercialRoutingScope.ReadAcceptedSnapshot(snapshot?.SnapshotJson).Commercial is not null)
+                return null;
+        }
         if (input.RecoverValidatedOrigin)
         {
             // Recheck inside the existing advisory lock; the worker's candidate may be stale.

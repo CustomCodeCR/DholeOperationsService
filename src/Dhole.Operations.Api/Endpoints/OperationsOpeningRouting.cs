@@ -47,6 +47,8 @@ internal static class OperationsOpeningRouting
         teamId = routing.Plan.RequiresReview ? null : routing.Plan.Stages.FirstOrDefault()?.TeamId,
         teamName = routing.Plan.RequiresReview ? null : routing.Plan.Stages.FirstOrDefault()?.TeamName,
         routing.Plan.ReviewReasons,
+        notApplicable = routing.Plan.RequiresReview ? [] : OperationsCommercialRoutingScope.StageKinds
+            .Except(routing.Plan.Stages.Select(stage => stage.Kind)).ToArray(),
         services = routing.Commercial?.ServiceCodes ?? [],
         stages = routing.Plan.Stages.Select(stage => new {
             stage.Kind, stage.TeamId, stage.TeamName, stage.Country,

@@ -4,6 +4,7 @@ using Dhole.Operations.Domain.Models;
 using Dhole.Operations.Domain.Services;
 using Dhole.Operations.Persistence;
 using Dhole.Operations.Persistence.Audit;
+using Dhole.Operations.Persistence.Cases;
 using Dhole.Operations.Persistence.Messaging;
 using Microsoft.EntityFrameworkCore;
 
@@ -21,6 +22,8 @@ internal static class OperationsRouteEditCoordinator
         bool coverageChanged, Guid? teamId, Guid? userId, bool mayAssign,
         IOperationsAssignmentEligibility eligibility, CancellationToken ct)
     {
+        if (await OperationsRoutingExecutionStore.HasPlanAsync(db, operation.Id, ct))
+            return "ROUTING_USE_DYNAMIC_EXECUTION";
         var explicitAssignment = teamId.HasValue || userId.HasValue;
         if (explicitAssignment)
         {
