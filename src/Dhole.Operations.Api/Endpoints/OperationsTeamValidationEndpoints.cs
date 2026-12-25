@@ -272,7 +272,7 @@ public static class OperationsTeamValidationEndpoints
         api.MapPost("/cases/{caseId:guid}/aperture-validations/{validationId:guid}/decision", async (
             Guid caseId, Guid validationId, ReviewDecisionRequest input, HttpContext http,
             OperationsDbContext db, OperationsCaseAccess access, AssignStageHandler originAssigner,
-            ILoggerFactory loggerFactory, IConfiguration configuration, CancellationToken ct) =>
+            ILoggerFactory loggerFactory, IConfiguration configuration, OperationsItineraryCatalog itineraryCatalog, CancellationToken ct) =>
         {
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null ||
@@ -363,9 +363,17 @@ public static class OperationsTeamValidationEndpoints
                     var routingError = await OperationsRoutingExecutionStore.ActivateAsync(db,operation,actor.Value,ct);
                     if (routingError is not null) return Results.Conflict(new { code = routingError });
                 }
+                else if (configuration.GetValue<bool>("OperationsRoutingExecution:Enabled") &&
+                    !await db.CaseStages.AnyAsync(s => s.CaseId == caseId && s.DepartmentCode == "COORDINACION_ORIGEN", ct))
+                {
+                    var routing = await OperationsOpeningRouting.ResolveAsync(db, itineraryCatalog, operation,
+                        http.Request.Headers.Authorization.ToString(), ct);
+                    var routingError = await OperationsRoutingExecutionStore.StartOpeningAsync(db, operation, routing, actor.Value, ct);
+                    if (routingError is not null)
+                        return Results.Conflict(new { code = routingError, routing.Plan.ReviewReasons });
+                }
                 else
                 {
-                // Legacy assignment remains unchanged if a dynamic plan was not explicitly prepared.
                 var existingOrigin = await db.CaseStages.SingleOrDefaultAsync(s =>
                     s.CaseId == caseId && s.DepartmentCode == "COORDINACION_ORIGEN", ct);
                 if (existingOrigin is null)
@@ -413,7 +421,10 @@ public static class OperationsTeamValidationEndpoints
                         .LogError(ex, "Origin assignment pending for validated case {CaseId}", caseId);
                 }
             }
+            var routingAssigned = approved && await db.RoutingExecutionStages.AnyAsync(s =>
+                s.CaseId == caseId && s.State == "READY" && s.AssigneeId.HasValue, ct);
             return Results.Ok(new { validation.Id, validation.Status,
+                assigned = routingAssigned || originAssignment is not null,
                 stageStatus = stage.Status, operationStatus = operation.Status,
                 approved, bothApproved = approved, requiredReviewers = 1, originStageId, originAssigned = originAssignment is not null,
                 originAssigneeId = originAssignment?.UserId, duplicate = false });

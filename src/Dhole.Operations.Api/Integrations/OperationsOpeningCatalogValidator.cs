@@ -96,7 +96,7 @@ public sealed class OperationsOpeningCatalogValidator(IHttpClientFactory factory
                     return new("APERTURE_CATALOG_INVALID", 409, ["services"]);
                 var serviceIds = services.EnumerateArray().Select(x => x.ValueKind == JsonValueKind.String ? x.GetString() : null).ToArray();
                 var serviceRows = serviceSelections.EnumerateArray().ToArray();
-                if (serviceIds.Length == 0 || serviceIds.Length != serviceRows.Length ||
+                if ((revision.GetInt32() < 10 && serviceIds.Length == 0) || serviceIds.Length != serviceRows.Length ||
                     serviceIds.Distinct().Count() != serviceIds.Length ||
                     !serviceIds.ToHashSet().SetEquals(serviceRows.Select(x => Text(x, "id"))))
                     return new("APERTURE_CATALOG_INVALID", 409, ["services"]);

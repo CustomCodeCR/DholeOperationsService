@@ -1,15 +1,21 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+using Dhole.Operations.Domain.Models;
 
 namespace Dhole.Operations.Domain.Services;
 
-// Versioned wire contract from Pricing; no commercial rules or tariff calculations in Operations.
+// Common versioned contract for accepted quotes and registered opening facts.
 public sealed record RoutingScopePoint(Guid Id, string Name, string Code, string? Country);
 public sealed record QuotedRoutingScope(
     int SchemaVersion, string? Incoterm, string? IncotermDescription, string OperationType, string ShipmentMode,
     string TransportType, RoutingScopePoint Pol, RoutingScopePoint Poe, RoutingScopePoint? Pod,
     string? CarrierRoute, string? PickupAddress, string? PickupLocationsJson, string? InlandLocationsJson, string[] ServiceCodes, string[] CostDetailTypes,
     bool Pickup, bool Origin, bool International, bool Destination, bool Delivery, bool Inland,
-    bool DefaultFreightExcluded, string[] ReviewReasons);
+    bool DefaultFreightExcluded, string[] ReviewReasons)
+{
+    public bool TracksTransit => International || Incoterm is "CFR" or "CIF";
+}
 public sealed record RoutingScopeStage(string Kind, RoutingScopePoint Start, RoutingScopePoint End, string? TeamHint);
 public sealed record ResolvedRoutingScope(
     QuotedRoutingScope? Commercial, RoutingScopePoint? OperationalStart, RoutingScopePoint? OperationalEnd,
@@ -38,6 +44,55 @@ public static class OperationsCommercialRoutingScope
             return scope is null ? Unresolved("MISSING_COMMERCIAL_SCOPE") : Resolve(scope);
         }
         catch (JsonException) { return Unresolved("INVALID_COMMERCIAL_SCOPE"); }
+    }
+
+    public static ResolvedRoutingScope FromOpening(OperationsCase operation, IEnumerable<OperationsChecklistPolicy.Service> services,
+        QuotedRoutingScope? accepted = null)
+    {
+        var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
+        string? Text(string key) => opening[key] is JsonValue value && !string.IsNullOrWhiteSpace(value.ToString())
+            ? value.ToString().Trim() : null;
+        RoutingScopePoint Point(string role, string? country) => new(
+            Guid.TryParse(Text(role + "CatalogId"), out var id) ? id : Guid.Empty,
+            Text(role) ?? "", Text(role + "CatalogCode") ?? "", country);
+        var pol = Point("pol", operation.OriginCountryCode);
+        var poe = Point("poe", Text("entryCountryCode"));
+        var pod = Point("pod", operation.DestinationCountryCode);
+        if (pod.Id == Guid.Empty && Text("pod") is null) poe = poe with { Country = poe.Country ?? operation.DestinationCountryCode };
+        var shipment = OperationsOriginRouting.RoutingModality(operation.ModalityCode, Text("shipmentType")) ?? "";
+        var transport = OperationsOriginTransport.Normalize(Text("transportType"), shipment);
+        if (transport == "MULTIMODAL") transport = OperationsOriginTransport.Normalize(null, shipment);
+        var terms = Regex.Matches((Text("incoterm") + " " + Text("incotermName")).ToUpperInvariant(),
+            @"(?<![A-Z])(?:EXW|FCA|FAS|FOB|CFR|CIF|CPT|CIP|DAP|DPU|DDP)(?![A-Z])")
+            .Select(m => m.Value).Distinct().ToArray();
+        var term = terms.Length == 1 ? terms[0] : null;
+        var direction = (Text("operationDirection") ?? Text("operationType") ?? "").ToUpperInvariant();
+        var rows = services.ToArray();
+        var codes = rows.Select(s => s.Code.Trim().ToUpperInvariant()).Distinct().ToArray();
+        var costs = accepted?.CostDetailTypes ?? [];
+        bool Has(string code) => codes.Contains(code);
+        var pickup = term == "EXW" || rows.Any(s => OperationsOpeningDraftPolicy.IsPickupService(s.Code, s.Name));
+        var delivery = rows.Any(s => OperationsOpeningDraftPolicy.IsDeliveryService(s.Code, s.Name));
+        var freight = accepted?.International == true || Has("INT_TRANSPORT") &&
+            (accepted is null || !accepted.ServiceCodes.Contains("INT_TRANSPORT"));
+        var origin = pickup || Has("PACKING") || costs.Contains("OriginCharge") ||
+            (direction == "IMPORT" && Has("CUSTOMS_FOREIGN") || direction == "EXPORT" && Has("CUSTOMS_CR"));
+        var destination = delivery || Has("STORAGE") || Has("INVENTORY_CONTROL") || Has("PICKING") ||
+            Has("EXONERATION") || costs.Contains("DestinationCharge") ||
+            (direction == "IMPORT" && Has("CUSTOMS_CR") || direction == "EXPORT" && Has("CUSTOMS_FOREIGN"));
+        var review = new List<string>();
+        if (term is null) review.Add("INCOTERM_UNRESOLVED");
+        if (term is ("FAS" or "FOB" or "CFR" or "CIF") && transport != "MARITIME") review.Add("INCOTERM_TRANSPORT_CONFLICT");
+        if (direction is not ("IMPORT" or "EXPORT" or "OTHER" or "TRANSITDOMESTIC")) review.Add("OPERATION_TYPE_UNRESOLVED");
+        if (Has("RECEPTION") || (direction is "OTHER" or "TRANSITDOMESTIC") && (Has("CUSTOMS_CR") || Has("CUSTOMS_FOREIGN")))
+            review.Add("SERVICE_LOCATION_UNRESOLVED");
+        if (accepted is not null)
+            review.AddRange(accepted.ReviewReasons.Where(r => r is "SERVICE_LOCATION_UNRESOLVED" or "UNCLASSIFIED_SERVICE"));
+        return Resolve(new(1, term, Text("incotermName"), direction, shipment, transport, pol, poe,
+            pod.Id != Guid.Empty || Text("pod") is not null ? pod : null, Text("carrierRoute"), Text("pickupAddress"),
+            opening["pickupLocations"]?.ToJsonString(), opening["deliveryLocations"]?.ToJsonString(),
+            codes, costs, pickup, origin, freight, destination, delivery, delivery || accepted?.Inland == true,
+            !freight && term is ("CFR" or "CIF"), review.ToArray()));
     }
 
     public static ResolvedRoutingScope Resolve(QuotedRoutingScope scope)
@@ -85,7 +140,7 @@ public static class OperationsCommercialRoutingScope
 
         // Freight entails coordination at its departure point, but not pickup tasks.
         if (scope.Origin || scope.International) Add("ORIGIN", pol, pol, OriginTeam(pol, poe));
-        if (scope.International)
+        if (scope.TracksTransit)
         {
             // Air and road tracking remain within their operational scope, never the maritime pool.
             Add("TRANSIT", pol, poe, scope.TransportType == "MARITIME" ? "Tránsito" : OriginTeam(pol, poe));

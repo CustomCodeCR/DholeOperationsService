@@ -1,3 +1,7 @@
+## [1.36.2] - 2026-12-24
+
+- Aperturas manuales y automáticas usan el mismo plan operativo. CIF/CFR separa seguimiento y contratación. Persiste los responsables y el checklist de las etapas aplicables.
+
 ## [1.36.1] - 2026-12-24 (PATCH; Fase 5)
 
 - Habilitación opt-in exclusivamente staging, allowlist de la migración aditiva de ejecución, diagnóstico PostgreSQL de solo lectura y regresión que verifica preservación de etapas y asignaciones históricas. No se habilita el piloto relacional ni se reescriben snapshots.
