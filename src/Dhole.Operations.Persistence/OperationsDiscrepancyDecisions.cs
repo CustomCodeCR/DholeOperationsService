@@ -13,7 +13,7 @@ public static class OperationsDiscrepancyDecisions
 
     public static string Identity(OperationsQuoteComparison.Row row) => JsonSerializer.Serialize(row with
     {
-        Label = "", ConfirmedCostIds = null, Change = null,
+        Label = "", ConfirmedCostIds = null, Change = null, MeasurementManual = null,
         Current = row.Field.StartsWith("cost:", StringComparison.Ordinal)
             ? row.Current?.Split("; motivo: ", 2, StringSplitOptions.None)[0] : row.Current
     });

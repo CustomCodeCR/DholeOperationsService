@@ -1,0 +1,39 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace Dhole.Operations.Domain.Services;
+
+public sealed record OperationsCargoOverrides(decimal? PhysicalVolumeCbm = null, decimal? ChargeableVolumeCbm = null,
+    decimal? PhysicalWeightKg = null, decimal? ChargeableWeightKg = null)
+{
+    public const string Key = "cargoMeasurementOverrides";
+    public static bool Applies(string mode) => mode is "LCL" or "LTL" or "AIR";
+    public bool IsValid() => new[] { PhysicalVolumeCbm, ChargeableVolumeCbm, PhysicalWeightKg, ChargeableWeightKg }
+        .All(value => value is null or (> 0 and <= 1_000_000_000m));
+
+    public static OperationsCargoOverrides Read(JsonObject opening)
+    {
+        try
+        {
+            var value = opening[Key] is JsonObject node ? node.Deserialize<OperationsCargoOverrides>() : null;
+            return value is not null && value.IsValid() ? value : new();
+        }
+        catch (JsonException) { return new(); }
+    }
+
+    public OperationsCargoDetail.Totals Apply(OperationsCargoDetail.Totals totals, string mode,
+        decimal airFactor, decimal? kgPerCbm = null)
+    {
+        if (!Applies(mode)) return totals;
+        var physicalVolume = PhysicalVolumeCbm ?? totals.VolumeCbm;
+        var physicalWeight = PhysicalWeightKg ?? totals.GrossKg;
+        var volumetric = mode == "AIR" ? physicalVolume * 1_000_000m / airFactor : null;
+        var billableWeight = ChargeableWeightKg ?? (volumetric.HasValue && physicalWeight.HasValue
+            ? Math.Max(volumetric.Value, physicalWeight.Value) : physicalWeight ?? volumetric);
+        var billableVolume = ChargeableVolumeCbm ?? (mode == "AIR" ? physicalVolume :
+            OperationsCargoDetail.MaxKnown(PhysicalVolumeCbm ?? totals.ChargeableVolumeCbm ?? physicalVolume,
+                billableWeight / (kgPerCbm is > 0 ? kgPerCbm.Value : mode == "LTL" ? 330m : 500m)));
+        return totals with { VolumeCbm = physicalVolume, GrossKg = physicalWeight,
+            VolumetricKg = volumetric, ChargeableKg = billableWeight, ChargeableVolumeCbm = billableVolume };
+    }
+}
