@@ -74,8 +74,7 @@ internal static class OperationsStageChecklistGate
     // Reconcile persisted evidence before deciding. The enclosing transaction commits
     // generated completions and the handoff together; rejection rolls everything back.
     internal static async Task<IResult?> CheckAsync(OperationsDbContext db, OperationsCase operation,
-        OperationsCaseStage stage, Guid actor, string? transitionRule, CancellationToken ct,
-        Guid? currentSegment = null)
+        OperationsCaseStage stage, Guid actor, string? transitionRule, CancellationToken ct)
     {
         if (stage.DepartmentCode is not ("APERTURAS" or "DOCUMENTACION" or "FINANZAS") &&
             await OperationsRoutingExecutionStore.OwnsExecutionAsync(db,operation.Id,ct))
@@ -85,18 +84,6 @@ internal static class OperationsStageChecklistGate
         var pending = await PendingAsync(db, operation, stage, transitionRule, ct);
         if (pending.Length != 0)
             return Results.Conflict(new { code = "OPERATIONS_STAGE_CHECKLIST_INCOMPLETE", stageId = stage.Id, pendingCount = pending.Length, pendingCodes = pending });
-        if (stage.DepartmentCode is not ("APERTURAS" or "DOCUMENTACION"))
-        {
-            var final = stage.DepartmentCode == "FINANZAS" ||
-                (OperationsItineraryPolicy.DestinationCountry(stage.DepartmentCode) is not null &&
-                 (currentSegment is Guid legId
-                    ? await db.ItineraryLegs.AnyAsync(l => l.CaseId == operation.Id && l.Id == legId &&
-                        l.DestinationStageId == stage.Id && l.DestinationKind == "FINAL", ct)
-                    : OperationsItineraryPolicy.DestinationCountry(stage.DepartmentCode) == operation.DestinationCountryCode));
-            var commercial = await OperationsTransitCommercialGate.BlockerAsync(db, operation,
-                new(stage.Id, currentSegment, AllCosts: final), ct, closing: stage.DepartmentCode == "FINANZAS");
-            if (commercial is not null) return Results.Conflict(new { code = commercial });
-        }
         if (transitionRule is not null)
         {
             var tasks = await db.CaseTasks.Where(t => t.CaseId == operation.Id && t.CaseStageId == stage.Id &&

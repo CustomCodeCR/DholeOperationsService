@@ -1,20 +1,20 @@
 using System.Text.Json;
+using Dhole.Operations.Api.Security;
 using Dhole.Operations.Domain.Models;
 using Dhole.Operations.Domain.Services;
+using Dhole.Operations.Persistence;
 using Microsoft.EntityFrameworkCore;
 
-namespace Dhole.Operations.Persistence;
+namespace Dhole.Operations.Api.Endpoints;
 
-public static class OperationsCostResponsibility
+internal static class OperationsCostResponsibility
 {
-    public sealed record Stage(Guid Id, Guid? TeamId, string Kind, string? Country, Guid? LocationId,
-        Guid? SegmentId, Guid? ServiceId, string? Team = null, bool CanValidate = false, long Order = 0, bool Active = true);
-    public sealed record Assignment(Stage Stage, Guid? SegmentId, string Segment, string Service, Guid? ServiceId);
+    internal sealed record Stage(Guid Id, Guid? TeamId, string Kind, string? Country, Guid? LocationId,
+        Guid? SegmentId, Guid? ServiceId, string? Team = null, bool CanValidate = false);
+    internal sealed record Assignment(Stage Stage, Guid? SegmentId, string Segment, string Service, Guid? ServiceId);
 
-    public static async Task<(Stage[] Stages, DynamicRoutingSegment[] Segments)> LoadAsync(
-        OperationsDbContext db, OperationsCase operation, CancellationToken ct,
-        Func<OperationsRoutingExecutionStage, Task<bool>>? canValidateRouting = null,
-        Func<OperationsCaseStage, string, Task<bool>>? canValidateLegacy = null)
+    internal static async Task<(Stage[] Stages, DynamicRoutingSegment[] Segments)> LoadAsync(
+        OperationsDbContext db, OperationsCase operation, HttpContext http, OperationsCaseAccess access, CancellationToken ct)
     {
         var execution = await db.RoutingExecutions.AsNoTracking().SingleOrDefaultAsync(x => x.CaseId == operation.Id, ct);
         var plan = execution is null ? null : JsonSerializer.Deserialize<DynamicRoutingPlan>(execution.PlanJson);
@@ -22,6 +22,8 @@ public static class OperationsCostResponsibility
             x.Status != "CANCELLED").OrderBy(x => x.Sequence).ToArrayAsync(ct) : [];
         var segments = plan?.Segments ?? legs.Select(x => new DynamicRoutingSegment(x.Id, x.Sequence,
             x.FromLocationId, x.ToLocationId, x.FromCountryCode, x.ToCountryCode, x.TransportCode, null, false)).ToArray();
+        var canWrite = OperationsCaseAccess.HasScope(http.User, "operations.cost.validate") &&
+            operation.Status is not ("CANCELLED" or "COMPLETED");
         var stages = new List<Stage>();
         if (plan is not null)
         {
@@ -34,8 +36,8 @@ public static class OperationsCostResponsibility
                 if (!rows.TryGetValue(stage.Id, out var row)) continue;
                 stages.Add(new(row.Id, row.TeamId, stage.Kind, stage.Country, stage.LocationId, stage.LegId,
                     stage.HubServiceLineId is Guid service ? services.GetValueOrDefault(service) : null,
-                    CanValidate: row.TeamId != Guid.Empty && canValidateRouting is not null && await canValidateRouting(row),
-                    Order: row.Sequence, Active: row.State is "READY" or "IN_PROGRESS"));
+                    CanValidate: canWrite && row.TeamId != Guid.Empty && row.State is ("READY" or "IN_PROGRESS") &&
+                        await OperationsRoutingExecutionEndpoints.CanStageAsync(http, db, access, operation, row, true, ct)));
             }
         }
         else
@@ -52,35 +54,29 @@ public static class OperationsCostResponsibility
                     _ => country is null ? null : "DESTINATION"
                 };
                 if (kind is null) continue;
-                var permitted = row.TeamId.HasValue && canValidateLegacy is not null && await canValidateLegacy(row, kind);
+                var prefix = kind.ToLowerInvariant();
+                var permitted = canWrite && row.TeamId.HasValue && row.Status != "COMPLETED" &&
+                    OperationsCaseAccess.HasScope(http.User, $"operations.{prefix}.update") &&
+                    await access.CanReadStageInstanceAsync(operation.Id, row.Id, http.User, ct) &&
+                    await access.CanEditAssignedStageAsync(row.Id, http.User, ct);
                 var linked = legs.Where(x => x.DestinationStageId == row.Id || x.TransitStageId == row.Id).ToArray();
-                if (linked.Length == 0)
-                    stages.Add(new(row.Id, row.TeamId, kind, country ?? (kind == "TRANSIT" ? operation.DestinationCountryCode : operation.OriginCountryCode),
-                        null, null, null, CanValidate: permitted,
-                        Order: kind == "ORIGIN" ? 0 : kind == "TRANSIT" ? 1 : long.MaxValue,
-                        Active: row.Status is "READY" or "IN_PROGRESS"));
+                if (linked.Length == 0 && kind != "TRANSIT")
+                    stages.Add(new(row.Id, row.TeamId, kind, country ?? operation.OriginCountryCode, null, null, null, CanValidate: permitted));
                 foreach (var leg in linked)
                 {
                     var hub = leg.DestinationStageId == row.Id && leg.DestinationKind == "ENTRY_TRANSFER";
                     stages.Add(new(row.Id, row.TeamId, hub ? "HUB" : kind, leg.ToCountryCode, leg.ToLocationId, leg.Id,
-                        null, CanValidate: permitted, Order: leg.Sequence * 2L + (leg.DestinationStageId == row.Id ? 1 : 0),
-                        Active: row.Status is "READY" or "IN_PROGRESS"));
+                        null, CanValidate: permitted));
                 }
             }
         }
-        if (canValidateLegacy is null && canValidateRouting is null) return (stages.ToArray(), segments);
         var ids = stages.Select(x => x.TeamId).OfType<Guid>().Distinct().ToArray();
         var teams = await db.Teams.AsNoTracking().Where(x => ids.Contains(x.Id) && x.CompanyId == operation.CompanyId)
             .ToDictionaryAsync(x => x.Id, x => x.Name, ct);
         return (stages.Select(x => x with { Team = x.TeamId is Guid id ? teams.GetValueOrDefault(id) : null }).ToArray(), segments);
     }
 
-    public static bool ValidLine(OperationsCommercialSnapshotReader.SnapshotCost row) =>
-        Guid.TryParse(row.Id, out var id) && id != Guid.Empty && row.CostAmount is >= 0m &&
-        row.Quantity is > 0m && !string.IsNullOrWhiteSpace(row.CurrencyCode) &&
-        !string.IsNullOrWhiteSpace(row.ChargeBasis);
-
-    public static Assignment? Resolve(OperationsCommercialSnapshotReader.SnapshotCost line,
+    internal static Assignment? Resolve(OperationsCommercialSnapshotReader.SnapshotCost line,
         IReadOnlyList<Stage> stages, IReadOnlyList<DynamicRoutingSegment> segments)
     {
         var category = line.CostDetailType?.ToUpperInvariant();
@@ -93,7 +89,7 @@ public static class OperationsCostResponsibility
             "DESTINATIONCHARGE" or "DELIVERY" or "DELIVERYCHARGE" => "DESTINATION",
             _ => role switch { "POL" => "ORIGIN", "POD" => "DESTINATION", _ => null }
         };
-        var possible = stages.Where(s => !string.IsNullOrWhiteSpace(s.Country)).ToArray();
+        var possible = stages.Where(s => s.TeamId.HasValue && !string.IsNullOrWhiteSpace(s.Country)).ToArray();
         var linked = possible.Where(s => s.Kind == "HUB" &&
             (line.ServiceId.HasValue && s.ServiceId == line.ServiceId || line.LocationId.HasValue && s.LocationId == line.LocationId)).ToArray();
         var legs = segments.Where(s => (!line.FromLocationId.HasValue || s.FromLocationId == line.FromLocationId) &&
@@ -118,8 +114,7 @@ public static class OperationsCostResponsibility
             else if (segment is not null && possible.Where(s => s.Kind == "HUB" &&
                 s.LocationId == segment.FromLocationId).ToArray() is { Length: > 0 } hubs)
                 possible = hubs;
-            else if (possible.Where(s => s.Kind == "ORIGIN" &&
-                (s.LocationId is null || segment is null)).ToArray() is [var legacy] &&
+            else if (possible.Where(s => s.Kind == "ORIGIN" && s.LocationId is null).ToArray() is [var legacy] &&
                 (segment is null || segment.Sequence == 1)) possible = [legacy];
             else possible = possible.Where(s => s.SegmentId == segment?.Id && (s.Kind is ("TRANSIT" or "REGIONAL") ||
                 inland && s.Kind == "DESTINATION" && segment?.FromCountry == segment?.ToCountry)).ToArray();
