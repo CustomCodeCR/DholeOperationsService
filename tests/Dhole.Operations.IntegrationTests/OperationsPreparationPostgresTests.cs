@@ -38,7 +38,7 @@ public sealed class OperationsPreparationPostgresTests
                 CaseId = caseId, DepartmentCode = "COORDINACION_ORIGEN", Status = "IN_PROGRESS"
             };
             stageId = stage.Id;
-            db.CaseStages.Add(stage);
+            db.Set<OperationsCaseStage>().Add(stage);
             db.OriginProgress.Add(new OperationsOriginProgress
             {
                 CaseStageId = stageId, StatusCode = "IN_TRANSIT",
@@ -82,7 +82,7 @@ public sealed class OperationsPreparationPostgresTests
             {
                 CaseId = caseId, DepartmentCode = "TRANSITO", Status = "READY"
             };
-            verify.CaseStages.Add(otherStage);
+            verify.Set<OperationsCaseStage>().Add(otherStage);
             verify.OriginProgress.Add(new OperationsOriginProgress
             {
                 CaseStage = otherStage, StatusCode = "IN_TRANSIT",

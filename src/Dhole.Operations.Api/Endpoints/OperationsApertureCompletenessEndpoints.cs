@@ -99,7 +99,7 @@ public static class OperationsApertureCompletenessEndpoints
             {
                 var execution = await db.RoutingExecutions.AsNoTracking().SingleOrDefaultAsync(r => r.CaseId == id, ct);
                 var owner = await db.RoutingExecutionStages.AsNoTracking().Where(s => s.CaseId == id &&
-                    (s.State == "READY" || s.State == "PENDING"))
+                    (s.Status == "READY" || s.Status == "IN_PROGRESS" || s.Status == "PENDING"))
                     .OrderBy(s => s.Sequence).Select(s => new { s.TeamId,
                         TeamName = db.Teams.Where(t => t.Id == s.TeamId).Select(t => t.Name).FirstOrDefault() }).FirstOrDefaultAsync(ct);
                 if (owner is not null && (execution!.State != "PREPARED" || await OperationsRoutingExecutionStore.CurrentAsync(db, record, execution, ct)))
@@ -140,7 +140,7 @@ public static class OperationsApertureCompletenessEndpoints
             (s.Status == "COMPLETED" || (manual && s.Status == "SKIPPED")));
         var assigned = origins.Length > 0 && await db.StageAssignments.AsNoTracking()
             .AnyAsync(a => origins.Contains(a.CaseStageId), ct) ||
-            await db.RoutingExecutionStages.AnyAsync(s => s.CaseId == caseId && s.State == "READY" && s.AssigneeId != null, ct);
+            await db.RoutingExecutionStages.AnyAsync(s => s.CaseId == caseId && (s.Status == "READY" || s.Status == "IN_PROGRESS") && s.AssigneeId != null, ct);
         return new(true, !string.IsNullOrWhiteSpace(idtra), validated, assigned, validated && assigned);
     }
 }

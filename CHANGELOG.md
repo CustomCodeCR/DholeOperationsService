@@ -1,3 +1,7 @@
+## [1.36.5] - 2026-12-25
+
+- La ruta operativa comparte identidad, versión y recursos con las etapas del expediente. Tránsito, Origen, HUB y Destino usan sus recursos autorizados y la recuperación registra los casos que requieren revisión.
+
 ## [1.36.4] - 2026-12-24
 
 - Persiste el plan operativo desde Aperturas y recalcula el alcance al aprobar. Conserva asignaciones y etapas ejecutadas durante la revisión.

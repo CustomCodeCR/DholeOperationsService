@@ -36,19 +36,24 @@ public static class OperationsDestinationCommonEndpoints
         OperationsCaseAccess access,OperationsDbContext db,CancellationToken ct)
     {
         if(OperationsItineraryPolicy.DestinationCountry(stage.DepartmentCode) is not { } country) return false;
+        if (stage is OperationsRoutingExecutionStage routing)
+            return await access.CanAccessRoutingStageAsync(routing, http.User, false, ct);
         if (OperationsCaseAccess.IsSystemAdministrator(http.User) || OperationsCaseAccess.HasGlobalCaseAccess(http.User)) return true; // caller already verified case ACL
         if (!Permitted(http,country,false,stage.DepartmentCode)) return false;
         return await access.CanReadStageInstanceAsync(operation.Id,stage.Id,http.User,ct);
     }
     private static async Task<bool> CanEdit(OperationsCase operation,OperationsCaseStage stage,HttpContext http,OperationsCaseAccess access,CancellationToken ct)=>
         Open(operation) && stage.Status is ("READY" or "IN_PROGRESS") &&
-        OperationsItineraryPolicy.DestinationCountry(stage.DepartmentCode) is { } country && Permitted(http,country,true,stage.DepartmentCode) &&
-        await access.CanEditAssignedStageAsync(stage.Id,http.User,ct);
+        (stage is OperationsRoutingExecutionStage routing
+            ? await access.CanAccessRoutingStageAsync(routing, http.User, true, ct)
+            : OperationsItineraryPolicy.DestinationCountry(stage.DepartmentCode) is { } country &&
+                Permitted(http,country,true,stage.DepartmentCode) &&
+                await access.CanEditAssignedStageAsync(stage.Id,http.User,ct));
 
     private sealed record CaseData(OperationsCaseStage[] Stages,OperationsItineraryLeg[] Legs,OperationsCaseServiceLine[] Services,
         OperationsDocument[] Documents,OperationsCaseTask[] Tasks);
     private static async Task<CaseData> ReadData(OperationsDbContext db,Guid id,CancellationToken ct)=>new(
-        await db.CaseStages.AsNoTracking().Where(s=>s.CaseId==id).ToArrayAsync(ct),
+        await db.StageInstances.AsNoTracking().Where(s=>s.CaseId==id).ToArrayAsync(ct),
         await db.ItineraryLegs.AsNoTracking().Where(l=>l.CaseId==id && l.Status!="CANCELLED").ToArrayAsync(ct),
         await db.CaseServiceLines.AsNoTracking().Where(s=>s.CaseId==id).ToArrayAsync(ct),
         await db.Documents.AsNoTracking().Where(d=>d.Status != "REMOVED" && d.CaseId==id && d.AccessClass==OperationsDocumentPolicy.Operational).Include(d=>d.Versions).ToArrayAsync(ct),
@@ -156,7 +161,7 @@ public static class OperationsDestinationCommonEndpoints
                 await using var tx=await db.Database.BeginTransactionAsync(IsolationLevel.Serializable,ct);
                 await OperationsStageChecklistGate.LockAsync(db,id,ct);
                 var operation=await db.Cases.SingleOrDefaultAsync(c=>c.Id==id,ct);
-                var stage=await db.CaseStages.SingleOrDefaultAsync(s=>s.CaseId==id&&s.Id==stageId,ct);
+                var stage=await db.StageInstances.SingleOrDefaultAsync(s=>s.CaseId==id&&s.Id==stageId,ct);
                 if(operation is null || stage is null || !await CanRead(operation,stage,http,access,db,ct) || !await CanEdit(operation,stage,http,access,ct)) return Results.Forbid();
                 if(operation.Version!=input.ExpectedCaseVersion || stage.Version!=input.ExpectedStageVersion)
                     return Results.Conflict(new {code="OPERATIONS_CASE_VERSION_CONFLICT"});
@@ -187,7 +192,7 @@ public static class OperationsDestinationCommonEndpoints
                 await using var tx=await db.Database.BeginTransactionAsync(IsolationLevel.Serializable,ct);
                 await OperationsStageChecklistGate.LockAsync(db,id,ct);
                 var operation=await db.Cases.SingleOrDefaultAsync(c=>c.Id==id,ct);
-                var stage=await db.CaseStages.SingleOrDefaultAsync(s=>s.CaseId==id&&s.Id==stageId,ct);
+                var stage=await db.StageInstances.SingleOrDefaultAsync(s=>s.CaseId==id&&s.Id==stageId,ct);
                 if(operation is null || stage is null || !await CanRead(operation,stage,http,access,db,ct) || !await CanEdit(operation,stage,http,access,ct)) return Results.Forbid();
                 if(operation.Version!=input.ExpectedCaseVersion || stage.Version!=input.ExpectedStageVersion)
                     return Results.Conflict(new {code="OPERATIONS_CASE_VERSION_CONFLICT"});
@@ -293,6 +298,21 @@ public static class OperationsDestinationCommonEndpoints
                         new {scopeKey,state=priorOperationalStatus},new {scopeKey,state=progress.OperationalStatusCode,operation.Idtra,stage.TeamId,reason="verified destination facts",operationVersion=operation.Version+1});
                 saved[scopeKey]=progress;
                 stage.DestinationCommonJson=Policy.Serialize(saved);
+                if (stage is OperationsRoutingExecutionStage routing)
+                {
+                    var routeChecks = OperationsRoutingExecutionEndpoints.ReadChecks(routing);
+                    var local = Array.FindIndex(routeChecks, c => c.Code == OperationsRoutingExecutionPolicy.LocalExecution);
+                    if (local >= 0)
+                    {
+                        routeChecks[local] = routeChecks[local] with
+                        {
+                            CompletedBy = progress.Validated ? actor.Value : null,
+                            CompletedAt = progress.Validated ? now : null,
+                            Evidence = progress.Validated ? "DESTINATION_WORKSPACE_VALIDATED" : null
+                        };
+                        routing.ChecklistJson = JsonSerializer.Serialize(routeChecks);
+                    }
+                }
                 if(StartReadyStage(stage,now))
                     OperationsAuditWriter.Case(db,id,stageId,actor.Value,"operations.destination.started",null,new {scopeKey});
                 stage.Version++; operation.Version++; operation.UpdatedAtUtc=now;

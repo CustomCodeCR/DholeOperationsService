@@ -31,7 +31,7 @@ public sealed class OperationsOriginAssignmentWorker(
                 if (configuration.GetValue<bool>("OperationsRoutingExecution:Enabled"))
                 {
                     var unstaffed = await db.RoutingExecutionStages.AsNoTracking().Where(s =>
-                        s.State == "READY" && s.AssigneeId == null && db.Cases.Any(c => c.Id == s.CaseId &&
+                        (s.Status == "READY" || s.Status == "IN_PROGRESS") && s.AssigneeId == null && db.Cases.Any(c => c.Id == s.CaseId &&
                             c.Status != "CANCELLED" && c.Status != "COMPLETED"))
                         .OrderBy(s => s.StartedAtUtc).Select(s => s.CaseId).ToArrayAsync(stoppingToken);
                     foreach (var caseId in unstaffed)
@@ -355,7 +355,7 @@ public sealed class OperationsOriginAssignmentWorker(
                             if (operation is null || operation.Status is "CANCELLED" or "COMPLETED" ||
                                 await repair.CaseStages.AnyAsync(s => s.CaseId == id && s.DepartmentCode == "DOCUMENTACION", stoppingToken)) continue;
                             var stage = new OperationsCaseStage { CaseId = id, DepartmentCode = "DOCUMENTACION", Status = "PENDING" };
-                            repair.CaseStages.Add(stage);
+                            repair.Set<OperationsCaseStage>().Add(stage);
                             operation.Version++; operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
                             OperationsAuditWriter.Case(repair, id, stage.Id, operation.CreatedBy, "operations.workflow.stage.queued", null, new { stage.DepartmentCode, stage.Status });
                             repair.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1", JsonSerializer.Serialize(new { caseId = id, stageId = stage.Id, version = operation.Version })));

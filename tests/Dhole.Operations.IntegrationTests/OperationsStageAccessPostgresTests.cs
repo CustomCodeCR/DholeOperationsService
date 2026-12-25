@@ -437,7 +437,7 @@ public sealed class OperationsStageAccessPostgresTests
         Assert.IsNull(await OperationsRoadDocumentAccess.EditOwnerAsync(operation.Id, User(actor, company), access, db, ct));
         Assert.IsNull(await OperationsRoadDocumentAccess.EditOwnerAsync(operation.Id, User(actor, Guid.NewGuid(), scopes), access, db, ct));
         var documentation = new OperationsCaseStage { Case = operation, CaseId = operation.Id, DepartmentCode = "DOCUMENTACION", Status = "READY" };
-        db.CaseStages.Add(documentation); await db.SaveChangesAsync();
+        db.Set<OperationsCaseStage>().Add(documentation); await db.SaveChangesAsync();
         Assert.AreEqual(origin.Id, (await OperationsRoadDocumentAccess.EditOwnerAsync(operation.Id, user, access, db, ct))?.Id,
             "An authorized active origin owner remains eligible even when a separate documentation stage exists.");
         var admin = User(actor, company);

@@ -114,9 +114,10 @@ public static class OperationsDestinationCommonPolicy
     public static Scope[] Scopes(OperationsCase operation, OperationsCaseStage stage, IReadOnlyCollection<OperationsItineraryLeg> legs,
         IReadOnlyCollection<OperationsCaseServiceLine> services, IReadOnlyCollection<OperationsCaseStage> stages)
     {
-        if (OperationsItineraryPolicy.DestinationCountry(stage.DepartmentCode) is not { } country || !OperationsWorkflow2027Policy.SupportedDestination(country, operation) || stage.Status is ("SKIPPED" or "CANCELLED")) return [];
+        if (OperationsItineraryPolicy.DestinationCountry(stage.DepartmentCode) is not { } country || (stage is not OperationsRoutingExecutionStage && !OperationsWorkflow2027Policy.SupportedDestination(country, operation)) ||
+            stage.Status is ("SKIPPED" or "CANCELLED" or "SUPERSEDED")) return [];
         var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
-        if(stage.DepartmentCode==RegionalCrDepartment)
+        if(stage is not OperationsRoutingExecutionStage && stage.DepartmentCode==RegionalCrDepartment)
         {
             if(!RegionalCrApplicable(operation,services) || !Read(stage.DestinationCommonJson).ContainsKey(LocalExportKey) ||
                 stage.Status=="WAITING_ARRIVAL" || legs.Any(l=>l.Status!="CANCELLED"&&l.DestinationStageId==stage.Id)) return [];
@@ -140,17 +141,17 @@ public static class OperationsDestinationCommonPolicy
         var quotedDays = operation.SourceQuoteId.HasValue && int.TryParse(Text(opening["freeDays"]), NumberStyles.None, CultureInfo.InvariantCulture, out var days) && days is >= 0 and <= 365 ? days : (int?)null;
         var active = legs.Where(l => l.Status != "CANCELLED").ToArray();
         Scope Build(OperationsItineraryLeg? leg, OperationsCaseStage? owner, string transport, DateTimeOffset? eta, DateTimeOffset? arrival,
-            Guid? terminal, string? label)
+            Guid? terminal, string? label, DynamicRoutingStage? routing = null)
         {
-            var final = leg is null || leg.DestinationKind == "FINAL";
-            // Intermediate operations use only their contracted service, never the final delivery service.
-            var applicable = services.Where(s => !s.RequiresPricingReview && (final || leg!.DestinationServiceLineId == s.Id)).ToArray();
+            var final = routing is null ? leg is null || leg.DestinationKind == "FINAL" : routing.Kind == "DESTINATION";
+            var applicable = services.Where(s => !s.RequiresPricingReview &&
+                (final || (routing?.HubServiceLineId ?? leg?.DestinationServiceLineId) == s.Id)).ToArray();
             var warehouse = applicable.Any(s => Code(s, "STORAGE", "RECEPTION", "WAREHOUSE", "BONDED_WAREHOUSE", "DECONSOLIDATION"));
             var deconsolidation = applicable.Any(s => Code(s,"DECONSOLIDATION")) ||
                 final && shipment == "LCL" && transport == "MARITIME";
             var customs = applicable.Any(s => country == "CR" ? Code(s, "CUSTOMS_CR", "CUSTOMS", "EXONERATION") : Code(s, "CUSTOMS_FOREIGN", "CUSTOMS", "EXONERATION"));
             var delivery = applicable.Any(s => OperationsOpeningDraftPolicy.IsDeliveryService(s.ServiceCode, s.ServiceName) || Code(s,"DELIVERY"));
-            var container = transport == "MARITIME" && shipment == "FCL" &&
+            var container = (transport == "MARITIME" || routing is not null && units.Length > 0) && shipment == "FCL" &&
                 (final || applicable.Any(s => Code(s,"INT_TRANSPORT","EQUIPMENT_RETURN","CONTAINER_RETURN","PORT_HANDLING","DELIVERY")));
             var explicitAssociation = container && active.Count(l => l.TransportCode == "MARITIME") > 1;
             var knownEquipment = container ? units : [];
@@ -162,7 +163,8 @@ public static class OperationsDestinationCommonPolicy
                 .Append(Text(opening["pickupAddress"])).Where(x=>!string.IsNullOrWhiteSpace(x)).Select(x=>x!).Distinct(StringComparer.Ordinal).ToArray();
             var onward=leg is null ? null : active.Where(next=>next.Sequence>leg.Sequence).OrderBy(next=>next.Sequence).FirstOrDefault();
             var outboundTransport=onward is not null && onward.FromCountryCode==country ? onward.TransportCode : null;
-            return new(leg?.Id.ToString("D") ?? "legacy", stage.Id, leg?.Id, country, final ? "FINAL" : "ENTRY_TRANSFER",
+            return new(routing is null ? leg?.Id.ToString("D") ?? "legacy" : "routing", stage.Id, leg?.Id, country,
+                routing?.Kind == "ORIGIN" ? LocalExportKind : final ? "FINAL" : "ENTRY_TRANSFER",
                 transport, terminal, label, eta, arrival, owner?.Id ?? leg?.TransitStageId,
                 leg is null || active.Count(l=>l.TransitStageId==leg.TransitStageId && l.DestinationKind!="NONE")==1,
                 warehouse || deconsolidation, deconsolidation, country == "CR" ? transport == "MARITIME" && (shipment == "FCL" || applicable.Any(s => Code(s,"PORT_HANDLING","CONTAINER_UNLOADING","DISCHARGE"))) : transport == "MARITIME" || warehouse,
@@ -171,6 +173,21 @@ public static class OperationsDestinationCommonPolicy
                 RegionalCountry(country) ? leg?.FromCountryCode ?? operation.OriginCountryCode : null, pickup, pickupAddresses,
                 RegionalCountry(country) && active.Select(l=>l.TransportCode).Distinct().Count()>1,
                 RegionalCountry(country) && applicable.Any(RegionalTaxService),OutboundTransport:outboundTransport);
+        }
+        if (stage is OperationsRoutingExecutionStage dynamicStage)
+        {
+            if (dynamicStage.Kind is not ("HUB" or "DESTINATION" or "ORIGIN")) return [];
+            var plan = System.Text.Json.JsonSerializer.Deserialize<DynamicRoutingStage>(dynamicStage.PlanJson);
+            if (plan is null || plan.Country != country) return [];
+            var predecessor = stages.OfType<OperationsRoutingExecutionStage>()
+                .FirstOrDefault(s => s.Sequence == dynamicStage.Sequence - 1 && s.PlanStageId == plan.PreviousStageId);
+            var inboundTracking = TransitTracking.Read(predecessor?.TransitTrackingJson);
+            var leg = active.FirstOrDefault(l => l.Id == plan.LegId);
+            var arrival = predecessor is null ? null : System.Text.Json.JsonSerializer
+                .Deserialize<RoutingExecutionCheck[]>(predecessor.ChecklistJson)?.FirstOrDefault(c => c.Code == "ROUTE_ARRIVAL")?.ActualAt;
+            var scope = Build(null, predecessor, plan.Transport, leg?.EstimatedArrivalAtUtc ?? inboundTracking.LegacyEta ?? plan.PlannedEnd,
+                leg?.ActualArrivalAtUtc ?? arrival ?? inboundTracking.LegacyArrivalAt ?? plan.ActualEnd, plan.LocationId, plan.LocationLabel, plan);
+            return [scope];
         }
         if (LocalExport(operation,country) && (!RegionalCountry(country) || services.Any(RegionalExportService)) && Read(stage.DestinationCommonJson).ContainsKey(LocalExportKey) && stage.Status != "WAITING_ARRIVAL" &&
             !active.Any(l => l.DestinationStageId == stage.Id))
@@ -202,7 +219,7 @@ public static class OperationsDestinationCommonPolicy
         var domesticEntry = distinctEntry && entryCountry == country;
         if (distinctEntry && !domesticEntry && stage.Status != "WAITING_ARRIVAL")
             return []; // A legacy port call cannot attest final arrival in a multimodal route.
-        var owner = stages.SingleOrDefault(s => s.DepartmentCode == (mode is "ROAD" or "AIR" ? "COORDINACION_ORIGEN" : "TRANSITO"));
+        var owner = stages.SingleOrDefault(s => s is not OperationsRoutingExecutionStage && s.DepartmentCode == (mode is "ROAD" or "AIR" ? "COORDINACION_ORIGEN" : "TRANSITO"));
         var tracking = TransitTracking.Read(owner?.TransitTrackingJson);
         var actual = (!distinctEntry || domesticEntry) && active.Length == 0 && stage.Status != "WAITING_ARRIVAL" && owner?.Status == "COMPLETED" && tracking.ArrivalEvidence?.Trim().Length >= 10 ? tracking.LegacyArrivalAt : null;
         var terminalId = mode == "MARITIME" && !domesticEntry ? Id(Text(opening["podCatalogId"])) ?? Id(Text(opening["poeCatalogId"])) : Id(Text(opening["poeCatalogId"]));

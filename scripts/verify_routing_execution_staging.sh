@@ -10,7 +10,7 @@ user="$(read_key POSTGRES_USER)"
 mapfile -t pg < <(docker ps -q --filter 'label=com.docker.compose.project=dhole-staging-infra' --filter 'label=com.docker.compose.service=postgres')
 [[ "${#pg[@]}" == 1 ]]
 psql=(docker exec -i -e 'PGOPTIONS=-c default_transaction_read_only=on -c statement_timeout=30000' "${pg[0]}" psql -X -w -At -v ON_ERROR_STOP=1 -U "$user" -d "$db")
-schema="$("${psql[@]}" -c "SELECT EXISTS (SELECT 1 FROM \"__EFMigrationsHistory\" WHERE \"MigrationId\"='202612249901_OperationsRoutingExecution') AND to_regclass('operations.operations_routing_executions') IS NOT NULL AND to_regclass('operations.operations_routing_execution_stages') IS NOT NULL AND (SELECT count(*) FROM pg_indexes WHERE schemaname='operations' AND indexname IN ('ux_routing_stage_sequence_live','ux_routing_transfer_request','ix_routing_stage_owner'))=3;")"
+schema="$("${psql[@]}" -c "SELECT EXISTS (SELECT 1 FROM \"__EFMigrationsHistory\" WHERE \"MigrationId\"='202612250100_OperationsRoutingStageIdentity') AND to_regclass('operations.operations_routing_executions') IS NOT NULL AND to_regclass('operations.operations_case_stages') IS NOT NULL AND (SELECT count(*) FROM pg_indexes WHERE schemaname='operations' AND indexname IN ('ux_routing_stage_sequence_live','ux_routing_transfer_request','ix_routing_stage_owner'))=3;")"
 [[ "$schema" == t ]] || { echo "::error::Routing execution migration, tables or indexes missing"; exit 1; }
 mapfile -t api < <(docker ps -q --filter 'label=com.docker.compose.project=dhole-staging' --filter 'label=com.docker.compose.service=operations-api')
 [[ "${#api[@]}" == 1 ]]
@@ -23,17 +23,17 @@ SELECT 'cases_total',count(*) FROM operations.operations_cases
 UNION ALL SELECT 'cases_without_dynamic_execution',count(*) FROM operations.operations_cases c WHERE NOT EXISTS (SELECT 1 FROM operations.operations_routing_executions r WHERE r.case_id=c.id)
 UNION ALL SELECT 'manual_cases_without_dynamic_execution',count(*) FROM operations.operations_cases c WHERE c.aperture_type='MANUAL' AND NOT EXISTS (SELECT 1 FROM operations.operations_routing_executions r WHERE r.case_id=c.id)
 UNION ALL SELECT 'active_cases_without_dynamic_execution',count(*) FROM operations.operations_cases c WHERE c.status IN ('ACTIVE','OPEN','APERTURA_VALIDADA') AND NOT EXISTS (SELECT 1 FROM operations.operations_routing_executions r WHERE r.case_id=c.id)
-UNION ALL SELECT 'ready_routes_without_operator',count(*) FROM operations.operations_routing_execution_stages s JOIN operations.operations_cases c ON c.id=s.case_id WHERE s.state='READY' AND s.assignee_id IS NULL AND c.status NOT IN ('CANCELLED','COMPLETED')
+UNION ALL SELECT 'ready_routes_without_operator',count(*) FROM operations.operations_case_stages s JOIN operations.operations_cases c ON c.id=s.case_id WHERE s.is_routing_stage AND s.status IN ('READY','IN_PROGRESS') AND s.assignee_id IS NULL AND c.status NOT IN ('CANCELLED','COMPLETED')
 UNION ALL SELECT 'legacy_stages_recovered',count(*) FROM operations.operations_case_audit_entries a WHERE a.action_code='operations.routing.recovered.legacy-stage'
 UNION ALL SELECT 'accepted_snapshots_v1',count(*) FROM operations.operations_accepted_quote_snapshots WHERE snapshot_json->'commercialRoutingScope'->>'schemaVersion'='1'
 UNION ALL SELECT 'accepted_snapshots_without_v1',count(*) FROM operations.operations_accepted_quote_snapshots WHERE (snapshot_json->'commercialRoutingScope'->>'schemaVersion') IS DISTINCT FROM '1'
 UNION ALL SELECT 'routes_prepared',count(*) FROM operations.operations_routing_executions WHERE state='PREPARED'
 UNION ALL SELECT 'routes_active',count(*) FROM operations.operations_routing_executions WHERE state='ACTIVE'
 UNION ALL SELECT 'routes_completed',count(*) FROM operations.operations_routing_executions WHERE state='COMPLETED'
-UNION ALL SELECT 'violations_multiple_ready',count(*) FROM (SELECT case_id FROM operations.operations_routing_execution_stages WHERE state='READY' GROUP BY case_id HAVING count(*)>1) x
-UNION ALL SELECT 'violations_cross_company_team',count(*) FROM operations.operations_routing_execution_stages s JOIN operations.operations_cases c ON c.id=s.case_id JOIN operations.operations_teams t ON t.id=s.team_id WHERE c.company_id<>t.company_id
-UNION ALL SELECT 'violations_active_without_ready',count(*) FROM operations.operations_routing_executions r JOIN operations.operations_cases c ON c.id=r.case_id WHERE r.state='ACTIVE' AND c.status NOT IN ('CANCELLED','COMPLETED') AND NOT EXISTS (SELECT 1 FROM operations.operations_routing_execution_stages s WHERE s.case_id=r.case_id AND s.state='READY')
-UNION ALL SELECT 'violations_legacy_dynamic_overlap',count(*) FROM operations.operations_routing_executions r WHERE r.state IN ('PREPARED','ACTIVE') AND EXISTS (SELECT 1 FROM operations.operations_case_stages s WHERE s.case_id=r.case_id AND s.department_code NOT IN ('APERTURAS','DOCUMENTACION','FINANZAS') AND s.status IN ('READY','IN_PROGRESS'));
+UNION ALL SELECT 'violations_multiple_ready',count(*) FROM (SELECT case_id FROM operations.operations_case_stages WHERE is_routing_stage AND status IN ('READY','IN_PROGRESS') GROUP BY case_id HAVING count(*)>1) x
+UNION ALL SELECT 'violations_cross_company_team',count(*) FROM operations.operations_case_stages s JOIN operations.operations_cases c ON c.id=s.case_id JOIN operations.operations_teams t ON t.id=s.team_id WHERE s.is_routing_stage AND c.company_id<>t.company_id
+UNION ALL SELECT 'violations_active_without_ready',count(*) FROM operations.operations_routing_executions r JOIN operations.operations_cases c ON c.id=r.case_id WHERE r.state='ACTIVE' AND c.status NOT IN ('CANCELLED','COMPLETED') AND NOT EXISTS (SELECT 1 FROM operations.operations_case_stages s WHERE s.case_id=r.case_id AND s.is_routing_stage AND s.status IN ('READY','IN_PROGRESS'))
+UNION ALL SELECT 'violations_legacy_dynamic_overlap',count(*) FROM operations.operations_routing_executions r WHERE r.state IN ('PREPARED','ACTIVE') AND EXISTS (SELECT 1 FROM operations.operations_case_stages s WHERE s.case_id=r.case_id AND NOT s.is_routing_stage AND s.department_code NOT IN ('APERTURAS','DOCUMENTACION','FINANZAS') AND s.status IN ('READY','IN_PROGRESS'));
 ROLLBACK;
 SQL
 cat "$report"

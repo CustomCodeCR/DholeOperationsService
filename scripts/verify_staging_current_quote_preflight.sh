@@ -18,7 +18,7 @@ mapfile -t expected < <(grep -rhoE '\[Migration\("[^"]+"\)\]' src/Dhole.Operatio
 for migration in "${expected[@]}"; do
   if ! grep -Fxq "$migration" <<< "$applied"; then
     case "$migration" in
-      202612220020_OperationsItineraryHubConsolidation|202612230100_OperationsConsolidationTransport|202612242300_OperationsCaseUrgency|202612242310_OperationsFinancialStatus|202612242320_OperationsManagementValidation|202612249901_OperationsRoutingExecution)
+      202612220020_OperationsItineraryHubConsolidation|202612230100_OperationsConsolidationTransport|202612242300_OperationsCaseUrgency|202612242310_OperationsFinancialStatus|202612242320_OperationsManagementValidation|202612249901_OperationsRoutingExecution|202612250100_OperationsRoutingStageIdentity)
         echo "Approved additive schema pending: $migration."
         ;;
       *)

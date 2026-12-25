@@ -88,7 +88,7 @@ internal static class OperationsItineraryRouteEdit
         var newFinal = OperationsWorkflow2027Policy.SupportedDestination(operation.DestinationCountryCode, operation)
             ? OperationsItineraryPolicy.DestinationDepartment(operation.DestinationCountryCode!) : null;
         var finalStage = newFinal is null ? null :
-            db.CaseStages.Local.FirstOrDefault(s => s.CaseId == operation.Id && s.DepartmentCode == newFinal) ??
+            db.Set<OperationsCaseStage>().Local.FirstOrDefault(s => s.CaseId == operation.Id && s.DepartmentCode == newFinal) ??
             await db.CaseStages.SingleOrDefaultAsync(s => s.CaseId == operation.Id && s.DepartmentCode == newFinal, ct);
         var proposals = new List<OperationsItineraryPolicy.LegInput>(legs.Length);
         for (var i = 0; i < legs.Length; i++)

@@ -16,6 +16,7 @@ public sealed record OpeningRoutingPlan(DynamicRoutingPlan Plan, QuotedRoutingSc
 public static class OperationsRoutingExecutionPolicy
 {
     public const string Handoff = "ROUTING_HANDOFF";
+    public const string LocalExecution = "ROUTE_LOCAL_EXECUTION";
     private static readonly string[] RouteFields = ["pol","poe","pod","polCatalogId","poeCatalogId","podCatalogId",
         "incoterm","incotermName","operationDirection","operationType","shipmentType","transportType","services",
         "serviceSelections","pickupAddress","pickupLocations","deliveryLocations","inlandLocations","sharedItineraryId",
@@ -77,7 +78,7 @@ public static class OperationsRoutingExecutionPolicy
             rules.Add(new("ROUTE_ARRIVAL","Confirmar arribo efectivo del tramo",true,false,true));
         }
         if (stage.Kind is "HUB" or "DESTINATION")
-            rules.Add(new("ROUTE_LOCAL_EXECUTION",stage.Kind == "HUB" ? "Confirmar atención del HUB y condiciones de conexión" :
+            rules.Add(new(LocalExecution,stage.Kind == "HUB" ? "Confirmar atención del HUB y condiciones de conexión" :
                 "Confirmar atención operativa en destino",true,false,false));
         rules.Add(new(Handoff,"Completar etapa y avanzar al siguiente responsable",false,true,false));
         return rules.DistinctBy(r => r.Code).ToArray();
@@ -87,11 +88,11 @@ public static class OperationsRoutingExecutionPolicy
     public static bool PrefixPreserved(IEnumerable<OperationsRoutingExecutionStage> current, DynamicRoutingPlan proposal)
     {
         // Never discard a completed or activated instance, its owner, or its checklist evidence.
-        var prefix = current.Where(s => s.State is "COMPLETED" or "READY").OrderBy(s => s.Sequence).ToArray();
+        var prefix = current.Where(s => s.Status is "COMPLETED" or "READY" or "IN_PROGRESS").OrderBy(s => s.Sequence).ToArray();
         return prefix.All(s => {
             var old = JsonSerializer.Deserialize<DynamicRoutingStage>(s.PlanJson);
             return old is not null && proposal.Stages.Any(p => p.Sequence == s.Sequence && p.Id == s.PlanStageId &&
-                p.TeamId == s.TeamId && p.Kind == s.Kind && p.Department == s.Department && p.Transport == old.Transport &&
+                p.TeamId == s.TeamId && p.Kind == s.Kind && p.Department == s.DepartmentCode && p.Transport == old.Transport &&
                 p.Shipment == old.Shipment && p.LocationId == old.LocationId && p.HubServiceLineId == old.HubServiceLineId);
         });
     }

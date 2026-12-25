@@ -39,7 +39,7 @@ public static class OperationsCaseListFilters
         var facets = db.Database.SqlQueryRaw<Facet>("""
             SELECT c.id AS case_id, stage.id AS stage_id, effective.code AS status_code,
                 c.financial_status_code AS financial_status_code,
-                COALESCE(assignment.user_id, validator.user_id) AS operator_id,
+                COALESCE(stage.assignee_id, assignment.user_id, validator.user_id) AS operator_id,
                 origin.actual_departure_at_utc AS actual_departure,
                 CASE
                     WHEN effective.code = 'CANCELLED' THEN 90
@@ -81,7 +81,7 @@ public static class OperationsCaseListFilters
                 FROM operations.operations_case_stages s WHERE s.case_id = c.id
             ) route
             LEFT JOIN LATERAL (
-                SELECT s.id, s.department_code, s.status, s.destination_common_json
+                SELECT s.id, s.department_code, s.status, s.destination_common_json, s.assignee_id
                 FROM operations.operations_case_stages s
                 CROSS JOIN LATERAL (
                     SELECT s.department_code = ANY ({0}) AS destination,
@@ -91,6 +91,8 @@ public static class OperationsCaseListFilters
                 ) flags
                 CROSS JOIN LATERAL (
                     SELECT CASE
+                        WHEN s.is_routing_stage AND s.status IN ('READY', 'IN_PROGRESS') THEN -1
+                        WHEN s.is_routing_stage THEN 6
                         WHEN flags.cargo AND flags.active THEN 0
                         WHEN s.status = 'PENDING' AND (
                             (s.department_code = 'COORDINACION_ORIGEN' AND NOT route.opening_open)

@@ -130,7 +130,7 @@ public static class OperationsWorkflow2027Endpoints
                         Status = department is "DOCUMENTACION" or "TRANSITO" || local ? "PENDING" : "WAITING_ARRIVAL",
                         DestinationCommonJson = local ? OperationsDestinationCommonPolicy.Serialize(new()
                         { [OperationsDestinationCommonPolicy.LocalExportKey] = OperationsDestinationCommonPolicy.Empty() }) : null };
-                    db.CaseStages.Add(stage); stages.Add(stage);
+                    db.Set<OperationsCaseStage>().Add(stage); stages.Add(stage);
                     OperationsAuditWriter.Case(db, id, stage.Id, actor.Value,
                         stage.Status == "PENDING" ? "operations.workflow.stage.queued" : "operations.workflow.stage.prepared",
                         null, new { stage.DepartmentCode, stage.Status });
@@ -449,7 +449,7 @@ public static class OperationsWorkflow2027Endpoints
             !stages.Any(s => OperationsItineraryPolicy.DestinationCountry(s.DepartmentCode) == operation.DestinationCountryCode && s.Status == "COMPLETED")) return;
         if (stages.Any(s => s.DepartmentCode == "FINANZAS")) return;
         var finance = new OperationsCaseStage { CaseId = operation.Id, DepartmentCode = "FINANZAS", Status = "PENDING" };
-        db.CaseStages.Add(finance); stages.Add(finance);
+        db.Set<OperationsCaseStage>().Add(finance); stages.Add(finance);
         OperationsAuditWriter.Case(db, operation.Id, finance.Id, actor, "operations.workflow.stage.queued", null,
             new { finance.DepartmentCode });
     }

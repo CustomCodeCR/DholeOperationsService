@@ -380,7 +380,7 @@ public static class OperationsTeamValidationEndpoints
             await db.SaveChangesAsync(ct);
             await tx.CommitAsync(ct);
             var routingAssigned = approved && await db.RoutingExecutionStages.AnyAsync(s =>
-                s.CaseId == caseId && s.State == "READY" && s.AssigneeId.HasValue, ct);
+                s.CaseId == caseId && (s.Status == "READY" || s.Status == "IN_PROGRESS") && s.AssigneeId.HasValue, ct);
             return Results.Ok(new { validation.Id, validation.Status,
                 assigned = routingAssigned,
                 stageStatus = stage.Status, operationStatus = operation.Status,

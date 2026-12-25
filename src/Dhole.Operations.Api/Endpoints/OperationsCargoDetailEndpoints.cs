@@ -199,6 +199,9 @@ public static class OperationsCargoDetailEndpoints
         OperationsDbContext db,OperationsCaseAccess access,string? stage,CancellationToken ct)
     {
         // Legacy clients have already passed Permissions; new operational commands declare their stage.
+        if (http.Request.Query.TryGetValue("stageId", out var value))
+            return stage == "COORDINACION_ORIGEN" && Guid.TryParse(value.ToString(), out var instance) &&
+                await CanEditRoutingOriginAsync(operation, instance, http, access, db, ct);
         if (stage is null) return true;
         if (stage == "APERTURAS")
             return OperationsCaseAccess.UserId(http.User) is Guid actor &&
@@ -309,6 +312,14 @@ public static class OperationsCargoDetailEndpoints
         return await clients.CreateClient("pricing-hbl-freight").SendAsync(request,ct);
     }
 
+    private static async Task<bool> CanEditRoutingOriginAsync(OperationsCase operation, Guid id,
+        HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct)
+    {
+        var stage = await db.RoutingExecutionStages.AsNoTracking().SingleOrDefaultAsync(s =>
+            s.Id == id && s.CaseId == operation.Id && s.Kind == "ORIGIN" && s.DepartmentCode == "COORDINACION_ORIGEN", ct);
+        return stage is not null && await access.CanAccessRoutingStageAsync(stage, http.User, true, ct);
+    }
+
     private static async Task<CargoAccess> Permissions(OperationsCase operation,HttpContext http,OperationsDbContext db,OperationsCaseAccess access,CancellationToken ct,string? stageContext = null)
     {
         var actor = OperationsCaseAccess.UserId(http.User);
@@ -316,6 +327,12 @@ public static class OperationsCargoDetailEndpoints
         var leadership = OperationsCaseAccess.IsSystemAdministrator(http.User) || await access.IsCaseLeadershipAsync(operation.Id,http.User,ct);
         var edit = leadership || (stageContext == "APERTURAS" && await OperationsCaseWorkspaceEndpoints.CanEditApertureAsync(operation.Id,actor.Value,http,access,db,ct));
         var confirm = leadership;
+        if (http.Request.Query.TryGetValue("stageId", out var value))
+        {
+            edit = confirm = stageContext == "COORDINACION_ORIGEN" && Guid.TryParse(value.ToString(), out var stageId) &&
+                await CanEditRoutingOriginAsync(operation, stageId, http, access, db, ct);
+            return new(edit, confirm, []);
+        }
         if (!edit && OperationsCaseAccess.HasScope(http.User,"operations.cargo.edit"))
             edit = await access.CanWorkDocumentationAsync(operation.Id,http.User,ct);
         if (OperationsCaseAccess.HasScope(http.User,"operations.origin.update") ||
