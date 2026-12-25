@@ -166,7 +166,9 @@ public static class OperationsCaseWorkspaceEndpoints
                         await access.CanEditAssignedStageAsync(owner.Id, http.User, ct);
                     level = DepartmentNavigationLevel(OperationsCaseAccess.IsSystemAdministrator(http.User), canReadOwner, canEditOwner);
                 }
-                tabs.Add(new { code, accessLevel = level, ownerDepartment = code == "TRANSITO" && directNonMaritime ? "COORDINACION_ORIGEN" : code });
+                var ownerDepartment = code == "TRANSITO" && directNonMaritime ? "COORDINACION_ORIGEN" : code;
+                var stageId = ownerDepartment == code ? stage?.Id : stages.FirstOrDefault(s => s.DepartmentCode == ownerDepartment && s.Status != "SKIPPED")?.Id;
+                tabs.Add(new { code, accessLevel = level, ownerDepartment, stageId = level is "EDITABLE" or "READ_ONLY" ? stageId : null });
             }
             return Results.Ok(new { caseId = id, tabs, canEditGeneral =
                 await access.CanEditGeneralCaseAsync(id, http.User, ct) &&
@@ -306,6 +308,7 @@ public static class OperationsCaseWorkspaceEndpoints
             Guid id, HttpContext http, OperationsCaseAccess access,
             OperationsDbContext db, Dhole.Operations.Api.Integrations.OperationsAssignedUserLabels labels, CancellationToken ct) =>
         {
+            await using var snapshot = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
             if (!await access.CanReadCaseNavigationAsync(id, http.User, "dhole.operations.cases.view-workspace", ct)) return Results.Forbid();
             var documentOnly = !await access.CanReadAsync(id, http.User, ct);
             var visibleRoutingIds = new List<Guid>();
@@ -375,13 +378,10 @@ public static class OperationsCaseWorkspaceEndpoints
             var commercialData = documentOnly ? null : OperationsCommercialSnapshotReader.Summary(await db.Cases.AnyAsync(c => c.Id == id && c.SourceQuoteId.HasValue, ct) ? snapshotJson : null);
             var quoteDocumentStorageIds = OperationsQuoteDocumentReferences.Read(snapshotJson)
                 .Concat(acceptedSnapshot?.RecoveredDocumentStorageIds ?? []).Distinct().ToArray();
-            var people = await labels.ReadAsync(validators.Select(v => v.UserId)
-                .Concat(stages.Where(s => s.AssignedUserId.HasValue).Select(s => s.AssignedUserId!.Value))
-                .Concat(stages.SelectMany(s => s.SupervisorUserIds)), ct);
             // Related IDTRAs share a confirmed QUO, customer and company.
             // Apply the same visibility predicate as list, REST and SignalR.
             var currentCase = await db.Cases.AsNoTracking().Where(c => c.Id == id)
-                .Select(c => new { c.CompanyId, c.AccountId, c.SourceQuoteId }).SingleAsync(ct);
+                .Select(c => new { c.CompanyId, c.AccountId, c.SourceQuoteId, c.Version }).SingleAsync(ct);
             var currentQuoteLinks = OperationsCaseListFilters.CurrentQuoteLinks(db);
             var quoteIds = await currentQuoteLinks.Where(q => q.CaseId == id && !documentOnly)
                 .Select(q => q.QuoteId).Distinct().ToArrayAsync(ct);
@@ -397,12 +397,32 @@ public static class OperationsCaseWorkspaceEndpoints
             var responsibility = documentOnly ? null : await OperationsCaseListFilters.Project(
                 db.Cases.AsNoTracking().Where(c => c.Id == id), db).SingleAsync(ct);
             var currentStageId = stages.Any(s => s.Id == responsibility?.StageId) ? responsibility?.StageId : null;
+            var assignmentTeams = new Dictionary<Guid, object>();
+            if (!documentOnly && OperationsCaseAccess.HasScope(http.User, "operations.assignment.manage") &&
+                !await OperationsRoutingExecutionStore.OwnsExecutionAsync(db, id, ct))
+            {
+                var leadership = await access.IsCaseLeadershipAsync(id, http.User, ct);
+                var teamOptions = await db.Teams.AsNoTracking()
+                    .Where(t => t.CompanyId == currentCase.CompanyId && t.IsActive)
+                    .OrderBy(t => t.Name).Select(t => new { t.Id, t.Name, t.DepartmentCode }).ToArrayAsync(ct);
+                foreach (var stage in stages.Where(s => (s.Id == currentStageId || s.DepartmentCode == "COORDINACION_ORIGEN") &&
+                    s.DepartmentCode != "APERTURAS" && s.Status is ("READY" or "IN_PROGRESS")))
+                {
+                    if (!leadership && !await access.CanEditAssignedStageAsync(stage.Id, http.User, ct)) continue;
+                    assignmentTeams[stage.Id] = teamOptions.Where(t => t.DepartmentCode == stage.DepartmentCode &&
+                        !OperationsOriginRouting.IsLegacyTransitTeam(t.DepartmentCode, t.Name)).ToArray();
+                }
+            }
             var summaryLegs = await db.ItineraryLegs.AsNoTracking().Where(l => l.CaseId == id && l.Status != "CANCELLED" && !documentOnly)
                 .OrderBy(l => l.Sequence).Select(l => new { l.Id, l.Sequence, l.TransitStageId, l.DestinationStageId,
                     l.DestinationKind, l.FromLabel, l.ToLabel, l.Status, l.TransportCode, l.EstimatedDepartureAtUtc,
                     l.EstimatedArrivalAtUtc, l.EstimatedDepartureOffsetMinutes, l.EstimatedArrivalOffsetMinutes,
                     l.ActualDepartureAtUtc, l.ActualArrivalAtUtc }).ToArrayAsync(ct);
-            return Results.Ok(new { caseId = id, currentStageId, stages, summaryLegs, validators, quotes, milestones, tasks, commercialData, quoteDocumentStorageIds, people, relatedCases });
+            await snapshot.CommitAsync(ct);
+            var people = await labels.ReadAsync(validators.Select(v => v.UserId)
+                .Concat(stages.Where(s => s.AssignedUserId.HasValue).Select(s => s.AssignedUserId!.Value))
+                .Concat(stages.SelectMany(s => s.SupervisorUserIds)), ct);
+            return Results.Ok(new { caseId = id, caseVersion = currentCase.Version, currentStageId, stages, assignmentTeams, summaryLegs, validators, quotes, milestones, tasks, commercialData, quoteDocumentStorageIds, people, relatedCases });
         });
 
         // Provisional read-only Origin cost contract. The legacy contract remains

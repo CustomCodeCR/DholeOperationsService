@@ -1,3 +1,7 @@
+## [1.36.13] - 2026-12-25
+
+- Expone la etapa y revisión del espacio operativo, junto con los permisos, operativos elegibles y bloqueos de transferencia.
+
 ## [1.36.12] - 2026-12-25
 
 - Mantiene los permisos de ejecución por etapa activa y persiste el relevo a Finanzas junto al cierre operativo.

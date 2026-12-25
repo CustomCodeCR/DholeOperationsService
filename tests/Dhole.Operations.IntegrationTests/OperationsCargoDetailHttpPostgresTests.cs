@@ -348,8 +348,9 @@ public sealed class OperationsCargoDetailHttpPostgresTests
         var stage = new OperationsRoutingExecutionStage { CaseId = operation.Id, TeamId = team.Id, AssigneeId = actor,
             Kind = plan.Kind, Sequence = plan.Sequence, DepartmentCode = "TRANSITO", Status = "READY",
             PlanStageId = plan.Id, PlanJson = JsonSerializer.Serialize(plan) };
+        stage.ChecklistJson = JsonSerializer.Serialize(new[] { new RoutingExecutionCheck("ARRIVAL", "Arribo", true, false, true) });
         db.AddRange(operation, team, stage, new OperationsRoutingExecution { CaseId = operation.Id, State = "ACTIVE",
-            PlanJson = JsonSerializer.Serialize(new DynamicRoutingPlan(operation.Id, operation.Version, [plan], [team.Id], [])
+            Fingerprint = OperationsRoutingExecutionPolicy.Fingerprint(operation, Guid.Empty), PlanJson = JsonSerializer.Serialize(new DynamicRoutingPlan(operation.Id, operation.Version, [plan], [team.Id], [])
             { Segments = [new(legId, 1, from, to, "CN", "PA", "MARITIME", "LCL", false)] }) });
         if (registered)
             db.Add(new OperationsItineraryLeg { Id = legId, CaseId = operation.Id, TransitStageId = stage.Id,
@@ -360,6 +361,7 @@ public sealed class OperationsCargoDetailHttpPostgresTests
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
         builder.Configuration["OperationsItinerary:Enabled"] = "true";
+        builder.Configuration["Operations:CommercialReconciliation:BlockOperationalTransfer"] = "false";
         builder.Services.AddDbContext<OperationsDbContext>(o => o.UseNpgsql(connection));
         builder.Services.AddScoped<OperationsCaseAccess>();
         builder.Services.AddScoped<OperationsItineraryCatalog>();
@@ -376,7 +378,14 @@ public sealed class OperationsCargoDetailHttpPostgresTests
         client.DefaultRequestHeaders.Authorization = new("Bearer", actor.ToString());
         client.DefaultRequestHeaders.Add("X-QA-No-Role", "true");
         client.DefaultRequestHeaders.Add("X-QA-Company", company.ToString());
-        client.DefaultRequestHeaders.Add("X-QA-Scopes", "operations.case.read operations.transit.read operations.transit.update dhole.operations.itinerary.view dhole.operations.itinerary.edit-estimates");
+        client.DefaultRequestHeaders.Add("X-QA-Scopes", "operations.case.read operations.transit.read operations.transit.update dhole.operations.itinerary.view dhole.operations.itinerary.edit-estimates operations.workflow.transfer operations.assignment.manage dhole.operations.collaboration.complete-task");
+        var execution = await client.GetFromJsonAsync<JsonElement>($"/api/operations/cases/{operation.Id}/routing-execution");
+        var exposed = execution.GetProperty("stages").EnumerateArray().Single();
+        Assert.IsTrue(exposed.GetProperty("canEdit").GetBoolean());
+        Assert.IsTrue(exposed.GetProperty("canCheck").GetBoolean());
+        Assert.IsFalse(exposed.GetProperty("canAssign").GetBoolean());
+        Assert.IsTrue(exposed.GetProperty("canTransfer").GetBoolean());
+        Assert.AreEqual("ARRIVAL", exposed.GetProperty("transferBlockers").EnumerateArray().Single().GetString());
         var path = $"/api/operations/cases/{operation.Id}/itinerary";
         var before = await client.GetFromJsonAsync<JsonElement>(path);
         var leg = before.GetProperty("transit").EnumerateArray().Single();
