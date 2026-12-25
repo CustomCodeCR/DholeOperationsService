@@ -282,6 +282,7 @@ public sealed class OperationsUrgencyHttpPostgresTests
         builder.Services.AddScoped<OperationsAssignedUserLabels>();
         builder.Services.AddScoped<OperationsAuthUserVerifier>();
         builder.Services.AddScoped<OperationsOpeningCatalogValidator>();
+        builder.Services.AddScoped<OperationsItineraryCatalog>();
         builder.Services.AddScoped<OperationsCrmAccountResolver>();
         builder.Services.AddHttpClient();
         builder.Services.AddAuthentication("test").AddScheme<AuthenticationSchemeOptions, TestAuth>("test", _ => {});

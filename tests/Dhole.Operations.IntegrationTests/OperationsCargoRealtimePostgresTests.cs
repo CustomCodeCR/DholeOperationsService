@@ -129,6 +129,7 @@ public sealed class OperationsCargoRealtimePostgresTests
             builder.Services.AddDbContext<OperationsDbContext>(o=>o.UseNpgsql(connectionBuilder.ConnectionString));
             builder.Services.AddScoped<OperationsCaseAccess>();
             builder.Services.AddScoped<OperationsOpeningCatalogValidator>();
+            builder.Services.AddScoped<OperationsItineraryCatalog>();
             builder.Services.AddOperationsApplication();
             builder.Services.AddScoped<OperationsAssignedUserLabels>();
             builder.Services.AddScoped<OperationsAuthUserVerifier>();
