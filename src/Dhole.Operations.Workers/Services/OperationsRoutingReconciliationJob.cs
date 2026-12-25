@@ -2,6 +2,7 @@ using System.Text.Json;
 using Dhole.Operations.Application.Cases;
 using Dhole.Operations.Domain.Models;
 using Dhole.Operations.Domain.Services;
+using Dhole.Operations.Infrastructure;
 using Dhole.Operations.Persistence;
 using Dhole.Operations.Persistence.Cases;
 using Dhole.Operations.Persistence.Messaging;
@@ -22,9 +23,10 @@ internal static class OperationsRoutingReconciliationJob
             .Select(c => new Candidate(c.Id, c.Idtra, c.Version)).ToArrayAsync(ct);
         var initial = await ProcessAsync(services, candidates, ct);
         var resolver = scope.ServiceProvider.GetRequiredService<IOperationsRouteCountryResolver>();
-        var draftPrepared = await PrepareDraftAsync(db, resolver, draftCaseId, ct);
+        var incoterms = scope.ServiceProvider.GetRequiredService<OperationsIncotermCatalog>();
+        var draftPrepared = await PrepareDraftAsync(db, resolver, incoterms, draftCaseId, ct);
         db.ChangeTracker.Clear();
-        var draft = await ReadDraftAsync(db, resolver, draftCaseId, ct);
+        var draft = await ReadDraftAsync(db, resolver, incoterms, draftCaseId, ct);
         var changed = initial.Where(row => row.Changed).ToArray();
         var evidence = new List<object>();
         foreach (var row in changed)
@@ -84,7 +86,7 @@ internal static class OperationsRoutingReconciliationJob
             try
             {
                 var row = await OperationsRoutingReconciliation.ReconcileAsync(db, candidate.Id, null, true,
-                    (operation, token) => ResolveAsync(db, resolver, operation, token), eligibility, ct);
+                    (operation, token) => ResolveAsync(db, resolver, scope.ServiceProvider.GetRequiredService<OperationsIncotermCatalog>(), operation, token), eligibility, ct);
                 rows.Add(row ?? Pending("REVISION_POR_PROGRESO", "CASE_NO_LONGER_ACTIVE"));
             }
             catch (Exception e) when (e is DbUpdateConcurrencyException ||
@@ -102,14 +104,14 @@ internal static class OperationsRoutingReconciliationJob
     }
 
     private static async Task<bool> PrepareDraftAsync(
-        OperationsDbContext db, IOperationsRouteCountryResolver resolver, Guid id, CancellationToken ct)
+        OperationsDbContext db, IOperationsRouteCountryResolver resolver, OperationsIncotermCatalog incoterms, Guid id, CancellationToken ct)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         var key = "operations-collaboration:" + id.ToString("N");
         await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0));", ct);
         var operation = await db.Cases.SingleOrDefaultAsync(c => c.Id == id && c.Status == "DRAFT", ct);
         if (operation is null || await OperationsRoutingExecutionStore.OwnsExecutionAsync(db, id, ct)) return false;
-        var routing = await ResolveAsync(db, resolver, operation, ct);
+        var routing = await ResolveAsync(db, resolver, incoterms, operation, ct);
         if (routing.Plan.RequiresReview) return false;
         var previousVersion = await db.RoutingExecutions.Where(r => r.CaseId == id).Select(r => (long?)r.Version).SingleOrDefaultAsync(ct);
         if (await OperationsRoutingExecutionStore.SaveOpeningPlanAsync(db, operation, routing, null, ct) is not null) return false;
@@ -124,7 +126,7 @@ internal static class OperationsRoutingReconciliationJob
         return true;
     }
 
-    private static async Task<object?> ReadDraftAsync(OperationsDbContext db, IOperationsRouteCountryResolver resolver, Guid id, CancellationToken ct)
+    private static async Task<object?> ReadDraftAsync(OperationsDbContext db, IOperationsRouteCountryResolver resolver, OperationsIncotermCatalog incoterms, Guid id, CancellationToken ct)
     {
         var record = await db.Cases.AsNoTracking().SingleOrDefaultAsync(c => c.Id == id, ct);
         if (record is null) return null;
@@ -139,7 +141,7 @@ internal static class OperationsRoutingReconciliationJob
         var pending = await db.CaseTasks.AsNoTracking().Where(t => t.CaseId == id &&
             t.CaseStageId == (stage == null ? Guid.Empty : stage.Id) && t.Status == "PENDING" && t.IsBlocking)
             .Select(t => t.RuleCode ?? "MANUAL_CHECKLIST_TASK").Distinct().OrderBy(t => t).ToArrayAsync(ct);
-        var plan = await ResolveAsync(db, resolver, record, ct);
+        var plan = await ResolveAsync(db, resolver, incoterms, record, ct);
         var routeState = await db.RoutingExecutions.AsNoTracking().Where(r => r.CaseId == id).Select(r => r.State).SingleOrDefaultAsync(ct);
         var persistedStages = await db.RoutingExecutionStages.AsNoTracking().Where(s => s.CaseId == id && s.Status != "SUPERSEDED")
             .OrderBy(s => s.Sequence).Select(s => new { s.Id, s.Kind, s.Status, s.TeamId, s.AssigneeId, s.ChecklistJson }).ToArrayAsync(ct);
@@ -153,7 +155,7 @@ internal static class OperationsRoutingReconciliationJob
     }
 
     private static Task<OpeningRoutingPlan> ResolveAsync(OperationsDbContext db, IOperationsRouteCountryResolver resolver,
-        OperationsCase operation, CancellationToken ct) =>
+        OperationsIncotermCatalog incoterms, OperationsCase operation, CancellationToken ct) =>
         OperationsOpeningRouting.ResolveAsync(db, operation,
-            (ids, anchors, token) => resolver.ResolveRoutingLocationsAsync(ids, anchors, token), ct, historical: true);
+            (ids, anchors, token) => resolver.ResolveRoutingLocationsAsync(ids, anchors, token), ct, historical: true, resolveIncoterms: incoterms.ResolveRoutingAsync);
 }

@@ -83,7 +83,7 @@ public sealed class OperationsRoutingExecutionPostgresTests
                     QuoteOptionId = operation.SourceQuoteOptionId.Value, IsPrimary = true, Status = "ACCEPTED" },
                 new OperationsAcceptedQuoteSnapshot { CaseId = operation.Id, QuoteId = operation.SourceQuoteId.Value,
                     AcceptedOptionId = operation.SourceQuoteOptionId.Value, EventId = Guid.NewGuid(), CommercialRevision = 1,
-                    SnapshotJson = JsonSerializer.Serialize(new { incoterm = "CIF", operationType = "IMPORT",
+                    SnapshotJson = JsonSerializer.Serialize(new { incoterm = "INC-TEST-CATALOG", operationType = "IMPORT",
                         services = reception.Select(s => new { serviceCode = s.Code, serviceName = s.Name }) }) });
             leg.TransitStageId = legacy.Id;
             if (scenario == "legacy-future")
@@ -125,7 +125,8 @@ public sealed class OperationsRoutingExecutionPostgresTests
             operation.Id, null, true, (record, token) => legacyProgress
                 ? Dhole.Operations.Persistence.Cases.OperationsOpeningRouting.ResolveAsync(db, record,
                     (_, _, _) => Task.FromResult<IReadOnlyDictionary<Guid, OperationsItineraryPolicy.Location>?>(locations),
-                    token, historical: true)
+                    token, historical: true, resolveIncoterms: (_, _) => Task.FromResult<IReadOnlyDictionary<string, string>>(
+                        new Dictionary<string, string> { ["INC-TEST-CATALOG"] = "CIF" }))
                 : Task.FromResult(routing), new EligibleOperators(), ct);
         var row = await Apply();
         if (scenario == "draft")

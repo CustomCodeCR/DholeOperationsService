@@ -54,7 +54,8 @@ public static class OperationsDynamicRoutingPlan
                 l.DestinationServiceLineId is Guid service && approvedServices.Contains(service)));
         var onward = (scope.Delivery && scope.Inland || trackedHub || verifiedOnward) && !Same(poe, pod);
         if (!Same(poe,pod) && !onward && poe.CountryCode != pod.CountryCode) review.Add("ONWARD_SCOPE_UNRESOLVED");
-        var persistedLocalDestination = poe.CountryCode == pod.CountryCode && scope.Destination &&
+        var localDelivery = OperationsPanamaHandoffPolicy.LocalDelivery(legs);
+        var persistedLocalDestination = poe.CountryCode == pod.CountryCode && (scope.Destination || scope.TracksTransit && localDelivery is not null) &&
             legs.LastOrDefault() is { DestinationKind: "FINAL" } storedFinal &&
             locations.TryGetValue(storedFinal.ToLocationId, out var localFinal) && Same(localFinal, pod);
         var final = onward || persistedLocalDestination || scope.Delivery && poe.CountryCode == pod.CountryCode ? pod : poe;
@@ -191,7 +192,8 @@ public static class OperationsDynamicRoutingPlan
         for (var i = 0; i < legs.Length; i++)
         {
             var leg = legs[i]; var from = locations[leg.FromLocationId]; var to = locations[leg.ToLocationId];
-            var inScope = i < entryIndex ? scope.TracksTransit : onward;
+            var localFinalLeg = persistedLocalDestination && localDelivery?.Road.Id == leg.Id;
+            var inScope = i < entryIndex ? scope.TracksTransit : onward || localFinalLeg;
             if (inScope)
             {
                 var mode = Mode(leg);
@@ -199,7 +201,7 @@ public static class OperationsDynamicRoutingPlan
                 if (leg.TransportCode == "ROAD" && PanamaRoad(from.CountryCode,to.CountryCode) &&
                     from.CountryCode != "CR" && to.CountryCode != "CR") review.Add("PANAMA_CR_HUB_REQUIRED");
                 var regionalLeg = leg.TransportCode == "ROAD" && RoadRegional(from.CountryCode,to.CountryCode);
-                if (regionalLeg || !(panamaDirect || verifiedStandardHub && leg.TransportCode == "ROAD"))
+                if (!localFinalLeg && (regionalLeg || !(panamaDirect || verifiedStandardHub && leg.TransportCode == "ROAD")))
                     Add(regionalLeg ? "REGIONAL" : "TRANSIT", to,leg.TransportCode,mode,from.CountryCode,to.CountryCode,leg,true);
             }
             if (leg.DestinationKind == "ENTRY_TRANSFER" && (inScope || onward && i+1 == entryIndex))
@@ -215,7 +217,9 @@ public static class OperationsDynamicRoutingPlan
             !stages.Any(s => s.Kind == "HUB" && s.Country == "CR")) review.Add("PANAMA_CR_HUB_REQUIRED");
         var regionalOwnsFinal = stages.LastOrDefault() is { Kind: "REGIONAL" } regionalStage &&
             regionalStage.LocationId == Canonical(final);
-        if ((scope.Destination || trackedHub || panamaDirect && scope.TracksTransit) &&
+        var persistedHubDestination = verifiedStandardHub && onward &&
+            legs.LastOrDefault() is { DestinationKind: "FINAL", DestinationStageId: not null };
+        if ((scope.Destination || trackedHub || persistedLocalDestination || persistedHubDestination || panamaDirect && scope.TracksTransit) &&
             !regionalOwnsFinal && (!onward || legs.Length > 0))
         {
             var last = legs.LastOrDefault();

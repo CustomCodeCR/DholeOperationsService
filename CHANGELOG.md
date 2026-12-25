@@ -1,3 +1,8 @@
+## [1.36.9] - 2026-12-25
+
+- Reusa el relevo efectivo de itinerarios Panamá y Costa Rica al adoptar etapas antiguas. Conserva el vínculo original de los tramos y la identidad de las etapas terminadas.
+- Resuelve códigos históricos de Incoterm en Config y reconoce el tramo regional directo con puntos comerciales verificados.
+
 ## [1.36.8] - 2026-12-25
 
 - Resuelve referencias históricas con códigos y etiquetas normalizadas inequívocas de Config. Unifica la conciliación autenticada y de staging y conserva etapas futuras con identidad física verificada.

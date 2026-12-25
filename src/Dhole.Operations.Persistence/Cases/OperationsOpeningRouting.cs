@@ -10,7 +10,8 @@ public static class OperationsOpeningRouting
     public static async Task<OpeningRoutingPlan> ResolveAsync(OperationsDbContext db, OperationsCase operation,
         Func<Guid[], OperationsItineraryPolicy.RouteAnchor[], CancellationToken,
             Task<IReadOnlyDictionary<Guid, OperationsItineraryPolicy.Location>?>> resolveLocations,
-        CancellationToken ct, bool draft = false, bool historical = false)
+        CancellationToken ct, bool draft = false, bool historical = false,
+        Func<CancellationToken, string?[], Task<IReadOnlyDictionary<string, string>>>? resolveIncoterms = null)
     {
         OpeningRoutingPlan Pending(string reason) => new(new(operation.Id, operation.Version, [], [], [reason]), null, [], Guid.Empty);
         var snapshot = await OperationsRoutingExecutionStore.ReadCurrentSnapshotAsync(db, operation, ct);
@@ -79,7 +80,21 @@ public static class OperationsOpeningRouting
                 OriginCountryCode = operation.OriginCountryCode, DestinationCountryCode = operation.DestinationCountryCode,
                 OpeningDataJson = opening.ToJsonString() };
         }
+        string? verifiedTerm = null;
         var resolved = OperationsCommercialRoutingScope.FromOpening(facts, services, accepted, historicalCosts: historicalCosts);
+        if (historical && resolveIncoterms is not null && (resolved.Commercial is null || resolved.ReviewReasons.Contains("INCOTERM_UNRESOLVED")))
+        {
+            var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(facts.OpeningDataJson));
+            var values = await resolveIncoterms(ct, [opening.ToJsonString()]);
+            var matches = new[] { "incoterm", "incotermId", "incotermCode", "incotermCatalogCode" }
+                .Select(k => values.GetValueOrDefault(opening[k]?.ToString().Trim() ?? "")).OfType<string>().Distinct().ToArray();
+            if (matches is [var term])
+            {
+                verifiedTerm = term;
+                resolved = OperationsCommercialRoutingScope.FromOpening(facts, services, accepted,
+                    historicalCosts: historicalCosts, verifiedTerm: verifiedTerm);
+            }
+        }
         if (resolved.Commercial is null && resolved.ReviewReasons.Contains("INVALID_COMMERCIAL_SCOPE"))
         {
             var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(facts.OpeningDataJson));
@@ -103,7 +118,7 @@ public static class OperationsOpeningRouting
                 }
                 if (unresolved.Count > 0) return Pending("OPENING_LOCATION_IDENTITY_UNVERIFIED:" + string.Join(",", unresolved));
                 resolved = OperationsCommercialRoutingScope.FromOpening(facts, services, accepted,
-                    missing.ToDictionary(m => m.Role.ToLowerInvariant(), m => verified[m.Id].CanonicalId!.Value), historicalCosts);
+                    missing.ToDictionary(m => m.Role.ToLowerInvariant(), m => verified[m.Id].CanonicalId!.Value), historicalCosts, verifiedTerm);
             }
         }
         if (resolved.Commercial is not { } scope)

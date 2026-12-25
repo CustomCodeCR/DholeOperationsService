@@ -2,7 +2,7 @@
 set -euo pipefail
 [[ "${GITHUB_REF:-}" == refs/heads/develop && "${COMPOSE_PROJECT:-}" == dhole-staging && "${DHOLE_NETWORK:-}" == dhole-staging ]]
 [[ "${DHOLE_ENV_FILE##*/}" == .env.staging && -r "$DHOLE_ENV_FILE" ]]
-if ! python3 -c 'import json,sys; sys.exit(json.load(open("version.json"))["releaseId"] != "DH-20261225-OPERATIONS-ROUTING-EVIDENCE-7389")'; then
+if ! python3 -c 'import json,sys; sys.exit(json.load(open("version.json"))["releaseId"] != "DH-20261225-OPERATIONS-ROUTING-HANDOFF-73810")'; then
   exit 0
 fi
 [[ "${OPERATIONS_ROUTING_QA_CASE_ID:-}" =~ ^[0-9a-fA-F-]{36}$ ]]
