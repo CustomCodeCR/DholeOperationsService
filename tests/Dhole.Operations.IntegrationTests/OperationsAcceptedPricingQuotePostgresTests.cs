@@ -661,15 +661,14 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
             initial.ReviewedAtUtc = DateTimeOffset.UtcNow;
             await db.SaveChangesAsync(ct);
         }
-        Assert.IsTrue(await Assign(case1));
         Assert.IsFalse(await Assign(case1));
         await using (var db = Db())
         {
             var reviews = await db.ApertureValidations.Where(v => v.CaseStage.CaseId == case1).OrderBy(v => v.Slot).ToArrayAsync(ct);
             Assert.HasCount(1, reviews);
             Assert.AreEqual("APPROVED", reviews[0].Status);
-            Assert.AreEqual("APERTURA_VALIDADA", await db.Cases.Where(c => c.Id == case1).Select(c => c.Status).SingleAsync(ct));
-            Assert.AreEqual(1, await db.CaseStages.CountAsync(x => x.CaseId == case1 && x.DepartmentCode == "COORDINACION_ORIGEN", ct));
+            Assert.AreEqual("PENDING_VALIDATION", await db.Cases.Where(c => c.Id == case1).Select(c => c.Status).SingleAsync(ct));
+            Assert.IsFalse(await db.CaseStages.AnyAsync(x => x.CaseId == case1 && x.DepartmentCode == "COORDINACION_ORIGEN", ct));
         }
     }
     [TestMethod]
@@ -684,7 +683,7 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         var store = new OperationsCaseStore(db);
         var created = await store.CreateManualAsync(new CreateManualCaseCommand(input.CompanyId,
             input.AccountId, input.ExecutiveUserId, "FCL", 1, 1m, input.ActorUserId, "CN", "CR",
-            opening, SendDirectlyToOrigin: true), ct);
+            opening), ct);
         var link = new Dhole.Operations.Domain.Models.OperationsCaseQuoteLink {
             CaseId = created.Id, QuoteId = input.AcceptedOptionId, QuoteOptionId = input.AcceptedOptionId,
             Status = "PENDING_LINK", LinkedBy = input.ActorUserId
@@ -706,7 +705,7 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         Assert.AreEqual(next, await OperationsCaseStore.ReadNextIdtraAsync(db, ct));
         var operation = await db.Cases.AsNoTracking().SingleAsync(x => x.Id == created.Id, ct);
         Assert.AreEqual("MANUAL", operation.ApertureType);
-        Assert.AreEqual("OPEN", operation.Status);
+        Assert.AreEqual("DRAFT", operation.Status);
         Assert.AreEqual("Manual preserved", JsonDocument.Parse(operation.OpeningDataJson).RootElement.GetProperty("cargoDescription").GetString());
         Assert.AreEqual<Guid?>(input.QuoteId, operation.SourceQuoteId);
         Assert.AreEqual(1, await db.Cases.CountAsync(x => x.SourceQuoteId == input.QuoteId, ct));
@@ -729,7 +728,7 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         var store = new OperationsCaseStore(db);
         var created = await store.CreateManualAsync(new CreateManualCaseCommand(input.CompanyId,
             input.AccountId, input.ExecutiveUserId, "FCL", 1, 1m, input.ActorUserId, "CN", "CR",
-            "{\"cargoDescription\":\"Reserved\"}", SendDirectlyToOrigin: true), ct);
+            "{\"cargoDescription\":\"Reserved\"}"), ct);
         var reservation = new Dhole.Operations.Domain.Models.OperationsCaseQuoteLink {
             CaseId = created.Id, QuoteId = input.AcceptedOptionId, QuoteOptionId = input.AcceptedOptionId,
             Status = "PENDING_LINK", LinkedBy = Guid.NewGuid()
@@ -756,7 +755,7 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         var store = new OperationsCaseStore(db);
         var created = await store.CreateManualAsync(new CreateManualCaseCommand(input.CompanyId,
             input.AccountId, input.ExecutiveUserId, "AIR", 1, 1m, input.ActorUserId, "US", "CR",
-            "{\"transportType\":\"AIR\",\"cargoDescription\":\"Reserved AIR\"}", SendDirectlyToOrigin: true), ct);
+            "{\"transportType\":\"AIR\",\"cargoDescription\":\"Reserved AIR\"}"), ct);
         var prior = new Dhole.Operations.Domain.Models.OperationsCaseQuoteLink {
             CaseId = created.Id, QuoteId = input.AcceptedOptionId, QuoteOptionId = input.AcceptedOptionId,
             Status = "PENDING_LINK", LinkedBy = input.ActorUserId
@@ -797,10 +796,10 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         var store = new OperationsCaseStore(db);
         var prior = await store.CreateManualAsync(new CreateManualCaseCommand(input.CompanyId,
             input.AccountId, input.ExecutiveUserId, "FCL", 1, 1m, input.ActorUserId, "CN", "CR",
-            "{\"cargoDescription\":\"Previous case\"}", SendDirectlyToOrigin: true), ct);
+            "{\"cargoDescription\":\"Previous case\"}"), ct);
         var target = await store.CreateManualAsync(new CreateManualCaseCommand(input.CompanyId,
             input.AccountId, input.ExecutiveUserId, "FCL", 1, 1m, input.ActorUserId, "CN", "CR",
-            "{\"cargoDescription\":\"Chosen case\"}", SendDirectlyToOrigin: true), ct);
+            "{\"cargoDescription\":\"Chosen case\"}"), ct);
         var oldLink = new Dhole.Operations.Domain.Models.OperationsCaseQuoteLink {
             CaseId = prior.Id, QuoteId = input.AcceptedOptionId, QuoteOptionId = input.AcceptedOptionId,
             Status = "PENDING_LINK", LinkedBy = input.ActorUserId
