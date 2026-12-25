@@ -56,7 +56,9 @@ public static class OperationsApertureCompletenessEndpoints
             if (operation is null && OperationsCaseAccess.IsSystemAdministrator(http.User))
                 company = input.CompanyId ?? company;
             object? routing = null;
-            if (company is Guid companyId && configuration.GetValue<bool>("OperationsRoutingExecution:Enabled"))
+            if (company is Guid companyId && configuration.GetValue<bool>("OperationsRoutingExecution:Enabled") &&
+                (input.CaseId is null || OperationsCaseAccess.UserId(http.User) is Guid actor &&
+                    await OperationsCaseWorkspaceEndpoints.CanEditApertureAsync(input.CaseId.Value, actor, http, access, db, ct)))
             {
                 operation ??= new OperationsCase { CompanyId = companyId };
                 operation.ModalityCode = input.Modality;
@@ -105,8 +107,14 @@ public static class OperationsApertureCompletenessEndpoints
                 else if (execution is not null)
                     routing = new { reviewReasons = new[] { "ROUTING_PLAN_REVIEW_REQUIRED" } };
                 else
-                    routing = OperationsOpeningRouting.Project(await OperationsOpeningRouting.ResolveAsync(db, catalog, record,
+                {
+                    var legacy = await db.CaseStages.AsNoTracking().Where(s => s.CaseId == id &&
+                        s.DepartmentCode == "COORDINACION_ORIGEN" && s.Status != "SKIPPED")
+                        .Select(s => new { s.TeamId, TeamName = db.Teams.Where(t => t.Id == s.TeamId)
+                            .Select(t => t.Name).FirstOrDefault() }).SingleOrDefaultAsync(ct);
+                    routing = legacy ?? OperationsOpeningRouting.Project(await OperationsOpeningRouting.ResolveAsync(db, catalog, record,
                         http.Request.Headers.Authorization.ToString(), ct));
+                }
             }
             http.Response.Headers.CacheControl = "private, no-store";
             return Results.Ok(new { caseId = record.Id, record.ApertureType,

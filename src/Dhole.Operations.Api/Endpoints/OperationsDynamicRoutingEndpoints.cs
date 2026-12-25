@@ -49,12 +49,13 @@ public static class OperationsDynamicRoutingEndpoints
             request.Legs.Select(l => l.Id).Distinct().Count() != request.Legs.Length))
             return Results.BadRequest(new { code = "INVALID_ROUTE_PROPOSAL" });
         var snapshot = await OperationsRoutingExecutionStore.ReadCurrentSnapshotAsync(db, operation, ct);
-        var scope = OperationsCommercialRoutingScope.ReadAcceptedSnapshot(snapshot?.SnapshotJson);
-        var manualScope = snapshot is null && operation.ApertureType == "MANUAL";
+        var accepted = OperationsCommercialRoutingScope.ReadAcceptedSnapshot(snapshot?.SnapshotJson);
+        var manualScope = operation.ApertureType == "MANUAL";
         var services = await db.CaseServiceLines.AsNoTracking().Where(s => s.CaseId == id && !s.RequiresPricingReview).ToArrayAsync(ct);
-        if (manualScope)
-            scope = OperationsCommercialRoutingScope.FromOpening(operation,
-                services.Select(s => new OperationsChecklistPolicy.Service(s.ServiceCode, s.ServiceName)));
+        var scope = manualScope || accepted.Commercial is not null
+            ? OperationsCommercialRoutingScope.FromOpening(operation,
+                services.Select(s => new OperationsChecklistPolicy.Service(s.ServiceCode, s.ServiceName)), accepted.Commercial)
+            : accepted;
         if (scope.Commercial is not { } commercial)
             return Results.Ok(new DynamicRoutingPlan(id,operation.Version,[],[],scope.ReviewReasons));
         var stored = await db.ItineraryLegs.AsNoTracking().Where(l => l.CaseId == id).OrderBy(l => l.Sequence).ToArrayAsync(ct);
@@ -87,10 +88,11 @@ public static class OperationsDynamicRoutingEndpoints
         var teamIds = teams.Select(t => t.Id).ToArray();
         var rules = await db.AssignmentRules.AsNoTracking().Where(r => teamIds.Contains(r.TeamId) && r.IsActive).ToArrayAsync(ct);
         var plan = OperationsDynamicRoutingPlan.Build(operation,scope,legs,locations,teams,rules,
-            services.Select(s => s.Id).ToHashSet(),shipment,request?.EntryHubServiceLineId,opening: manualScope);
+            services.Select(s => s.Id).ToHashSet(),shipment,request?.EntryHubServiceLineId,opening: true);
         if (persist)
         {
-            if (!manualScope && !OperationsRoutingExecutionPolicy.MatchesAcceptedRoute(operation,commercial,locations))
+            if (accepted.Commercial is { } acceptedScope && !manualScope &&
+                !OperationsRoutingExecutionPolicy.MatchesAcceptedRoute(operation,acceptedScope,locations))
                 return Results.Conflict(new {code="ROUTING_COMMERCIAL_ROUTE_MISMATCH"});
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null) return Results.Forbid();
