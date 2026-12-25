@@ -48,7 +48,7 @@ public static class OperationsCommercialRoutingScope
 
     public static ResolvedRoutingScope FromOpening(OperationsCase operation, IEnumerable<OperationsChecklistPolicy.Service> services,
         QuotedRoutingScope? accepted = null, IReadOnlyDictionary<string, Guid>? verifiedLocations = null,
-        string[]? historicalCosts = null)
+        string[]? historicalCosts = null, string? verifiedTerm = null)
     {
         var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
         string? Text(string key) => opening[key] is JsonValue value && !string.IsNullOrWhiteSpace(value.ToString())
@@ -71,7 +71,7 @@ public static class OperationsCommercialRoutingScope
         var terms = Regex.Matches((Text("incoterm") + " " + Text("incotermName")).ToUpperInvariant(),
             @"(?<![A-Z])(?:EXW|FCA|FAS|FOB|CFR|CIF|CPT|CIP|DAP|DPU|DDP)(?![A-Z])")
             .Select(m => m.Value).Distinct().ToArray();
-        var term = terms.Length == 1 ? terms[0] : null;
+        var term = terms.Length switch { 0 => verifiedTerm, 1 => terms[0], _ => null };
         var direction = (Text("operationDirection") ?? Text("operationType") ?? "").ToUpperInvariant();
         var rows = services.ToArray();
         var codes = rows.Select(s => s.Code.Trim().ToUpperInvariant()).Distinct().ToArray();

@@ -204,14 +204,22 @@ public static class OperationsRoutingReconciliation
         if (current is null || current.Status is not ("READY" or "IN_PROGRESS"))
             return (null, "LEGACY_CURRENT_WORKSPACE_UNVERIFIED");
         var legs = await db.ItineraryLegs.AsNoTracking().Where(l => l.CaseId == operation.Id && l.Status != "CANCELLED").ToArrayAsync(ct);
+        var panama = OperationsPanamaHandoffPolicy.Route(legs);
+        var regionalHub = OperationsRegionalHubPolicy.IsRoute(legs, routing.Commercial!.ShipmentMode);
+        var now = DateTimeOffset.UtcNow;
+        Guid LegOwner(OperationsItineraryLeg leg) => OperationsPanamaHandoffPolicy.EffectiveOwnerStageId(leg, legs, regionalHub, now);
+        var directRegional = legs.Length == 0 && proposed is [{ Kind: "REGIONAL" }] &&
+            routing.Plan.Segments is [{ Transport: "ROAD", Provisional: false }] &&
+            routing.Commercial.Pol.Id != Guid.Empty;
         var mapped = new Dictionary<int, (OperationsCaseStage Legacy, DynamicRoutingStage Stage, string Checklist, string? Destination, string Status)>();
         var skipped = new List<OperationsCaseStage>();
         foreach (var row in legacy)
         {
             var used = row.Id == current.Id || row.Status == "COMPLETED";
-            var ownsLeg = legs.Where(l => l.TransitStageId == row.Id || l.DestinationStageId == row.Id).ToArray();
+            var ownsLeg = legs.Where(l => LegOwner(l) == row.Id || l.DestinationStageId == row.Id).ToArray();
             var matches = proposed.Where(p =>
-                p.Kind is ("TRANSIT" or "REGIONAL") && ownsLeg.Any(l => l.TransitStageId == row.Id && l.Id == p.LegId) ||
+                p.Kind is ("TRANSIT" or "REGIONAL") && ownsLeg.Any(l => LegOwner(l) == row.Id && l.Id == p.LegId) ||
+                directRegional && row.Id == current.Id && p.Kind == "REGIONAL" ||
                 p.Kind is ("HUB" or "DESTINATION") && ownsLeg.Any(l => l.DestinationStageId == row.Id && l.Id == p.LegId) ||
                 p.Kind == "ORIGIN" && row.DepartmentCode == p.Department && ownsLeg.Length == 0 && p.LocationId == routing.Commercial!.Pol.Id
             ).Where(p => p.Department == row.DepartmentCode).ToArray();
@@ -224,7 +232,9 @@ public static class OperationsRoutingReconciliation
                 skipped.Add(row);
                 continue;
             }
-            if (matches is not [var match] || (ownsLeg.Length != 0 && ownsLeg.Any(l => l.Id != match.LegId)) ||
+            if (matches is not [var match] || ownsLeg.Any(l => l.Id != match.LegId &&
+                    !(match.Kind == "HUB" && panama?.Road.Id == l.Id && panama.Entry.Id == match.LegId &&
+                      LegOwner(l) == row.Id && routing.Plan.Segments.Any(s => s.Id == l.Id))) ||
                 mapped.ContainsKey(match.Sequence))
                 return (null, "LEGACY_WORKSPACE_PHYSICAL_IDENTITY_CONFLICT:" + row.Id);
             if (row.Status == "COMPLETED" && !row.TeamId.HasValue)
@@ -273,7 +283,6 @@ public static class OperationsRoutingReconciliation
                 pending.Status = "SUPERSEDED"; pending.Version++;
             }
         }
-        var now = DateTimeOffset.UtcNow;
         foreach (var row in skipped) { row.Status = "SKIPPED"; row.Version++; }
         foreach (var assignment in assignments) assignment.ReleasedAtUtc = now;
         await db.SaveChangesAsync(ct);

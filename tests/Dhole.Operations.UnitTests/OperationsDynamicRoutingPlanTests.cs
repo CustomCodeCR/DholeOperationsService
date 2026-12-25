@@ -171,6 +171,39 @@ public sealed class OperationsDynamicRoutingPlanTests
     }
 
     [TestMethod]
+    [DataRow("PA", "FCL", "ORIGIN,TRANSIT,HUB,DESTINATION")]
+    [DataRow("PA", "LCL", "ORIGIN,TRANSIT,HUB,DESTINATION")]
+    [DataRow("CR", "LCL", "ORIGIN,TRANSIT,DESTINATION")]
+    public void PreservesVerifiedFinalWorkspaceWithoutAnExtraTransitTeam(string entry, string shipment, string expected)
+    {
+        var s = new Scenario();
+        s.Pools();
+        s.Team("COORDINACION_ORIGEN", OperationsOriginRouting.LclAirTeam);
+        var pol = s.Point("CN");
+        var poe = s.Point(entry);
+        var pod = s.Point("CR", "SD");
+        s.Leg(pol, poe, "MARITIME", entry == "PA" ? "ENTRY_TRANSFER" : "NONE");
+        s.Leg(poe, pod, "ROAD", "FINAL");
+        var transit = Guid.NewGuid();
+        s.Legs[0].TransitStageId = transit;
+        s.Legs[0].FromCountryCode = "CN";
+        s.Legs[0].ToCountryCode = entry;
+        if (entry == "PA") s.Legs[0].DestinationStageId = Guid.NewGuid();
+        s.Legs[1].TransitStageId = transit;
+        s.Legs[1].FromCountryCode = entry;
+        s.Legs[1].ToCountryCode = "CR";
+        s.Legs[1].DestinationStageId = Guid.NewGuid();
+        var scope = new QuotedRoutingScope(1, "FOB", null, "IMPORT", shipment, "MARITIME", pol, poe, pod,
+            null, null, null, null, [], [], false, true, true, false, false, false, false, []);
+        var plan = OperationsDynamicRoutingPlan.Build(s.Case, OperationsCommercialRoutingScope.Resolve(scope),
+            s.Legs, s.Locations, s.Teams, [], s.Services, opening: true);
+        Assert.IsFalse(plan.RequiresReview, string.Join(",", plan.ReviewReasons));
+        CollectionAssert.AreEqual(expected.Split(','), plan.Stages.Select(x => x.Kind).ToArray());
+        CollectionAssert.AreEqual(s.Legs.Select(x => x.Id).ToArray(), plan.Segments.Select(x => x.Id).ToArray());
+        Assert.AreEqual(pod.Id, plan.Stages.Last().LocationId);
+    }
+
+    [TestMethod]
     [DataRow(true)]
     [DataRow(false)]
     public void MultipleExplicitHubsAndRegionalOnwardRespectCommercialScope(bool freight)

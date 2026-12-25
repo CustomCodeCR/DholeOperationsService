@@ -3,6 +3,7 @@ using Dhole.Operations.Api.Integrations;
 using Dhole.Operations.Api.Security;
 using Dhole.Operations.Domain.Models;
 using Dhole.Operations.Domain.Services;
+using Dhole.Operations.Infrastructure;
 using Dhole.Operations.Persistence;
 using Dhole.Operations.Persistence.Cases;
 using Microsoft.EntityFrameworkCore;
@@ -84,7 +85,7 @@ public static class OperationsDynamicRoutingEndpoints
         OperationsRoutingReconciliation.ReconcileAsync(db, id, OperationsCaseAccess.UserId(http.User), apply,
             (operation, token) => Persistence.Cases.OperationsOpeningRouting.ResolveAsync(db, operation,
                 http.RequestServices.GetRequiredService<IOperationsRouteCountryResolver>().ResolveRoutingLocationsAsync,
-                token, historical: true),
+                token, historical: true, resolveIncoterms: http.RequestServices.GetRequiredService<OperationsIncotermCatalog>().ResolveRoutingAsync),
             http.RequestServices.GetRequiredService<IOperationsAssignmentEligibility>(), ct, version);
 
     private static async Task<IResult> Preview(Guid id, PreviewRequest? request, HttpContext http,

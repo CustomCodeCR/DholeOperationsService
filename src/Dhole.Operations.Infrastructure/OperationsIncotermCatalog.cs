@@ -67,5 +67,11 @@ public sealed class OperationsIncotermCatalog : IDisposable
         return result;
     }
 
+    public async Task<IReadOnlyDictionary<string, string>> ResolveRoutingAsync(CancellationToken ct, string?[] documents)
+    {
+        try { return await ResolveAsync(ct, documents); }
+        catch (Grpc.Core.RpcException) when (!ct.IsCancellationRequested) { return new Dictionary<string, string>(); }
+    }
+
     public void Dispose() => channel?.Dispose();
 }
