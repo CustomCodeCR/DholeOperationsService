@@ -7,6 +7,17 @@ namespace Dhole.Operations.IntegrationTests;
 public sealed class OperationsQuoteComparisonTests
 {
     [TestMethod]
+    public void PricingAuthorizationMatchesExactCostDespiteDisplayAndAuditChanges()
+    {
+        var row = new OperationsQuoteComparison.Row("cost:example", "Flete", "USD 10", "USD 12 (diferencia +2; motivo: original)",
+            "CHANGED", CostValue: new("USD", 10m, 12m));
+        var unchanged = row with { Label = "Flete marítimo", Current = "USD 12 (diferencia +2; motivo: editado)" };
+        Assert.IsTrue(OperationsDiscrepancyDecisions.SameValue(unchanged, row));
+        var different = unchanged with { CostValue = new("USD", 10m, 12.00001m) };
+        Assert.IsFalse(OperationsDiscrepancyDecisions.SameValue(different, row));
+    }
+
+    [TestMethod]
     public void LegacyAirLclQuoteDoesNotMatchMaritimeOpening()
     {
         var operation = new Dhole.Operations.Domain.Models.OperationsCase {

@@ -31,6 +31,8 @@ public static class OperationsTransitCommercialGate
             x.SnapshotId == snapshot.Id && x.CommercialRevision == snapshot.CommercialRevision).ToArrayAsync(ct);
         comparison = OperationsQuoteComparison.WithCostChecks(comparison, snapshot, checks);
         if (!comparison.Differences.Any()) return true;
+        var pending = await OperationsDiscrepancyDecisions.ExcludeAuthorizedAsync(db, snapshot, comparison, ct);
+        if (!pending.Differences.Any()) return true;
         return await db.QuoteDiscrepancyReviews.AsNoTracking().AnyAsync(x => x.CaseId == operation.Id &&
             x.CommercialRevision == snapshot.CommercialRevision && x.Fingerprint == comparison.Fingerprint &&
             x.Status == "RESOLVED_NO_PRICE_CHANGE", ct);

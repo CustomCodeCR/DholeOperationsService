@@ -1,3 +1,7 @@
+## [1.37.0] - 2026-12-25
+
+- Concilia discrepancias por campo contra el IDTRA vigente y conserva las validaciones, atribución e historial comercial.
+
 ## [1.36.1] - 2026-12-24 (PATCH; Fase 5)
 
 - Habilitación opt-in exclusivamente staging, allowlist de la migración aditiva de ejecución, diagnóstico PostgreSQL de solo lectura y regresión que verifica preservación de etapas y asignaciones históricas. No se habilita el piloto relacional ni se reescriben snapshots.

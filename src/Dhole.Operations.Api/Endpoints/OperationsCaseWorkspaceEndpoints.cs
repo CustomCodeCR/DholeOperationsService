@@ -733,6 +733,7 @@ public static class OperationsCaseWorkspaceEndpoints
             var routingPlan = await db.RoutingExecutions.SingleOrDefaultAsync(r=>r.CaseId==id,ct);
             if (routingPlan is not null && !await OperationsRoutingExecutionStore.CurrentAsync(db,operation,routingPlan,ct))
                 OperationsAuditWriter.Case(db,id,null,actor.Value,"operations.routing.review.required",null,new {routingPlan.Version,reason="ROUTING_INPUT_CHANGED"});
+            await OperationsDiscrepancyDecisions.RecordChangesAsync(db, operation, actor.Value, "APERTURAS", null, null, ct);
             operation.Version++;
             operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
             OperationsAuditWriter.Case(db, id, null, actor.Value, "operations.case.updated",
@@ -789,6 +790,7 @@ public static class OperationsCaseWorkspaceEndpoints
             catch (ArgumentException) { return Results.BadRequest(new { code = "OPERATIONS_WEIGHT_INVALID" }); }
             var after = new { value = data["actualWeightValue"], unit = data["actualWeightUnit"], kg = data["actualWeightKg"] };
             operation.OpeningDataJson = data.ToJsonString();
+            await OperationsDiscrepancyDecisions.RecordChangesAsync(db, operation, actor.Value, stage.DepartmentCode, stage.Id, stage.TeamId, ct);
             operation.Version++;
             operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
             OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.origin.weight.confirmed", before, after);
@@ -947,6 +949,7 @@ public static class OperationsCaseWorkspaceEndpoints
                     input.RouteCorrectionReason, ct);
                 if (error is not null) return Results.Conflict(new { code = error });
                 if (operation.Version == correctionVersion) return Results.Ok(new { operation.Id, operation.Version });
+                await OperationsDiscrepancyDecisions.RecordChangesAsync(db, operation, actor.Value, stage.DepartmentCode, stage.Id, stage.TeamId, ct);
                 await OperationsCommercialReviewEndpoints.TryQueueRouteCommercialReviewAsync(operation, previousOpening,
                     operation.ModalityCode, actor.Value, http, access, db, configuration, ct, operation.Version);
                 try
@@ -1230,6 +1233,7 @@ public static class OperationsCaseWorkspaceEndpoints
                     db.CommercialAlerts.Add(alert);
                     db.PricingReviewRequests.Add(review);
                     OperationsCommercialReviewEndpoints.AppendOpeningService(data, pickupId, service.ServiceCode, service.ServiceName);
+                    await OperationsDiscrepancyDecisions.RecordChangesAsync(db, operation, actor.Value, stage.DepartmentCode, stage.Id, stage.TeamId, ct, data.ToJsonString());
                     OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.pricing-review.requested", null,
                         new { serviceId = service.Id, alertId = alert.Id, reviewId = review.Id, service.ServiceCode });
                     // Route the request after all confirmed operational data has been persisted in the draft.
@@ -1471,6 +1475,7 @@ public static class OperationsCaseWorkspaceEndpoints
                 var outcome=await ApplyOriginStatusAsync(operation,stage,input.Status,actor.Value,db,ct);
                 if (outcome.Error is not null) return outcome.Error;
             }
+            await OperationsDiscrepancyDecisions.RecordChangesAsync(db, operation, actor.Value, stage.DepartmentCode, stage.Id, stage.TeamId, ct);
             if (newPickupReview is null && (classificationChanged || input.Route is { Count: > 0 } || input.Incoterm is not null ||
                 input.CarrierId.HasValue || input.AgentId.HasValue || input.Airline is not null || input.Equipment is not null || input.Cargo?.Equipment is not null ||
                 input.OriginDetails?.Keys.Any(k => k is "carrier" or "roadCarrier" or "airlineId") == true))
