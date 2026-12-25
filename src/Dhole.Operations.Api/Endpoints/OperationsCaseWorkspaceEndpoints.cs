@@ -1317,6 +1317,17 @@ public static class OperationsCaseWorkspaceEndpoints
                         AcceptedOptionId = operation.SourceQuoteOptionId,
                         Reason = "Servicio de recolección requerido por cambio operativo a EXW.", RequestedBy = actor.Value
                     };
+                    if (operation.SourceQuoteId.HasValue && operation.SourceQuoteOptionId.HasValue)
+                    {
+                        var commercialLock = "operations-quote-discrepancy:" + id.ToString("N");
+                        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({commercialLock}, 0));", ct);
+                        var activeId = await db.QuoteDiscrepancyReviews.AsNoTracking().Where(x => x.CaseId == id &&
+                            x.QuoteId == operation.SourceQuoteId && x.AcceptedOptionId == operation.SourceQuoteOptionId &&
+                            (x.Status == "PENDING_PRICING" || x.Status == "REVIEWING"))
+                            .OrderBy(x => x.RequestedAtUtc).Select(x => (Guid?)x.Id).FirstOrDefaultAsync(ct);
+                        if (activeId.HasValue && !await db.PricingReviewRequests.AnyAsync(x => x.Id == activeId, ct))
+                            review.Id = activeId.Value;
+                    }
                     db.CaseServiceLines.Add(service);
                     db.CommercialAlerts.Add(alert);
                     db.PricingReviewRequests.Add(review);
@@ -1563,7 +1574,8 @@ public static class OperationsCaseWorkspaceEndpoints
                 var outcome=await ApplyOriginStatusAsync(operation,stage,input.Status,actor.Value,db,ct);
                 if (outcome.Error is not null) return outcome.Error;
             }
-            await OperationsDiscrepancyDecisions.RecordChangesAsync(db, operation, actor.Value, stage.DepartmentCode, stage.Id, stage.TeamId, http.User, ct);
+            await OperationsDiscrepancyDecisions.RecordChangesAsync(db, operation, actor.Value, stage.DepartmentCode, stage.Id, stage.TeamId, http.User, ct,
+                reason: input.RouteCorrectionReason);
             if (newPickupReview is null && (classificationChanged || input.Route is { Count: > 0 } || input.Incoterm is not null || input.OperationType is not null ||
                 input.CarrierId.HasValue || input.AgentId.HasValue || input.Airline is not null || input.Equipment is not null || input.Cargo?.Equipment is not null ||
                 input.OriginDetails?.Keys.Any(k => k is "carrier" or "roadCarrier" or "airlineId") == true))
