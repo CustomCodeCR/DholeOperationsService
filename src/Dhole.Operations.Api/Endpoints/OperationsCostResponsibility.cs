@@ -28,7 +28,7 @@ internal static class OperationsCostResponsibility
         if (plan is not null)
         {
             var rows = await db.RoutingExecutionStages.AsNoTracking().Where(x => x.CaseId == operation.Id &&
-                x.Status != "SUPERSEDED" && x.Status != "SKIPPED").ToDictionaryAsync(x => x.PlanStageId, ct);
+                x.State != "SUPERSEDED" && x.State != "SKIPPED").ToDictionaryAsync(x => x.PlanStageId, ct);
             var services = await db.CaseServiceLines.AsNoTracking().Where(x => x.CaseId == operation.Id)
                 .ToDictionaryAsync(x => x.Id, x => x.PricingServiceId, ct);
             foreach (var stage in plan.Stages)
@@ -36,7 +36,8 @@ internal static class OperationsCostResponsibility
                 if (!rows.TryGetValue(stage.Id, out var row)) continue;
                 stages.Add(new(row.Id, row.TeamId, stage.Kind, stage.Country, stage.LocationId, stage.LegId,
                     stage.HubServiceLineId is Guid service ? services.GetValueOrDefault(service) : null,
-                    CanValidate: canWrite && row.TeamId.HasValue && await access.CanAccessRoutingStageAsync(row, http.User, true, ct)));
+                    CanValidate: canWrite && row.TeamId != Guid.Empty && row.State is ("READY" or "IN_PROGRESS") &&
+                        await OperationsRoutingExecutionEndpoints.CanStageAsync(http, db, access, operation, row, true, ct)));
             }
         }
         else

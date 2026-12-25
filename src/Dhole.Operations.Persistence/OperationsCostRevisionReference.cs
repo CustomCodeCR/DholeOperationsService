@@ -16,7 +16,7 @@ public static class OperationsCostRevisionReference
     public sealed record ReferenceHistory(Guid QuoteId, Guid AcceptedOptionId, int Revision, string SnapshotJson);
 
     public const string UpdatedLineAction = "operations.cost.updated-by-pricing";
-    public sealed record UpdatedLine(string LineId, int CommercialRevision, decimal Amount);
+    public sealed record UpdatedLine(string LineId, int CommercialRevision, decimal Amount, Guid? StageId);
 
     public const string UnquotedPickupLine = "pickup:unquoted";
 

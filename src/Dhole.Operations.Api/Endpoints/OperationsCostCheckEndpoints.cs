@@ -11,6 +11,9 @@ namespace Dhole.Operations.Api.Endpoints;
 
 public static class OperationsCostCheckEndpoints
 {
+    private const string CheckedAction = "operations.cost.checked";
+    private sealed record CheckedLine(Guid SnapshotId, int CommercialRevision, string LineId, string Status, decimal ActualAmount, string? ActorName);
+
     public sealed record AdditionalCostInput(string Description, string SupplierName, string Area,
         string ChargeBasis, decimal Quantity, decimal UnitCost, string CurrencyCode, Guid? SourceCostId = null, string? CostDetailType = null);
     public sealed record CheckInput(long ExpectedVersion, Guid SnapshotId, int CommercialRevision,
@@ -34,21 +37,6 @@ public static class OperationsCostCheckEndpoints
         var teams = await OperationsCollaborationEndpoints.Permissions(operation.Id, http, access, db, ct);
         var stages = await db.CaseStages.AsNoTracking().Where(s => s.CaseId == operation.Id &&
             s.Status != "SKIPPED" && s.Status != "COMPLETED").ToArrayAsync(ct);
-        var routing = await db.RoutingExecutionStages.AsNoTracking().Where(s =>
-            s.CaseId == operation.Id && (s.Status == "READY" || s.Status == "IN_PROGRESS")).Take(2).ToArrayAsync(ct);
-        if (routing.Length > 0)
-        {
-            if (routing is not [var current] || !await access.CanAccessRoutingStageAsync(current, http.User, true, ct)) return result;
-            var area = current.Kind switch
-            {
-                "ORIGIN" => "ORIGIN",
-                "TRANSIT" or "REGIONAL" => "TRANSIT",
-                "DESTINATION" => "DESTINATION",
-                _ => null
-            };
-            if (area is not null) result[area] = current.Id;
-            return result;
-        }
         foreach (var stage in stages)
         {
             var area = stage.DepartmentCode == "COORDINACION_ORIGEN" ? "ORIGIN" :
@@ -97,6 +85,12 @@ public static class OperationsCostCheckEndpoints
                 x.QuoteId == snapshot.QuoteId && x.AcceptedOptionId == snapshot.AcceptedOptionId &&
                 (x.CommercialRevision == snapshot.CommercialRevision || x.ReconciledRevision == snapshot.CommercialRevision))
                 .OrderByDescending(x => x.RequestedAtUtc).ToArrayAsync(ct);
+            var history = await db.CaseAuditEntries.AsNoTracking().Where(x => x.CaseId == id &&
+                x.ActionCode == CheckedAction && x.AfterJson != null).OrderByDescending(x => x.OccurredAtUtc)
+                .Select(x => x.AfterJson!).ToArrayAsync(ct);
+            var checkedLines = history.Select(x => JsonSerializer.Deserialize<CheckedLine>(x,
+                new JsonSerializerOptions(JsonSerializerDefaults.Web))!).Where(x =>
+                    x.SnapshotId == snapshot.Id && x.CommercialRevision == snapshot.CommercialRevision).ToLookup(x => x.LineId);
             var updated = await db.CaseAuditEntries.AsNoTracking().Where(x => x.CaseId == id &&
                 x.ActionCode == OperationsCostRevisionReference.UpdatedLineAction && x.AfterJson != null)
                 .Select(x => x.AfterJson!).ToArrayAsync(ct);
@@ -126,16 +120,20 @@ public static class OperationsCostCheckEndpoints
                     "CHANGED" => "CHANGED",
                     _ => "PENDING"
                 };
+                var history = checkedLines[row.Id];
+                var confirmed = check?.Status == "MATCH" || acceptedDifference ? check?.ActualAmount :
+                    history.FirstOrDefault(x => x.Status == "MATCH")?.ActualAmount;
                 return new { lineId = row.Id, area = stage?.Kind, stageId = stage?.Id, country = stage?.Country,
                     teamId = stage?.TeamId, team = stage?.Team, segmentId = assignment?.SegmentId, segment = assignment?.Segment,
                     serviceId = assignment?.ServiceId, service = assignment?.Service ?? row.ServiceName ?? row.CostDetailType,
                     canValidate = eligible && ValidLine(row) && stage?.CanValidate == true &&
                         state is not ("IN_REVIEW" or "SENT_TO_PRICING"),
                     status = state, actualAmount = check?.ActualAmount,
-                    confirmedAmount = check?.Status == "MATCH" || acceptedDifference ? check?.ActualAmount : null,
+                    confirmedAmount = confirmed,
                     requestedAmount = check?.Status == "CHANGED" ? check.ActualAmount : (decimal?)null,
                     difference = check?.Difference, reason = check?.Reason,
-                    checkedBy = check?.CheckedBy, checkedAtUtc = check?.CheckedAtUtc };
+                    checkedBy = check?.CheckedBy, checkedAtUtc = check?.CheckedAtUtc,
+                    actorName = history.FirstOrDefault()?.ActorName };
             }).ToArray();
             checks.TryGetValue(OperationsCostRevisionReference.UnquotedPickupLine, out var pickup);
             var canAddPickup = eligible && HasWrite(http) && operation.Status is not ("CANCELLED" or "COMPLETED") &&
@@ -272,8 +270,10 @@ public static class OperationsCostCheckEndpoints
             OperationsDiscrepancyDecisions.RecordCostChange(db, check, http.User, assignment.Stage.TeamId, assignment.Stage.Kind,
                 assignment.Stage.Country, assignment.Segment, assignment.Service, assignment.Stage.Team);
             operation.Version++; operation.UpdatedAtUtc = check.CheckedAtUtc;
-            OperationsAuditWriter.Case(db, id, stageId, actor.Value, "operations.cost.checked", before,
-                new { snapshotId = snapshot.Id, snapshot.CommercialRevision, area = assignment.Stage.Kind, assignment.Stage.TeamId, assignment.Stage.Country, assignment.SegmentId, assignment.ServiceId, check.LineId, check.Status, check.CurrencyCode,
+            var auditStage = await db.Set<OperationsCaseStage>().AnyAsync(x => x.CaseId == id && x.Id == stageId, ct)
+                ? stageId : (Guid?)null;
+            OperationsAuditWriter.Case(db, id, auditStage, actor.Value, CheckedAction, before,
+                new { snapshotId = snapshot.Id, snapshot.CommercialRevision, area = assignment.Stage.Kind, stageId, actorName = OperationsDiscrepancyDecisions.ActorName(http.User), assignment.Stage.TeamId, assignment.Stage.Country, assignment.SegmentId, assignment.ServiceId, check.LineId, check.Status, check.CurrencyCode,
                     check.QuotedAmount, check.ActualAmount, check.Difference, check.Reason });
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
                 JsonSerializer.Serialize(new { caseId = id, version = operation.Version })));

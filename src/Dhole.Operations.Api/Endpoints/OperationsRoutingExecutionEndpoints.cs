@@ -111,7 +111,7 @@ public static class OperationsRoutingExecutionEndpoints
     }
     private static RoutingExecutionCheck[] ReadChecks(OperationsRoutingExecutionStage stage) =>
         JsonSerializer.Deserialize<RoutingExecutionCheck[]>(stage.ChecklistJson) ?? [];
-    private static async Task<bool> CanStageAsync(HttpContext http,OperationsDbContext db,OperationsCaseAccess access,
+    internal static async Task<bool> CanStageAsync(HttpContext http,OperationsDbContext db,OperationsCaseAccess access,
         OperationsCase operation,OperationsRoutingExecutionStage stage,bool write,CancellationToken ct)
     {
         var actor=OperationsCaseAccess.UserId(http.User);
