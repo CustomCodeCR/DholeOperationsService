@@ -86,6 +86,7 @@ public static class OperationsWorkflow2027Endpoints
             {
                 await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
                 await OperationsStageChecklistGate.LockAsync(db, id, ct);
+                if (await OperationsRoutingExecutionStore.HasPlanAsync(db,id,ct)) return Results.Conflict(new {code="ROUTING_USE_DYNAMIC_EXECUTION"});
                 await Lock(db, id, ct);
                 var operation = await db.Cases.SingleOrDefaultAsync(x => x.Id == id, ct);
                 if (operation is null || !Open(operation) || !await CanPlanAsync(http, db, operation, ct))
@@ -395,10 +396,12 @@ public static class OperationsWorkflow2027Endpoints
                 if (operation is null || !Open(operation) || stage is null ||
                     (!await access.CanWorkDocumentationAsync(id, http.User, ct) && !await access.CanEditAssignedStageAsync(stage.Id, http.User, ct))) return Results.Forbid();
                 if (operation.Version != input.ExpectedCaseVersion || stage.Version != input.ExpectedStageVersion) return Conflict();
+                var dynamicRoute = await db.RoutingExecutions.AsNoTracking().SingleOrDefaultAsync(r=>r.CaseId==id,ct);
                 if (stage.Status is not ("READY" or "IN_PROGRESS") ||
-                    !OperationsTransportOwnership.TransitSatisfied(operation, stages) ||
+                    (dynamicRoute is not null ? dynamicRoute.State != "COMPLETED" :
+                    (!OperationsTransportOwnership.TransitSatisfied(operation, stages) ||
                     !stages.Any(s => OperationsItineraryPolicy.DestinationCountry(s.DepartmentCode) == operation.DestinationCountryCode && s.Status == "COMPLETED") ||
-                    stages.Any(s => OperationsItineraryPolicy.DestinationCountry(s.DepartmentCode) != null && s.Status != "COMPLETED") ||
+                    stages.Any(s => OperationsItineraryPolicy.DestinationCountry(s.DepartmentCode) != null && s.Status != "COMPLETED"))) ||
                     !await db.Documents.AnyAsync(d => d.Status != "REMOVED" && d.Status != "ANNULLED" && d.CaseId == id && d.OwnerStageId != null && d.Versions.Any(v => v.RemovedAtUtc == null), ct))
                     return Results.Conflict(new { code = "OPERATIONS_DOCUMENTATION_PENDING" });
                 var checklistBlocked = await OperationsStageChecklistGate.CheckAsync(db, operation, stage, actor.Value, null, ct);
@@ -406,7 +409,8 @@ public static class OperationsWorkflow2027Endpoints
                 await Complete(db, stage, DateTimeOffset.UtcNow, ct);
                 OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.documentation.completed", null,
                     new { evidence = input.Evidence.Trim(), stage.Version });
-                QueueFinanceIfReady(db, operation, stages, actor.Value);
+                if (dynamicRoute is null) QueueFinanceIfReady(db, operation, stages, actor.Value);
+                else { await db.SaveChangesAsync(ct); await OperationsRoutingExecutionStore.QueueFinanceAsync(db,operation,actor.Value,ct); }
                 await Changed(db, operation, ct); await tx.CommitAsync(ct);
                 return Results.Ok(new { caseId = id, caseVersion = operation.Version });
             }

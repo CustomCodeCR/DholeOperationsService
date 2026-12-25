@@ -730,6 +730,9 @@ public static class OperationsCaseWorkspaceEndpoints
                 if (outcome.Error is not null) return outcome.Error;
                 cargoChanged = outcome.Changed;
             }
+            var routingPlan = await db.RoutingExecutions.SingleOrDefaultAsync(r=>r.CaseId==id,ct);
+            if (routingPlan is not null && !await OperationsRoutingExecutionStore.CurrentAsync(db,operation,routingPlan,ct))
+                OperationsAuditWriter.Case(db,id,null,actor.Value,"operations.routing.review.required",null,new {routingPlan.Version,reason="ROUTING_INPUT_CHANGED"});
             operation.Version++;
             operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
             OperationsAuditWriter.Case(db, id, null, actor.Value, "operations.case.updated",

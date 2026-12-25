@@ -1,3 +1,19 @@
+## [1.36.1] - 2026-12-24 (PATCH; Fase 5)
+
+- Habilitación opt-in exclusivamente staging, allowlist de la migración aditiva de ejecución, diagnóstico PostgreSQL de solo lectura y regresión que verifica preservación de etapas y asignaciones históricas. No se habilita el piloto relacional ni se reescriben snapshots.
+
+## [1.36.0] - 2026-12-24 (MINOR; candidato Fase 3)
+
+- Persistencia aditiva y ciclo de ejecución dinámico opt-in; apertura, revisión de modificaciones, responsable por instancia, checklist, transferencia auditada y conciliación comercial. No migración de expedientes históricos ni despliegue.
+
+## [1.35.0] - 2026-12-24 (MINOR; candidato Fase 2)
+
+- Plan de itinerario dinámico de solo lectura: tramos verificados, múltiples HUB explícitos, asignación de equipos por empresa, matriz regional, identidad estable y vista previa autorizada. Sin activación ni persistencia del flujo.
+
+## [1.34.0] - 2026-12-24 (MINOR; candidato Fase 1)
+
+- Motor puro de alcance operativo basado en el snapshot comercial; identifica etapas aplicables, límites, cobertura y datos pendientes de revisión. No activa el flujo ni modifica expedientes.
+
 ## [1.33.0] - 2026-12-24 (DHOLE 7.34.0; alcance implementado; seguimiento pendiente)
 
 - Estado transversal Validación de gerencia en todas las etapas y modalidades; solicitud/resolución autorizadas, revisión independiente por instancia, evidencias, auditoría, outbox y filtro ACL sin sobrescribir avances logísticos o financieros.

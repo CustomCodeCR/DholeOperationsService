@@ -8,6 +8,7 @@ using Dhole.Operations.Api.Security;
 using Dhole.Operations.Domain.Models;
 using Dhole.Operations.Domain.Services;
 using Dhole.Operations.Persistence;
+using Dhole.Operations.Persistence.Cases;
 using Microsoft.EntityFrameworkCore;
 
 namespace Dhole.Operations.Api.Endpoints;
@@ -271,7 +272,7 @@ public static class OperationsTeamValidationEndpoints
         api.MapPost("/cases/{caseId:guid}/aperture-validations/{validationId:guid}/decision", async (
             Guid caseId, Guid validationId, ReviewDecisionRequest input, HttpContext http,
             OperationsDbContext db, OperationsCaseAccess access, AssignStageHandler originAssigner,
-            ILoggerFactory loggerFactory, CancellationToken ct) =>
+            ILoggerFactory loggerFactory, IConfiguration configuration, CancellationToken ct) =>
         {
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null ||
@@ -355,7 +356,16 @@ public static class OperationsTeamValidationEndpoints
                 stage.Status = "COMPLETED";
                 stage.CompletedAtUtc = DateTimeOffset.UtcNow;
                 operation.Status = "APERTURA_VALIDADA";
-                // Origin starts immediately after the assigned reviewer approves.
+                var routingPrepared = await OperationsRoutingExecutionStore.HasPlanAsync(db,caseId,ct);
+                if (routingPrepared)
+                {
+                    if (!configuration.GetValue<bool>("OperationsRoutingExecution:Enabled")) return Results.Conflict(new { code = "ROUTING_EXECUTION_DISABLED" });
+                    var routingError = await OperationsRoutingExecutionStore.ActivateAsync(db,operation,actor.Value,ct);
+                    if (routingError is not null) return Results.Conflict(new { code = routingError });
+                }
+                else
+                {
+                // Legacy assignment remains unchanged if a dynamic plan was not explicitly prepared.
                 var existingOrigin = await db.CaseStages.SingleOrDefaultAsync(s =>
                     s.CaseId == caseId && s.DepartmentCode == "COORDINACION_ORIGEN", ct);
                 if (existingOrigin is null)
@@ -370,6 +380,7 @@ public static class OperationsTeamValidationEndpoints
                     "operations.case.validated.v1",
                     JsonSerializer.Serialize(new { caseId, stageId = stage.Id,
                         originStageId, actorId = actor.Value, operation.CompanyId })));
+                }
             }
             stage.Version++;
             operation.Version++;

@@ -259,3 +259,12 @@ management_validation_schema="$(docker exec -e PGOPTIONS='-c default_transaction
           AND column_name='management_validation_pending' AND data_type='boolean' AND is_nullable='NO');" | tr -d '\r')"
 test "$management_validation_schema" = "t" || { echo "Management validation migration or column missing" >&2; exit 1; }
 echo "Independent financial status schema verified ($COMPOSE_PROJECT)"
+# Routing is deployed with execution disabled; verify only the authorized additive schema.
+routing_schema="$(docker exec -e PGOPTIONS='-c default_transaction_read_only=on' "$container" psql -X -A -t -v ON_ERROR_STOP=1 -U "$user" -d "$db" -c "
+  SELECT EXISTS (SELECT 1 FROM \"__EFMigrationsHistory\" WHERE \"MigrationId\"='202612249901_OperationsRoutingExecution')
+    AND to_regclass('operations.operations_routing_executions') IS NOT NULL
+    AND to_regclass('operations.operations_routing_execution_stages') IS NOT NULL
+    AND (SELECT count(*) FROM pg_indexes WHERE schemaname='operations' AND indexname IN
+      ('ux_routing_stage_sequence_live','ux_routing_transfer_request','ix_routing_stage_owner'))=3;" | tr -d '\r')"
+test "$routing_schema" = "t" || { echo "Routing execution migration, tables or indexes missing" >&2; exit 1; }
+echo "Routing execution additive schema verified ($COMPOSE_PROJECT)"
