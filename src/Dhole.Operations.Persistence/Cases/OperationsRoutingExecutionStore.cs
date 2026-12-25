@@ -123,7 +123,7 @@ public static class OperationsRoutingExecutionStore
             return "ROUTING_TEAM_REVIEW_REQUIRED";
         var legacy = await db.CaseStages.Where(s => s.CaseId == operation.Id &&
             s.DepartmentCode != "APERTURAS" && s.DepartmentCode != "DOCUMENTACION" && s.DepartmentCode != "FINANZAS" &&
-            s.Status != "SKIPPED").ToArrayAsync(ct);
+            s.Status != "SKIPPED" && s.Status != "CANCELLED").ToArrayAsync(ct);
         var legacyIds = legacy.Select(s => s.Id).ToArray();
         var assignments = await db.StageAssignments.Where(a => legacyIds.Contains(a.CaseStageId) && a.ReleasedAtUtc == null).ToArrayAsync(ct);
         var preservedStageIds = assignments.Where(a => a.UserId == preserveOperator && a.TeamId == routing.Plan.Stages[0].TeamId)
@@ -141,7 +141,7 @@ public static class OperationsRoutingExecutionStore
         foreach (var assignment in assignments)
         {
             if (preserveOperator == assignment.UserId && assignment.TeamId == routing.Plan.Stages[0].TeamId) continue;
-            var evidence = JsonSerializer.Serialize(new { assignment.TeamId, assignment.UserId, assignmentSource = "OperationsPool" });
+            var evidence = JsonSerializer.Serialize(new { assignment.TeamId, assignment.UserId });
             if (!await db.CaseAuditEntries.AnyAsync(a => a.CaseStageId == assignment.CaseStageId &&
                 a.OccurredAtUtc >= assignment.AssignedAtUtc && a.ActionCode == "operations.stage.assigned" &&
                 a.AfterJson != null && EF.Functions.JsonContains(a.AfterJson, evidence), ct))
@@ -186,7 +186,7 @@ public static class OperationsRoutingExecutionStore
     }
 
     public static async Task<string?> SaveOpeningPlanAsync(OperationsDbContext db, OperationsCase operation,
-        OpeningRoutingPlan routing, Guid? actor, CancellationToken ct)
+        OpeningRoutingPlan routing, Guid? actor, CancellationToken ct, bool reconcile = false)
     {
         var route = await db.RoutingExecutions.SingleOrDefaultAsync(r => r.CaseId == operation.Id, ct);
         var plan = routing.Plan with { CaseId = operation.Id, CaseVersion = operation.Version };
@@ -195,16 +195,47 @@ public static class OperationsRoutingExecutionStore
         if (route?.State == "COMPLETED") return "ROUTING_ALREADY_COMPLETED";
         if (route?.State == "ACTIVE")
         {
-            if (!materialize || !OperationsRoutingExecutionPolicy.PrefixPreserved(prior, plan))
+            if (!materialize || !OperationsRoutingExecutionPolicy.PrefixPreserved(prior, plan, reconcile))
                 return "ROUTING_EXECUTED_PREFIX_IMMUTABLE";
             foreach (var ready in prior.Where(s => s.Status is "READY" or "IN_PROGRESS"))
             {
                 var proposed = plan.Stages.Single(s => s.Id == ready.PlanStageId);
                 var previous = JsonSerializer.Deserialize<RoutingExecutionCheck[]>(ready.ChecklistJson) ?? [];
                 var current = OperationsRoutingExecutionPolicy.Checklist(proposed, routing.Commercial!, routing.Services);
-                if (!previous.Select(c => (c.Code, c.Blocking, c.TransitionOnly, c.RequiresActual)).ToHashSet()
-                    .SetEquals(current.Select(c => (c.Code, c.Blocking, c.TransitionOnly, c.RequiresActual))))
-                    return "ROUTING_ACTIVE_CHECKLIST_REVIEW_REQUIRED";
+                if (previous.Select(c => (c.Code, c.Blocking, c.TransitionOnly, c.RequiresActual)).ToHashSet()
+                    .SetEquals(current.Select(c => (c.Code, c.Blocking, c.TransitionOnly, c.RequiresActual)))) continue;
+                if (!reconcile) return "ROUTING_ACTIVE_CHECKLIST_REVIEW_REQUIRED";
+                var evidence = previous.Where(c => c.CompletedBy.HasValue).ToDictionary(c => c.Code);
+                if (current.Any(c => evidence.TryGetValue(c.Code, out var earlier) &&
+                    (earlier.TransitionOnly != c.TransitionOnly || c.RequiresActual && !earlier.ActualAt.HasValue)))
+                    return "ROUTING_ACTIVE_CHECKLIST_EVIDENCE_CONFLICT:" + ready.Id;
+                ready.ChecklistJson = JsonSerializer.Serialize(current.Select(c =>
+                    evidence.GetValueOrDefault(c.Code) is { } earlier ? c with { Evidence = earlier.Evidence,
+                        CompletedBy = earlier.CompletedBy, CompletedAt = earlier.CompletedAt, ActualAt = earlier.ActualAt } : c)
+                    .Concat(evidence.Values.Where(c => !current.Any(n => n.Code == c.Code))));
+            }
+        }
+        var retainedPending = new HashSet<Guid>();
+        if (reconcile)
+        {
+            foreach (var row in prior.Where(s => s.Status == "PENDING"))
+            {
+                var definition = plan.Stages.SingleOrDefault(p => p.Id == row.PlanStageId);
+                if (materialize && definition is not null && row.Sequence == definition.Sequence && row.Kind == definition.Kind &&
+                    row.DepartmentCode == definition.Department && row.TeamId == definition.TeamId &&
+                    JsonNode.DeepEquals(JsonNode.Parse(row.ChecklistJson), JsonSerializer.SerializeToNode(
+                        OperationsRoutingExecutionPolicy.Checklist(definition, routing.Commercial!, routing.Services))))
+                {
+                    retainedPending.Add(row.PlanStageId);
+                    var details = JsonSerializer.Serialize(definition);
+                    if (!JsonNode.DeepEquals(JsonNode.Parse(row.PlanJson), JsonNode.Parse(details)))
+                    {
+                        row.PlanJson = details;
+                        row.Version++;
+                    }
+                }
+                else if (await HasProgressAsync(db, operation.Id, [row], ct))
+                    return "ROUTING_FUTURE_STAGE_EVIDENCE:" + row.Id;
             }
         }
         if (route is null)
@@ -228,7 +259,7 @@ public static class OperationsRoutingExecutionStore
                         p.Department == row.DepartmentCode && p.Kind == row.Kind)))) return null;
 
             // Release live sequence slots while retaining every superseded stage.
-            foreach (var row in prior.Where(s => s.Status == "PENDING")) { row.Status = "SUPERSEDED"; row.Version++; }
+            foreach (var row in prior.Where(s => s.Status == "PENDING" && !retainedPending.Contains(s.PlanStageId))) { row.Status = "SUPERSEDED"; row.Version++; }
             await db.SaveChangesAsync(ct);
             route.Version++;
         }
@@ -236,7 +267,7 @@ public static class OperationsRoutingExecutionStore
         route.Fingerprint = OperationsRoutingExecutionPolicy.Fingerprint(operation, routing.SnapshotId);
         route.PlanJson = JsonSerializer.Serialize(plan);
         if (materialize)
-            AddStages(db, operation, plan.Stages.Where(p => !prior.Any(s =>
+            AddStages(db, operation, plan.Stages.Where(p => !retainedPending.Contains(p.Id) && !prior.Any(s =>
                 s.Status is ("READY" or "IN_PROGRESS" or "COMPLETED") && s.PlanStageId == p.Id)), routing.Commercial!, routing.Services);
         OperationsAuditWriter.Case(db, operation.Id, null, actor, "operations.routing.plan.prepared", null,
             new { route.Version, route.State, plan.ReviewReasons });
@@ -251,7 +282,7 @@ public static class OperationsRoutingExecutionStore
         if (route is null || route.State != "PREPARED") return "ROUTING_PLAN_NOT_PREPARED";
         if (!await CurrentAsync(db,operation,route,ct)) return "ROUTING_PLAN_REVIEW_REQUIRED";
         if (await db.CaseStages.AnyAsync(s => s.CaseId == operation.Id && s.DepartmentCode != "APERTURAS" &&
-            s.DepartmentCode != "DOCUMENTACION" && s.DepartmentCode != "FINANZAS" && s.Status != "SKIPPED",ct)) return "ROUTING_LEGACY_EXECUTION_EXISTS";
+            s.DepartmentCode != "DOCUMENTACION" && s.DepartmentCode != "FINANZAS" && s.Status != "SKIPPED" && s.Status != "CANCELLED",ct)) return "ROUTING_LEGACY_EXECUTION_EXISTS";
         var stages = await db.RoutingExecutionStages.Where(s => s.CaseId == operation.Id && s.Status != "SUPERSEDED")
             .OrderBy(s => s.Sequence).ToArrayAsync(ct);
         if (stages.Length == 0 || stages.Any(s => s.Status != "PENDING") ||

@@ -85,14 +85,17 @@ public static class OperationsRoutingExecutionPolicy
     }
     public static string[] Pending(IEnumerable<RoutingExecutionCheck> checks) =>
         checks.Where(c => c.Blocking && !c.TransitionOnly && c.CompletedBy is null).Select(c => c.Code).ToArray();
-    public static bool PrefixPreserved(IEnumerable<OperationsRoutingExecutionStage> current, DynamicRoutingPlan proposal)
+    public static bool PrefixPreserved(IEnumerable<OperationsRoutingExecutionStage> current, DynamicRoutingPlan proposal, bool reconcile = false)
     {
         // Never discard a completed or activated instance, its owner, or its checklist evidence.
         var prefix = current.Where(s => s.Status is "COMPLETED" or "READY" or "IN_PROGRESS").OrderBy(s => s.Sequence).ToArray();
-        return prefix.All(s => {
+        return prefix.Select((s, i) => (s, i)).All(pair => {
+            var (s, i) = pair;
             var old = JsonSerializer.Deserialize<DynamicRoutingStage>(s.PlanJson);
             return old is not null && proposal.Stages.Any(p => p.Sequence == s.Sequence && p.Id == s.PlanStageId &&
-                p.TeamId == s.TeamId && p.Kind == s.Kind && p.Department == s.DepartmentCode && p.Transport == old.Transport &&
+                (!reconcile || p.Sequence == i + 1) &&
+                (reconcile && s.Status != "COMPLETED" || p.TeamId == s.TeamId && p.Department == s.DepartmentCode) &&
+                p.Kind == s.Kind && p.Transport == old.Transport &&
                 p.Shipment == old.Shipment && p.LocationId == old.LocationId && p.HubServiceLineId == old.HubServiceLineId);
         });
     }

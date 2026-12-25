@@ -47,7 +47,8 @@ public static class OperationsCommercialRoutingScope
     }
 
     public static ResolvedRoutingScope FromOpening(OperationsCase operation, IEnumerable<OperationsChecklistPolicy.Service> services,
-        QuotedRoutingScope? accepted = null, IReadOnlyDictionary<string, Guid>? verifiedLocations = null)
+        QuotedRoutingScope? accepted = null, IReadOnlyDictionary<string, Guid>? verifiedLocations = null,
+        string[]? historicalCosts = null)
     {
         var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
         string? Text(string key) => opening[key] is JsonValue value && !string.IsNullOrWhiteSpace(value.ToString())
@@ -74,15 +75,15 @@ public static class OperationsCommercialRoutingScope
         var direction = (Text("operationDirection") ?? Text("operationType") ?? "").ToUpperInvariant();
         var rows = services.ToArray();
         var codes = rows.Select(s => s.Code.Trim().ToUpperInvariant()).Distinct().ToArray();
-        var costs = accepted?.CostDetailTypes ?? [];
+        var costs = accepted?.CostDetailTypes ?? historicalCosts ?? [];
         bool Has(string code) => codes.Contains(code);
         var pickup = term == "EXW" || rows.Any(s => OperationsOpeningDraftPolicy.IsPickupService(s.Code, s.Name));
         var delivery = rows.Any(s => OperationsOpeningDraftPolicy.IsDeliveryService(s.Code, s.Name));
-        var freight = accepted?.International == true || Has("INT_TRANSPORT") &&
+        var freight = accepted?.International == true || costs.Contains("Freight") || Has("INT_TRANSPORT") &&
             (accepted is null || !accepted.ServiceCodes.Contains("INT_TRANSPORT"));
         var origin = pickup || Has("PACKING") || costs.Contains("OriginCharge") ||
             (direction == "IMPORT" && Has("CUSTOMS_FOREIGN") || direction == "EXPORT" && Has("CUSTOMS_CR"));
-        var destination = delivery || Has("STORAGE") || Has("INVENTORY_CONTROL") || Has("PICKING") ||
+        var destination = delivery || Has("RECEPTION") || Has("STORAGE") || Has("INVENTORY_CONTROL") || Has("PICKING") ||
             Has("EXONERATION") || costs.Contains("DestinationCharge") ||
             (direction == "IMPORT" && Has("CUSTOMS_CR") || direction == "EXPORT" && Has("CUSTOMS_FOREIGN"));
         var review = new List<string>();
@@ -91,14 +92,14 @@ public static class OperationsCommercialRoutingScope
         if (term is null) review.Add("INCOTERM_UNRESOLVED");
         if (term is ("FAS" or "FOB" or "CFR" or "CIF") && transport != "MARITIME") review.Add("INCOTERM_TRANSPORT_CONFLICT");
         if (direction is not ("IMPORT" or "EXPORT" or "OTHER" or "TRANSITDOMESTIC")) review.Add("OPERATION_TYPE_UNRESOLVED");
-        if (Has("RECEPTION") || (direction is "OTHER" or "TRANSITDOMESTIC") && (Has("CUSTOMS_CR") || Has("CUSTOMS_FOREIGN")))
+        if ((direction is "OTHER" or "TRANSITDOMESTIC") && (Has("CUSTOMS_CR") || Has("CUSTOMS_FOREIGN")))
             review.Add("SERVICE_LOCATION_UNRESOLVED");
         if (accepted is not null)
             review.AddRange(accepted.ReviewReasons.Where(r => r is "SERVICE_LOCATION_UNRESOLVED" or "UNCLASSIFIED_SERVICE"));
         return Resolve(new(1, term, Text("incotermName"), direction, shipment, transport, pol, poe,
             pod.Id != Guid.Empty || Text("pod") is not null ? pod : null, Text("carrierRoute"), Text("pickupAddress"),
             opening["pickupLocations"]?.ToJsonString(), opening["deliveryLocations"]?.ToJsonString(),
-            codes, costs, pickup, origin, freight, destination, delivery, delivery || accepted?.Inland == true,
+            codes, costs, pickup, origin, freight, destination, delivery, delivery || costs.Contains("InlandTransport") || accepted?.Inland == true,
             !freight && term is ("CFR" or "CIF"), review.ToArray()));
     }
 
