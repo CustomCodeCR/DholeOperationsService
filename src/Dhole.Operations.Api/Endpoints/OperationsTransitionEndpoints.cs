@@ -41,7 +41,8 @@ public static class OperationsTransitionEndpoints
                 !await db.ItineraryLegs.AnyAsync(l => l.CaseId == id && l.Status != "CANCELLED", ct);
             var commercialReady = await OperationsTransitCommercialGate.IsReadyAsync(db, operation, ct);
             var commercialBlockingEnabled = db.BlockOperationalTransferForCommercialReview;
-            var transferBlocker = await OperationsTransitCommercialGate.BlockerAsync(db, operation, new(origin.Id), ct);
+            var transferBlocker = await OperationsTransitCommercialGate.BlockerAsync(db, operation,
+                new(origin.Id, LegacyDirect: directNonMaritime), ct);
             var canExecute = !directNonMaritime && transferBlocker is null && checklist.EnforcementEnabled && result.CanTransfer && result.Mode == "MANUAL" &&
                 origin.Status is "READY" or "IN_PROGRESS" &&
                 OperationsCaseAccess.HasScope(http.User, "operations.workflow.transfer") &&
