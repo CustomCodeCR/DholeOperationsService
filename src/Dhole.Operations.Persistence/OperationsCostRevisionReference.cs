@@ -12,6 +12,9 @@ public static class OperationsCostRevisionReference
     public sealed record SavedCost(Guid LineId, string CurrencyCode, string ChargeBasis, string CostDetailType,
         decimal Quantity, decimal UnitCost, decimal CostAmount, string? CurrencyIso = null, string? CurrencyCatalogCode = null);
 
+    public const string ReferenceHistoryAction = "operations.pricing-review.reference-archived";
+    public sealed record ReferenceHistory(Guid QuoteId, Guid AcceptedOptionId, int Revision, string SnapshotJson);
+
     public const string UnquotedPickupLine = "pickup:unquoted";
 
     public static bool IsPickup(OperationsCommercialSnapshotReader.SnapshotCost row) =>
@@ -58,11 +61,23 @@ public static class OperationsCostRevisionReference
         if (accepted is null || revision == accepted.CommercialRevision) return accepted;
         var query = db.QuoteDiscrepancyReviews.AsNoTracking().Where(x => x.CaseId == caseId &&
             x.QuoteId == accepted.QuoteId && x.AcceptedOptionId == accepted.AcceptedOptionId &&
-            x.Status == "RESOLVED_MODIFIED" && x.ReconciledRevision > accepted.CommercialRevision &&
+            x.ReconciledRevision > accepted.CommercialRevision &&
             x.ReconciledSnapshotJson != null);
         if (revision.HasValue) query = query.Where(x => x.ReconciledRevision == revision.Value);
         var reference = await query.OrderByDescending(x => x.ReconciledRevision).FirstOrDefaultAsync(ct);
-        if (reference is null) return revision.HasValue ? null : accepted;
+        if (reference is null)
+        {
+            if (!revision.HasValue) return accepted;
+            var history = await db.CaseAuditEntries.AsNoTracking()
+                .Where(x => x.CaseId == caseId && x.ActionCode == ReferenceHistoryAction && x.AfterJson != null)
+                .Select(x => x.AfterJson!).ToArrayAsync(ct);
+            var archived = history.Select(x => JsonSerializer.Deserialize<ReferenceHistory>(x)!)
+                .FirstOrDefault(x => x.Revision == revision && x.QuoteId == accepted.QuoteId && x.AcceptedOptionId == accepted.AcceptedOptionId);
+            if (archived is null) return null;
+            accepted.CommercialRevision = archived.Revision;
+            accepted.SnapshotJson = archived.SnapshotJson;
+            return accepted;
+        }
         // Retain the real snapshot ID: historical cost checks refer to it by FK,
         // with the commercial reference revision providing independent identity.
         accepted.CommercialRevision = reference.ReconciledRevision!.Value;
@@ -86,7 +101,7 @@ public static class OperationsCostRevisionReference
     {
         referenceJson = null;
         reason = "La revisión fue guardada, pero no se verificó la coincidencia de todos los costos solicitados.";
-        if (savedRevision <= snapshot.CommercialRevision || review.CommercialRevision != snapshot.CommercialRevision ||
+        if (savedRevision <= snapshot.CommercialRevision || (review.CommercialRevision != snapshot.CommercialRevision) ||
             review.CaseId != snapshot.CaseId || review.QuoteId != snapshot.QuoteId ||
             review.AcceptedOptionId != snapshot.AcceptedOptionId || savedCosts.Count == 0) return false;
         var comparison = OperationsQuoteComparison.WithCostChecks(
@@ -151,11 +166,11 @@ public static class OperationsCostRevisionReference
         OperationsQuoteDiscrepancyReview review, int savedRevision, IReadOnlyList<SavedCost> savedCosts,
         IReadOnlyList<OperationsCostCheck> checks, string savedSnapshotJson, out string? referenceJson, out string reason,
         bool commerciallyAccepted = false, IEnumerable<OperationsCaseServiceLine>? serviceProposals = null,
-        IReadOnlyDictionary<string, string>? incoterms = null)
+        IReadOnlyDictionary<string, string>? incoterms = null, Dictionary<string, string>? reconciledCosts = null)
     {
         referenceJson = null;
         reason = "La revisión guardada no coincide con la identidad de la solicitud.";
-        if (savedRevision <= snapshot.CommercialRevision || review.CommercialRevision != snapshot.CommercialRevision ||
+        if (savedRevision <= snapshot.CommercialRevision || (review.CommercialRevision != snapshot.CommercialRevision) ||
             review.CaseId != snapshot.CaseId || review.QuoteId != snapshot.QuoteId ||
             review.AcceptedOptionId != snapshot.AcceptedOptionId) return false;
         try
@@ -170,7 +185,7 @@ public static class OperationsCostRevisionReference
             var comparison = OperationsQuoteComparison.WithCostChecks(
                 OperationsQuoteComparison.Compare(operation, snapshot, serviceProposals, incoterms), snapshot, checks);
             var differences = comparison.Differences.ToArray();
-            if (comparison.Fingerprint != review.Fingerprint || differences.Length == 0)
+            if (reconciledCosts is null && (comparison.Fingerprint != review.Fingerprint || differences.Length == 0))
             {
                 reason = "La revisión fue guardada, pero el trámite cambió desde la solicitud. Revise las diferencias actuales.";
                 return false;
@@ -185,15 +200,20 @@ public static class OperationsCostRevisionReference
                 if (root[section] is not JsonObject target) { target = new JsonObject(); root[section] = target; }
                 foreach (var key in keys) target[key] = source[section]?[key]?.DeepClone();
             }
-            foreach (var field in differences.Where(x => !x.Field.StartsWith("cost:", StringComparison.Ordinal)))
+            var requested = reconciledCosts is null ? differences :
+                (JsonSerializer.Deserialize<OperationsQuoteComparison.Row[]>(review.DifferencesJson) ?? [])
+                    .Concat(differences).DistinctBy(x => x.Field).ToArray();
+            foreach (var field in requested.Where(x => !x.Field.StartsWith("cost:", StringComparison.Ordinal)))
             {
-                if (!savedComparison.Rows.Any(x => x.Field == field.Field && x.Status == "MATCH"))
+                var matches = savedComparison.Rows.Any(x => x.Field == field.Field && x.Status == "MATCH");
+                if (!matches && reconciledCosts is null)
                 {
                     reason = "La revisión fue guardada, pero no coincide: " + field.Label + ".";
                     return false;
                 }
                 if (field.Field.StartsWith("service:", StringComparison.Ordinal))
                 {
+                    if (!matches) continue;
                     if (!Guid.TryParse(field.Field[8..], out var serviceId) ||
                         root["services"] is not JsonArray originalServices || source["services"] is not JsonArray savedServices)
                         return false;
@@ -239,7 +259,14 @@ public static class OperationsCostRevisionReference
                         break;
                     case "carrierReference": CopyNested("providers", "carrierId", "carrierName", "carrierCode"); break;
                     case "agentReference": CopyNested("providers", "agentId", "agentName", "agentCode"); break;
-                    default: reason = "Campo operativo no conciliable: " + field.Label; return false;
+                    case "airline" when reconciledCosts is not null: CopyNested("providers", "airline", "airlineId"); break;
+                    case "destinationAddress" when reconciledCosts is not null: Copy("deliveries"); Copy("delivery"); break;
+                    case "crmAccountId" when reconciledCosts is not null: Copy("crmAccountId"); Copy("clientName"); break;
+                    case "crmDivisionId" when reconciledCosts is not null: Copy("crmDivisionId"); Copy("crmDivisionName"); break;
+                    default:
+                        if (reconciledCosts is not null) continue;
+                        reason = "Campo operativo no conciliable: " + field.Label;
+                        return false;
                 }
             }
             var originalCosts = OperationsCommercialSnapshotReader.Costs(snapshot.SnapshotJson, false);
@@ -255,10 +282,9 @@ public static class OperationsCostRevisionReference
             bool ValidSaved(SavedCost cost) => cost.LineId != Guid.Empty && cost.Quantity > 0 &&
                 cost.UnitCost >= 0 && cost.CostAmount >= 0 && cost.UnitCost * cost.Quantity == cost.CostAmount;
             var matchedAdditions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var change in differences.Where(x => x.Field.StartsWith("cost:", StringComparison.Ordinal)))
+            bool ApplyCost(OperationsQuoteComparison.Row change)
             {
                 var id = change.Field[5..];
-                reason = "La revisión fue guardada, pero no coincide el costo solicitado: " + change.Label + ".";
                 if (!validChecks.TryGetValue(id, out var check)) return false;
                 if (id == UnquotedPickupLine)
                 {
@@ -275,7 +301,8 @@ public static class OperationsCostRevisionReference
                     if (VerifiedIso(pickup) is { } pickupIso) { added["currencyCode"] = pickupIso; added["currencyName"] = pickupIso; }
                     if (!matchedAdditions.Add(candidates[0].Id)) return false;
                     lines.Add(added);
-                    continue;
+                    reconciledCosts?.Add(id, candidates[0].Id);
+                    return true;
                 }
                 if (change.AdditionalCost is { } extra)
                 {
@@ -297,7 +324,8 @@ public static class OperationsCostRevisionReference
                         added.Remove(key);
                     if (VerifiedIso(proposed[candidates[0].Id]) is { } extraIso) { added["currencyCode"] = extraIso; added["currencyName"] = extraIso; }
                     lines.Add(added);
-                    continue;
+                    reconciledCosts?.Add(id, candidates[0].Id);
+                    return true;
                 }
                 var original = originalCosts.SingleOrDefault(x => SameCode(x.Id, id));
                 if (original is null || !proposed.TryGetValue(id, out var saved) || !ValidSaved(saved) ||
@@ -310,6 +338,16 @@ public static class OperationsCostRevisionReference
                 item["commercialUnitCost"] = saved.UnitCost;
                 item["commercialCostSubtotal"] = saved.CostAmount;
                 if (VerifiedIso(saved) is { } iso) { item["currencyCode"] = iso; item["currencyName"] = iso; }
+                reconciledCosts?.Add(id, id);
+                return true;
+            }
+            foreach (var change in differences.Where(x => x.Field.StartsWith("cost:", StringComparison.Ordinal)))
+            {
+                if (!ApplyCost(change) && reconciledCosts is null)
+                {
+                    reason = "La revisión fue guardada, pero no coincide el costo solicitado: " + change.Label + ".";
+                    return false;
+                }
             }
             if (commerciallyAccepted)
             {
