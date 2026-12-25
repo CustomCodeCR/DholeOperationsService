@@ -43,4 +43,25 @@ done
 if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
   { printf '### Routing phase 5 — PostgreSQL read-only evidence\n\n| Metric | Count |\n|---|---:|\n'; awk -F '\t' 'NF==2 {printf "| %s | %s |\n",$1,$2}' "$report"; } >> "$GITHUB_STEP_SUMMARY"
 fi
+if [[ -n "${OPERATIONS_ROUTING_QA_CASE_ID:-}" ]]; then
+  qa_case="$OPERATIONS_ROUTING_QA_CASE_ID"
+  [[ "$qa_case" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] || exit 1
+  probe="$("${psql[@]}" -F $'\t' -v qa_case="$qa_case" <<'SQL'
+SELECT c.idtra, c.status, coalesce(r.state,'SIN_RUTA'), coalesce(s.sequence::text,'-'),
+       coalesce(s.kind,'-'), coalesce(s.department_code,'-'), coalesce(s.plan_json->>'Country','-'),
+       coalesce(t.name,'-'), coalesce(s.status,'-'), (s.assignee_id IS NOT NULL)
+FROM operations.operations_cases c
+LEFT JOIN operations.operations_routing_executions r ON r.case_id = c.id
+LEFT JOIN operations.operations_case_stages s ON s.case_id = c.id AND s.is_routing_stage AND s.status <> 'SUPERSEDED'
+LEFT JOIN operations.operations_teams t ON t.id = s.team_id AND t.company_id = c.company_id
+WHERE c.id = :'qa_case'::uuid
+ORDER BY s.sequence;
+SQL
+)"
+  if [[ -z "$probe" ]]; then
+    echo "::warning::Routing acceptance case was not found in staging."
+  else
+    printf 'IDTRA\tCase\tRoute\tStep\tKind\tDepartment\tCountry\tTeam\tStage\tOperator assigned\n%s\n' "$probe"
+  fi
+fi
 echo "Routing schema, opt-in switch and persisted invariants verified; no historical writes performed."

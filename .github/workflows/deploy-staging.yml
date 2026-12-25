@@ -25,6 +25,8 @@ env:
   # Read-only acceptance of the separately reported Panama transfer regression.
   OPERATIONS_ARRIVAL_NOTICE_QA_CASE_ID: '7526575a-3b36-49ff-9f17-8f79524078e4'
   OPERATIONS_TRANSIT_HANDOFF_QA_CASE_ID: '5e5258a6-a5a1-4b64-8eee-397c72ad10bd'
+  # Evidence from the reported expediente, read-only and confined to staging.
+  OPERATIONS_ROUTING_QA_CASE_ID: 'c344a359-7ba8-416f-b85e-c7a330dcec33'
   DHOLE_NETWORK: dhole-staging
   COMPOSE_PROJECT: dhole-staging
 jobs:
