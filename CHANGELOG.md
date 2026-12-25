@@ -1,3 +1,7 @@
+## [1.43.0] - 2026-12-25
+
+- Valida costos exigibles por etapa y tramo en traspasos y cierre, con responsabilidad y autorizaciones vigentes.
+
 ## [1.42.0] - 2026-12-25
 
 - Concilia la revisión aceptada con el IDTRA vigente, preserva autorizaciones por valor y registra las diferencias que quedan pendientes.

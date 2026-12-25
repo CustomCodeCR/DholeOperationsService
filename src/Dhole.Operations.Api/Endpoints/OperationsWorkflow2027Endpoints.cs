@@ -204,7 +204,7 @@ public static class OperationsWorkflow2027Endpoints
                     var finalArrival = leg.DestinationKind == "FINAL" && legs.Where(x => x.TransitStageId == transit.Id && x.Id != leg.Id).All(x => x.Status == "COMPLETED");
                     if (!automaticHandoff && !finalArrival && legs.Where(x => x.TransitStageId == transit.Id && x.Id != leg.Id).All(x => x.Status == "COMPLETED"))
                     {
-                        var checklistBlocked = await OperationsStageChecklistGate.CheckAsync(db, operation, transit, actor.Value, null, ct);
+                        var checklistBlocked = await OperationsStageChecklistGate.CheckAsync(db, operation, transit, actor.Value, null, ct, currentSegment: leg.Id);
                         if (checklistBlocked is not null) return checklistBlocked;
                     }
                     if (leg.DestinationKind != "NONE")
@@ -233,6 +233,10 @@ public static class OperationsWorkflow2027Endpoints
                     await db.SaveChangesAsync(ct);
                     await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);
                     await db.SaveChangesAsync(ct);
+                    var ownerLeg = legs.FirstOrDefault(x => x.Sequence == leg.Sequence - 1 && x.DestinationStageId == ownerId);
+                    var commercial = await OperationsTransitCommercialGate.BlockerAsync(db, operation,
+                        new(ownerId, ownerLeg?.Id ?? leg.Id), ct);
+                    if (commercial is not null) return Results.Conflict(new { code = commercial });
                     var handoffDone = regionalHub
                         ? await OperationsRegionalHubHandoff.ApplyAsync(db, operation, legs, leg, stages, actor.Value, now, ct)
                         : await OperationsPanamaHandoff.ApplyAsync(db, operation, route!, stages, actor.Value, now, ct);
@@ -348,8 +352,15 @@ public static class OperationsWorkflow2027Endpoints
                     return Results.Conflict(new {code="OPERATIONS_DESTINATION_CHECKLIST_INCOMPLETE"});
                 if(legs.Where(l=>l.DestinationStageId==stage.Id && l.Id!=leg.Id && l.Status!="CANCELLED").All(l=>l.DestinationExecutionJson!=null))
                 {
-                    var checklistBlocked = await OperationsStageChecklistGate.CheckAsync(db, operation, stage, actor.Value, null, ct);
+                    var checklistBlocked = await OperationsStageChecklistGate.CheckAsync(db, operation, stage, actor.Value, null, ct,
+                        currentSegment: leg.Id);
                     if (checklistBlocked is not null) return checklistBlocked;
+                }
+                else
+                {
+                    var commercial = await OperationsTransitCommercialGate.BlockerAsync(db, operation,
+                        new(stage.Id, leg.Id, AllCosts: leg.DestinationKind == "FINAL"), ct);
+                    if (commercial is not null) return Results.Conflict(new { code = commercial });
                 }
                 var now = DateTimeOffset.UtcNow;
                 leg.DestinationExecutionJson = JsonSerializer.Serialize(new { input.ProfileId, input.ProfileVersion,
@@ -369,8 +380,9 @@ public static class OperationsWorkflow2027Endpoints
                 }
                 OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.destination.completed", null,
                     new { legId, input.ProfileId, input.ProfileVersion, leg.Version, operationalStatusCode=leg.DestinationKind=="FINAL"?"DEST_OPERATION_COMPLETED":"DEST_READY_TO_TRANSFER" });
-                QueueFinanceIfReady(db, operation, stages, actor.Value);
-                await Changed(db, operation, ct); await tx.CommitAsync(ct);
+                await Changed(db, operation, ct);
+                await OperationsRoutingExecutionStore.QueueFinanceAsync(db, operation, actor.Value, ct);
+                await tx.CommitAsync(ct);
                 return Results.Ok(new { caseId = id, caseVersion = operation.Version, legVersion = leg.Version });
             }
             catch (DbUpdateConcurrencyException) { return Conflict(); }
@@ -409,9 +421,9 @@ public static class OperationsWorkflow2027Endpoints
                 await Complete(db, stage, DateTimeOffset.UtcNow, ct);
                 OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.documentation.completed", null,
                     new { evidence = input.Evidence.Trim(), stage.Version });
-                if (dynamicRoute is null) QueueFinanceIfReady(db, operation, stages, actor.Value);
-                else { await db.SaveChangesAsync(ct); await OperationsRoutingExecutionStore.QueueFinanceAsync(db,operation,actor.Value,ct); }
-                await Changed(db, operation, ct); await tx.CommitAsync(ct);
+                await Changed(db, operation, ct);
+                await OperationsRoutingExecutionStore.QueueFinanceAsync(db, operation, actor.Value, ct);
+                await tx.CommitAsync(ct);
                 return Results.Ok(new { caseId = id, caseVersion = operation.Version });
             }
             catch (DbUpdateConcurrencyException) { return Conflict(); }
@@ -441,18 +453,6 @@ public static class OperationsWorkflow2027Endpoints
             a.ReleasedAtUtc = now;
     }
 
-    internal static void QueueFinanceIfReady(OperationsDbContext db, OperationsCase operation, List<OperationsCaseStage> stages, Guid actor)
-    {
-        if (stages.Any(s => s.DepartmentCode != "FINANZAS" && s.Status is not ("COMPLETED" or "SKIPPED")) ||
-            !stages.Any(s => s.DepartmentCode == "DOCUMENTACION" && s.Status == "COMPLETED") ||
-            !OperationsTransportOwnership.TransitSatisfied(operation, stages) ||
-            !stages.Any(s => OperationsItineraryPolicy.DestinationCountry(s.DepartmentCode) == operation.DestinationCountryCode && s.Status == "COMPLETED")) return;
-        if (stages.Any(s => s.DepartmentCode == "FINANZAS")) return;
-        var finance = new OperationsCaseStage { CaseId = operation.Id, DepartmentCode = "FINANZAS", Status = "PENDING" };
-        db.CaseStages.Add(finance); stages.Add(finance);
-        OperationsAuditWriter.Case(db, operation.Id, finance.Id, actor, "operations.workflow.stage.queued", null,
-            new { finance.DepartmentCode });
-    }
     internal static async Task Changed(OperationsDbContext db, OperationsCase operation, CancellationToken ct)
     {
         operation.Version++; operation.UpdatedAtUtc = DateTimeOffset.UtcNow;

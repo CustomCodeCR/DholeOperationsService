@@ -183,8 +183,11 @@ public static class OperationsRoutingExecutionEndpoints
             }
             else
             {
-                if(!await OperationsTransitCommercialGate.CanTransferAsync(db,operation,ct))
-                    return Results.Conflict(new {code="OPERATIONS_COMMERCIAL_REVIEW_REQUIRED"});
+                var last = !await db.RoutingExecutionStages.AnyAsync(s => s.CaseId == id &&
+                    s.Sequence > stage.Sequence && s.State == "PENDING", ct);
+                var commercial = await OperationsTransitCommercialGate.BlockerAsync(db, operation,
+                    new(stage.Id, AllCosts: last), ct);
+                if (commercial is not null) return Results.Conflict(new { code = commercial });
                 var pending=OperationsRoutingExecutionPolicy.Pending(checks);
                 if(pending.Length>0) return Results.Conflict(new {code="OPERATIONS_STAGE_CHECKLIST_INCOMPLETE",pendingCodes=pending});
                 var next=await db.RoutingExecutionStages.SingleOrDefaultAsync(s=>s.CaseId==id && s.Sequence==stage.Sequence+1 && s.State=="PENDING",ct);

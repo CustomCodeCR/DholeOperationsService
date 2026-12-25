@@ -333,8 +333,8 @@ public static class OperationsDestinationCommonEndpoints
                 if(blocked is not null) return blocked;
                 await OperationsWorkflow2027Endpoints.Complete(db,stage,DateTimeOffset.UtcNow,ct);
                 OperationsAuditWriter.Case(db,id,stageId,actor.Value,"operations.destination.completed",null,new {scope=scope.Key,stage.Version});
-                OperationsWorkflow2027Endpoints.QueueFinanceIfReady(db,operation,stages,actor.Value);
                 await OperationsWorkflow2027Endpoints.Changed(db,operation,ct);
+                await OperationsRoutingExecutionStore.QueueFinanceAsync(db, operation, actor.Value, ct);
                 await tx.CommitAsync(ct);
                 return Results.Ok(new {caseId=id,caseVersion=operation.Version});
             }
