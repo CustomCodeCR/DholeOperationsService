@@ -204,7 +204,7 @@ public static class OperationsOutboxFactory
 
     // Only immutable evidence from the original request and exact accepted snapshot.
     // Never rebuild it from the current (possibly changed) operational cost checks.
-    private static string QuoteReviewEvidence(OperationsQuoteDiscrepancyReview review, OperationsAcceptedQuoteSnapshot? snapshot)
+    public static string QuoteReviewEvidence(OperationsQuoteDiscrepancyReview review, OperationsAcceptedQuoteSnapshot? snapshot)
     {
         using var rows = JsonDocument.Parse(review.DifferencesJson ?? "[]");
         var costs = snapshot is not null && snapshot.CaseId == review.CaseId &&
