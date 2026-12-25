@@ -108,7 +108,8 @@ public static class OperationsRoutingExecutionEndpoints
             input.Evidence?.Length>2000 || input.RuleCode?.Length>150) return Results.BadRequest();
         try
         {
-            await using var tx=await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable,ct);
+            // Read the winning command's versions after acquiring the case lock.
+            await using var tx=await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted,ct);
             await OperationsStageChecklistGate.LockAsync(db,id,ct);
             var operation=await db.Cases.SingleOrDefaultAsync(c=>c.Id==id,ct);
             var route=await db.RoutingExecutions.SingleOrDefaultAsync(r=>r.CaseId==id,ct);

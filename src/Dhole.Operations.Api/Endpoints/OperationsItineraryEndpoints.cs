@@ -572,7 +572,7 @@ public static class OperationsItineraryEndpoints
                 (input.Etd is null && input.Eta is null)) return Results.BadRequest(new { code = "OPERATIONS_ESTIMATES_INVALID" });
             try
             {
-                await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+                await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
                 await OperationsStageChecklistGate.LockAsync(db, id, ct);
                 var allLegs = await db.ItineraryLegs.Where(x => x.CaseId == id && x.Status != "CANCELLED").ToArrayAsync(ct);
                 var leg = allLegs.SingleOrDefault(x => x.Id == legId);
