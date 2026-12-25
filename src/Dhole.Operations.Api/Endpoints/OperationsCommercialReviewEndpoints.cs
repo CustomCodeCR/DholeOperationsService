@@ -295,7 +295,6 @@ public static class OperationsCommercialReviewEndpoints
                 .Where(x => x.CaseId == caseId && x.QuoteId == snapshot.QuoteId && x.AcceptedOptionId == snapshot.AcceptedOptionId &&
                     (x.Status == "PENDING_PRICING" || x.Status == "REVIEWING"))
                 .OrderByDescending(x => x.RequestedAtUtc)
-                .Select(x => new { x.Id, x.Status, x.RequestedAtUtc, x.CommercialRevision, x.Fingerprint, x.DifferencesJson, x.DecisionReason })
                 .FirstOrDefaultAsync(ct);
             var openCostOnly = openRequest is not null && OperationsQuoteComparison.IsCostOnlyDifferences(openRequest.DifferencesJson);
             var canReadCosts = OperationsCaseAccess.HasScope(http.User, "operations.cost.read");
