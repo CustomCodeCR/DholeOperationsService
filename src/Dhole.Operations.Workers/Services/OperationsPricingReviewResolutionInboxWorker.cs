@@ -596,6 +596,11 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                     next.Difference = next.ActualAmount - amount;
                     next.CurrencyCode = newCost.CurrencyCode!;
                     next.Status = next.Difference == 0 ? "MATCH" : "CHANGED";
+                    if (savedCosts.ContainsKey(check.LineId) && next.Status == "MATCH")
+                        OperationsAuditWriter.Case(db, operation.Id, check.StageId, decision.DecidedBy,
+                            OperationsCostRevisionReference.UpdatedLineAction,
+                            new { check.LineId, check.QuotedAmount, check.ActualAmount, check.CurrencyCode, check.Reason },
+                            new OperationsCostRevisionReference.UpdatedLine(lineId, revision, amount));
                 }
                 else if (check.Status != "ADDITIONAL" || newCosts.ContainsKey(lineId)) continue;
                 carried.Add(next);

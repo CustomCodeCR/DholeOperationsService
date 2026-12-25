@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "1.39.0",
-  "ecosystemVersion": "7.41.0",
-  "releaseId": "DH-20261225-ROUTE-REASSIGNMENT-7410",
+  "version": "1.40.0",
+  "ecosystemVersion": "7.42.0",
+  "releaseId": "DH-20261225-OPERATIONAL-COST-VALIDATION-7420",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261225-ROUTE-REASSIGNMENT-7410"
+  "businessReleaseId": "DH-20261225-OPERATIONAL-COST-VALIDATION-7420"
 }
