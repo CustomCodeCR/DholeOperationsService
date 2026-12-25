@@ -23,6 +23,98 @@ public sealed class OperationsRoutingExecutionPostgresTests
     }
 
     [TestMethod]
+    [DataRow("wrong-team", "EQUIPO_INCORRECTO", "CORRECTO")]
+    [DataRow("wrong-operator", "OPERATIVO_INCORRECTO", "CORRECTO")]
+    [DataRow("manual", "RUTA_INCOMPLETA", "CORRECTO")]
+    [DataRow("progress", "EQUIPO_INCORRECTO", "REVISION_POR_PROGRESO")]
+    [DataRow("draft", "", "")]
+    public async Task ReconciliationChecksOccupiedStagesAndIsIdempotent(string scenario, string finding, string result)
+    {
+        var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
+        if (string.IsNullOrWhiteSpace(connection)) Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
+        await using var db = new OperationsDbContext(new DbContextOptionsBuilder<OperationsDbContext>().UseNpgsql(connection).Options);
+        await db.Database.MigrateAsync();
+        var ct = CancellationToken.None;
+        var operation = new OperationsCase { CompanyId = Guid.NewGuid(), Idtra = "QA" + Guid.NewGuid().ToString("N")[..24],
+            ModalityCode = "FCL", Status = scenario == "draft" ? "DRAFT" : "ACTIVE" };
+        var user = Guid.NewGuid();
+        var available = Guid.NewGuid();
+        var transit = new OperationsTeam { CompanyId = operation.CompanyId, DepartmentCode = "TRANSITO", Name = "Tránsito",
+            Members = [new() { UserId = available, CapacityPoints = 100 }] };
+        var origin = new OperationsTeam { CompanyId = operation.CompanyId, DepartmentCode = "COORDINACION_ORIGEN", Name = "Origen" };
+        if (scenario == "manual") transit.Members.Add(new() { UserId = user, CapacityPoints = 2 });
+        var pol = new RoutingScopePoint(Guid.NewGuid(), "Shanghai", "CNSHA", "CN");
+        var poe = new RoutingScopePoint(Guid.NewGuid(), "Balboa", "PABLB", "PA");
+        operation.OpeningDataJson = JsonSerializer.Serialize(new { incoterm = "CIF", operationDirection = "IMPORT",
+            polCatalogId = pol.Id, poeCatalogId = poe.Id });
+        var scope = OperationsCommercialRoutingScope.FromOpening(operation, []);
+        var locations = new[] { pol, poe }.ToDictionary(p => p.Id, p => new OperationsItineraryPolicy.Location(p.Id, p.Name, p.Country!, "CY"));
+        var plan = OperationsDynamicRoutingPlan.Build(operation, scope, [], locations, [origin, transit], [], new HashSet<Guid>(), opening: true);
+        Assert.IsFalse(plan.RequiresReview, string.Join(",", plan.ReviewReasons));
+        var routing = new OpeningRoutingPlan(plan, scope.Commercial, [], Guid.Empty);
+        db.AddRange(operation, transit, origin);
+
+        OperationsRoutingExecutionStage? previousStage = null;
+        OperationsStageAssignment? legacyAssignment = null;
+        if (scenario == "manual")
+        {
+            var legacy = new OperationsCaseStage { CaseId = operation.Id, TeamId = transit.Id, DepartmentCode = "TRANSITO", Status = "READY" };
+            legacyAssignment = new OperationsStageAssignment { CaseStageId = legacy.Id, TeamId = transit.Id, UserId = user, AssignedPoints = 1 };
+            db.AddRange(legacy, legacyAssignment);
+        }
+        else if (scenario != "draft")
+        {
+            var planned = plan.Stages.Single();
+            previousStage = new OperationsRoutingExecutionStage { CaseId = operation.Id, PlanStageId = planned.Id,
+                Sequence = 1, Kind = planned.Kind, Status = "READY", AssigneeId = user,
+                TeamId = scenario == "wrong-operator" ? transit.Id : origin.Id,
+                DepartmentCode = scenario == "wrong-operator" ? "TRANSITO" : "COORDINACION_ORIGEN",
+                TransitTrackingJson = scenario == "progress" ? "{}" : null };
+            db.AddRange(previousStage, new OperationsRoutingExecution { CaseId = operation.Id, State = "ACTIVE",
+                PlanJson = JsonSerializer.Serialize(plan), Fingerprint = OperationsRoutingExecutionPolicy.Fingerprint(operation, Guid.Empty) });
+        }
+        await db.SaveChangesAsync(ct);
+        db.ChangeTracker.Clear();
+
+        Task<OperationsRoutingReconciliation.Row?> Apply() => OperationsRoutingReconciliation.ReconcileAsync(db,
+            operation.Id, null, true, (_, _) => Task.FromResult(routing), new EligibleOperators(), ct);
+        var row = await Apply();
+        if (scenario == "draft")
+        {
+            Assert.IsNull(row);
+            Assert.IsFalse(await db.RoutingExecutions.AnyAsync(r => r.CaseId == operation.Id, ct));
+            return;
+        }
+        Assert.IsNotNull(row);
+        Assert.AreEqual(finding, row.Finding);
+        Assert.AreEqual(result, row.Result);
+        if (scenario == "progress")
+        {
+            Assert.IsFalse(row.Changed);
+            Assert.AreEqual(origin.Id, row.After.TeamId);
+            return;
+        }
+        Assert.IsTrue(row.Changed);
+        Assert.AreEqual(transit.Id, row.After.TeamId);
+        Assert.AreEqual(scenario == "manual" ? user : available, row.After.OperatorId);
+        db.ChangeTracker.Clear();
+        var second = await Apply();
+        Assert.IsNotNull(second);
+        Assert.IsFalse(second.Changed);
+        Assert.AreEqual("CORRECTO", second.Result);
+        Assert.AreEqual(1, await db.CaseAuditEntries.CountAsync(a => a.CaseId == operation.Id &&
+            a.ActionCode == OperationsRoutingReconciliation.AuditAction && a.ActorUserId == null, ct));
+        var payload = JsonSerializer.Serialize(new { caseId = operation.Id, version = row.Version });
+        Assert.AreEqual(1, await db.OutboxMessages.CountAsync(m => m.EventName == "operations.case.updated.v1" &&
+            EF.Functions.JsonContains(m.PayloadJson, payload), ct));
+        if (legacyAssignment is not null)
+            Assert.IsNotNull((await db.StageAssignments.SingleAsync(a => a.Id == legacyAssignment.Id, ct)).ReleasedAtUtc);
+        if (previousStage is not null)
+            Assert.AreEqual(scenario == "wrong-operator" ? "READY" : "SUPERSEDED",
+                (await db.RoutingExecutionStages.SingleAsync(s => s.Id == previousStage.Id, ct)).Status);
+    }
+
+    [TestMethod]
     public async Task CifOpeningPersistsTransitPanamaAndCostaRicaWithoutOrigin()
     {
         var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");

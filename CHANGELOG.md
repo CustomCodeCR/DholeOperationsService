@@ -1,3 +1,7 @@
+## [1.36.6] - 2026-12-25
+
+- Concilia equipos, operativos y rutas de todos los expedientes activos con el motor. Conserva el historial, protege el progreso y emite una matriz verificable en staging.
+
 ## [1.36.5] - 2026-12-25
 
 - La ruta operativa comparte identidad, versión y recursos con las etapas del expediente. Tránsito, Origen, HUB y Destino usan sus recursos autorizados y la recuperación registra los casos que requieren revisión.
