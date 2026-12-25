@@ -391,9 +391,10 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
         OperationsQuoteDiscrepancyReview review, Decision decision, CancellationToken ct)
     {
         var rows = JsonSerializer.Deserialize<OperationsQuoteComparison.Row[]>(review.DifferencesJson) ?? [];
-        var fields = decision.Fields!.ToHashSet(StringComparer.Ordinal);
+        var submittedFields = decision.Fields ?? [];
+        var fields = submittedFields.ToHashSet(StringComparer.Ordinal);
         if (decision.Status is not ("NO_PRICE_CHANGE_REQUIRED" or "PARTIAL_VALIDATION" or "CORRECTION_REQUESTED") ||
-            fields.Count != decision.Fields.Length || fields.Any(field => !rows.Any(row => row.Field == field)))
+            fields.Count != submittedFields.Length || fields.Any(field => !rows.Any(row => row.Field == field)))
             throw new InvalidOperationException("Invalid selected discrepancy fields.");
 
         var snapshot = await OperationsCostRevisionReference.LoadAsync(db, operation.Id, ct);
