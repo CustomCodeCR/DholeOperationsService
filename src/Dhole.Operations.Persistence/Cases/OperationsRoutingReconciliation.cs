@@ -1,3 +1,4 @@
+using System.Data;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Dhole.Operations.Application.Cases;
@@ -15,7 +16,19 @@ public static class OperationsRoutingReconciliation
 
     public sealed record Owner(Guid? TeamId, string? Team, string? Department, Guid? OperatorId);
     public sealed record Row(Guid CaseId, string Idtra, long Version, Owner Before, Owner Expected, Owner After,
-        string Finding, string Result, string[] Reasons, bool Changed);
+        string Finding, string Result, string[] Reasons, bool Changed)
+    {
+        public string? ResolutionAction => Result switch
+        {
+            "CORRECTO" or "HISTORICO_CONSERVADO" => null,
+            _ when Reasons.Contains("OPENING_VALIDATION_INCOMPLETE") => "COMPLETE_OPENING_VALIDATION",
+            _ when Reasons.Contains("OPERATOR_ELIGIBILITY_UNAVAILABLE") || Reasons.Contains("AUTH_UNAVAILABLE") => "RETRY_AUTHORIZATION",
+            _ when Reasons.Contains("CONCURRENT_CASE_UPDATE") => "RERUN_DIAGNOSTIC",
+            "DATOS_INSUFICIENTES" or "APERTURA_PENDIENTE" => "REVIEW_OPENING_AND_ROUTE",
+            "OPERATIVO_INCORRECTO" => "REVIEW_TEAM_AVAILABILITY_AND_PERMISSIONS",
+            _ => "REVIEW_ROUTE_AND_OPERATIONAL_HISTORY"
+        };
+    }
     public static IQueryable<OperationsCase> Active(OperationsDbContext db) =>
         db.Cases.Where(c => c.Status == "ACTIVE" || c.Status == "OPEN" || c.Status == "APERTURA_VALIDADA");
 
@@ -23,9 +36,12 @@ public static class OperationsRoutingReconciliation
         Func<OperationsCase, CancellationToken, Task<OpeningRoutingPlan>> resolve,
         IOperationsAssignmentEligibility eligibility, CancellationToken ct, long? expectedVersion = null)
     {
-        await using var transaction = await db.Database.BeginTransactionAsync(ct);
-        var key = "operations-collaboration:" + id.ToString("N");
-        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0));", ct);
+        await using var transaction = await db.Database.BeginTransactionAsync(
+            apply ? IsolationLevel.ReadCommitted : IsolationLevel.RepeatableRead, ct);
+        if (apply)
+            await OperationsChecklistSynchronizer.LockAsync(db, id, ct);
+        else
+            await db.Database.ExecuteSqlRawAsync("SET TRANSACTION READ ONLY", ct);
         var operation = await Active(db).SingleOrDefaultAsync(c => c.Id == id, ct);
         if (operation is null || expectedVersion.HasValue && operation.Version != expectedVersion) return null;
 
@@ -68,7 +84,8 @@ public static class OperationsRoutingReconciliation
         var structureMatches = saved.Length == proposed.Length && saved.Zip(proposed).All(pair =>
             pair.First.PlanStageId == pair.Second.Id && pair.First.Sequence == pair.Second.Sequence &&
             pair.First.Kind == pair.Second.Kind && (pair.First.Status == "COMPLETED" ||
-                pair.First.DepartmentCode == pair.Second.Department && pair.First.TeamId == pair.Second.TeamId));
+                pair.First.DepartmentCode == pair.Second.Department && pair.First.TeamId == pair.Second.TeamId &&
+                OperationsRoutingExecutionStore.ChecklistMatches(pair.First, pair.Second, planned)));
         var routeMatches = route is not null && structureMatches && legacy.Length == 0 &&
             savedPlan?.Segments.SequenceEqual(planned.Plan.Segments) == true &&
             await OperationsRoutingExecutionStore.CurrentAsync(db, operation, route, ct);
@@ -126,14 +143,24 @@ public static class OperationsRoutingReconciliation
             if (!savedPlan.Segments.Where(s => operated.Contains(s.Id)).SequenceEqual(planned.Plan.Segments.Where(s => operated.Contains(s.Id))))
                 return Result(finding, "REVISION_POR_PROGRESO", ["OPERATED_ITINERARY_SEGMENT_DIFFERS"]);
         }
-        if (!apply) return Result(finding, finding, ["RECONCILIATION_REQUIRED"]);
+        if (!apply)
+        {
+            var pendingReason = editsOperator && owner?.AssigneeId is null
+                ? await OperationsRoutingExecutionStore.PendingOperatorReasonAsync(db, id, owner!.Id, ct) : null;
+            return Result(finding, finding, pendingReason is null
+                ? ["RECONCILIATION_REQUIRED"] : ["RECONCILIATION_REQUIRED", pendingReason]);
+        }
 
         string? error;
         if (editsOperator)
         {
             var replacement = await OperationsRoutingExecutionStore.AssignOperatorAsync(db, operation, owner!, eligibility, ct);
-            if (replacement is null)
-                return Result(finding, finding, ["NO_ELIGIBLE_REPLACEMENT"]);
+            if (replacement is null && owner!.AssigneeId is null && !db.ChangeTracker.HasChanges())
+                return Result(finding, finding, [await OperationsRoutingExecutionStore.PendingOperatorReasonAsync(db, id, owner.Id, ct)
+                    ?? "AWAITING_ELIGIBLE_OPERATOR"]);
+            if (replacement is null && owner!.AssigneeId.HasValue &&
+                await OperationsRoutingExecutionStore.PendingOperatorReasonAsync(db, id, owner.Id, ct) == "AUTH_UNAVAILABLE")
+                return Result(finding, "DATOS_INSUFICIENTES", ["OPERATOR_ELIGIBILITY_UNAVAILABLE"]);
             owner!.AssigneeId = replacement;
             owner.Version++;
             route!.Version++;

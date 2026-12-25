@@ -26,6 +26,7 @@ public sealed class OperationsRoutingExecutionPostgresTests
     [TestMethod]
     [DataRow("wrong-team", "EQUIPO_INCORRECTO", "CORRECTO")]
     [DataRow("wrong-operator", "OPERATIVO_INCORRECTO", "CORRECTO")]
+    [DataRow("empty-checklist", "RUTA_INCOMPLETA", "CORRECTO")]
     [DataRow("manual", "RUTA_INCOMPLETA", "CORRECTO")]
     [DataRow("progress", "EQUIPO_INCORRECTO", "REVISION_POR_PROGRESO")]
     [DataRow("dynamic-progress", "EQUIPO_INCORRECTO", "CORRECTO")]
@@ -46,7 +47,7 @@ public sealed class OperationsRoutingExecutionPostgresTests
         var transit = new OperationsTeam { CompanyId = operation.CompanyId, DepartmentCode = "TRANSITO", Name = "Tránsito",
             Members = [new() { UserId = available, CapacityPoints = 100 }] };
         var origin = new OperationsTeam { CompanyId = operation.CompanyId, DepartmentCode = "COORDINACION_ORIGEN", Name = "Origen" };
-        if (scenario == "manual") transit.Members.Add(new() { UserId = user, CapacityPoints = 2 });
+        if (scenario is "manual" or "empty-checklist") transit.Members.Add(new() { UserId = user, CapacityPoints = 2 });
         var pol = new RoutingScopePoint(Guid.NewGuid(), "Shanghai", "CNSHA", "CN");
         var poe = new RoutingScopePoint(Guid.NewGuid(), "Balboa", "PABLB", "PA");
         operation.OpeningDataJson = JsonSerializer.Serialize(new { incoterm = "CIF", operationDirection = "IMPORT",
@@ -110,10 +111,10 @@ public sealed class OperationsRoutingExecutionPostgresTests
             var planned = plan.Stages.Single();
             previousStage = new OperationsRoutingExecutionStage { CaseId = operation.Id, PlanStageId = planned.Id,
                 Sequence = 1, Kind = planned.Kind, Status = scenario == "dynamic-progress" ? "IN_PROGRESS" : "READY", AssigneeId = user,
-                TeamId = scenario == "wrong-operator" ? transit.Id : origin.Id,
-                DepartmentCode = scenario is "wrong-operator" or "dynamic-progress" ? "TRANSITO" : "COORDINACION_ORIGEN",
-                PlanJson = scenario == "dynamic-progress" ? JsonSerializer.Serialize(planned) : "{}",
-                ChecklistJson = scenario == "dynamic-progress" ? JsonSerializer.Serialize(
+                TeamId = scenario is "wrong-operator" or "empty-checklist" ? transit.Id : origin.Id,
+                DepartmentCode = scenario is "wrong-operator" or "dynamic-progress" or "empty-checklist" ? "TRANSITO" : "COORDINACION_ORIGEN",
+                PlanJson = scenario is "dynamic-progress" or "empty-checklist" ? JsonSerializer.Serialize(planned) : "{}",
+                ChecklistJson = scenario is "dynamic-progress" or "wrong-operator" ? JsonSerializer.Serialize(
                     OperationsRoutingExecutionPolicy.Checklist(planned, scope.Commercial!, [])) : "[]",
                 TransitTrackingJson = scenario is "progress" or "dynamic-progress" ? "{}" : null };
             db.AddRange(previousStage, new OperationsRoutingExecution { CaseId = operation.Id, State = "ACTIVE",
@@ -122,14 +123,31 @@ public sealed class OperationsRoutingExecutionPostgresTests
         await db.SaveChangesAsync(ct);
         db.ChangeTracker.Clear();
 
-        Task<OperationsRoutingReconciliation.Row?> Apply() => OperationsRoutingReconciliation.ReconcileAsync(db,
-            operation.Id, null, true, (record, token) => legacyProgress
-                ? Dhole.Operations.Persistence.Cases.OperationsOpeningRouting.ResolveAsync(db, record,
+        async Task<OpeningRoutingPlan> Resolve(OperationsCase record, CancellationToken token, bool readOnly)
+        {
+            if (readOnly)
+                Assert.AreEqual("on", await db.Database.SqlQueryRaw<string>(
+                    """SELECT current_setting('transaction_read_only') AS "Value" """).SingleAsync(token));
+            return legacyProgress
+                ? await OpeningRouting.ResolveAsync(db, record,
                     (_, _, _) => Task.FromResult<IReadOnlyDictionary<Guid, OperationsItineraryPolicy.Location>?>(locations),
                     token, historical: true, resolveIncoterms: (_, _) => Task.FromResult<IReadOnlyDictionary<string, string>>(
                         new Dictionary<string, string> { ["INC-TEST-CATALOG"] = "CIF" }))
-                : Task.FromResult(routing), new EligibleOperators(), ct);
-        var row = await Apply();
+                : routing;
+        }
+        Task<OperationsRoutingReconciliation.Row?> Reconcile(bool apply, long? version = null) =>
+            OperationsRoutingReconciliation.ReconcileAsync(db, operation.Id, null, apply,
+                (record, token) => Resolve(record, token, !apply), new EligibleOperators(), ct, version);
+
+        var diagnosis = await Reconcile(false);
+        Assert.IsFalse(diagnosis?.Changed ?? false);
+        Assert.IsFalse(await db.CaseAuditEntries.AnyAsync(a => a.CaseId == operation.Id, ct));
+        var casePayload = JsonSerializer.Serialize(new { caseId = operation.Id });
+        Assert.IsFalse(await db.OutboxMessages.AnyAsync(m => EF.Functions.JsonContains(m.PayloadJson, casePayload), ct));
+        db.ChangeTracker.Clear();
+        Assert.IsNull(await Reconcile(true, operation.Version + 1));
+        db.ChangeTracker.Clear();
+        var row = await Reconcile(true, diagnosis?.Version);
         if (scenario == "draft")
         {
             Assert.IsNull(row);
@@ -147,9 +165,9 @@ public sealed class OperationsRoutingExecutionPostgresTests
         }
         Assert.IsTrue(row.Changed);
         Assert.AreEqual(transit.Id, row.After.TeamId);
-        Assert.AreEqual(scenario == "manual" ? user : available, row.After.OperatorId);
+        Assert.AreEqual(scenario is "manual" or "empty-checklist" ? user : available, row.After.OperatorId);
         db.ChangeTracker.Clear();
-        var second = await Apply();
+        var second = await Reconcile(true);
         Assert.IsNotNull(second);
         Assert.IsFalse(second.Changed);
         Assert.AreEqual("CORRECTO", second.Result);
@@ -158,6 +176,12 @@ public sealed class OperationsRoutingExecutionPostgresTests
         var payload = JsonSerializer.Serialize(new { caseId = operation.Id, version = row.Version });
         Assert.AreEqual(1, await db.OutboxMessages.CountAsync(m => m.EventName == "operations.case.updated.v1" &&
             EF.Functions.JsonContains(m.PayloadJson, payload), ct));
+        if (scenario == "empty-checklist")
+        {
+            var repaired = await db.RoutingExecutionStages.SingleAsync(stage => stage.Id == previousStage!.Id, ct);
+            Assert.AreNotEqual("[]", repaired.ChecklistJson);
+            Assert.AreEqual("READY", repaired.Status);
+        }
         if (legacyAssignment is not null)
             Assert.IsNotNull((await db.StageAssignments.SingleAsync(a => a.Id == legacyAssignment.Id, ct)).ReleasedAtUtc);
         if (adoptedId.HasValue)
@@ -172,7 +196,7 @@ public sealed class OperationsRoutingExecutionPostgresTests
             Assert.IsTrue(await db.InternalNotes.AnyAsync(n => n.CaseStageId == futureId && n.Body == "Nota futura", ct));
         }
         if (previousStage is not null)
-            Assert.AreEqual(scenario switch { "wrong-operator" => "READY", "dynamic-progress" => "IN_PROGRESS", _ => "SUPERSEDED" },
+            Assert.AreEqual(scenario switch { "wrong-operator" or "empty-checklist" => "READY", "dynamic-progress" => "IN_PROGRESS", _ => "SUPERSEDED" },
                 (await db.RoutingExecutionStages.SingleAsync(s => s.Id == previousStage.Id, ct)).Status);
     }
 

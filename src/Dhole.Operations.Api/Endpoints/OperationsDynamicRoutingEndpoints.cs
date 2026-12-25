@@ -54,7 +54,7 @@ public static class OperationsDynamicRoutingEndpoints
         foreach (var candidate in candidates.Take(limit))
         {
             if (!await access.IsCaseLeadershipAsync(candidate.Id, http.User, ct)) continue;
-            var row = await ReconcileAsync(candidate.Id, candidate.Version, apply ?? true, http, db, ct);
+            var row = await ReconcileAsync(candidate.Id, candidate.Version, apply == true, http, db, ct);
             results.Add(row is not null ? row : new { caseId = candidate.Id, candidate.Idtra,
                 result = "REVISION_POR_PROGRESO", reasons = new[] { "OPERATIONS_CASE_VERSION_CONFLICT" } });
             db.ChangeTracker.Clear();

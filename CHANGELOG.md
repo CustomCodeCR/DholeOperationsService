@@ -1,3 +1,8 @@
+## [1.36.14] - 2026-12-25
+
+- Diagnostica todo el inventario en modo de solo lectura antes de aplicar correcciones de rutas, checklists y asignaciones por versión.
+- Verifica auditoría, Outbox e invariantes de staging y conserva los expedientes que requieren revisión autorizada.
+
 ## [1.36.13] - 2026-12-25
 
 - Expone la etapa y revisión del espacio operativo, junto con los permisos, operativos elegibles y bloqueos de transferencia.

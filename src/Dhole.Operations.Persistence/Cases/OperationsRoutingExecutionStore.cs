@@ -91,7 +91,9 @@ public static class OperationsRoutingExecutionStore
 
     public static async Task<string?> PendingOperatorReasonAsync(OperationsDbContext db, Guid caseId, Guid stageId, CancellationToken ct)
     {
-        var payload = await db.CaseAuditEntries.AsNoTracking().Where(a => a.CaseId == caseId && a.CaseStageId == stageId &&
+        var payload = db.CaseAuditEntries.Local.LastOrDefault(a => a.CaseId == caseId &&
+            a.CaseStageId == stageId && a.ActionCode == AssignmentPendingAction)?.AfterJson ??
+            await db.CaseAuditEntries.AsNoTracking().Where(a => a.CaseId == caseId && a.CaseStageId == stageId &&
             a.ActionCode == AssignmentPendingAction).OrderByDescending(a => a.OccurredAtUtc).ThenByDescending(a => a.Id)
             .Select(a => a.AfterJson).FirstOrDefaultAsync(ct);
         return payload is null ? null : JsonNode.Parse(payload)?["reason"]?.GetValue<string>();
@@ -213,6 +215,17 @@ public static class OperationsRoutingExecutionStore
                  l.DestinationDraftJson != null), ct);
     }
 
+    internal static bool ChecklistMatches(OperationsRoutingExecutionStage stage, DynamicRoutingStage planned, OpeningRoutingPlan routing) =>
+        ChecklistMatches(JsonSerializer.Deserialize<RoutingExecutionCheck[]>(stage.ChecklistJson) ?? [],
+            OperationsRoutingExecutionPolicy.Checklist(planned, routing.Commercial!, routing.Services));
+
+    private static bool ChecklistMatches(RoutingExecutionCheck[] saved, RoutingExecutionCheck[] expected)
+    {
+        var requirements = expected.Select(c => (c.Code, c.Blocking, c.TransitionOnly, c.RequiresActual)).ToHashSet();
+        return requirements.IsSubsetOf(saved.Select(c => (c.Code, c.Blocking, c.TransitionOnly, c.RequiresActual))) &&
+            saved.All(c => c.CompletedBy.HasValue || requirements.Contains((c.Code, c.Blocking, c.TransitionOnly, c.RequiresActual)));
+    }
+
     public static async Task<string?> SaveOpeningPlanAsync(OperationsDbContext db, OperationsCase operation,
         OpeningRoutingPlan routing, Guid? actor, CancellationToken ct, bool reconcile = false)
     {
@@ -238,8 +251,7 @@ public static class OperationsRoutingExecutionStore
                 var proposed = plan.Stages.Single(s => s.Id == ready.PlanStageId);
                 var previous = JsonSerializer.Deserialize<RoutingExecutionCheck[]>(ready.ChecklistJson) ?? [];
                 var current = OperationsRoutingExecutionPolicy.Checklist(proposed, routing.Commercial!, routing.Services);
-                if (previous.Select(c => (c.Code, c.Blocking, c.TransitionOnly, c.RequiresActual)).ToHashSet()
-                    .SetEquals(current.Select(c => (c.Code, c.Blocking, c.TransitionOnly, c.RequiresActual)))) continue;
+                if (ChecklistMatches(previous, current)) continue;
                 if (!reconcile) return "ROUTING_ACTIVE_CHECKLIST_REVIEW_REQUIRED";
                 var evidence = previous.Where(c => c.CompletedBy.HasValue).ToDictionary(c => c.Code);
                 if (current.Any(c => evidence.TryGetValue(c.Code, out var earlier) &&
@@ -259,10 +271,7 @@ public static class OperationsRoutingExecutionStore
                 var definition = plan.Stages.SingleOrDefault(p => p.Id == row.PlanStageId);
                 if (materialize && definition is not null && row.Sequence == definition.Sequence && row.Kind == definition.Kind &&
                     row.DepartmentCode == definition.Department && row.TeamId == definition.TeamId &&
-                    (JsonSerializer.Deserialize<RoutingExecutionCheck[]>(row.ChecklistJson) ?? [])
-                        .Select(c => (c.Code, c.Blocking, c.TransitionOnly, c.RequiresActual)).ToHashSet()
-                        .SetEquals(OperationsRoutingExecutionPolicy.Checklist(definition, routing.Commercial!, routing.Services)
-                            .Select(c => (c.Code, c.Blocking, c.TransitionOnly, c.RequiresActual))))
+                    ChecklistMatches(row, definition, routing))
                 {
                     retainedPending.Add(row.PlanStageId);
                     var details = JsonSerializer.Serialize(definition);
