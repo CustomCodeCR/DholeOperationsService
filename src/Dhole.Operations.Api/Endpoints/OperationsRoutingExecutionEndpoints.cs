@@ -40,7 +40,7 @@ public static class OperationsRoutingExecutionEndpoints
             await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable,ct);
             await OperationsStageChecklistGate.LockAsync(db,operation.Id,ct);
             var current = await db.Cases.SingleAsync(c=>c.Id==operation.Id,ct);
-            if (current.Version != plan.CaseVersion || await OperationsRoutingExecutionStore.CurrentSnapshotAsync(db,current,ct) != snapshotId)
+            if (current.Version != plan.CaseVersion || (await OperationsRoutingExecutionStore.CurrentSnapshotAsync(db,current,ct) ?? Guid.Empty) != snapshotId)
                 return Results.Conflict(new {code="OPERATIONS_CASE_VERSION_CONFLICT"});
             if (current.Status is "CANCELLED" or "COMPLETED") return Results.Conflict(new {code="ROUTING_CASE_CLOSED"});
             if (!await OperationsRoutingExecutionStore.TeamsValidAsync(db,current.CompanyId,plan.Stages.Select(s=>s.TeamId!.Value),ct))
@@ -71,11 +71,8 @@ public static class OperationsRoutingExecutionEndpoints
                 if (!newChecks.Select(c=>c.Code).ToHashSet().SetEquals(ReadChecks(live).Select(c=>c.Code)))
                     return Results.Conflict(new {code="ROUTING_ACTIVE_CHECKLIST_REVIEW_REQUIRED"});
             }
-            foreach (var proposed in plan.Stages.Where(p=>!prior.Any(s=>s.State is ("COMPLETED" or "READY") && s.PlanStageId==p.Id)))
-                db.RoutingExecutionStages.Add(new OperationsRoutingExecutionStage { CaseId=current.Id,PlanStageId=proposed.Id,
-                    Sequence=proposed.Sequence,Department=proposed.Department,Kind=proposed.Kind,TeamId=proposed.TeamId!.Value,
-                    PlanJson=JsonSerializer.Serialize(proposed),ChecklistJson=JsonSerializer.Serialize(
-                        OperationsRoutingExecutionPolicy.Checklist(proposed,commercial,serviceRows)) });
+            OperationsRoutingExecutionStore.AddStages(db,current,plan.Stages.Where(p=>!prior.Any(s=>
+                s.State is ("COMPLETED" or "READY") && s.PlanStageId==p.Id)),commercial,serviceRows);
             route.SnapshotId=snapshotId; route.Fingerprint=OperationsRoutingExecutionPolicy.Fingerprint(current,snapshotId);
             route.PlanJson=JsonSerializer.Serialize(plan); route.Version++;
             OperationsAuditWriter.Case(db,current.Id,null,actor,"operations.routing.plan.prepared",null,

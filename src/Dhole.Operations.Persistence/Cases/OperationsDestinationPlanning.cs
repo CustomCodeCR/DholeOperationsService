@@ -24,7 +24,7 @@ public static class OperationsDestinationPlanning
         await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0));", ct);
         var operation = await (apply ? db.Cases.AsTracking() : db.Cases.AsNoTracking()).SingleOrDefaultAsync(c => c.Id == caseId &&
             c.Status != "CANCELLED" && c.Status != "COMPLETED" && c.Status != "CLOSED", ct);
-        if (operation is null) return 0;
+        if (operation is null || await OperationsRoutingExecutionStore.HasPlanAsync(db, caseId, ct)) return 0;
         var stages = await db.CaseStages.AsNoTracking().Where(s => s.CaseId == caseId).ToListAsync(ct);
         var legs = await db.ItineraryLegs.AsNoTracking().Where(l => l.CaseId == caseId && l.Status != "CANCELLED").ToArrayAsync(ct);
         var services = await db.CaseServiceLines.AsNoTracking().Where(s => s.CaseId == caseId).ToArrayAsync(ct);

@@ -2,6 +2,7 @@ using System.Security.Claims;
 using System.Text.Json;
 using Dhole.Operations.Api.Endpoints;
 using Dhole.Operations.Api.Security;
+using Dhole.Operations.Application.Cases;
 using Dhole.Operations.Domain.Models;
 using Dhole.Operations.Domain.Services;
 using Dhole.Operations.Persistence;
@@ -15,6 +16,44 @@ namespace Dhole.Operations.IntegrationTests;
 [TestClass]
 public sealed class OperationsRoutingExecutionPostgresTests
 {
+    [TestMethod]
+    public async Task ManualOpeningPersistsPreviewTeamAndChecklistWithoutQuote()
+    {
+        var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
+        if (string.IsNullOrWhiteSpace(connection)) Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
+        await using var db = new OperationsDbContext(
+            new DbContextOptionsBuilder<OperationsDbContext>().UseNpgsql(connection!).Options, new ConfigurationBuilder().Build());
+        await db.Database.MigrateAsync();
+        var actor = Guid.NewGuid();
+        var operation = new OperationsCase { CompanyId = Guid.NewGuid(), ModalityCode = "FCL" };
+        var team = new OperationsTeam { CompanyId = operation.CompanyId, DepartmentCode = "TRANSITO", Name = "Tránsito",
+            Members = [new OperationsTeamMember { UserId = actor }] };
+        db.Teams.Add(team);
+        await db.SaveChangesAsync();
+        var pol = new RoutingScopePoint(Guid.NewGuid(), "Shanghai", "CNSHA", "CN");
+        var poe = new RoutingScopePoint(Guid.NewGuid(), "Caldera", "CRCAL", "CR");
+        operation.OpeningDataJson = JsonSerializer.Serialize(new { incoterm = "CIF", operationDirection = "IMPORT",
+            polCatalogId = pol.Id, poeCatalogId = poe.Id });
+        var scope = OperationsCommercialRoutingScope.FromOpening(operation, []);
+        var points = new[] { pol, poe }.ToDictionary(p => p.Id,
+            p => new OperationsItineraryPolicy.Location(p.Id, p.Name, p.Country!, "CY"));
+        var plan = OperationsDynamicRoutingPlan.Build(operation, scope, [], points, [team], [], new HashSet<Guid>(), opening: true);
+        Assert.IsFalse(plan.RequiresReview, string.Join(",", plan.ReviewReasons));
+        var created = await new OperationsCaseStore(db).CreateManualAsync(new CreateManualCaseCommand(
+            operation.CompanyId, Guid.NewGuid(), actor, "FCL", 1, 1m, actor, "CN", "CR", operation.OpeningDataJson,
+            SendDirectlyToOrigin: true, Routing: new(plan, scope.Commercial, [], Guid.Empty)), CancellationToken.None);
+        db.ChangeTracker.Clear();
+        Assert.AreEqual(operation.Id, created.Id);
+        var persisted = await db.RoutingExecutionStages.SingleAsync(s => s.CaseId == created.Id);
+        Assert.AreEqual(plan.Stages[0].TeamId, persisted.TeamId);
+        Assert.AreEqual("READY", persisted.State);
+        Assert.AreEqual(actor, persisted.AssigneeId);
+        Assert.IsTrue(JsonSerializer.Deserialize<RoutingExecutionCheck[]>(persisted.ChecklistJson)!
+            .Any(c => c.Code == "TRANSIT_TRACKING"));
+        Assert.IsFalse(await db.CaseStages.AnyAsync(s => s.CaseId == created.Id && s.DepartmentCode == "COORDINACION_ORIGEN"));
+        Assert.IsFalse(await db.AcceptedQuoteSnapshots.AnyAsync(s => s.CaseId == created.Id));
+    }
+
     [TestMethod]
     public async Task ActivatedRepeatedHubsTransferAtomicallyWithRealOwnerAndChecklist()
     {

@@ -10,11 +10,16 @@ public sealed record RoutingExecutionCheck(string Code, string Title, bool Block
     bool RequiresActual, string? Evidence = null, Guid? CompletedBy = null, DateTimeOffset? CompletedAt = null,
     DateTimeOffset? ActualAt = null);
 
+public sealed record OpeningRoutingPlan(DynamicRoutingPlan Plan, QuotedRoutingScope? Commercial,
+    OperationsChecklistPolicy.Service[] Services, Guid SnapshotId);
+
 public static class OperationsRoutingExecutionPolicy
 {
     public const string Handoff = "ROUTING_HANDOFF";
     private static readonly string[] RouteFields = ["pol","poe","pod","polCatalogId","poeCatalogId","podCatalogId",
-        "incoterm","shipmentType","transportType","services","pickupAddress","inlandLocations"];
+        "incoterm","incotermName","operationDirection","operationType","shipmentType","transportType","services",
+        "serviceSelections","pickupAddress","pickupLocations","deliveryLocations","inlandLocations","sharedItineraryId",
+        "entryCountryCode","portHandlingMode"];
     public static string Fingerprint(OperationsCase operation, Guid snapshotId)
     {
         var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
@@ -58,6 +63,10 @@ public static class OperationsRoutingExecutionPolicy
         var rules = OperationsChecklistPolicy.Rules(department,stage.Shipment ?? commercial.ShipmentMode,
             stage.Country,data.ToJsonString(),selected,commercial.Pol.Country,[stage.Transport],stage.TeamName)
             .Where(r => r.Code != "TRANSIT_2027_DESTINATION_HANDOVER" && !OperationsChecklistPolicy.IsRetiredRule(r.Code))
+            .Where(r => stage.Kind != "ORIGIN" || commercial.International || r.Code is not
+                ("ORIGIN_BOOKING" or "ORIGIN_2027_SPACE" or "ORIGIN_2027_FREE_DAYS" or "ORIGIN_2027_FLIGHT" or "ORIGIN_2027_ROAD_CARRIER"))
+            .Where(r => commercial.Origin || commercial.International || r.Code is not
+                ("TRANSIT_2027_HANDOVER" or "TRANSIT_2027_ORIGIN_REVIEW" or "TRANSIT_2027_BIMODAL_BOOKING"))
             .Select(r => new RoutingExecutionCheck(r.Code,r.Title,OperationsChecklistPolicy.IsBlockingRule(r.Code),
                 false,r.Code == "ORIGIN_DEPARTURE")).ToList();
         if (stage.Kind is "TRANSIT" or "REGIONAL")
@@ -67,8 +76,8 @@ public static class OperationsRoutingExecutionPolicy
             rules.Add(new("ROUTE_ARRIVAL","Confirmar arribo efectivo del tramo",true,false,true));
         }
         if (stage.Kind is "HUB" or "DESTINATION")
-            rules.Add(new("ROUTE_LOCAL_EXECUTION",stage.Kind == "HUB" ? "Confirmar operación contratada y condiciones de conexión" :
-                "Confirmar atención operativa contratada en destino",true,false,false));
+            rules.Add(new("ROUTE_LOCAL_EXECUTION",stage.Kind == "HUB" ? "Confirmar atención del HUB y condiciones de conexión" :
+                "Confirmar atención operativa en destino",true,false,false));
         rules.Add(new(Handoff,"Completar etapa y avanzar al siguiente responsable",false,true,false));
         return rules.DistinctBy(r => r.Code).ToArray();
     }

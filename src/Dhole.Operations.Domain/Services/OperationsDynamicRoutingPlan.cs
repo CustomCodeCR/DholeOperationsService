@@ -24,7 +24,8 @@ public static class OperationsDynamicRoutingPlan
     public static DynamicRoutingPlan Build(OperationsCase operation, ResolvedRoutingScope resolved,
         IReadOnlyList<OperationsItineraryLeg> itinerary, IReadOnlyDictionary<Guid, OperationsItineraryPolicy.Location> locations,
         IReadOnlyCollection<OperationsTeam> teams, IReadOnlyCollection<OperationsAssignmentRule> rules,
-        IReadOnlySet<Guid> approvedServices, IReadOnlyDictionary<Guid, string>? legShipments = null, Guid? entryHubServiceLineId = null)
+        IReadOnlySet<Guid> approvedServices, IReadOnlyDictionary<Guid, string>? legShipments = null, Guid? entryHubServiceLineId = null,
+        bool opening = false)
     {
         var stages = new List<DynamicRoutingStage>();
         var segments = new List<DynamicRoutingSegment>();
@@ -40,22 +41,37 @@ public static class OperationsDynamicRoutingPlan
             !locations.TryGetValue(scope.Pod?.Id ?? scope.Poe.Id, out var pod)) return Invalid("LOCATION_UNVERIFIED");
         static Guid Canonical(OperationsItineraryPolicy.Location p) => p.CanonicalId ?? p.Id;
         static bool Same(OperationsItineraryPolicy.Location a, OperationsItineraryPolicy.Location b) => Canonical(a) == Canonical(b);
-        var onward = scope.Delivery && scope.Inland && !Same(poe, pod);
+        var standardHub = opening && !Same(poe, pod) && poe.CountryCode != pod.CountryCode &&
+            OperationsItineraryPolicy.StandardHubCountries(commercialMode, pol.CountryCode, poe.CountryCode, pod.CountryCode) is [_, _, _];
+        var trackedHub = standardHub && scope.TracksTransit && !scope.International;
+        var onward = (scope.Delivery && scope.Inland || trackedHub) && !Same(poe, pod);
         if (!Same(poe,pod) && !onward && poe.CountryCode != pod.CountryCode) review.Add("ONWARD_SCOPE_UNRESOLVED");
-        var final = scope.Delivery && (onward || poe.CountryCode == pod.CountryCode) ? pod : poe;
+        var final = onward || scope.Delivery && poe.CountryCode == pod.CountryCode ? pod : poe;
         var legs = itinerary.OrderBy(l => l.Sequence).ToArray();
         if (legs.Length > 100 || legs.Any(l => l.Id == Guid.Empty || l.CaseId != operation.Id) ||
             legs.Select(l => l.Id).Distinct().Count() != legs.Length ||
             legs.Select(l => l.Sequence).Distinct().Count() != legs.Length) return Invalid("INVALID_LEG_IDENTITY");
         var synthetic = false;
-        if (legs.Length == 0 && scope.International && !onward && Same(final,poe) && !Same(pol,poe))
+        if (legs.Length == 0 && opening && standardHub && onward &&
+            (scope.TracksTransit || !scope.Origin) && !Same(pol, poe) &&
+            OperationsItineraryPolicy.Compatible(scope.TransportType, pol.TerminalType, poe.TerminalType) &&
+            OperationsItineraryPolicy.Compatible("ROAD", poe.TerminalType, pod.TerminalType))
         {
-            synthetic = true;
+            legs = [
+                new() { Id = Stable(operation.Id, "MAIN", Canonical(pol), Canonical(poe)), CaseId = operation.Id,
+                    Sequence = 1, FromLocationId = pol.Id, ToLocationId = poe.Id, TransportCode = scope.TransportType },
+                new() { Id = Stable(operation.Id, "ONWARD", Canonical(poe), Canonical(pod)), CaseId = operation.Id,
+                    Sequence = 2, FromLocationId = poe.Id, ToLocationId = pod.Id, TransportCode = "ROAD" }
+            ];
+        }
+        if (legs.Length == 0 && scope.TracksTransit && !onward && Same(final,poe) && !Same(pol,poe))
+        {
+            synthetic = !opening;
             legs = [new() { Id = Stable(operation.Id, "MAIN", Canonical(pol), Canonical(poe)), CaseId = operation.Id,
                 Sequence = 1, FromLocationId = pol.Id, ToLocationId = poe.Id, TransportCode = scope.TransportType }];
         }
         if (legs.Length == 0 && onward) review.Add("ONWARD_PHYSICAL_ROUTE_REQUIRED");
-        if (legs.Length == 0 && scope.International && !Same(pol,poe)) review.Add("PHYSICAL_ROUTE_REQUIRED");
+        if (legs.Length == 0 && scope.TracksTransit && !Same(pol,poe)) review.Add("PHYSICAL_ROUTE_REQUIRED");
         var entryIndex = -1;
         for (var i = 0; i < legs.Length; i++)
         {
@@ -129,7 +145,8 @@ public static class OperationsDynamicRoutingPlan
             var mode = explicitMode ?? (leg.TransportCode == "AIR" ? "AIR" :
                 leg.TransportCode == "MARITIME" && commercialMode is ("FCL" or "LCL") ? commercialMode :
                 leg.TransportCode == "ROAD" && commercialMode is ("FTL" or "LTL") ? commercialMode :
-                leg.TransportCode == "ROAD" && commercialMode == "LCL" ? "LTL" : null);
+                leg.TransportCode == "ROAD" && commercialMode == "LCL" ? "LTL" :
+                leg.TransportCode == "ROAD" && standardHub && commercialMode == "FCL" ? "FTL" : null);
             if ((leg.TransportCode,mode) is ("AIR","AIR") or ("MARITIME","FCL" or "LCL") or ("ROAD","FTL" or "LTL")) return mode;
             review.Add("LEG_SHIPMENT_UNRESOLVED:" + leg.Id); return null;
         }
@@ -148,7 +165,7 @@ public static class OperationsDynamicRoutingPlan
         for (var i = 0; i < legs.Length; i++)
         {
             var leg = legs[i]; var from = locations[leg.FromLocationId]; var to = locations[leg.ToLocationId];
-            var inScope = i < entryIndex ? scope.International : onward;
+            var inScope = i < entryIndex ? scope.TracksTransit : onward;
             if (inScope)
             {
                 var mode = Mode(leg);
@@ -160,17 +177,20 @@ public static class OperationsDynamicRoutingPlan
             }
             if (leg.DestinationKind == "ENTRY_TRANSFER" && (inScope || onward && i+1 == entryIndex))
                 Add("HUB",to,leg.TransportCode,Mode(leg),from.CountryCode,to.CountryCode,leg,false,leg.DestinationServiceLineId);
+            else if (standardHub && onward && i+1 == entryIndex && !entryHubServiceLineId.HasValue)
+                Add("HUB",to,leg.TransportCode,Mode(leg),from.CountryCode,to.CountryCode,leg,false);
         }
         if (onward && legs.Length > 0 && !stages.Any(s => s.Kind == "HUB" && s.LocationId == Canonical(poe)))
             review.Add("ENTRY_HUB_SERVICE_REQUIRED");
         if (onward && legs.Length > 0 && legs.Any(l => l.TransportCode == "ROAD" &&
                 locations[l.FromLocationId].CountryCode == "PA") && final.CountryCode is not ("PA" or "CR") &&
             !stages.Any(s => s.Kind == "HUB" && s.Country == "CR")) review.Add("PANAMA_CR_HUB_REQUIRED");
-        if (scope.Destination && (!onward || legs.Length > 0))
+        if ((scope.Destination || trackedHub) && (!onward || legs.Length > 0))
         {
             var last = legs.LastOrDefault();
             var transport = last?.TransportCode ?? scope.TransportType;
             var from = last is null ? pol.CountryCode : locations[last.FromLocationId].CountryCode;
+            if (trackedHub) from = final.CountryCode;
             Add("DESTINATION",final,transport,last is null ? commercialMode : Mode(last),from,final.CountryCode,last,false);
         }
         if (synthetic) review.Add("PHYSICAL_LEG_PROVISIONAL");

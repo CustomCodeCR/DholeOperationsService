@@ -101,21 +101,23 @@ public static class OperationsOpeningDraftPolicy
             else NotApplicable("deliveryLocations", "No delivery service selected");
             if (strictManual)
             {
+                var multimodal = revision >= 10 && transport == "MULTIMODAL";
                 var compatible = transport switch
                 {
                     "MARITIME" => (shipment is "FCL" or "LCL") && mode == shipment,
+                    "MULTIMODAL" => multimodal && (shipment is "FCL" or "LCL") && mode == "MULTIMODAL",
                     "AIR" => shipment == "AIR" && mode == shipment,
                     "ROAD" => (shipment is "FTL" or "LTL") && mode == shipment,
                     _ => false
                 };
-                Required("transportType", transport is "MARITIME" or "AIR" or "ROAD", "Select a compatible transport");
+                Required("transportType", multimodal || transport is "MARITIME" or "AIR" or "ROAD", "Select a compatible transport");
                 Required("shipmentType", compatible, "Shipment must be compatible with transport and case modality");
                 Required("operationDirection", direction is "IMPORT" or "EXPORT" or "OTHER");
-                var terminal = transport switch { "AIR" => "APT", "ROAD" => "SD", "MARITIME" => "CY", _ => "" };
+                var terminal = multimodal ? "CY" : transport switch { "AIR" => "APT", "ROAD" => "SD", "MARITIME" => "CY", _ => "" };
                 Required("poe", !string.IsNullOrWhiteSpace(Text("poe")));
                 Required("polTerminalType", terminal.Length > 0 && Text("polTerminalType") == terminal, "Origin terminal incompatible with transport");
                 Required("poeTerminalType", terminal.Length > 0 && Text("poeTerminalType") == terminal, "Entry terminal incompatible with transport");
-                if (!pricingParity || (transport == "MARITIME" && HasValue("pod")))
+                if (!pricingParity || multimodal || (transport == "MARITIME" && HasValue("pod")))
                     Required("podTerminalType", Text("podTerminalType") == "SD", "Final destination must be a delivery location");
                 else if (transport is "AIR" or "ROAD")
                 {
@@ -127,7 +129,7 @@ public static class OperationsOpeningDraftPolicy
                     Deferred("estimatedWeight", false, "Origin can confirm weight");
                 else Required("estimatedWeight", Positive("estimatedWeightValue") && Text("estimatedWeightUnit") is "KG" or "LB");
                 NotApplicable("dimensions", "Cargo dimensions are optional; record volume independently");
-                if (transport == "MARITIME") Deferred("portHandlingMode", HasValue("portHandlingMode"), "Origin can confirm port handling");
+                if (multimodal || transport == "MARITIME") Deferred("portHandlingMode", HasValue("portHandlingMode"), "Origin can confirm port handling");
                 else if (HasValue("portHandlingMode")) Required("portHandlingMode", false, "Port handling is not applicable to this transport");
                 else NotApplicable("portHandlingMode", "Not a maritime shipment");
                 if (manualOpening && (HasValue("weightValue") || HasValue("weightKg")))
@@ -144,6 +146,8 @@ public static class OperationsOpeningDraftPolicy
                 else Required("pod", !string.IsNullOrWhiteSpace(Text("pod")));
             }
             else if (!pricingParity) Required("pod", !string.IsNullOrWhiteSpace(Text("pod")));
+            else if (revision >= 10 && transport == "MULTIMODAL")
+                Required("pod", HasValue("pod"), "Select the final location for the multimodal itinerary");
             else if (transport == "MARITIME")
             {
                 if (HasValue("pod")) Required("pod", !string.IsNullOrWhiteSpace(Text("pod")));
@@ -305,7 +309,9 @@ public static class OperationsOpeningDraftPolicy
                 Required("packageCount", Positive("packageCount") && decimal.TryParse(data.GetProperty("packageCount").ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var packages) && packages == decimal.Truncate(packages));
             else Deferred("packageCount", Positive("packageCount"), "Origin can confirm package count");
             Deferred("contactIds", NonEmptyArray("contactIds"), "Operational contacts may be registered later");
-            if (manualOpening && revision >= 4)
+            if (manualOpening && revision >= 10 && incoterm is ("CIF" or "CFR") && !NonEmptyArray("services"))
+                NotApplicable("services", "No services contracted in this opening");
+            else if (manualOpening && revision >= 4)
                 Required("services", NonEmptyArray("services") && NonEmptyArray("serviceSelections") &&
                     (revision < 9 || incoterm != "EXW" || ContainsPickupService("serviceSelections")),
                     revision >= 9 && incoterm == "EXW" ? "EXW requires the selected collection catalog service" : "Select the agreed services before sending to Origin");

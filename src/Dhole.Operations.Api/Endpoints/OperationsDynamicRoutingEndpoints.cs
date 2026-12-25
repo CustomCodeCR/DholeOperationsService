@@ -48,14 +48,14 @@ public static class OperationsDynamicRoutingEndpoints
                 l.DestinationKind is not ("NONE" or "FINAL" or "ENTRY_TRANSFER")) ||
             request.Legs.Select(l => l.Id).Distinct().Count() != request.Legs.Length))
             return Results.BadRequest(new { code = "INVALID_ROUTE_PROPOSAL" });
-        var snapshots = await db.AcceptedQuoteSnapshots.AsNoTracking().Where(s => s.CaseId == id &&
-            s.QuoteId == operation.SourceQuoteId && s.AcceptedOptionId == operation.SourceQuoteOptionId &&
-            db.CaseQuoteLinks.Any(q => q.CaseId == id && q.QuoteId == s.QuoteId &&
-                q.QuoteOptionId == s.AcceptedOptionId && q.IsPrimary && q.Status == "ACCEPTED"))
-            .OrderByDescending(s => s.CommercialRevision).Take(2).ToArrayAsync(ct);
-        if (snapshots.Length == 0 || snapshots.Length == 2 && snapshots[0].CommercialRevision == snapshots[1].CommercialRevision)
-            return Results.Ok(new DynamicRoutingPlan(id,operation.Version,[],[],["ACCEPTED_SCOPE_UNRESOLVED"]));
-        var scope = OperationsCommercialRoutingScope.ReadAcceptedSnapshot(snapshots[0].SnapshotJson);
+        var snapshot = await OperationsRoutingExecutionStore.ReadCurrentSnapshotAsync(db, operation, ct);
+        var accepted = OperationsCommercialRoutingScope.ReadAcceptedSnapshot(snapshot?.SnapshotJson);
+        var manualScope = operation.ApertureType == "MANUAL";
+        var services = await db.CaseServiceLines.AsNoTracking().Where(s => s.CaseId == id && !s.RequiresPricingReview).ToArrayAsync(ct);
+        var scope = manualScope || accepted.Commercial is not null
+            ? OperationsCommercialRoutingScope.FromOpening(operation,
+                services.Select(s => new OperationsChecklistPolicy.Service(s.ServiceCode, s.ServiceName)), accepted.Commercial)
+            : accepted;
         if (scope.Commercial is not { } commercial)
             return Results.Ok(new DynamicRoutingPlan(id,operation.Version,[],[],scope.ReviewReasons));
         var stored = await db.ItineraryLegs.AsNoTracking().Where(l => l.CaseId == id).OrderBy(l => l.Sequence).ToArrayAsync(ct);
@@ -87,16 +87,16 @@ public static class OperationsDynamicRoutingEndpoints
         var teams = await db.Teams.AsNoTracking().Where(t => t.CompanyId == operation.CompanyId && t.IsActive).ToArrayAsync(ct);
         var teamIds = teams.Select(t => t.Id).ToArray();
         var rules = await db.AssignmentRules.AsNoTracking().Where(r => teamIds.Contains(r.TeamId) && r.IsActive).ToArrayAsync(ct);
-        var serviceIds = await db.CaseServiceLines.AsNoTracking().Where(s => s.CaseId == id && !s.RequiresPricingReview)
-            .Select(s => s.Id).ToArrayAsync(ct);
-        var plan = OperationsDynamicRoutingPlan.Build(operation,scope,legs,locations,teams,rules,serviceIds.ToHashSet(),shipment,request?.EntryHubServiceLineId);
+        var plan = OperationsDynamicRoutingPlan.Build(operation,scope,legs,locations,teams,rules,
+            services.Select(s => s.Id).ToHashSet(),shipment,request?.EntryHubServiceLineId,opening: true);
         if (persist)
         {
-            if (!OperationsRoutingExecutionPolicy.MatchesAcceptedRoute(operation,commercial,locations))
+            if (accepted.Commercial is { } acceptedScope && !manualScope &&
+                !OperationsRoutingExecutionPolicy.MatchesAcceptedRoute(operation,acceptedScope,locations))
                 return Results.Conflict(new {code="ROUTING_COMMERCIAL_ROUTE_MISMATCH"});
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null) return Results.Forbid();
-            return await OperationsRoutingExecutionEndpoints.PrepareAsync(db,operation,plan,snapshots[0].Id,commercial,actor.Value,ct);
+            return await OperationsRoutingExecutionEndpoints.PrepareAsync(db,operation,plan,snapshot?.Id ?? Guid.Empty,commercial,actor.Value,ct);
         }
         // Only expose existing execution ownership for the exact authorized legacy stage; never copy it
         // into multiple hypothetical HUB instances or overwrite its assignment.
