@@ -135,7 +135,12 @@ public static class OperationsCommercialSnapshotReader
                 Text(line, "costDetailType"), Text(line, "chargeBasis"),
                 Text(line, "sourceCostId"), Text(line, "supplierId"),
                 canSeeSale ? Number(line, "commercialTaxAmount") : null,
-                canSeeSale ? Number(line, "commercialSaleTotal") : null);
+                canSeeSale ? Number(line, "commercialSaleTotal") : null,
+                Guid.TryParse(Text(line, "serviceId"), out var service) ? service : null,
+                Text(line, "serviceName"), Text(line, "portRole"),
+                Guid.TryParse(Text(line, "locationId"), out var location) ? location : null,
+                Guid.TryParse(Text(line, "fromLocationId"), out var from) ? from : null,
+                Guid.TryParse(Text(line, "toLocationId"), out var to) ? to : null);
         }).ToArray();
     }
     // The HBL displays the commercial sale subtotal of international freight,
@@ -211,5 +216,11 @@ public static class OperationsCommercialSnapshotReader
     public sealed record SnapshotCost(string Id, string? Description, string? CostCode, string? SupplierName,
         string? CurrencyCode, string? CurrencyName, decimal? Quantity, decimal? UnitCost,
         decimal? CostAmount, decimal? SaleAmount, string? CostDetailType, string? ChargeBasis,
-        string? SourceCostId, string? SupplierId, decimal? TaxAmount, decimal? SaleTotal);
+        string? SourceCostId, string? SupplierId, decimal? TaxAmount, decimal? SaleTotal,
+        Guid? ServiceId = null, string? ServiceName = null, string? PortRole = null,
+        Guid? LocationId = null, Guid? FromLocationId = null, Guid? ToLocationId = null)
+    {
+        public decimal? Utility => SaleAmount - CostAmount;
+        public decimal? Margin => SaleAmount > 0 ? Utility / SaleAmount * 100 : null;
+    }
 }

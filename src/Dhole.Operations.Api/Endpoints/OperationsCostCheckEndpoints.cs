@@ -11,6 +11,9 @@ namespace Dhole.Operations.Api.Endpoints;
 
 public static class OperationsCostCheckEndpoints
 {
+    private const string CheckedAction = "operations.cost.checked";
+    private sealed record CheckedLine(Guid SnapshotId, int CommercialRevision, string LineId, string Status, decimal ActualAmount, string? ActorName);
+
     public sealed record AdditionalCostInput(string Description, string SupplierName, string Area,
         string ChargeBasis, decimal Quantity, decimal UnitCost, string CurrencyCode, Guid? SourceCostId = null, string? CostDetailType = null);
     public sealed record CheckInput(long ExpectedVersion, Guid SnapshotId, int CommercialRevision,
@@ -21,16 +24,6 @@ public static class OperationsCostCheckEndpoints
 
     private static bool HasRead(HttpContext http) => OperationsCaseAccess.HasScope(http.User, "operations.cost.read");
     private static bool HasWrite(HttpContext http) => OperationsCaseAccess.HasScope(http.User, "operations.cost.validate");
-
-    internal static async Task<bool> Unambiguous(OperationsDbContext db, OperationsCase operation,
-        OperationsAcceptedQuoteSnapshot snapshot, CancellationToken ct) =>
-        operation.SourceQuoteId == snapshot.QuoteId && operation.SourceQuoteOptionId == snapshot.AcceptedOptionId &&
-        !operation.ModalityCode.Equals("MULTIMODAL", StringComparison.OrdinalIgnoreCase) &&
-        OperationsCommercialSnapshotReader.HasUnambiguousHistoricalIdtra(snapshot.SnapshotJson, operation.Idtra) &&
-        !await db.Cases.AsNoTracking().AnyAsync(c => c.Id != operation.Id &&
-            (c.SourceQuoteId == snapshot.QuoteId || c.SourceQuoteOptionId == snapshot.AcceptedOptionId), ct) &&
-        !await db.CaseQuoteLinks.AsNoTracking().AnyAsync(l => l.CaseId != operation.Id &&
-            (l.QuoteId == snapshot.QuoteId || l.QuoteOptionId == snapshot.AcceptedOptionId), ct);
 
     internal static async Task<Dictionary<string, Guid>> EditableAreas(OperationsDbContext db, OperationsCase operation,
         HttpContext http, OperationsCaseAccess access, CancellationToken ct)
@@ -66,17 +59,6 @@ public static class OperationsCostCheckEndpoints
         return result;
     }
 
-    private static bool TryLineStage(OperationsCommercialSnapshotReader.SnapshotCost row, string? area,
-        Dictionary<string, Guid> areas, out Guid stageId)
-    {
-        stageId = Guid.Empty;
-        if (area is not null && areas.TryGetValue(area, out stageId)) return true;
-        // Only freight may be revalidated in Transit. Origin agent/pickup costs
-        // and destination services retain their existing ownership.
-        return row.CostDetailType?.Trim().ToUpperInvariant() is ("FREIGHT" or "FLETE") &&
-            areas.TryGetValue("TRANSIT", out stageId);
-    }
-
     private static bool ValidLine(OperationsCommercialSnapshotReader.SnapshotCost row) =>
         Guid.TryParse(row.Id, out var id) && id != Guid.Empty && row.CostAmount is >= 0m &&
         row.Quantity is > 0m && !string.IsNullOrWhiteSpace(row.CurrencyCode) &&
@@ -92,19 +74,66 @@ public static class OperationsCostCheckEndpoints
             if (operation is null) return Results.NotFound();
             var snapshot = await OperationsCostRevisionReference.LoadAsync(db, id, ct);
             if (snapshot is null) return Results.Ok(new { caseId = id, state = "NO_SNAPSHOT", items = Array.Empty<object>() });
-            var eligible = await Unambiguous(db, operation, snapshot, ct);
+            var eligible = await OperationsCostRevisionReference.HasUnambiguousAllocationAsync(db, operation, snapshot, ct);
             var allCosts = eligible && await access.CanValidateAllCostsAsync(id, http.User, ct);
+            var route = await OperationsCostResponsibility.LoadAsync(db, operation, http, access, ct);
             var areas = eligible && !allCosts ? await EditableAreas(db, operation, http, access, ct) : new Dictionary<string, Guid>();
             var checks = await db.Set<OperationsCostCheck>().AsNoTracking().Where(x => x.CaseId == id &&
                 x.SnapshotId == snapshot.Id && x.CommercialRevision == snapshot.CommercialRevision).ToDictionaryAsync(x => x.LineId, ct);
             var lines = OperationsCommercialSnapshotReader.Costs(snapshot.SnapshotJson, false);
+            var reviews = await db.QuoteDiscrepancyReviews.AsNoTracking().Where(x => x.CaseId == id &&
+                x.QuoteId == snapshot.QuoteId && x.AcceptedOptionId == snapshot.AcceptedOptionId &&
+                (x.CommercialRevision == snapshot.CommercialRevision || x.ReconciledRevision == snapshot.CommercialRevision))
+                .OrderByDescending(x => x.RequestedAtUtc).ToArrayAsync(ct);
+            var checkedHistory = await db.CaseAuditEntries.AsNoTracking().Where(x => x.CaseId == id &&
+                x.ActionCode == CheckedAction && x.AfterJson != null).OrderByDescending(x => x.OccurredAtUtc)
+                .Select(x => x.AfterJson!).ToArrayAsync(ct);
+            var checkedLines = checkedHistory.Select(x => JsonSerializer.Deserialize<CheckedLine>(x,
+                new JsonSerializerOptions(JsonSerializerDefaults.Web))!).Where(x =>
+                    x.SnapshotId == snapshot.Id && x.CommercialRevision == snapshot.CommercialRevision).ToLookup(x => x.LineId);
+            var updated = await db.CaseAuditEntries.AsNoTracking().Where(x => x.CaseId == id &&
+                x.ActionCode == OperationsCostRevisionReference.UpdatedLineAction && x.AfterJson != null)
+                .Select(x => x.AfterJson!).ToArrayAsync(ct);
+            var updatedLines = updated.Select(x => JsonSerializer.Deserialize<OperationsCostRevisionReference.UpdatedLine>(x)!)
+                .Where(x => x.CommercialRevision == snapshot.CommercialRevision).Select(x => x.LineId)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var comparison = OperationsQuoteComparison.WithCostChecks(
+                OperationsQuoteComparison.BuildResult(snapshot, []), snapshot, checks.Values.ToArray());
+            var approved = await OperationsDiscrepancyDecisions.ExcludeAuthorizedAsync(db, snapshot, comparison, ct);
+            var authorized = approved.Rows.Where(x => x.Status == "AUTHORIZED").Select(x => x.Field).ToHashSet();
+            var evidence = reviews.Select(x => (Review: x, Rows: ReadEvidence(x))).ToArray();
             var items = lines.GroupBy(x => x.Id).Where(g => g.Count() == 1).Select(g => g.Single()).Select(row =>
             {
                 checks.TryGetValue(row.Id, out var check);
-                var area = OperationsCostRevisionReference.IsPickup(row) ? "ORIGIN" : OperationsCostOwnership.Area(row.CostDetailType);
-                return new { lineId = row.Id, area, canValidate = ValidLine(row) && (allCosts || TryLineStage(row, area, areas, out _)),
-                    status = check?.Status ?? "PENDING", actualAmount = check?.ActualAmount,
-                    difference = check?.Difference, reason = check?.Reason, checkedAtUtc = check?.CheckedAtUtc };
+                var assignment = OperationsCostResponsibility.Resolve(row, route.Stages, route.Segments);
+                var stage = assignment?.Stage;
+                var review = check is null ? null : evidence.FirstOrDefault(x => x.Rows.Any(r =>
+                    r.Field == "cost:" + row.Id && r.CostValue is { } value &&
+                    check.Status == "CHANGED" && value.Quoted == check.QuotedAmount && value.Actual == check.ActualAmount)).Review;
+                var acceptedDifference = authorized.Contains("cost:" + row.Id);
+                var state = check?.Status switch
+                {
+                    "MATCH" => updatedLines.Contains(row.Id) ? "UPDATED" : "MATCH",
+                    "CHANGED" when acceptedDifference => "MATCH",
+                    "CHANGED" when review?.Status == "REVIEWING" => "IN_REVIEW",
+                    "CHANGED" when review?.Status == "PENDING_PRICING" => "SENT_TO_PRICING",
+                    "CHANGED" => "CHANGED",
+                    _ => "PENDING"
+                };
+                var history = checkedLines[row.Id];
+                var confirmed = check?.Status == "MATCH" || acceptedDifference ? check?.ActualAmount :
+                    history.FirstOrDefault(x => x.Status == "MATCH")?.ActualAmount;
+                return new { lineId = row.Id, area = stage?.Kind, stageId = stage?.Id, country = stage?.Country,
+                    teamId = stage?.TeamId, team = stage?.Team, segmentId = assignment?.SegmentId, segment = assignment?.Segment,
+                    serviceId = assignment?.ServiceId, service = assignment?.Service ?? row.ServiceName ?? row.CostDetailType,
+                    canValidate = eligible && ValidLine(row) && stage?.CanValidate == true &&
+                        state is not ("IN_REVIEW" or "SENT_TO_PRICING"),
+                    status = state, actualAmount = check?.ActualAmount,
+                    confirmedAmount = confirmed,
+                    requestedAmount = check?.Status == "CHANGED" ? check.ActualAmount : (decimal?)null,
+                    difference = check?.Difference, reason = check?.Reason,
+                    checkedBy = check?.CheckedBy, checkedAtUtc = check?.CheckedAtUtc,
+                    actorName = history.FirstOrDefault()?.ActorName };
             }).ToArray();
             checks.TryGetValue(OperationsCostRevisionReference.UnquotedPickupLine, out var pickup);
             var canAddPickup = eligible && HasWrite(http) && operation.Status is not ("CANCELLED" or "COMPLETED") &&
@@ -133,7 +162,7 @@ public static class OperationsCostCheckEndpoints
             if (operation is null) return Results.NotFound();
             var snapshot = await OperationsCostRevisionReference.LoadAsync(db, id, ct);
             if (snapshot is null || snapshot.Id != input.SnapshotId || snapshot.CommercialRevision != input.CommercialRevision ||
-                !await Unambiguous(db, operation, snapshot, ct) || operation.Status is "CANCELLED" or "COMPLETED" ||
+                !await OperationsCostRevisionReference.HasUnambiguousAllocationAsync(db, operation, snapshot, ct) || operation.Status is "CANCELLED" or "COMPLETED" ||
                 !OperationsCostRevisionReference.RequiresPickup(operation) ||
                 OperationsCommercialSnapshotReader.Costs(snapshot.SnapshotJson, false).Any(OperationsCostRevisionReference.IsPickup))
                 return Results.Conflict(new { code = "OPERATIONS_PICKUP_COST_NOT_ELIGIBLE" });
@@ -183,28 +212,31 @@ public static class OperationsCostCheckEndpoints
         {
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null || !HasRead(http) || !HasWrite(http) || !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
+            await OperationsStageChecklistGate.LockAsync(db, id, ct);
+            var caseLock = "operations-quote-discrepancy:" + id.ToString("N");
+            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({caseLock}, 0));", ct);
             var operation = await db.Cases.SingleOrDefaultAsync(c => c.Id == id, ct);
             if (operation is null) return Results.NotFound();
             var snapshot = await OperationsCostRevisionReference.LoadAsync(db, id, ct);
             if (snapshot is null || snapshot.Id != input.SnapshotId || snapshot.CommercialRevision != input.CommercialRevision ||
-                !await Unambiguous(db, operation, snapshot, ct))
+                !await OperationsCostRevisionReference.HasUnambiguousAllocationAsync(db, operation, snapshot, ct))
                 return Results.Conflict(new { code = "OPERATIONS_COST_SNAPSHOT_OR_ALLOCATION_INVALID" });
             if (input.Status == "ADDITIONAL")
-                return await SaveAdditional(id, lineId, input, operation, snapshot, actor.Value, http, access, db, ct);
+            {
+                var result = await SaveAdditional(id, lineId, input, operation, snapshot, actor.Value, http, access, db, ct);
+                if (result is IStatusCodeHttpResult { StatusCode: 200 }) await tx.CommitAsync(ct);
+                return result;
+            }
             if (input.Additional is not null) return Results.BadRequest(new { code = "OPERATIONS_COST_STATUS_INVALID" });
             var lines = OperationsCommercialSnapshotReader.Costs(snapshot.SnapshotJson, false)
                 .Where(row => Guid.TryParse(row.Id, out var parsed) && parsed == lineId).ToArray();
             if (lines.Length != 1 || !ValidLine(lines[0])) return Results.BadRequest(new { code = "OPERATIONS_COST_LINE_INVALID" });
             var row = lines[0];
-            var area = OperationsCostRevisionReference.IsPickup(row) ? "ORIGIN" : OperationsCostOwnership.Area(row.CostDetailType);
-            var allCosts = await access.CanValidateAllCostsAsync(id, http.User, ct);
-            Guid? stageId = null;
-            if (!allCosts)
-            {
-                var areas = await EditableAreas(db, operation, http, access, ct);
-                if (!TryLineStage(row, area, areas, out var assignedStageId)) return Results.Forbid();
-                stageId = assignedStageId;
-            }
+            var route = await OperationsCostResponsibility.LoadAsync(db, operation, http, access, ct);
+            var assignment = OperationsCostResponsibility.Resolve(row, route.Stages, route.Segments);
+            if (assignment is null || !assignment.Stage.CanValidate) return Results.Forbid();
+            var stageId = assignment.Stage.Id;
             if (input.Status is not ("MATCH" or "CHANGED")) return Results.BadRequest(new { code = "OPERATIONS_COST_STATUS_INVALID" });
             var amount = input.Status == "MATCH" ? row.CostAmount : input.ActualAmount;
             var baseline = new OperationsCostReconciliation.Baseline(row.CostAmount, row.CurrencyCode, row.ChargeBasis, row.Quantity);
@@ -217,7 +249,14 @@ public static class OperationsCostCheckEndpoints
             if (check is not null && check.Status == evaluated.Status && check.ActualAmount == evaluated.ActualAmount && check.Reason == reason)
                 return Results.Ok(new { operation.Version, duplicate = true });
             if (operation.Version != input.ExpectedVersion) return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" });
-            var before = check is null ? null : new { check.Status, check.ActualAmount, check.Difference, check.Reason };
+            var activeEvidence = await db.QuoteDiscrepancyReviews.AsNoTracking().Where(x => x.CaseId == id &&
+                x.CommercialRevision == snapshot.CommercialRevision && (x.Status == "PENDING_PRICING" || x.Status == "REVIEWING"))
+                .ToArrayAsync(ct);
+            if (activeEvidence.Any(x => ReadEvidence(x).Any(r => r.Field == "cost:" + row.Id)))
+                return Results.Conflict(new { code = "OPERATIONS_PRICING_REVIEW_ALREADY_OPEN" });
+            var before = check is null
+                ? new { Status = "PENDING", ActualAmount = row.CostAmount, Difference = (decimal?)null, Reason = (string?)null }
+                : new { check.Status, ActualAmount = (decimal?)check.ActualAmount, Difference = (decimal?)check.Difference, check.Reason };
             if (check is null)
             {
                 check = new OperationsCostCheck { CaseId = id, SnapshotId = snapshot.Id,
@@ -228,17 +267,28 @@ public static class OperationsCostCheckEndpoints
             check.QuotedAmount = row.CostAmount!.Value; check.ActualAmount = evaluated.ActualAmount!.Value;
             check.Difference = evaluated.Difference!.Value; check.Reason = reason;
             check.CheckedBy = actor.Value; check.CheckedAtUtc = DateTimeOffset.UtcNow;
-            OperationsDiscrepancyDecisions.RecordCostChange(db, check, http.User);
+            OperationsDiscrepancyDecisions.RecordCostChange(db, check, http.User, assignment.Stage.TeamId, assignment.Stage.Kind,
+                assignment.Stage.Country, assignment.Segment, assignment.Service, assignment.Stage.Team);
             operation.Version++; operation.UpdatedAtUtc = check.CheckedAtUtc;
-            OperationsAuditWriter.Case(db, id, stageId, actor.Value, "operations.cost.checked", before,
-                new { snapshotId = snapshot.Id, snapshot.CommercialRevision, area, caseWideLeadership = allCosts, check.LineId, check.Status, check.CurrencyCode,
+            var auditStage = await db.Set<OperationsCaseStage>().AnyAsync(x => x.CaseId == id && x.Id == stageId, ct)
+                ? stageId : (Guid?)null;
+            OperationsAuditWriter.Case(db, id, auditStage, actor.Value, CheckedAction, before,
+                new { snapshotId = snapshot.Id, snapshot.CommercialRevision, area = assignment.Stage.Kind, stageId, actorName = OperationsDiscrepancyDecisions.ActorName(http.User), assignment.Stage.TeamId, assignment.Stage.Country, assignment.SegmentId, assignment.ServiceId, check.LineId, check.Status, check.CurrencyCode,
                     check.QuotedAmount, check.ActualAmount, check.Difference, check.Reason });
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
                 JsonSerializer.Serialize(new { caseId = id, version = operation.Version })));
             try { await db.SaveChangesAsync(ct); }
             catch (DbUpdateException) { return Results.Conflict(new { code = "OPERATIONS_COST_CONCURRENT_UPDATE" }); }
+            await tx.CommitAsync(ct);
             return Results.Ok(new { operation.Version, duplicate = false });
         });
+    }
+
+    private static OperationsQuoteComparison.Row[] ReadEvidence(OperationsQuoteDiscrepancyReview review)
+    {
+        try { return JsonSerializer.Deserialize<OperationsQuoteComparison.Row[]>(review.DifferencesJson,
+            new JsonSerializerOptions(JsonSerializerDefaults.Web)) ?? []; }
+        catch (JsonException) { return []; }
     }
 
     // An additional line is an independent, idempotent cost-validation command.
