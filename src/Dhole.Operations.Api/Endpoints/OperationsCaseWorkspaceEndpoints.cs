@@ -809,6 +809,8 @@ public static class OperationsCaseWorkspaceEndpoints
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null || !OperationsCaseAccess.HasScope(http.User, "operations.origin.update") ||
                 !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
+            await OperationsStageChecklistGate.LockAsync(db, id, ct);
             var operation = await db.Cases.SingleOrDefaultAsync(x => x.Id == id, ct);
             var stage = await OriginStages(db, id, stageId).SingleOrDefaultAsync(ct);
             if (operation is null || stage is null) return Results.NotFound();
@@ -831,7 +833,7 @@ public static class OperationsCaseWorkspaceEndpoints
             OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.origin.weight.confirmed", before, after);
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
                 JsonSerializer.Serialize(new { caseId = id, stageId = stage.Id, version = operation.Version })));
-            try { await db.SaveChangesAsync(ct); }
+            try { await db.SaveChangesAsync(ct); await tx.CommitAsync(ct); }
             catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" }); }
             return Results.Ok(new { operation.Id, operation.Version, actualWeightKg = data["actualWeightKg"] });
         });
@@ -1673,6 +1675,8 @@ public static class OperationsCaseWorkspaceEndpoints
             if (actor is null ||
                 !OperationsCaseAccess.HasScope(http.User, "operations.origin.update") ||
                 !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
+            await OperationsStageChecklistGate.LockAsync(db, id, ct);
             var operation = await db.Cases.SingleOrDefaultAsync(x => x.Id == id, ct);
             var stage = await OriginStages(db, id, stageId).SingleOrDefaultAsync(ct);
             if (operation is null || stage is null) return Results.NotFound();
@@ -1687,7 +1691,7 @@ public static class OperationsCaseWorkspaceEndpoints
             if (!outcome.Changed) return Results.Ok(new { progress.StatusCode, progress.Version });
             operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
             operation.Version++;
-            try { await db.SaveChangesAsync(ct); }
+            try { await db.SaveChangesAsync(ct); await tx.CommitAsync(ct); }
             catch (DbUpdateConcurrencyException)
             {
                 return Results.Conflict(new { code = "ORIGIN_VERSION_CONFLICT" });

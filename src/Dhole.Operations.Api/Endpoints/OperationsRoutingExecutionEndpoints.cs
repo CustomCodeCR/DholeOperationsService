@@ -129,7 +129,7 @@ public static class OperationsRoutingExecutionEndpoints
             if(operation.Version!=input.ExpectedCaseVersion || stage.Version!=input.ExpectedStageVersion)
                 return Results.Conflict(new {code="OPERATIONS_CASE_VERSION_CONFLICT"});
             if(!await OperationsRoutingExecutionStore.CurrentAsync(db,operation,route,ct) ||
-                !await OperationsRoutingExecutionStore.TeamsValidAsync(db,operation.CompanyId,[stage.TeamId!.Value],ct))
+                (stage.TeamId is not Guid stageTeam || !await OperationsRoutingExecutionStore.TeamsValidAsync(db,operation.CompanyId,[stageTeam],ct)))
                 return Results.Conflict(new {code="ROUTING_PLAN_REVIEW_REQUIRED"});
             var checks=ReadChecks(stage);
             var now=DateTimeOffset.UtcNow;
@@ -143,6 +143,8 @@ public static class OperationsRoutingExecutionEndpoints
                 var eligibility = http.RequestServices.GetService<IOperationsAssignmentEligibility>();
                 if (eligibility is null || !await eligibility.IsEligibleAsync(user, ct))
                     return Results.Conflict(new { code = "OPERATIONS_OPERATOR_INELIGIBLE" });
+                if (stage.AssigneeId == user)
+                    return Results.Ok(new { caseId = id, caseVersion = operation.Version, stageVersion = stage.Version, duplicate = true });
                 stage.AssigneeId=user;
             }
             else if(input.Action=="CHECK")
@@ -154,6 +156,7 @@ public static class OperationsRoutingExecutionEndpoints
                 if(checks[index].CompletedBy is not null) return Results.Conflict(new {code="ROUTING_CHECK_ALREADY_COMPLETED"});
                 checks[index]=checks[index] with { Evidence=input.Evidence.Trim(),CompletedBy=actor,CompletedAt=now,ActualAt=input.ActualAt };
                 stage.ChecklistJson=JsonSerializer.Serialize(checks);
+                stage.Status = "IN_PROGRESS";
             }
             else
             {
@@ -161,15 +164,17 @@ public static class OperationsRoutingExecutionEndpoints
                     return Results.Conflict(new {code="OPERATIONS_COMMERCIAL_REVIEW_REQUIRED"});
                 if (stage.ManagementValidationPending)
                     return Results.Conflict(new {code="OPERATIONS_MANAGEMENT_VALIDATION_PENDING"});
-                var manual = await db.CaseTasks.Where(t => t.CaseId == id && t.CaseStageId == stage.Id &&
-                    t.RuleCode == null && t.IsBlocking && (t.Status == "PENDING" || t.Status == "IN_PROGRESS") &&
-                    (t.OwnerTeamId == null || t.OwnerTeamId == stage.TeamId)).Select(t => t.Title).ToArrayAsync(ct);
+                var manualTasks = await db.CaseTasks.AsNoTracking().Where(t => t.CaseId == id && t.RuleCode == null &&
+                    (t.CaseStageId == stage.Id && (t.OwnerTeamId == null || t.OwnerTeamId == stage.TeamId) ||
+                     t.CaseStageId == null && t.OwnerTeamId == stage.TeamId)).ToArrayAsync(ct);
+                var manual = OperationsStageChecklistPolicy.Pending([], manualTasks);
                 var pending = OperationsRoutingExecutionPolicy.Pending(checks).Concat(manual).ToArray();
                 if(pending.Length>0) return Results.Conflict(new {code="OPERATIONS_STAGE_CHECKLIST_INCOMPLETE",pendingCodes=pending});
                 var next=await db.RoutingExecutionStages.SingleOrDefaultAsync(s=>s.CaseId==id && s.Sequence==stage.Sequence+1 && s.Status=="PENDING",ct);
                 if(next is null && await db.RoutingExecutionStages.AnyAsync(s=>s.CaseId==id && s.Sequence>stage.Sequence && s.Status=="PENDING",ct))
                     return Results.Conflict(new {code="ROUTING_SEQUENCE_INVALID"});
-                if(next is not null && !await OperationsRoutingExecutionStore.TeamsValidAsync(db,operation.CompanyId,[next.TeamId!.Value],ct))
+                if(next is not null && (next.TeamId is not Guid nextTeam ||
+                    !await OperationsRoutingExecutionStore.TeamsValidAsync(db,operation.CompanyId,[nextTeam],ct)))
                     return Results.Conflict(new {code="ROUTING_TEAM_REVIEW_REQUIRED"});
                 checks=checks.Select(c=>c.TransitionOnly ? c with {CompletedBy=actor,CompletedAt=now,Evidence="TRANSFER_COMMITTED"} : c).ToArray();
                 stage.ChecklistJson=JsonSerializer.Serialize(checks);
@@ -185,7 +190,8 @@ public static class OperationsRoutingExecutionEndpoints
                 else route.State="COMPLETED";
                 await db.SaveChangesAsync(ct);
                 await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);
-                if(next is null) await OperationsRoutingExecutionStore.QueueFinanceAsync(db,operation,actor.Value,ct);
+                if (next is null && await OperationsRoutingExecutionStore.QueueFinanceAsync(db, operation, actor.Value, ct) is Guid finance)
+                    await http.RequestServices.GetRequiredService<AssignStageHandler>().HandleAsync(new(id, finance, actor.Value), ct);
             }
             stage.Version++; route.Version++;
             OperationsAuditWriter.Case(db,id,stage.Id,actor.Value,"operations.routing.stage."+input.Action.ToLowerInvariant(),null,

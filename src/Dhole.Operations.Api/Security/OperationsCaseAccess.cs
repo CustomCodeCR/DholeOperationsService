@@ -309,7 +309,7 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
         if (await IsCaseLeadershipAsync(stage.CaseId, user, ct)) return true;
         return stage.Status != "PENDING" && await db.TeamMembers.AnyAsync(m => m.TeamId == stage.TeamId &&
             m.UserId == actor && m.Team.IsActive && db.Cases.Any(c => c.Id == stage.CaseId && c.CompanyId == m.Team.CompanyId) &&
-            (m.IsSupervisor || stage.AssigneeId == actor), ct);
+            (m.IsSupervisor && (!write || m.IsAvailable) || stage.AssigneeId == actor), ct);
     }
 
     internal IQueryable<OperationsCaseStage> FilterReadableStageInstances(ClaimsPrincipal user, Guid? company)
@@ -431,7 +431,13 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
                  (m.RoleCode == OperationsTeamResponsibility.OriginSupervisor && m.Team.DepartmentCode == "COORDINACION_ORIGEN"))), ct);
     }
 
-    public async Task<bool> CanEditAssignedStageAsync(Guid stageId, ClaimsPrincipal user, CancellationToken ct)
+    public Task<bool> CanEditAssignedStageAsync(Guid stageId, ClaimsPrincipal user, CancellationToken ct) =>
+        CanActOnAssignedStageAsync(stageId, user, false, ct);
+
+    internal Task<bool> CanPlanAssignedStageAsync(Guid stageId, ClaimsPrincipal user, CancellationToken ct) =>
+        CanActOnAssignedStageAsync(stageId, user, true, ct);
+
+    private async Task<bool> CanActOnAssignedStageAsync(Guid stageId, ClaimsPrincipal user, bool planning, CancellationToken ct)
     {
         var actor = UserId(user);
         if (actor is null || !HasScope(user, "operations.case.read")) return false;
@@ -445,7 +451,9 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
         var mayReviewAperture = HasScope(user, "operations.aperture.validation.review");
         var global = HasGlobalCaseAccess(user);
         return await db.CaseStages.AsNoTracking().AnyAsync(s =>
-            s.Id == stageId && s.Status != "COMPLETED" && s.Status != "SKIPPED" && s.Status != "CANCELLED" &&
+            s.Id == stageId && (s.Status == "READY" || s.Status == "IN_PROGRESS" ||
+                s.Status == "PENDING_VALIDATION" || s.Status == "CHANGES_REQUIRED" ||
+                planning && (s.Status == "PENDING" || s.Status == "WAITING_ARRIVAL")) &&
             (s.DepartmentCode == "APERTURAS" || s.DepartmentCode == "DOCUMENTACION" || s.DepartmentCode == "FINANZAS" ||
                 !db.RoutingExecutions.Any(r => r.CaseId == s.CaseId && r.State != "PREPARED")) &&
             visible.Any(c => c.Id == s.CaseId && c.Status != "CANCELLED" && c.Status != "COMPLETED") &&

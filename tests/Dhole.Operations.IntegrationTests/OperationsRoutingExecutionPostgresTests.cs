@@ -383,7 +383,9 @@ public sealed class OperationsRoutingExecutionPostgresTests
     }
 
     [TestMethod]
-    public async Task ActivatedRepeatedHubsTransferAtomicallyWithRealOwnerAndChecklist()
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ActivatedRepeatedHubsTransferAtomicallyWithRealOwnerAndChecklist(bool authUnavailable)
     {
         var connection=Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
         if(string.IsNullOrWhiteSpace(connection)) Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
@@ -409,7 +411,10 @@ public sealed class OperationsRoutingExecutionPostgresTests
             DepartmentCode="PANAMA",Kind="HUB",TeamId=team.Id,ChecklistJson=checks};
         var second=new OperationsRoutingExecutionStage {CaseId=operation.Id,PlanStageId=Guid.NewGuid(),Sequence=2,
             DepartmentCode="PANAMA",Kind="HUB",TeamId=team.Id,ChecklistJson=checks};
-        db.AddRange(team,operation,snapshot,route,first,second,new OperationsCaseQuoteLink{
+        var financeTeam = new OperationsTeam { CompanyId = company, DepartmentCode = "FINANZAS", Name = "Finanzas",
+            Members = [new() { UserId = actor, CapacityPoints = 5 }] };
+        var documentation = new OperationsCaseStage { CaseId = operation.Id, Status = "COMPLETED", DepartmentCode = "DOCUMENTACION" };
+        db.AddRange(team,operation,snapshot,route,first,second,financeTeam,documentation,new OperationsCaseQuoteLink{
             CaseId=operation.Id,QuoteId=quote,QuoteOptionId=option,QuoteNumber="QA",IsPrimary=true,Status="ACCEPTED",
             SnapshotVersion=1,LinkedBy=actor});
         await db.SaveChangesAsync();
@@ -434,7 +439,9 @@ public sealed class OperationsRoutingExecutionPostgresTests
             new Claim(ClaimTypes.NameIdentifier,actor.ToString()),new Claim("company_id",companyId.ToString()),
             new Claim("scope","operations.case.read operations.destination.read operations.destination.update operations.destination.pa operations.workflow.transfer dhole.operations.collaboration.complete-task")
         },"integration-test"));
-        using var provider = new ServiceCollection().AddSingleton<IOperationsAssignmentEligibility, EligibleOperators>().BuildServiceProvider();
+        IOperationsAssignmentEligibility financeEligibility = authUnavailable ? new UnavailableOperators(true) : new EligibleOperators();
+        using var provider = new ServiceCollection().AddSingleton<IOperationsAssignmentEligibility, EligibleOperators>()
+            .AddSingleton(new AssignStageHandler(new OperationsCaseStore(db, financeEligibility))).BuildServiceProvider();
         var access=new OperationsCaseAccess(db);var http=new DefaultHttpContext {User=User(company), RequestServices=provider};
         Assert.IsTrue(await access.CanReadAsync(operation.Id,http.User,CancellationToken.None));
         Assert.IsFalse(await access.CanReadAsync(operation.Id,User(Guid.NewGuid()),CancellationToken.None));
@@ -448,10 +455,20 @@ public sealed class OperationsRoutingExecutionPostgresTests
         var check=await OperationsRoutingExecutionEndpoints.CommandAsync(operation.Id,first.Id,
             new(operation.Version,first.Version,Guid.NewGuid(),"CHECK","CHECK","Confirmed"),http,db,access,CancellationToken.None);
         Assert.AreEqual(200,((IStatusCodeHttpResult)check).StatusCode);
-        var advanced=await OperationsRoutingExecutionEndpoints.CommandAsync(operation.Id,first.Id,Advance(),http,db,access,CancellationToken.None);
-        Assert.AreEqual(200,((IStatusCodeHttpResult)advanced).StatusCode);
+        var competingCommand = Advance() with { RequestId = Guid.NewGuid() };
+        await using var concurrentDb = new OperationsDbContext(new DbContextOptionsBuilder<OperationsDbContext>().UseNpgsql(connection).Options);
+        var responses = await Task.WhenAll(
+            OperationsRoutingExecutionEndpoints.CommandAsync(operation.Id, first.Id, Advance(), http, db, access, CancellationToken.None),
+            OperationsRoutingExecutionEndpoints.CommandAsync(operation.Id, first.Id, competingCommand, http, concurrentDb,
+                new OperationsCaseAccess(concurrentDb), CancellationToken.None));
+        CollectionAssert.AreEquivalent(new[] { 200, 409 }, responses.Cast<IStatusCodeHttpResult>()
+            .Select(x => x.StatusCode!.Value).ToArray());
+        await db.Entry(first).ReloadAsync();
+        await db.Entry(second).ReloadAsync();
+        await db.Entry(operation).ReloadAsync();
+        await db.Entry(route).ReloadAsync();
         Assert.AreEqual("COMPLETED",first.Status); Assert.AreEqual("READY",second.Status); Assert.AreEqual(actor,second.AssigneeId);
-        var replay=await OperationsRoutingExecutionEndpoints.CommandAsync(operation.Id,first.Id,Advance(),http,db,access,CancellationToken.None);
+        var replay=await OperationsRoutingExecutionEndpoints.CommandAsync(operation.Id,first.Id,Advance() with { RequestId = first.TransferRequestId!.Value },http,db,access,CancellationToken.None);
         Assert.AreEqual(200,((IStatusCodeHttpResult)replay).StatusCode);
         Assert.IsFalse(await access.CanEditAssignedStageAsync(first.Id, http.User, CancellationToken.None));
         Assert.IsTrue(await access.CanEditAssignedStageAsync(second.Id, http.User, CancellationToken.None));
@@ -460,7 +477,35 @@ public sealed class OperationsRoutingExecutionPostgresTests
         Assert.AreEqual(second.Id, facet.StageId);
         Assert.AreEqual(actor, facet.OperatorId);
         Assert.IsFalse(await db.CaseStages.AnyAsync(s=>s.CaseId==operation.Id && s.DepartmentCode=="PANAMA"));
-        Assert.IsTrue(await db.CaseAuditEntries.AnyAsync(a=>a.CaseId==operation.Id && a.ActionCode=="operations.routing.stage.advance"));
+        Assert.AreEqual(1, await db.CaseAuditEntries.CountAsync(a => a.CaseId == operation.Id && a.ActionCode == "operations.routing.stage.advance"));
+
+        var task = new OperationsCaseTask { CaseId = operation.Id, CaseStageId = second.Id, OwnerTeamId = team.Id,
+            IsBlocking = true, Status = "PENDING", Title = "Revisar recepción" };
+        db.Add(task);
+        await db.SaveChangesAsync();
+        static void AssertStatus(IResult result, int status) =>
+            Assert.AreEqual(status, ((IStatusCodeHttpResult)result).StatusCode);
+        var command = new OperationsRoutingExecutionEndpoints.StageCommand(operation.Version, second.Version, Guid.NewGuid(), "CHECK", "CHECK", "Recepción confirmada");
+        AssertStatus(await OperationsRoutingExecutionEndpoints.CommandAsync(operation.Id, second.Id, command, http, db, access, CancellationToken.None), 200);
+        Assert.AreEqual("IN_PROGRESS", second.Status);
+        var finish = command with { Action = "ADVANCE", ExpectedCaseVersion = operation.Version, ExpectedStageVersion = second.Version };
+        AssertStatus(await OperationsRoutingExecutionEndpoints.CommandAsync(operation.Id, second.Id, finish, http, db, access, CancellationToken.None), 409);
+        Assert.IsFalse(await db.CaseStages.AnyAsync(s => s.CaseId == operation.Id && s.DepartmentCode == "FINANZAS"));
+        task.Status = "COMPLETED";
+        await db.SaveChangesAsync();
+        AssertStatus(await OperationsRoutingExecutionEndpoints.CommandAsync(operation.Id, second.Id, finish, http, db, access, CancellationToken.None), 200);
+        var finance = await db.CaseStages.AsNoTracking().SingleAsync(s => s.CaseId == operation.Id && s.DepartmentCode == "FINANZAS");
+        Assert.AreEqual("READY", finance.Status);
+        Assert.AreEqual(financeTeam.Id, finance.TeamId);
+        Assert.AreEqual("COMPLETED", route.State);
+        Assert.AreEqual(authUnavailable ? 0 : 1, await db.StageAssignments.CountAsync(a => a.CaseStageId == finance.Id && a.ReleasedAtUtc == null));
+        if (authUnavailable)
+        {
+            Assert.IsTrue(await db.CaseAuditEntries.AnyAsync(a => a.CaseStageId == finance.Id &&
+                a.ActionCode == "operations.workflow.assignment.pending" && a.AfterJson!.Contains("AUTH_UNAVAILABLE")));
+            await new OperationsCaseStore(db, new EligibleOperators()).AssignStageAsync(new(operation.Id, finance.Id, actor), CancellationToken.None);
+            Assert.AreEqual(1, await db.StageAssignments.CountAsync(a => a.CaseStageId == finance.Id && a.ReleasedAtUtc == null));
+        }
     }
 
     [TestMethod]

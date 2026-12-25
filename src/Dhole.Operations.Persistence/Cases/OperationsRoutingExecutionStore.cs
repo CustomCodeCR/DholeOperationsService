@@ -108,8 +108,7 @@ public static class OperationsRoutingExecutionStore
     public static async Task RetryOperatorAsync(OperationsDbContext db, Guid caseId, IOperationsAssignmentEligibility eligibility, CancellationToken ct)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
-        var key = "operations-collaboration:" + caseId.ToString("N");
-        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0));", ct);
+        await OperationsChecklistSynchronizer.LockAsync(db, caseId, ct);
         var route = await db.RoutingExecutions.SingleOrDefaultAsync(r => r.CaseId == caseId && r.State == "ACTIVE", ct);
         var stage = await db.RoutingExecutionStages.SingleOrDefaultAsync(s => s.CaseId == caseId && (s.Status == "READY" || s.Status == "IN_PROGRESS") && s.AssigneeId == null, ct);
         var operation = await db.Cases.SingleOrDefaultAsync(c => c.Id == caseId && c.Status != "CANCELLED" && c.Status != "COMPLETED", ct);
@@ -335,14 +334,16 @@ public static class OperationsRoutingExecutionStore
             JsonSerializer.Serialize(new { caseId = operation.Id, version = operation.Version+1, companyId = operation.CompanyId })));
         return null;
     }
-    public static async Task QueueFinanceAsync(OperationsDbContext db, OperationsCase operation, Guid actor, CancellationToken ct)
+    public static async Task<Guid?> QueueFinanceAsync(OperationsDbContext db, OperationsCase operation, Guid actor, CancellationToken ct)
     {
-        if (!await db.RoutingExecutions.AnyAsync(r => r.CaseId == operation.Id && r.State == "COMPLETED",ct)) return;
+        if (!await db.RoutingExecutions.AnyAsync(r => r.CaseId == operation.Id && r.State == "COMPLETED",ct)) return null;
         var stages = await db.CaseStages.Where(s => s.CaseId == operation.Id).ToListAsync(ct);
         if (!stages.Any(s => s.DepartmentCode == "DOCUMENTACION" && s.Status == "COMPLETED") ||
-            stages.Any(s => s.DepartmentCode == "FINANZAS" || s.Status is not ("COMPLETED" or "SKIPPED"))) return;
+            stages.Any(s => s.DepartmentCode == "FINANZAS" || s.Status is not ("COMPLETED" or "SKIPPED" or "CANCELLED"))) return null;
         var finance = new OperationsCaseStage { CaseId = operation.Id, DepartmentCode = "FINANZAS", Status = "PENDING" };
         db.Set<OperationsCaseStage>().Add(finance);
         OperationsAuditWriter.Case(db,operation.Id,finance.Id,actor,"operations.workflow.stage.queued",null,new {finance.DepartmentCode});
+        await db.SaveChangesAsync(ct);
+        return finance.Id;
     }
 }

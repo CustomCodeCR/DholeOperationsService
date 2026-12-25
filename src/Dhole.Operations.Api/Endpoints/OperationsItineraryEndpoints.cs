@@ -63,6 +63,17 @@ public static class OperationsItineraryEndpoints
         catch (JsonException) { return []; }
     }
 
+    private static Dictionary<Guid, (OperationsRoutingExecutionStage Owner, OperationsRoutingExecutionStage Dates)> RoutingLegs(
+        IEnumerable<OperationsCaseStage> stages) =>
+        stages.OfType<OperationsRoutingExecutionStage>().Where(s => s.Status is "READY" or "IN_PROGRESS" or "COMPLETED")
+            .Select(s => (Stage: s, Plan: JsonSerializer.Deserialize<DynamicRoutingStage>(s.PlanJson)))
+            .Where(x => x.Plan?.LegId is not null).GroupBy(x => x.Plan!.LegId!.Value)
+            .ToDictionary(g => g.Key, g =>
+            {
+                var ordered = g.OrderBy(x => x.Stage.Sequence).Select(x => x.Stage).ToArray();
+                return (ordered.FirstOrDefault(x => x.Status != "COMPLETED") ?? ordered[^1], ordered[0]);
+            });
+
     public static IEndpointRouteBuilder MapOperationsItineraryEndpoints(this IEndpointRouteBuilder app)
     {
         var api = app.MapGroup("/api/operations").RequireAuthorization();
@@ -78,7 +89,10 @@ public static class OperationsItineraryEndpoints
             if (!Enabled(config)) return Results.Ok(new { caseId = id, caseVersion = operation.Version, enabled = false,
                 transit = Array.Empty<object>(), destinations = Array.Empty<object>() });
 
-            var stages = await db.CaseStages.AsNoTracking().Where(s => s.CaseId == id && s.Status != "SKIPPED").ToArrayAsync(ct);
+            var stages = await db.StageInstances.AsNoTracking().Where(s => s.CaseId == id && s.Status != "SKIPPED").ToArrayAsync(ct);
+            var routed = RoutingLegs(stages);
+            var routedOwners = routed.ToDictionary(x => x.Key, x => x.Value.Owner);
+            var dynamicExecution = await OperationsRoutingExecutionStore.OwnsExecutionAsync(db, id, ct);
             var authorized = new HashSet<Guid>();
             foreach (var stage in stages)
                 if (await access.CanReadStageInstanceAsync(id, stage.Id, http.User, ct))
@@ -91,6 +105,10 @@ public static class OperationsItineraryEndpoints
             if (workflowEnabled && Has(http, "operations.destination.update"))
                 foreach (var stage in stages.Where(s => authorized.Contains(s.Id) && OperationsItineraryPolicy.DestinationCountry(s.DepartmentCode) != null && s.Status is ("READY" or "IN_PROGRESS")))
                     if (await access.CanEditAssignedStageAsync(stage.Id, http.User, ct)) editableDestinations.Add(stage.Id);
+            var editableRouting = new HashSet<Guid>();
+            foreach (var owner in routedOwners.Values.DistinctBy(s => s.Id))
+                if (authorized.Contains(owner.Id) && await access.CanEditAssignedStageAsync(owner.Id, http.User, ct))
+                    editableRouting.Add(owner.Id);
             var documentation = stages.SingleOrDefault(s => s.DepartmentCode == "DOCUMENTACION");
             var canCompleteDocumentation = workflowEnabled && documentation != null && documentation.Status is ("READY" or "IN_PROGRESS") &&
                 Has(http, "operations.document.manage") && await access.CanEditAssignedStageAsync(documentation.Id, http.User, ct);
@@ -100,7 +118,37 @@ public static class OperationsItineraryEndpoints
                     (s.Status is "READY" or "IN_PROGRESS")))
                     if (await access.CanEditAssignedStageAsync(stage.Id, http.User, ct)) editableTransit.Add(stage.Id);
             var legs = await db.ItineraryLegs.AsNoTracking().Where(x => x.CaseId == id && x.Status != "CANCELLED").OrderBy(x => x.Sequence).ToArrayAsync(ct);
-            var canRevisePlan = canPrepare && Has(http, "dhole.operations.itinerary.save-draft") &&
+            if (dynamicExecution)
+            {
+                var saved = await db.RoutingExecutions.AsNoTracking().Where(r => r.CaseId == id)
+                    .Select(r => r.PlanJson).SingleAsync(ct);
+                if (JsonSerializer.Deserialize<DynamicRoutingPlan>(saved) is { } route)
+                {
+                    var additional = route.Segments.Where(seg => routed.ContainsKey(seg.Id) && legs.All(l => l.Id != seg.Id))
+                        .Select(seg =>
+                        {
+                            var (owner, dates) = routed[seg.Id];
+                            var facts = JsonSerializer.Deserialize<DynamicRoutingStage>(dates.PlanJson)!;
+                            string Label(Guid location, string country) =>
+                                route.Stages.FirstOrDefault(s => s.LocationId == location)?.LocationLabel ?? country;
+                            return new OperationsItineraryLeg
+                            {
+                                Id = seg.Id, CaseId = id, Sequence = seg.Sequence, TransportCode = seg.Transport,
+                                FromLocationId = seg.FromLocationId, ToLocationId = seg.ToLocationId,
+                                FromCountryCode = seg.FromCountry, ToCountryCode = seg.ToCountry,
+                                FromLabel = Label(seg.FromLocationId, seg.FromCountry), ToLabel = Label(seg.ToLocationId, seg.ToCountry),
+                                TransitStageId = owner.Id, Version = dates.Version,
+                                Status = owner.Status == "COMPLETED" ? "COMPLETED" : "IN_PROGRESS",
+                                PlannedDepartureAtUtc = facts.PlannedStart, PlannedArrivalAtUtc = facts.PlannedEnd,
+                                EstimatedDepartureAtUtc = facts.EstimatedStart, EstimatedArrivalAtUtc = facts.EstimatedEnd,
+                                EstimatedDepartureOffsetMinutes = facts.EstimatedStartOffsetMinutes,
+                                EstimatedArrivalOffsetMinutes = facts.EstimatedEndOffsetMinutes
+                            };
+                        });
+                    legs = legs.Concat(additional).OrderBy(l => l.Sequence).ToArray();
+                }
+            }
+            var canRevisePlan = !dynamicExecution && canPrepare && Has(http, "dhole.operations.itinerary.save-draft") &&
                 legs.Length > 0 && legs.All(OperationsItineraryEditPolicy.CanReviseSharedDraft);
             var actualScope = Has(http, "dhole.operations.itinerary.confirm-actuals");
             var originCompleted = stages.Any(s => s.DepartmentCode == "COORDINACION_ORIGEN" && s.Status == "COMPLETED");
@@ -113,16 +161,19 @@ public static class OperationsItineraryEndpoints
             OperationsItineraryCalendarPolicy.SeedMissing(opening, legs);
             var shipment = OperationsWorkflow2027Endpoints.Shipment(operation);
             var regionalHub = OperationsRegionalHubPolicy.IsRoute(legs, shipment);
-            Guid OwnerId(OperationsItineraryLeg leg) => OperationsPanamaHandoffPolicy.EffectiveOwnerStageId(leg, legs, regionalHub, now);
-            string OwnerDepartment(OperationsItineraryLeg leg) => OperationsPanamaHandoffPolicy.EffectiveOwnerDepartment(leg, legs, regionalHub, now);
+            Guid OwnerId(OperationsItineraryLeg leg) => routedOwners.GetValueOrDefault(leg.Id)?.Id ??
+                OperationsPanamaHandoffPolicy.EffectiveOwnerStageId(leg, legs, regionalHub, now);
+            string OwnerDepartment(OperationsItineraryLeg leg) => routedOwners.GetValueOrDefault(leg.Id)?.DepartmentCode ??
+                OperationsPanamaHandoffPolicy.EffectiveOwnerDepartment(leg, legs, regionalHub, now);
             bool HubOwns(OperationsItineraryLeg leg) => OwnerDepartment(leg) != "TRANSITO";
-            bool CanEditLeg(OperationsItineraryLeg leg) => HubOwns(leg)
+            bool CanEditLeg(OperationsItineraryLeg leg) => dynamicExecution ? editableRouting.Contains(OwnerId(leg)) : HubOwns(leg)
                 ? workflowEnabled && OperationsWorkflow2027Endpoints.HasHubRoadAccess(http, OwnerDepartment(leg)) &&
                   editableDestinations.Contains(OwnerId(leg)) && stages.Any(s => s.Id == OwnerId(leg) && s.DepartmentCode == OwnerDepartment(leg))
                 : editableTransit.Contains(leg.TransitStageId);
             string? ActualBlock(OperationsItineraryLeg leg)
             {
                 if (!workflowEnabled) return "OPERATIONS_WORKFLOW_DISABLED";
+                if (dynamicExecution) return "ROUTING_USE_DYNAMIC_EXECUTION";
                 if (!actualScope || !CanEditLeg(leg) ||
                     operation.Status is not ("ACTIVE" or "OPEN" or "APERTURA_VALIDADA")) return "OPERATIONS_ACTUAL_NOT_AUTHORIZED";
                 if (leg.ActualDepartureAtUtc.HasValue)
@@ -133,7 +184,7 @@ public static class OperationsItineraryEndpoints
                     previous?.ActualArrivalAtUtc, leg.Sequence == 1, previous?.DestinationKind == "NONE" || previous?.DestinationExecutionJson != null,
                     originCompleted, now, now);
             }
-            bool CanLinkConsolidation(OperationsItineraryLeg leg) => (CanEditLeg(leg) || sharedPlanner) &&
+            bool CanLinkConsolidation(OperationsItineraryLeg leg) => !dynamicExecution && (CanEditLeg(leg) || sharedPlanner) &&
                 (Has(http, "dhole.operations.consolidation-itineraries.link-case") &&
                 Has(http, "dhole.operations.consolidation-itineraries.view")) &&
                 OperationsConsolidationSchedulePolicy.LegScheduleModality(shipment, leg) != null &&
@@ -143,7 +194,7 @@ public static class OperationsItineraryEndpoints
                 Has(http, "dhole.operations.itinerary.edit-estimates") &&
                 (CanEditLeg(leg) || sharedPlanner) && leg.Status is not ("COMPLETED" or "CANCELLED") &&
                 operation.Status is not ("COMPLETED" or "CANCELLED");
-            bool CanEditAirline(OperationsItineraryLeg leg) => leg.TransportCode == "AIR" && CanEditEstimate(leg);
+            bool CanEditAirline(OperationsItineraryLeg leg) => !dynamicExecution && leg.TransportCode == "AIR" && CanEditEstimate(leg);
             object ProjectLeg(OperationsItineraryLeg x, bool execution) => new {
                     x.Id, x.Sequence, x.TransportCode, x.FromLocationId, x.ToLocationId, x.FromLabel, x.ToLabel,
                     x.FromCountryCode, x.ToCountryCode, x.Status, x.Version,
@@ -167,7 +218,7 @@ public static class OperationsItineraryEndpoints
                     actualTransit = OperationsOriginTransitDuration.Calculate(x.ActualDepartureAtUtc?.ToString("O"), x.ActualArrivalAtUtc?.ToString("O")),
                     arrivalDeviationDays = OperationsTransitMetrics.ArrivalDeviationDays(x.PlannedArrivalAtUtc, x.ActualArrivalAtUtc, x.EstimatedArrivalAtUtc)
                 };
-            var transit = legs.Where(x => HubOwns(x)
+            var transit = legs.Where(x => dynamicExecution ? routedOwners.ContainsKey(x.Id) && authorized.Contains(OwnerId(x)) : HubOwns(x)
                     ? Has(http, "operations.destination.read") && CountryGrant(http, x.FromCountryCode) &&
                       authorized.Contains(OwnerId(x)) && stages.Any(s => s.Id == OwnerId(x) && s.DepartmentCode == OwnerDepartment(x))
                     : (Has(http, "operations.transit.read") || Has(http, "operations.transit.manage")) &&
@@ -177,7 +228,7 @@ public static class OperationsItineraryEndpoints
             var sharedPlanningLegs = sharedPlanner ? legs.Select(x => ProjectLeg(x, false)).ToArray() : Array.Empty<object>();
             // No full itinerary, other-country location, provider, price or task
             // data is included in the country-specific projection.
-            var visibleDestinations = legs.Where(x => x.DestinationStageId.HasValue && (x.DestinationKind is "FINAL" or "ENTRY_TRANSFER") &&
+            var visibleDestinations = legs.Where(x => !dynamicExecution && x.DestinationStageId.HasValue && (x.DestinationKind is "FINAL" or "ENTRY_TRANSFER") &&
                 OperationsItineraryPolicy.CanReadDestination(x.ToCountryCode, Has(http, "operations.destination.read"),
                     CountryGrant(http, x.ToCountryCode), false, authorized.Contains(x.DestinationStageId.Value)) &&
                 stages.Any(s => s.Id == x.DestinationStageId && s.DepartmentCode == OperationsItineraryPolicy.DestinationDepartment(x.ToCountryCode))).ToArray();
@@ -212,10 +263,10 @@ public static class OperationsItineraryEndpoints
             // A case-authorized Transit reader needs route continuity even when
             // Panama owns an outgoing leg. This is a read-only summary, not a
             // grant to access destination profiles or mutate another stage.
-            var canReadRouteOverview = sharedPlanner ||
+            var canReadRouteOverview = sharedPlanner || routedOwners.Values.Any(s => authorized.Contains(s.Id)) ||
                 (Has(http, "operations.transit.read") && await access.CanReadTrackingStageAsync(id, "TRANSITO", http.User, ct)) ||
                 (Has(http, "operations.origin.read") && await access.CanReadTrackingStageAsync(id, "COORDINACION_ORIGEN", http.User, ct));
-            if (!canReadRouteOverview && Has(http, "operations.destination.read"))
+            if (!dynamicExecution && !canReadRouteOverview && Has(http, "operations.destination.read"))
                 foreach (var stage in stages)
                     if (OperationsItineraryPolicy.DestinationCountry(stage.DepartmentCode) is string country &&
                         CountryGrant(http, country) && await access.CanReadTrackingStageAsync(id, stage.DepartmentCode, http.User, ct))
@@ -242,7 +293,8 @@ public static class OperationsItineraryEndpoints
                 expectedHubRoute is { Length: 3 } && legs.Length == 2 &&
                 legs[0].ToCountryCode == "PA" && legs[1].FromCountryCode == "PA" &&
                 legs[0].TransportCode == "MARITIME" && legs[1].TransportCode == "ROAD";
-            var routeOverview = canReadRouteOverview ? legs.Select(x => new {
+            var routeOverview = canReadRouteOverview ? legs.Where(x => !dynamicExecution || sharedPlanner ||
+                routedOwners.ContainsKey(x.Id) && authorized.Contains(OwnerId(x))).Select(x => new {
                 x.Id, x.Sequence, x.TransportCode, x.FromLabel, x.ToLabel,
                 x.FromCountryCode, x.ToCountryCode, x.Status,
                 fromLocationId = canRevisePlan ? (Guid?)x.FromLocationId : null,
@@ -525,15 +577,44 @@ public static class OperationsItineraryEndpoints
                 var allLegs = await db.ItineraryLegs.Where(x => x.CaseId == id && x.Status != "CANCELLED").ToArrayAsync(ct);
                 var leg = allLegs.SingleOrDefault(x => x.Id == legId);
                 var operation = await db.Cases.SingleOrDefaultAsync(c => c.Id == id, ct);
-                if (leg is null || operation is null || operation.Status is "CANCELLED" or "COMPLETED" ||
-                    leg.Status is "COMPLETED" or "CANCELLED") return Results.Forbid();
+                if (operation is null || operation.Status is "CANCELLED" or "COMPLETED" ||
+                    leg?.Status is "COMPLETED" or "CANCELLED") return Results.Forbid();
                 var route = OperationsPanamaHandoffPolicy.Route(allLegs);
                 var now = DateTimeOffset.UtcNow;
                 var ordered = allLegs.OrderBy(l=>l.Sequence).ToArray();
                 var regionalHub = OperationsRegionalHubPolicy.IsRoute(ordered, OperationsWorkflow2027Endpoints.Shipment(operation));
-                var ownerId = OperationsPanamaHandoffPolicy.EffectiveOwnerStageId(leg, ordered, regionalHub, now);
-                var ownerDepartment = OperationsPanamaHandoffPolicy.EffectiveOwnerDepartment(leg, ordered, regionalHub, now);
-                var ownsExecution = (ownerDepartment != "TRANSITO" ? config.GetValue<bool>("OperationsWorkflow2027:Enabled") && OperationsWorkflow2027Endpoints.HasHubRoadAccess(http, ownerDepartment) :
+                var dynamicExecution = await OperationsRoutingExecutionStore.OwnsExecutionAsync(db, id, ct);
+                var (owner, dates) = dynamicExecution ? RoutingLegs(await db.RoutingExecutionStages
+                    .Where(s => s.CaseId == id).ToArrayAsync(ct)).GetValueOrDefault(legId) : default;
+                if (leg is null)
+                {
+                    if (owner is null || dates is null || !await access.CanEditAssignedStageAsync(owner.Id, http.User, ct))
+                        return Results.Forbid();
+                    if (operation.Version != input.ExpectedCaseVersion || dates.Version != input.ExpectedLegVersion)
+                        return Results.Conflict(new { code = "OPERATIONS_ITINERARY_VERSION_CONFLICT" });
+                    var plan = JsonSerializer.Deserialize<DynamicRoutingStage>(dates.PlanJson)!;
+                    if (!TryEstimate(input.Etd, plan.EstimatedStart, plan.EstimatedStartOffsetMinutes, out var plannedEtd, out var startOffset) ||
+                        !TryEstimate(input.Eta, plan.EstimatedEnd, plan.EstimatedEndOffsetMinutes, out var plannedEta, out var endOffset) ||
+                        !OperationsItineraryCalendarPolicy.Valid(OperationsItineraryCalendarPolicy.Date(plannedEtd ?? plan.PlannedStart, startOffset),
+                            OperationsItineraryCalendarPolicy.Date(plannedEta ?? plan.PlannedEnd, endOffset)))
+                        return Results.BadRequest(new { code = "OPERATIONS_ESTIMATES_INVALID" });
+                    var revised = plan with { EstimatedStart = plannedEtd, EstimatedEnd = plannedEta,
+                        EstimatedStartOffsetMinutes = startOffset, EstimatedEndOffsetMinutes = endOffset };
+                    if (revised == plan)
+                        return Results.Ok(new { caseId = id, legId, caseVersion = operation.Version, legVersion = dates.Version, changed = false });
+                    dates.PlanJson = JsonSerializer.Serialize(revised);
+                    dates.Version++;
+                    OperationsAuditWriter.Case(db, id, owner.Id, actor.Value, "operations.itinerary.estimates.updated",
+                        new { legId, plan.EstimatedStart, plan.EstimatedEnd }, new { legId, revised.EstimatedStart, revised.EstimatedEnd });
+                    await OperationsWorkflow2027Endpoints.Changed(db, operation, ct);
+                    await tx.CommitAsync(ct);
+                    return Results.Ok(new { caseId = id, legId, caseVersion = operation.Version, legVersion = dates.Version, changed = true });
+                }
+                var ownerId = owner?.Id ?? OperationsPanamaHandoffPolicy.EffectiveOwnerStageId(leg, ordered, regionalHub, now);
+                var ownerDepartment = owner?.DepartmentCode ?? OperationsPanamaHandoffPolicy.EffectiveOwnerDepartment(leg, ordered, regionalHub, now);
+                var ownsExecution = dynamicExecution
+                    ? owner is not null && await access.CanEditAssignedStageAsync(owner.Id, http.User, ct)
+                    : (ownerDepartment != "TRANSITO" ? config.GetValue<bool>("OperationsWorkflow2027:Enabled") && OperationsWorkflow2027Endpoints.HasHubRoadAccess(http, ownerDepartment) :
                     Has(http, "operations.transit.read") && Has(http, "operations.transit.update")) &&
                     await db.CaseStages.AsNoTracking().AnyAsync(s => s.Id == ownerId && s.CaseId == id &&
                     s.DepartmentCode == ownerDepartment && (s.Status == "READY" || s.Status == "IN_PROGRESS"), ct) &&

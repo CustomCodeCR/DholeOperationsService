@@ -167,8 +167,19 @@ public sealed class OperationsCargoRealtimePostgresTests
                 await Assert.ThrowsExactlyAsync<HubException>(()=>unauthorized.InvokeAsync("JoinCase",caseId,ct));
             }
             await Add(2);
+            await using var faultScope = services.CreateAsyncScope();
+            var faultDb = faultScope.ServiceProvider.GetRequiredService<OperationsDbContext>();
+            await faultDb.Database.ExecuteSqlRawAsync(
+                "ALTER TABLE operations.inbox_messages ADD CONSTRAINT test_transient_receipt_failure CHECK (false);", ct);
+            await db.StreamCreateConsumerGroupAsync(stream, group, "0-0", createStream: true);
             await publisher.StartAsync(ct);
             await consumer.StartAsync(ct);
+            await Until(async () => (await db.StreamPendingMessagesAsync(stream, group, 1, "owner"))
+                .Any(entry => entry.DeliveryCount >= 2));
+            Assert.IsEmpty(published);
+            Assert.AreEqual(0, await Receipts());
+            await faultDb.Database.ExecuteSqlRawAsync(
+                "ALTER TABLE operations.inbox_messages DROP CONSTRAINT test_transient_receipt_failure;", ct);
             await Until(async ()=>await Receipts()==1 && published.Count==1 && received.Contains(2));
             await client.StopAsync(ct);
             await consumer.StopAsync(ct); consumer.Dispose();

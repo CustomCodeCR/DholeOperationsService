@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "1.36.11",
-  "ecosystemVersion": "7.38.12",
-  "releaseId": "DH-20261225-OPERATIONS-P0-ROUTING-73812",
+  "version": "1.36.12",
+  "ecosystemVersion": "7.38.13",
+  "releaseId": "DH-20261225-OPERATIONS-P0-LIFECYCLE-73813",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261225-OPERATIONS-P0-ROUTING-73812"
+  "businessReleaseId": "DH-20261225-OPERATIONS-P0-LIFECYCLE-73813"
 }

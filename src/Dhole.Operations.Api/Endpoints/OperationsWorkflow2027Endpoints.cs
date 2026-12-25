@@ -1,6 +1,7 @@
 using System.Data;
 using System.Text.Json;
 using Dhole.Operations.Api.Integrations;
+using Dhole.Operations.Application.Cases;
 using Dhole.Operations.Api.Security;
 using Dhole.Operations.Domain.Models;
 using Dhole.Operations.Domain.Services;
@@ -65,7 +66,7 @@ public static class OperationsWorkflow2027Endpoints
                 _ => OperationsItineraryPolicy.DestinationCountry(stage.DepartmentCode) is string country &&
                     Has(http, "operations.destination.read") && Has(http, "operations.destination.update") && (CountryGrant(http, country) || stage.DepartmentCode == "DESTINO_CR" && Has(http, "operations.destination.regional-cr"))
             };
-            if (scoped && await access.CanEditAssignedStageAsync(stage.Id, http.User, ct)) return true;
+            if (scoped && await access.CanPlanAssignedStageAsync(stage.Id, http.User, ct)) return true;
         }
         return false;
     }
@@ -413,8 +414,12 @@ public static class OperationsWorkflow2027Endpoints
                 OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.documentation.completed", null,
                     new { evidence = input.Evidence.Trim(), stage.Version });
                 if (dynamicRoute is null) QueueFinanceIfReady(db, operation, stages, actor.Value);
-                else { await db.SaveChangesAsync(ct); await OperationsRoutingExecutionStore.QueueFinanceAsync(db,operation,actor.Value,ct); }
-                await Changed(db, operation, ct); await tx.CommitAsync(ct);
+                await Changed(db, operation, ct);
+                var finance = dynamicRoute is null ? stages.SingleOrDefault(s => s.DepartmentCode == "FINANZAS" && s.Status == "PENDING")?.Id :
+                    await OperationsRoutingExecutionStore.QueueFinanceAsync(db, operation, actor.Value, ct);
+                if (finance is Guid financeId)
+                    await http.RequestServices.GetRequiredService<AssignStageHandler>().HandleAsync(new(id, financeId, actor.Value), ct);
+                await tx.CommitAsync(ct);
                 return Results.Ok(new { caseId = id, caseVersion = operation.Version });
             }
             catch (DbUpdateConcurrencyException) { return Conflict(); }

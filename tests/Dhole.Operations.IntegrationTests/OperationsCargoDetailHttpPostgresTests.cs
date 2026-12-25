@@ -8,6 +8,7 @@ using Dhole.Operations.Api.Integrations;
 using Dhole.Operations.Api.Security;
 using Dhole.Operations.Application.Cases;
 using Dhole.Operations.Domain.Services;
+using Dhole.Operations.Domain.Models;
 using Dhole.Operations.Persistence;
 using Dhole.Operations.Persistence.Cases;
 using Microsoft.AspNetCore.Authentication;
@@ -322,6 +323,75 @@ public sealed class OperationsCargoDetailHttpPostgresTests
         Assert.AreEqual(secondSupplier.ToString(), opening["airlinesByLeg"]?[second.Id.ToString()]?["airlineId"]?.ToString());
         Assert.AreEqual(3, await seed.CaseAuditEntries.CountAsync(a => a.CaseId == operation.Id &&
             (a.ActionCode == "operations.origin.airline.updated" || a.ActionCode == "operations.itinerary.airline.updated")));
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task DynamicStagePersistsExactLegEstimatesThroughExistingRestContract(bool registered)
+    {
+        var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
+        if (string.IsNullOrWhiteSpace(connection)) Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
+        var actor = Guid.NewGuid();
+        var company = Guid.NewGuid();
+        var legId = Guid.NewGuid();
+        var from = Guid.NewGuid();
+        var to = Guid.NewGuid();
+        await using var db = new OperationsDbContext(new DbContextOptionsBuilder<OperationsDbContext>().UseNpgsql(connection).Options);
+        await db.Database.MigrateAsync();
+        var operation = new OperationsCase { CompanyId = company, CreatedBy = actor, ExecutiveUserId = actor,
+            Idtra = "QA" + Guid.NewGuid().ToString("N")[..24], ModalityCode = "LCL", Status = "ACTIVE" };
+        var team = new OperationsTeam { CompanyId = company, DepartmentCode = "TRANSITO", Name = "Tránsito",
+            Members = [new() { UserId = actor }] };
+        var plan = new DynamicRoutingStage(Guid.NewGuid(), 1, "TRANSIT", to, "Balboa", "PA", legId, "MARITIME", "LCL",
+            "TRANSITO", team.Id, team.Name, "PLANNED", null, null, null, null, null, false, null);
+        var stage = new OperationsRoutingExecutionStage { CaseId = operation.Id, TeamId = team.Id, AssigneeId = actor,
+            Kind = plan.Kind, Sequence = plan.Sequence, DepartmentCode = "TRANSITO", Status = "READY",
+            PlanStageId = plan.Id, PlanJson = JsonSerializer.Serialize(plan) };
+        db.AddRange(operation, team, stage, new OperationsRoutingExecution { CaseId = operation.Id, State = "ACTIVE",
+            PlanJson = JsonSerializer.Serialize(new DynamicRoutingPlan(operation.Id, operation.Version, [plan], [team.Id], [])
+            { Segments = [new(legId, 1, from, to, "CN", "PA", "MARITIME", "LCL", false)] }) });
+        if (registered)
+            db.Add(new OperationsItineraryLeg { Id = legId, CaseId = operation.Id, TransitStageId = stage.Id,
+                Sequence = 1, FromLocationId = from, ToLocationId = to, FromCountryCode = "CN", ToCountryCode = "PA",
+                FromLabel = "Shanghai", ToLabel = "Balboa", TransportCode = "MARITIME", CreatedBy = actor });
+        await db.SaveChangesAsync();
+
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Configuration["OperationsItinerary:Enabled"] = "true";
+        builder.Services.AddDbContext<OperationsDbContext>(o => o.UseNpgsql(connection));
+        builder.Services.AddScoped<OperationsCaseAccess>();
+        builder.Services.AddScoped<OperationsItineraryCatalog>();
+        builder.Services.AddScoped<OperationsOpeningCatalogValidator>();
+        builder.Services.AddSingleton<IOperationsAssignmentEligibility, TestEligibility>();
+        builder.Services.AddHttpClient();
+        builder.Services.AddAuthentication("test").AddScheme<AuthenticationSchemeOptions, TestAuth>("test", _ => {});
+        builder.Services.AddAuthorization();
+        await using var app = builder.Build();
+        app.UseAuthentication(); app.UseAuthorization();
+        app.MapOperationsItineraryEndpoints();
+        await app.StartAsync();
+        using var client = app.GetTestClient();
+        client.DefaultRequestHeaders.Authorization = new("Bearer", actor.ToString());
+        client.DefaultRequestHeaders.Add("X-QA-No-Role", "true");
+        client.DefaultRequestHeaders.Add("X-QA-Company", company.ToString());
+        client.DefaultRequestHeaders.Add("X-QA-Scopes", "operations.case.read operations.transit.read operations.transit.update dhole.operations.itinerary.view dhole.operations.itinerary.edit-estimates");
+        var path = $"/api/operations/cases/{operation.Id}/itinerary";
+        var before = await client.GetFromJsonAsync<JsonElement>(path);
+        var leg = before.GetProperty("transit").EnumerateArray().Single();
+        Assert.IsTrue(leg.GetProperty("canEditEstimates").GetBoolean());
+        var patch = new { expectedCaseVersion = operation.Version, expectedLegVersion = leg.GetProperty("version").GetInt64(),
+            etd = "2027-01-01", eta = "2027-01-03" };
+        using var saved = await client.PostAsJsonAsync(path + $"/{legId}/estimates", patch);
+        Assert.AreEqual(HttpStatusCode.OK, saved.StatusCode, await saved.Content.ReadAsStringAsync());
+        using var stale = await client.PostAsJsonAsync(path + $"/{legId}/estimates", patch);
+        Assert.AreEqual(HttpStatusCode.Conflict, stale.StatusCode);
+        var refreshed = await client.GetFromJsonAsync<JsonElement>(path);
+        var persisted = refreshed.GetProperty("transit").EnumerateArray().Single();
+        StringAssert.StartsWith(persisted.GetProperty("estimatedDepartureAtUtc").GetString(), "2027-01-01");
+        StringAssert.StartsWith(persisted.GetProperty("estimatedArrivalAtUtc").GetString(), "2027-01-03");
+        Assert.AreEqual(1, await db.CaseAuditEntries.CountAsync(a => a.CaseStageId == stage.Id && a.ActionCode == "operations.itinerary.estimates.updated"));
     }
 
     private sealed class AirlineStub(Guid first, Guid second) : HttpMessageHandler

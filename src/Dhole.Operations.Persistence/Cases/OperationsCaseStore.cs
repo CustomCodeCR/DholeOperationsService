@@ -1068,8 +1068,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         if (stage is null || operation is null || stage.Status is "COMPLETED" or "SKIPPED" or "WAITING_ARRIVAL")
             return null;
 
-        var caseKey = "operations-collaboration:" + operation.Id.ToString("N");
-        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({caseKey}, 0));", ct);
+        await OperationsChecklistSynchronizer.LockAsync(db, operation.Id, ct);
         // Serialize assignments for this department: no simultaneous stale workload calculations.
         var regionalRoute = OperationsOriginRouting.IsRegionalRoad(operation.ModalityCode, operation.OriginCountryCode, operation.DestinationCountryCode) &&
             OperationsOriginRouting.IsRegionalRoadStage(stage.DepartmentCode);
@@ -1493,9 +1492,9 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                 foreach (var candidate in candidates)
                 {
                     try { recipient = await eligibility.GetRecipientAsync(candidate.UserId, ct); }
-                    catch (HttpRequestException) when (input.RecoverValidatedOrigin)
+                    catch (HttpRequestException)
                     { eligibilityUnavailable = true; break; }
-                    catch (OperationCanceledException) when (input.RecoverValidatedOrigin && !ct.IsCancellationRequested)
+                    catch (OperationCanceledException) when (!ct.IsCancellationRequested)
                     { eligibilityUnavailable = true; break; }
                     if (recipient is not null) { selected = candidate; break; }
                 }
@@ -1555,6 +1554,11 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                 if (teamIds.Length == 1)
                 {
                     stage.TeamId = teamIds[0];
+                    if (stage.DepartmentCode == "FINANZAS" && stage.Status == "PENDING")
+                    {
+                        stage.Status = "READY";
+                        stage.StartedAtUtc = DateTimeOffset.UtcNow;
+                    }
                     stage.Version++;
                     operation.Version++;
                     operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
@@ -1588,8 +1592,13 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                 // Persist one actionable reason, independent of whether anyone is eligible to receive an alert.
                 const string pendingAction = "operations.workflow.assignment.pending";
                 var reason = pools.Count == 0 ? "NO_MATCHING_RULE" :
-                    candidates.Count == 0 ? "NO_AVAILABLE_MEMBER" : "NO_AUTHORIZED_MEMBER";
-                if (!await db.CaseAuditEntries.AnyAsync(a => a.CaseStageId == stage.Id && a.ActionCode == pendingAction, ct))
+                    candidates.Count == 0 ? "NO_AVAILABLE_MEMBER" :
+                    eligibilityUnavailable || eligibility is null ? "AUTH_UNAVAILABLE" : "NO_AUTHORIZED_MEMBER";
+                var lastPending = await db.CaseAuditEntries.AsNoTracking()
+                    .Where(a => a.CaseStageId == stage.Id && a.ActionCode == pendingAction)
+                    .OrderByDescending(a => a.OccurredAtUtc).ThenByDescending(a => a.Id)
+                    .Select(a => a.AfterJson).FirstOrDefaultAsync(ct);
+                if (lastPending is null || JsonNode.Parse(lastPending)?["reason"]?.GetValue<string>() != reason)
                 {
                     OperationsAuditWriter.Case(db, operation.Id, stage.Id, input.ActorUserId, pendingAction,
                         null, new { stage.DepartmentCode, stage.TeamId, reason });
@@ -1613,7 +1622,10 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                     var count = 0;
                     foreach (var supervisor in supervisors)
                     {
-                        var contact = await eligibility.GetRecipientAsync(supervisor, ct);
+                        OperationsAssignmentRecipient? contact;
+                        try { contact = await eligibility.GetRecipientAsync(supervisor, ct); }
+                        catch (HttpRequestException) { break; }
+                        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { break; }
                         if (contact is null) continue;
                         db.OutboxMessages.Add(OperationsOutboxFactory.CreateWorkflowPendingNotification(
                             operation.Id, operation.Idtra, stage.DepartmentCode, stage.Id, supervisor));
@@ -1649,7 +1661,9 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                     var notified = new List<Guid>();
                     foreach (var supervisor in supervisors)
                     {
-                        if (await eligibility.GetRecipientAsync(supervisor, ct) is null) continue;
+                        try { if (await eligibility.GetRecipientAsync(supervisor, ct) is null) continue; }
+                        catch (HttpRequestException) { break; }
+                        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { break; }
                         db.OutboxMessages.Add(OperationsOutboxFactory.CreateTransitNotification(
                             operation.Id, operation.Idtra, transfer?.Id ?? automaticFclTransit!.EventId, supervisor, pending: true));
                         notified.Add(supervisor);

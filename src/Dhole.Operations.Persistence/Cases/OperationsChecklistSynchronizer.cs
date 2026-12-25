@@ -9,20 +9,27 @@ namespace Dhole.Operations.Persistence.Cases;
 
 public static class OperationsChecklistSynchronizer
 {
+    public static Task LockAsync(OperationsDbContext db, Guid caseId, CancellationToken ct)
+    {
+        var key = "operations-collaboration:" + caseId.ToString("N");
+        return db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0));", ct);
+    }
+
     /// <summary>Call in a transaction. Audit actor and timestamp are authoritative.
     /// The same case lock is used by manual checklist commands.</summary>
     public static async Task ReconcileAsync(OperationsDbContext db, Guid caseId, CancellationToken ct, bool documentationOnly = false, bool allowHandoff = true)
     {
-        var key = "operations-collaboration:" + caseId.ToString("N");
-        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0));",ct);
+        await LockAsync(db, caseId, ct);
         var operation = await db.Cases.AsNoTracking().SingleOrDefaultAsync(c => c.Id == caseId && c.Status != "CANCELLED" && c.Status != "COMPLETED",ct);
         if (operation is null) return;
         var allStages = await db.CaseStages.AsNoTracking().Where(s => s.CaseId == caseId &&
             s.Status != "SKIPPED" && s.Status != "CANCELLED").ToArrayAsync(ct);
         var stages = allStages.Where(s => s.TeamId.HasValue || s.DepartmentCode == "DOCUMENTACION" ||
             OperationsItineraryPolicy.DestinationCountry(s.DepartmentCode) != null).ToArray();
-        var routedOwners = await db.RoutingExecutionStages.AsNoTracking().Where(s => s.CaseId == caseId &&
-            (s.Status == "READY" || s.Status == "IN_PROGRESS")).ToArrayAsync(ct);
+        var routingStages = await db.RoutingExecutionStages.AsNoTracking().Where(s => s.CaseId == caseId).ToArrayAsync(ct);
+        var routedStageIds = routingStages.Select(s => s.Id).ToHashSet();
+        var routedOwners = routingStages.Where(s => OperationsStageChecklistPolicy.IsActive(s.Status));
+        if (routingStages.Any(s => s.Status is "READY" or "IN_PROGRESS" or "COMPLETED")) allowHandoff = false;
         var retired = OperationsChecklistPolicy.RetiredRuleCodes;
         // Exclude retired historical records from reconciliation without deleting or rewriting their evidence.
         var tasks = await db.CaseTasks.Where(t => t.CaseId == caseId && (t.CaseStageId != null || t.OwnerTeamId != null) &&
@@ -42,7 +49,8 @@ public static class OperationsChecklistSynchronizer
         // Reassignment must not transfer ownership to the new team.
         foreach (var task in tasks.Where(t => !documentationOnly && t.OwnerTeamId.HasValue && t.Status is ("PENDING" or "IN_PROGRESS")))
         {
-            var matching = stages.Where(s => s.Status is not ("COMPLETED" or "WAITING_ARRIVAL"))
+            if (task.CaseStageId.HasValue && routedStageIds.Contains(task.CaseStageId.Value)) continue;
+            var matching = stages.Where(s => OperationsStageChecklistPolicy.IsActive(s.Status))
                 .Concat(routedOwners).Where(s => s.TeamId == task.OwnerTeamId).ToArray();
             if (matching.Any(s => s.Id == task.CaseStageId)) continue;
             var target = matching.Length == 1 ? matching[0].Id : (Guid?)null;

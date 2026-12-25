@@ -7,7 +7,13 @@ namespace Dhole.Operations.Domain.Services;
 public sealed record DynamicRoutingStage(Guid Id, int Sequence, string Kind, Guid LocationId, string LocationLabel, string Country,
     Guid? LegId, string Transport, string? Shipment, string Department, Guid? TeamId, string? TeamName,
     string State, DateTimeOffset? PlannedStart, DateTimeOffset? PlannedEnd, DateTimeOffset? ActualStart,
-    DateTimeOffset? ActualEnd, Guid? PreviousStageId, bool RequiresTeamTransfer, Guid? HubServiceLineId);
+    DateTimeOffset? ActualEnd, Guid? PreviousStageId, bool RequiresTeamTransfer, Guid? HubServiceLineId)
+{
+    public DateTimeOffset? EstimatedStart { get; init; }
+    public DateTimeOffset? EstimatedEnd { get; init; }
+    public short? EstimatedStartOffsetMinutes { get; init; }
+    public short? EstimatedEndOffsetMinutes { get; init; }
+}
 public sealed record DynamicRoutingSegment(Guid Id, int Sequence, Guid FromLocationId, Guid ToLocationId,
     string FromCountry, string ToCountry, string Transport, string? Shipment, bool Provisional);
 public sealed record RoutingInputLeg(Guid Id, Guid FromLocationId, Guid ToLocationId, string Transport,

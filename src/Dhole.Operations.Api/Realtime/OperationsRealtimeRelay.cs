@@ -21,7 +21,7 @@ public sealed class OperationsRealtimeRelay(
     {
         var subscriber = redis.GetSubscriber();
         var channel = RedisChannel.Literal("dhole.operations.realtime");
-        await subscriber.SubscribeAsync(channel, async (_, message) =>
+        async void Relay(RedisChannel _, RedisValue message)
         {
             try
             {
@@ -81,12 +81,29 @@ public sealed class OperationsRealtimeRelay(
                 await hub.Clients.Group($"operations:dashboard:{company.Value:N}")
                     .SendAsync("operationsDashboardChanged", new { eventId }, cancellationToken: stoppingToken);
             }
-            catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
-            { logger.LogWarning("Operations realtime invalidation failed ({ErrorType})", ex.GetType().Name); }
-        });
+            catch (Exception ex)
+            {
+                if (!stoppingToken.IsCancellationRequested)
+                    logger.LogWarning("Operations realtime invalidation failed ({ErrorType})", ex.GetType().Name);
+            }
+        }
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            try
+            {
+                await subscriber.SubscribeAsync(channel, Relay);
+                break;
+            }
+            catch (RedisException error) when (!stoppingToken.IsCancellationRequested)
+            {
+                logger.LogWarning("Operations realtime subscription will retry ({ErrorType})", error.GetType().Name);
+                await subscriber.UnsubscribeAsync(channel, Relay, CommandFlags.FireAndForget);
+                await Task.Delay(TimeSpan.FromSeconds(5), stoppingToken);
+            }
+        }
         try { await Task.Delay(Timeout.InfiniteTimeSpan, stoppingToken); }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
-        finally { await subscriber.UnsubscribeAsync(channel); }
+        finally { await subscriber.UnsubscribeAsync(channel, Relay, CommandFlags.FireAndForget); }
     }
 
     private async Task DeliverAsync(OperationsRealtimeSubscriptions.Subscription subscription, Guid eventId,

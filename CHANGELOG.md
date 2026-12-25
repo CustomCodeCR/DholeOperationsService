@@ -1,3 +1,8 @@
+## [1.36.12] - 2026-12-25
+
+- Mantiene los permisos de ejecución por etapa activa y persiste el relevo a Finanzas junto al cierre operativo.
+- Comparte ETD y ETA con el responsable del tramo y publica las invalidaciones de realtime después de confirmar Inbox y checklists.
+
 ## [1.36.11] - 2026-12-25
 
 - Comparte la resolución de rutas entre aperturas, vista previa y aprobación. Conserva los tramos verificados y la cobertura configurada por modalidad y país.
