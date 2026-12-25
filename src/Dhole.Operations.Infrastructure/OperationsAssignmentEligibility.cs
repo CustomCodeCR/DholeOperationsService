@@ -26,6 +26,7 @@ public sealed class OperationsAssignmentEligibility(HttpClient client, IConfigur
         if (!json.RootElement.TryGetProperty("eligibleForOperations", out var eligible) || eligible.ValueKind != JsonValueKind.True) return null;
         var email = json.RootElement.TryGetProperty("email", out var addressValue) && addressValue.ValueKind == JsonValueKind.String
             ? addressValue.GetString() : null;
-        return new OperationsAssignmentRecipient(email);
+        var canReview = json.RootElement.TryGetProperty("canReviewAperturas", out var review) && review.ValueKind == JsonValueKind.True;
+        return new OperationsAssignmentRecipient(email, canReview);
     }
 }

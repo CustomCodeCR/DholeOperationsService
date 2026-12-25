@@ -445,7 +445,9 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
         var mayReviewAperture = HasScope(user, "operations.aperture.validation.review");
         var global = HasGlobalCaseAccess(user);
         return await db.CaseStages.AsNoTracking().AnyAsync(s =>
-            s.Id == stageId && s.Status != "COMPLETED" && s.Status != "SKIPPED" &&
+            s.Id == stageId && s.Status != "COMPLETED" && s.Status != "SKIPPED" && s.Status != "CANCELLED" &&
+            (s.DepartmentCode == "APERTURAS" || s.DepartmentCode == "DOCUMENTACION" || s.DepartmentCode == "FINANZAS" ||
+                !db.RoutingExecutions.Any(r => r.CaseId == s.CaseId && r.State != "PREPARED")) &&
             visible.Any(c => c.Id == s.CaseId && c.Status != "CANCELLED" && c.Status != "COMPLETED") &&
             (admin || global || (s.TeamId.HasValue && db.TeamMembers.Any(m =>
                 m.TeamId == s.TeamId.Value && m.UserId == actor.Value &&

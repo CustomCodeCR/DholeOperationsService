@@ -11,14 +11,18 @@ public static class OperationsChecklistSynchronizer
 {
     /// <summary>Call in a transaction. Audit actor and timestamp are authoritative.
     /// The same case lock is used by manual checklist commands.</summary>
-    public static async Task ReconcileAsync(OperationsDbContext db, Guid caseId, CancellationToken ct, bool documentationOnly = false)
+    public static async Task ReconcileAsync(OperationsDbContext db, Guid caseId, CancellationToken ct, bool documentationOnly = false, bool allowHandoff = true)
     {
         var key = "operations-collaboration:" + caseId.ToString("N");
         await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0));",ct);
         var operation = await db.Cases.AsNoTracking().SingleOrDefaultAsync(c => c.Id == caseId && c.Status != "CANCELLED" && c.Status != "COMPLETED",ct);
         if (operation is null) return;
-        var allStages = await db.CaseStages.AsNoTracking().Where(s => s.CaseId == caseId && s.Status != "SKIPPED").ToArrayAsync(ct);
-        var stages = allStages.Where(s => s.TeamId.HasValue || (s.DepartmentCode == "DOCUMENTACION" || OperationsItineraryPolicy.DestinationCountry(s.DepartmentCode) != null) && s.Status != "CANCELLED").ToArray();
+        var allStages = await db.CaseStages.AsNoTracking().Where(s => s.CaseId == caseId &&
+            s.Status != "SKIPPED" && s.Status != "CANCELLED").ToArrayAsync(ct);
+        var stages = allStages.Where(s => s.TeamId.HasValue || s.DepartmentCode == "DOCUMENTACION" ||
+            OperationsItineraryPolicy.DestinationCountry(s.DepartmentCode) != null).ToArray();
+        var routedOwners = await db.RoutingExecutionStages.AsNoTracking().Where(s => s.CaseId == caseId &&
+            (s.Status == "READY" || s.Status == "IN_PROGRESS")).ToArrayAsync(ct);
         var retired = OperationsChecklistPolicy.RetiredRuleCodes;
         // Exclude retired historical records from reconciliation without deleting or rewriting their evidence.
         var tasks = await db.CaseTasks.Where(t => t.CaseId == caseId && (t.CaseStageId != null || t.OwnerTeamId != null) &&
@@ -38,7 +42,8 @@ public static class OperationsChecklistSynchronizer
         // Reassignment must not transfer ownership to the new team.
         foreach (var task in tasks.Where(t => !documentationOnly && t.OwnerTeamId.HasValue && t.Status is ("PENDING" or "IN_PROGRESS")))
         {
-            var matching = stages.Where(s => s.TeamId == task.OwnerTeamId && s.Status is not ("COMPLETED" or "WAITING_ARRIVAL")).ToArray();
+            var matching = stages.Where(s => s.Status is not ("COMPLETED" or "WAITING_ARRIVAL"))
+                .Concat(routedOwners).Where(s => s.TeamId == task.OwnerTeamId).ToArray();
             if (matching.Any(s => s.Id == task.CaseStageId)) continue;
             var target = matching.Length == 1 ? matching[0].Id : (Guid?)null;
             if (task.CaseStageId == target) continue;
@@ -361,7 +366,7 @@ public static class OperationsChecklistSynchronizer
                 }
                 // FCL handoff is explicitly authorized by the workflow: actual departure, prealert and every other checklist item.
                 var originTasks = tasks.Where(t => t.CaseStageId == stage.Id && (t.OwnerTeamId == null || t.OwnerTeamId == stage.TeamId) || t.CaseStageId == null && t.OwnerTeamId == stage.TeamId).ToArray();
-                if (departed && prealertRegistered && !transferred && stage.Status is ("READY" or "IN_PROGRESS") && departureActor is Guid actor && actor != Guid.Empty &&
+                if (allowHandoff && departed && prealertRegistered && !transferred && stage.Status is ("READY" or "IN_PROGRESS") && departureActor is Guid actor && actor != Guid.Empty &&
                     OperationsFclChecklistPolicy.HandoffReady(rules, originTasks) &&
                     (!roadOrigin || rules.All(r => OperationsFtlChecklistPolicy.CurrentFacts(r.Code, opening, stageDocuments))) &&
                     (!airOrigin || rules.All(r => OperationsAirChecklistPolicy.CurrentFacts(r.Code, opening, documents))))

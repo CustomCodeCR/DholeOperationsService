@@ -394,8 +394,9 @@ public static class OperationsCaseWorkspaceEndpoints
                 http.User, company)
                 .OrderBy(c => c.Idtra).Select(c => new { c.Id, c.Idtra, c.Status, c.ModalityCode })
                 .ToArrayAsync(ct);
-            var currentStageId = OperationsResponsibilityPolicy.Select(stages.Select(s =>
-                new OperationsResponsibilityPolicy.Stage(s.Id, s.DepartmentCode, s.Status, s.StartedAtUtc)));
+            var responsibility = documentOnly ? null : await OperationsCaseListFilters.Project(
+                db.Cases.AsNoTracking().Where(c => c.Id == id), db).SingleAsync(ct);
+            var currentStageId = stages.Any(s => s.Id == responsibility?.StageId) ? responsibility?.StageId : null;
             var summaryLegs = await db.ItineraryLegs.AsNoTracking().Where(l => l.CaseId == id && l.Status != "CANCELLED" && !documentOnly)
                 .OrderBy(l => l.Sequence).Select(l => new { l.Id, l.Sequence, l.TransitStageId, l.DestinationStageId,
                     l.DestinationKind, l.FromLabel, l.ToLabel, l.Status, l.TransportCode, l.EstimatedDepartureAtUtc,
@@ -763,9 +764,28 @@ public static class OperationsCaseWorkspaceEndpoints
                 await db.SaveChangesAsync(ct);
                 var routing = await OperationsOpeningRouting.ResolveAsync(db, itineraryCatalog, operation,
                     http.Request.Headers.Authorization.ToString(), ct);
-                var routingError = await OperationsRoutingExecutionStore.SaveOpeningPlanAsync(db, operation, routing, actor.Value, ct);
+                var activate = operation.ApertureType == "MANUAL" && operation.Status == "DRAFT" &&
+                    !routing.Plan.RequiresReview && OperationsOpeningDraftValidator.MissingFields(
+                        operation.ModalityCode, operation.OpeningDataJson, manualOpening: true).Length == 0;
+                string? routingError;
+                if (activate)
+                {
+                    var validation = await catalog.ValidateAsync(operation.OpeningDataJson, http.Request.Headers.Authorization.ToString(), ct);
+                    if (validation.ErrorCode is not null)
+                        return Results.Json(new { code = validation.ErrorCode, missingFields = validation.Fields }, statusCode: validation.StatusCode);
+                    var openingStage = await db.CaseStages.SingleAsync(s => s.CaseId == id && s.DepartmentCode == "APERTURAS", ct);
+                    openingStage.Status = "SKIPPED";
+                    openingStage.CompletedAtUtc = DateTimeOffset.UtcNow;
+                    openingStage.Version++;
+                    operation.Status = "OPEN";
+                    routingError = await OperationsRoutingExecutionStore.StartOpeningAsync(db, operation, routing,
+                        actor.Value, ct, http.RequestServices.GetRequiredService<IOperationsAssignmentEligibility>());
+                    if (routingError is null) await OperationsWorkflow2027Endpoints.Changed(db, operation, ct);
+                }
+                else
+                    routingError = await OperationsRoutingExecutionStore.SaveOpeningPlanAsync(db, operation, routing, actor.Value, ct);
                 if (routingError is not null) return Results.Conflict(new { code = routingError, routing.Plan.ReviewReasons });
-                if (before.ModalityCode != operation.ModalityCode)
+                if (activate || before.ModalityCode != operation.ModalityCode)
                 {
                     await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);
                     await db.SaveChangesAsync(ct);
@@ -905,7 +925,7 @@ public static class OperationsCaseWorkspaceEndpoints
             else if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.origin.edit-planning") ||
                 !OperationsCaseAccess.HasScope(http.User, "operations.origin.update")) return Results.Forbid();
             await using var tx = await db.Database.BeginTransactionAsync(ct);
-            // Assignment workers acquire this pool lock before reconciliation's case lock.
+            await OperationsStageChecklistGate.LockAsync(db, id, ct);
             var company = await db.Cases.AsNoTracking().Where(c => c.Id == id)
                 .Select(c => (Guid?)c.CompanyId).SingleOrDefaultAsync(ct);
             if (!company.HasValue) return Results.NotFound();
@@ -921,7 +941,6 @@ public static class OperationsCaseWorkspaceEndpoints
                 var assignmentLock = company.Value.ToString("N") + ":" + department;
                 await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({assignmentLock}, 0));", ct);
             }
-            await OperationsStageChecklistGate.LockAsync(db, id, ct);
             var operation = await db.Cases.SingleOrDefaultAsync(x => x.Id == id, ct);
             var stage = await OriginStages(db, id, stageId).SingleOrDefaultAsync(ct);
             if (operation is null || stage is null) return Results.NotFound();
@@ -1633,16 +1652,13 @@ public static class OperationsCaseWorkspaceEndpoints
                         await db.SaveChangesAsync(ct);
                     }
                 }
+                if (coverageChanged && stage.Status == "PENDING")
+                    await http.RequestServices.GetRequiredService<AssignStageHandler>().HandleAsync(
+                        new AssignStageCommand(id, stage.Id, actor.Value), ct);
+                if (!dynamicStage) await OperationsPreparationEndpoints.AssignQueuedReceiversAsync(id, http, db, ct);
                 await tx.CommitAsync(ct);
             }
             catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" }); }
-            if (coverageChanged && stage.Status == "PENDING")
-            {
-                await OperationsRouteEditCoordinator.AssignPendingOriginAsync(http, id, stage.Id, actor.Value, ct);
-                // The pool may have created another case revision after this transaction.
-                await db.Entry(operation).ReloadAsync(ct);
-            }
-            if (!dynamicStage) await OperationsPreparationEndpoints.AssignQueuedTransitAsync(id, http, ct);
             return Results.Ok(new { operation.Id, operation.Version });
         });
 

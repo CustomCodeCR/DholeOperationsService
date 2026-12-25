@@ -158,6 +158,8 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             await OperationsDestinationPlanning.ReconcileAsync(db, operation.Id, true, ct, creation: true);
             await db.SaveChangesAsync(ct);
         }
+        if (eligibility is not null)
+            await AssignStageAsync(new AssignStageCommand(operation.Id, documentationStage.Id, input.ActorUserId), ct);
         await OperationsChecklistSynchronizer.ReconcileAsync(db, operation.Id, ct);
         await db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
@@ -771,15 +773,21 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         if (routeCountries is not null)
         {
             var routing = await OperationsOpeningRouting.ResolveAsync(db, operation,
-                (ids, _, token) => routeCountries.ResolveLocationsAsync(ids, token), ct);
-            await OperationsRoutingExecutionStore.SaveOpeningPlanAsync(db, operation, routing, input.ActorUserId, ct);
+                routeCountries.ResolveRoutingLocationsAsync, ct);
+            var routingError = await OperationsRoutingExecutionStore.SaveOpeningPlanAsync(db, operation, routing, input.ActorUserId, ct);
+            if (routingError is not null) throw new InvalidOperationException(routingError);
         }
         else
         {
             await OperationsDestinationPlanning.ReconcileAsync(db, operation.Id, true, ct, creation: true);
         }
         await db.SaveChangesAsync(ct);
-        await OperationsChecklistSynchronizer.ReconcileAsync(db, operation.Id, ct);
+        var reviewerAssigned = eligibility is not null &&
+            await OperationsAutomaticAperturePool.TryAssignAsync(db, operation.Id, eligibility, ct);
+        if (eligibility is not null)
+            await AssignStageAsync(new AssignStageCommand(operation.Id, documentationStage.Id, input.ActorUserId), ct);
+        if (!reviewerAssigned)
+            await OperationsChecklistSynchronizer.ReconcileAsync(db, operation.Id, ct);
         await OperationsQuoteBindingSnapshot.EnqueueAsync(db, input.AcceptedOptionId, input.CompanyId,
                 input.AccountId, input.ActorUserId, Math.Max(1, explicitIds.Count), !processed, ct);
             await db.SaveChangesAsync(ct);
@@ -1051,7 +1059,8 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
 
     public async Task<StageAssignedResult?> AssignStageAsync(AssignStageCommand input, CancellationToken ct)
     {
-        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+        await using var transaction = db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct) : null;
         var stage = await db.CaseStages.SingleOrDefaultAsync(
             x => x.Id == input.StageId && x.CaseId == input.CaseId, ct);
         var operation = await db.Cases.SingleOrDefaultAsync(x => x.Id == input.CaseId, ct);
@@ -1108,7 +1117,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                 Enqueue("operations.case.updated.v1", new { caseId = operation.Id, stageId = stage.Id,
                     version = operation.Version, teamId = stage.TeamId });
                 await db.SaveChangesAsync(ct);
-                await transaction.CommitAsync(ct);
+                if (transaction is not null) await transaction.CommitAsync(ct);
                 return null;
             }
         }
@@ -1517,7 +1526,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             await db.SaveChangesAsync(ct);
             if (selected is null)
             {
-                await transaction.CommitAsync(ct);
+                if (transaction is not null) await transaction.CommitAsync(ct);
                 return null;
             }
         }
@@ -1539,7 +1548,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                     await db.SaveChangesAsync(ct);
                 }
             }
-            if ((regionalRoad || isOrigin || workflowStage) && stage.TeamId == null)
+            if ((regionalRoad || isOrigin || transitHandoff || workflowStage) && stage.TeamId == null)
             {
                 var teamIds = pools.Select(p => p.Team.Id).Distinct().ToArray();
                 if (teamIds.Length == 1)
@@ -1652,7 +1661,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                     }
                 }
             }
-            await transaction.CommitAsync(ct);
+            if (transaction is not null) await transaction.CommitAsync(ct);
             return null;
         }
         if (repairing)
@@ -1732,13 +1741,9 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         Enqueue("operations.case.assigned.v1",
             new { caseId = operation.Id, stageId = stage.Id, actorId = input.ActorUserId, version = operation.Version });
         await db.SaveChangesAsync(ct);
-        if (regionalRoad || terrestrialOrigin || workflowStage)
-        {
-            // Generate the receiving checklist in the assignment transaction, not on a later refresh.
-            await OperationsChecklistSynchronizer.ReconcileAsync(db, operation.Id, ct);
-            await db.SaveChangesAsync(ct);
-        }
-        await transaction.CommitAsync(ct);
+        await OperationsChecklistSynchronizer.ReconcileAsync(db, operation.Id, ct);
+        await db.SaveChangesAsync(ct);
+        if (transaction is not null) await transaction.CommitAsync(ct);
         return new StageAssignedResult(assignment.Id, selected.TeamId, selected.UserId, selected.RelativeLoad);
     }
 

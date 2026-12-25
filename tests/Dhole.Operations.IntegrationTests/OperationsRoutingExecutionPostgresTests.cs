@@ -176,6 +176,47 @@ public sealed class OperationsRoutingExecutionPostgresTests
     }
 
     [TestMethod]
+    public async Task UnchangedPreparedRouteActivatesAndSupersedesUntouchedLegacyStagesInOneTransaction()
+    {
+        var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
+        if (string.IsNullOrWhiteSpace(connection)) Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
+        await using var db = new OperationsDbContext(new DbContextOptionsBuilder<OperationsDbContext>().UseNpgsql(connection).Options);
+        await db.Database.MigrateAsync();
+        var ct = CancellationToken.None;
+        var actor = Guid.NewGuid();
+        var operation = new OperationsCase
+        {
+            CompanyId = Guid.NewGuid(), ModalityCode = "FCL", Status = "APERTURA_VALIDADA",
+            Idtra = "QA" + Guid.NewGuid().ToString("N")[..24]
+        };
+        var team = new OperationsTeam { CompanyId = operation.CompanyId, DepartmentCode = "TRANSITO", Name = "Tránsito",
+            Members = [new() { UserId = actor, CapacityPoints = 10, IsAvailable = true }] };
+        var legacy = new OperationsCaseStage { CaseId = operation.Id, DepartmentCode = "COORDINACION_ORIGEN", Status = "PENDING" };
+        operation.Stages.Add(legacy);
+        db.AddRange(operation, team);
+        await db.SaveChangesAsync(ct);
+        var pol = new RoutingScopePoint(Guid.NewGuid(), "Shanghai", "CNSHA", "CN");
+        var poe = new RoutingScopePoint(Guid.NewGuid(), "Caldera", "CRCAL", "CR");
+        var stage = new DynamicRoutingStage(Guid.NewGuid(), 1, "TRANSIT", poe.Id, poe.Name, "CR", null, "MARITIME",
+            "FCL", "TRANSITO", team.Id, team.Name, "PENDING", null, null, null, null, null, false, null);
+        var commercial = new QuotedRoutingScope(1, "CIF", null, "IMPORT", "FCL", "MARITIME", pol, poe, null,
+            null, null, null, null, [], [], false, false, true, true, false, false, false, []);
+        var routing = new OpeningRoutingPlan(new(operation.Id, operation.Version, [stage], [team.Id], []), commercial, [], Guid.Empty);
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        Assert.IsNull(await OperationsRoutingExecutionStore.SaveOpeningPlanAsync(db, operation, routing, actor, ct));
+        var prepared = await db.RoutingExecutionStages.SingleAsync(s => s.CaseId == operation.Id, ct);
+        Assert.IsNull(await OperationsRoutingExecutionStore.StartOpeningAsync(db, operation, routing, actor, ct, new EligibleOperators()));
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+        db.ChangeTracker.Clear();
+        Assert.AreEqual("SKIPPED", (await db.CaseStages.SingleAsync(s => s.Id == legacy.Id, ct)).Status);
+        var facet = await OperationsCaseListFilters.Project(db.Cases.Where(c => c.Id == operation.Id), db).SingleAsync(ct);
+        Assert.AreEqual(prepared.Id, facet.StageId);
+        Assert.AreEqual(actor, facet.OperatorId);
+        Assert.IsFalse(await OperationsCaseListFilters.UnassignedStages(db).AnyAsync(s => s.CaseId == operation.Id, ct));
+    }
+
+    [TestMethod]
     public async Task CifOpeningPersistsTransitPanamaAndCostaRicaWithoutOrigin()
     {
         var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");

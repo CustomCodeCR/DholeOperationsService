@@ -136,6 +136,7 @@ public static class OperationsWorkflow2027Endpoints
                         null, new { stage.DepartmentCode, stage.Status });
                 }
                 await Changed(db, operation, ct);
+                await OperationsPreparationEndpoints.AssignQueuedReceiversAsync(id, http, db, ct);
                 await tx.CommitAsync(ct);
                 return Results.Ok(new { caseId = id, caseVersion = operation.Version, duplicate = false,
                     stages = stages.Select(s => new { s.Id, s.DepartmentCode, s.Status }) });
@@ -241,7 +242,9 @@ public static class OperationsWorkflow2027Endpoints
                 }
                 await Changed(db, operation, ct);
                 await OperationsChecklistSynchronizer.ReconcileAsync(db,id,ct);
-                await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
+                await db.SaveChangesAsync(ct);
+                await OperationsPreparationEndpoints.AssignQueuedReceiversAsync(id, http, db, ct);
+                await tx.CommitAsync(ct);
                 return Results.Ok(new { caseId = id, caseVersion = operation.Version, legVersion = leg.Version, duplicate = false });
             }
             catch (DbUpdateConcurrencyException) { return Conflict(); }

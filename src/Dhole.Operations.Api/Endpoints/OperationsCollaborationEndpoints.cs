@@ -673,8 +673,8 @@ public static class OperationsCollaborationEndpoints
                 await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);
                 await db.SaveChangesAsync(ct);
             }
+            await OperationsPreparationEndpoints.AssignQueuedReceiversAsync(id, http, db, ct);
             await tx.CommitAsync(ct);
-            await OperationsPreparationEndpoints.AssignQueuedTransitAsync(id, http, ct);
             return Results.Ok(new { task.Version });
         });
         return app;

@@ -31,7 +31,8 @@ public static class OperationsRoutingExecutionEndpoints
                     m.Team.CompanyId == operation.CompanyId && m.Team.IsActive),ct);
     }
     internal static async Task<IResult> PrepareAsync(OperationsDbContext db, OperationsCase operation,
-        DynamicRoutingPlan plan, Guid snapshotId, QuotedRoutingScope commercial, Guid actor, CancellationToken ct)
+        DynamicRoutingPlan plan, Guid snapshotId, QuotedRoutingScope commercial, Guid actor,
+        IOperationsAssignmentEligibility eligibility, CancellationToken ct)
     {
         if (plan.RequiresReview || plan.Stages.Length == 0 || plan.Stages.Any(s=>s.TeamId is null))
             return Results.Conflict(new { code="ROUTING_PLAN_REVIEW_REQUIRED",plan.ReviewReasons });
@@ -53,7 +54,13 @@ public static class OperationsRoutingExecutionEndpoints
                 return Results.Conflict(new { code = "ROUTING_LEGACY_EXECUTION_EXISTS" });
             var services = await db.CaseServiceLines.AsNoTracking().Where(s => s.CaseId == current.Id && !s.RequiresPricingReview)
                 .Select(s => new OperationsChecklistPolicy.Service(s.ServiceCode, s.ServiceName)).ToArrayAsync(ct);
-            var error = await OperationsRoutingExecutionStore.SaveOpeningPlanAsync(db, current, new(plan, commercial, services, snapshotId), actor, ct);
+            var openingWasValidated = (current.Status is "OPEN" or "ACTIVE" or "APERTURA_VALIDADA") &&
+                await db.CaseStages.AnyAsync(s => s.CaseId == current.Id && s.DepartmentCode == "APERTURAS" &&
+                    (s.Status == "COMPLETED" || s.Status == "SKIPPED"), ct);
+            var opening = new OpeningRoutingPlan(plan, commercial, services, snapshotId);
+            var error = openingWasValidated && !await OperationsRoutingExecutionStore.OwnsExecutionAsync(db, current.Id, ct)
+                ? await OperationsRoutingExecutionStore.StartOpeningAsync(db, current, opening, actor, ct, eligibility)
+                : await OperationsRoutingExecutionStore.SaveOpeningPlanAsync(db, current, opening, actor, ct);
             if (error is not null) return Results.Conflict(new { code = error });
             var route = await db.RoutingExecutions.SingleAsync(r => r.CaseId == current.Id, ct);
             await OperationsWorkflow2027Endpoints.Changed(db,current,ct);
@@ -153,7 +160,8 @@ public static class OperationsRoutingExecutionEndpoints
                 if (stage.ManagementValidationPending)
                     return Results.Conflict(new {code="OPERATIONS_MANAGEMENT_VALIDATION_PENDING"});
                 var manual = await db.CaseTasks.Where(t => t.CaseId == id && t.CaseStageId == stage.Id &&
-                    t.RuleCode == null && t.IsBlocking && t.Status == "PENDING").Select(t => t.Title).ToArrayAsync(ct);
+                    t.RuleCode == null && t.IsBlocking && (t.Status == "PENDING" || t.Status == "IN_PROGRESS") &&
+                    (t.OwnerTeamId == null || t.OwnerTeamId == stage.TeamId)).Select(t => t.Title).ToArrayAsync(ct);
                 var pending = OperationsRoutingExecutionPolicy.Pending(checks).Concat(manual).ToArray();
                 if(pending.Length>0) return Results.Conflict(new {code="OPERATIONS_STAGE_CHECKLIST_INCOMPLETE",pendingCodes=pending});
                 var next=await db.RoutingExecutionStages.SingleOrDefaultAsync(s=>s.CaseId==id && s.Sequence==stage.Sequence+1 && s.Status=="PENDING",ct);
@@ -176,6 +184,7 @@ public static class OperationsRoutingExecutionEndpoints
                 }
                 else route.State="COMPLETED";
                 await db.SaveChangesAsync(ct);
+                await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);
                 if(next is null) await OperationsRoutingExecutionStore.QueueFinanceAsync(db,operation,actor.Value,ct);
             }
             stage.Version++; route.Version++;

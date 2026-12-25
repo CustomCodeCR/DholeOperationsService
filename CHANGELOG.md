@@ -1,3 +1,8 @@
+## [1.36.10] - 2026-12-25
+
+- Asigna revisores y materializa checklists en la creación automática. Activa las rutas preparadas al validar la apertura o completar una apertura manual.
+- Comparte la proyección de responsabilidad entre listado, panel y expediente. Persiste los relevos y la asignación receptora en una transacción.
+
 ## [1.36.9] - 2026-12-25
 
 - Reusa el relevo efectivo de itinerarios Panamá y Costa Rica al adoptar etapas antiguas. Conserva el vínculo original de los tramos y la identidad de las etapas terminadas.

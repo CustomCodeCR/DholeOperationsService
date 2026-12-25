@@ -152,7 +152,7 @@ public static class OperationsDynamicRoutingEndpoints
         {
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null) return Results.Forbid();
-            return await OperationsRoutingExecutionEndpoints.PrepareAsync(db,operation,plan,snapshot?.Id ?? Guid.Empty,commercial,actor.Value,ct);
+            return await OperationsRoutingExecutionEndpoints.PrepareAsync(db,operation,plan,snapshot?.Id ?? Guid.Empty,commercial, actor.Value, http.RequestServices.GetRequiredService<IOperationsAssignmentEligibility>(), ct);
         }
         // Only expose existing execution ownership for the exact authorized legacy stage; never copy it
         // into multiple hypothetical HUB instances or overwrite its assignment.

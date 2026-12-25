@@ -24,6 +24,13 @@ namespace Dhole.Operations.IntegrationTests;
 [TestClass]
 public sealed class OperationsAcceptedPricingQuotePostgresTests
 {
+    private sealed class ReviewerEligibility(bool canReview) : IOperationsAssignmentEligibility
+    {
+        public Task<bool> IsEligibleAsync(Guid userId, CancellationToken ct) => Task.FromResult(true);
+        public Task<OperationsAssignmentRecipient?> GetRecipientAsync(Guid userId, CancellationToken ct) =>
+            Task.FromResult<OperationsAssignmentRecipient?>(new(null, canReview));
+    }
+
     private static OperationsDbContext Db()
     {
         var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
@@ -592,6 +599,34 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
     }
 
     [TestMethod]
+    public async Task AcceptedQuotePersistsReviewerAndChecklistBeforeReturning()
+    {
+        await using var db = Db();
+        var ct = CancellationToken.None;
+        await db.Database.MigrateAsync(ct);
+        var company = Guid.NewGuid();
+        var reviewer = Guid.NewGuid();
+        var team = new Dhole.Operations.Domain.Models.OperationsTeam
+        {
+            CompanyId = company, DepartmentCode = "APERTURAS", Name = "Aperturas",
+            Members = [new() { UserId = reviewer, CapacityPoints = 10, IsAvailable = true }]
+        };
+        db.Teams.Add(team);
+        await db.SaveChangesAsync(ct);
+        var input = Quote(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+            company, Guid.NewGuid(), []);
+        var store = new OperationsCaseStore(db, new ReviewerEligibility(true));
+        var created = await store.CreateAcceptedQuoteAsync(input, ct);
+        Assert.AreEqual(created.Id, (await store.CreateAcceptedQuoteAsync(input, ct)).Id);
+        await using var verify = Db();
+        var stage = await verify.CaseStages.SingleAsync(s => s.CaseId == created.Id && s.DepartmentCode == "APERTURAS", ct);
+        Assert.AreEqual("PENDING_VALIDATION", stage.Status);
+        Assert.AreEqual(team.Id, stage.TeamId);
+        Assert.AreEqual(reviewer, (await verify.ApertureValidations.SingleAsync(v => v.CaseStageId == stage.Id, ct)).UserId);
+        Assert.IsTrue(await verify.CaseTasks.AnyAsync(t => t.CaseStageId == stage.Id && t.RuleCode == "OPENING_REVIEW", ct));
+    }
+
+    [TestMethod]
     public async Task AutomaticPoolRecoversHistoricalAndNewCasesWithoutDuplicateValidators()
     {
         var ct = CancellationToken.None;
@@ -623,14 +658,14 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         await using (var db = Db())
         {
             Assert.IsFalse(await OperationsAutomaticAperturePool.TryAssignAsync(db, case1,
-                (_, _) => Task.FromResult(false), ct));
+                new ReviewerEligibility(false), ct));
             Assert.AreEqual(0, await db.ApertureValidations.CountAsync(v => v.CaseStage.CaseId == case1, ct));
         }
         async Task<bool> Assign(Guid id)
         {
             await using var db = Db();
             return await OperationsAutomaticAperturePool.TryAssignAsync(db, id,
-                (_, _) => Task.FromResult(true), ct);
+                new ReviewerEligibility(true), ct);
         }
         var concurrent = await Task.WhenAll(Assign(case1), Assign(case1));
         Assert.AreEqual(1, concurrent.Count(x => x));

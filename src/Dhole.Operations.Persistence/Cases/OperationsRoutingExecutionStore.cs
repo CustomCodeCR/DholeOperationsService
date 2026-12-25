@@ -159,7 +159,10 @@ public static class OperationsRoutingExecutionStore
                 new { stage.Status, replacementTeamId = routing.Plan.Stages[0].TeamId });
         }
         var error = await SaveOpeningPlanAsync(db, operation, routing, actor, ct);
-        return error ?? await ActivateAsync(db, operation, actor, ct, eligibility, preserveOperator);
+        if (error is not null) return error;
+        // An unchanged prepared plan can return without flushing the legacy state.
+        await db.SaveChangesAsync(ct);
+        return await ActivateAsync(db, operation, actor, ct, eligibility, preserveOperator);
     }
 
     internal static async Task<bool> HasProgressAsync(OperationsDbContext db, Guid caseId,

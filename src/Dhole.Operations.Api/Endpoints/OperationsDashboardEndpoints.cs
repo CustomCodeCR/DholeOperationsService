@@ -59,17 +59,14 @@ public static class OperationsDashboardEndpoints
             var total = await query.CountAsync(ct);
             var manual = await query.CountAsync(c => c.ApertureType == "MANUAL", ct);
             var automatic = await query.CountAsync(c => c.ApertureType == "AUTOMATIC", ct);
+            var unassignedStages = OperationsCaseListFilters.UnassignedStages(db);
             var awaitingAssignment = documentaryView
                 ? await query.CountAsync(c => c.Status != "COMPLETED" && c.Status != "CANCELLED" &&
                     (!c.Stages.Any(s => s.DepartmentCode == "DOCUMENTACION") ||
                      c.Stages.Any(s => s.DepartmentCode == "DOCUMENTACION" &&
                          (s.Status == "PENDING" || s.Status == "READY" || s.Status == "IN_PROGRESS") &&
                          !db.StageAssignments.Any(a => a.CaseStageId == s.Id && a.ReleasedAtUtc == null))), ct)
-                : await query.CountAsync(c =>
-                    (c.Status == "ACTIVE" || c.Status == "OPEN" || c.Status == "APERTURA_VALIDADA") &&
-                    c.Stages.Any(s => s.DepartmentCode != "APERTURAS" && s.DepartmentCode != "DOCUMENTACION" &&
-                        (s.Status == "PENDING" || s.Status == "READY" || s.Status == "IN_PROGRESS") &&
-                        !db.StageAssignments.Any(a => a.CaseStageId == s.Id && a.ReleasedAtUtc == null)), ct);
+                : await query.CountAsync(c => unassignedStages.Any(s => s.CaseId == c.Id), ct);
             var inReview = await query.CountAsync(c =>
                 db.ApertureValidations.Any(v =>
                     v.CaseStage.CaseId == c.Id && v.Status == "PENDING" &&
@@ -97,12 +94,15 @@ public static class OperationsDashboardEndpoints
                         v.CaseStage.CaseId == c.Id && v.Status == "PENDING")
                 }).ToArrayAsync(ct);
 
+            var itemIds = rawItems.Select(c => c.Id).ToArray();
+            var currentStages = documentaryView ? new Dictionary<Guid, Guid?>() : await OperationsCaseListFilters.Project(
+                query.Where(c => itemIds.Contains(c.Id)), db, teamId).ToDictionaryAsync(f => f.CaseId, f => f.StageId, ct);
+
             var items = rawItems.Select(c =>
             {
                 var currentStageId = documentaryView
                     ? c.Stages.Where(s => s.DepartmentCode == "DOCUMENTACION").Select(s => (Guid?)s.Id).SingleOrDefault()
-                    : OperationsResponsibilityPolicy.Select(c.Stages.Select(s =>
-                        new OperationsResponsibilityPolicy.Stage(s.Id, s.DepartmentCode, s.Status, s.StartedAtUtc)));
+                    : currentStages.GetValueOrDefault(c.Id);
                 var stage = c.Stages.FirstOrDefault(s => s.Id == currentStageId);
                 return new { c.Id, c.Idtra, c.ModalityCode,
                     Status = documentaryView ? stage?.Status ?? "DOCUMENTATION_STAGE_MISSING" : c.Status,

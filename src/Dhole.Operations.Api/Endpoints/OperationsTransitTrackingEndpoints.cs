@@ -279,6 +279,7 @@ internal static class OperationsTransitTrackingEndpoints
                 {
                     await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);
                     await db.SaveChangesAsync(ct);
+                    await OperationsPreparationEndpoints.AssignQueuedReceiversAsync(id, h, db, ct);
                 }
                 await tx.CommitAsync(ct);
                 return Results.Ok(new { caseId = id, caseVersion = c.Version, duplicate = false });
@@ -327,6 +328,7 @@ internal static class OperationsTransitTrackingEndpoints
                     await db.SaveChangesAsync(ct);
                     await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);
                     await db.SaveChangesAsync(ct);
+                    await OperationsPreparationEndpoints.AssignQueuedReceiversAsync(id, h, db, ct);
                     await tx.CommitAsync(ct);
                     return Results.Ok(new { caseId = id, caseVersion = c.Version });
                 }
@@ -357,7 +359,9 @@ internal static class OperationsTransitTrackingEndpoints
                 OperationsAuditWriter.Case(db, id, destination.Id, actor.Value, "operations.workflow.stage.queued", null, new { department });
                 db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.collaboration.changed.v1",
                     JsonSerializer.Serialize(new { caseId = id })));
-                await Changed(db, c, stage, ct); await tx.CommitAsync(ct);
+                await Changed(db, c, stage, ct);
+                await OperationsPreparationEndpoints.AssignQueuedReceiversAsync(id, h, db, ct);
+                await tx.CommitAsync(ct);
                 return Results.Ok(new { caseId = id, caseVersion = c.Version, duplicate = false });
             }
             catch (DbUpdateConcurrencyException) { return Conflict(); }

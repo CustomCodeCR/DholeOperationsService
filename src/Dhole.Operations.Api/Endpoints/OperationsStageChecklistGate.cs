@@ -77,12 +77,12 @@ internal static class OperationsStageChecklistGate
     // Reconcile persisted evidence before deciding. The enclosing transaction commits
     // generated completions and the handoff together; rejection rolls everything back.
     internal static async Task<IResult?> CheckAsync(OperationsDbContext db, OperationsCase operation,
-        OperationsCaseStage stage, Guid actor, string? transitionRule, CancellationToken ct)
+        OperationsCaseStage stage, Guid actor, string? transitionRule, CancellationToken ct, bool allowAutomaticHandoff = true)
     {
         if (stage.DepartmentCode is not ("APERTURAS" or "DOCUMENTACION" or "FINANZAS") &&
             await OperationsRoutingExecutionStore.HasPlanAsync(db,operation.Id,ct))
             return Results.Conflict(new {code="ROUTING_USE_DYNAMIC_EXECUTION"});
-        await OperationsChecklistSynchronizer.ReconcileAsync(db, operation.Id, ct);
+        await OperationsChecklistSynchronizer.ReconcileAsync(db, operation.Id, ct, allowHandoff: allowAutomaticHandoff);
         await db.SaveChangesAsync(ct);
         var pending = await PendingAsync(db, operation, stage, transitionRule, ct);
         if (pending.Length != 0)
