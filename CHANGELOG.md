@@ -1,3 +1,7 @@
+## [1.41.0] - 2026-12-25
+
+- Consolida cambios operativos y correcciones de Pricing en la solicitud vinculada, con versionado y auditoría por campo.
+
 ## [1.40.0] - 2026-12-25
 
 - Valida costos individuales por etapa y tramo, conserva trazabilidad y concilia los cambios aceptados por Pricing.

@@ -53,7 +53,14 @@ public static class OperationsCargoDetailEndpoints
             operation.UpdatedAtUtc=DateTimeOffset.UtcNow;
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.cargo.changed.v1",
                 JsonSerializer.Serialize(new { caseId=id,version=operation.Version })));
-            try { await db.SaveChangesAsync(ct); await OperationsChecklistSynchronizer.ReconcileAsync(db,id,ct); await db.SaveChangesAsync(ct); await tx.CommitAsync(ct); }
+            try
+            {
+                await OperationsCommercialReviewEndpoints.QueueActiveReviewChangesAsync(db, operation, actor.Value, http, ct);
+                await db.SaveChangesAsync(ct);
+                await OperationsChecklistSynchronizer.ReconcileAsync(db,id,ct);
+                await db.SaveChangesAsync(ct);
+                await tx.CommitAsync(ct);
+            }
             catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code="OPERATIONS_CASE_VERSION_CONFLICT" }); }
             return Results.Ok(Project(operation,config,permissions));
         });
