@@ -21,6 +21,24 @@ public static class OperationsOpeningRouting
             : await db.CaseServiceLines.AsNoTracking().Where(s => s.CaseId == operation.Id && !s.RequiresPricingReview).ToArrayAsync(ct);
         var services = rows.Select(s => new OperationsChecklistPolicy.Service(s.ServiceCode, s.ServiceName)).ToArray();
         var resolved = OperationsCommercialRoutingScope.FromOpening(operation, services, accepted);
+        if (resolved.Commercial is null && resolved.ReviewReasons.Contains("INVALID_COMMERCIAL_SCOPE"))
+        {
+            var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
+            var missing = new[] { ("pol", operation.OriginCountryCode), ("poe", opening["entryCountryCode"]?.ToString()),
+                    ("pod", operation.DestinationCountryCode) }
+                .Where(point => !string.IsNullOrWhiteSpace(opening[point.Item1]?.ToString()) &&
+                    (!Guid.TryParse(opening[point.Item1 + "CatalogId"]?.ToString(), out var id) || id == Guid.Empty))
+                .Select(point => new OperationsItineraryPolicy.RouteAnchor(Guid.NewGuid(), point.Item1.ToUpperInvariant(),
+                    opening[point.Item1]!.ToString().Trim(), OperationsOriginRouting.Country(point.Item2, null))).ToArray();
+            if (missing.Length > 0)
+            {
+                var verified = await resolveLocations(missing.Select(m => m.Id).ToArray(), missing, ct);
+                if (verified is null || missing.Any(m => !verified.TryGetValue(m.Id, out var found) || !found.CanonicalId.HasValue))
+                    return Pending("OPENING_LOCATION_IDENTITY_UNVERIFIED:" + string.Join(",", missing.Select(m => m.Role)));
+                resolved = OperationsCommercialRoutingScope.FromOpening(operation, services, accepted,
+                    missing.ToDictionary(m => m.Role.ToLowerInvariant(), m => verified[m.Id].CanonicalId!.Value));
+            }
+        }
         if (resolved.Commercial is not { } scope) return Pending(resolved.ReviewReasons[0]);
         var anchors = new[] { (scope.Pol, "POL"), (scope.Poe, "POE"), (scope.Pod ?? scope.Poe, "POD") }
             .DistinctBy(x => x.Item1.Id)

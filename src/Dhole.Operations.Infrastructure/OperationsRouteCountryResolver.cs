@@ -64,6 +64,49 @@ public sealed class OperationsRouteCountryResolver : IOperationsRouteCountryReso
         catch (Grpc.Core.RpcException) when (!ct.IsCancellationRequested) { return null; }
     }
 
+    public async Task<IReadOnlyDictionary<Guid, OperationsItineraryPolicy.Location>?> ResolveRoutingLocationsAsync(Guid[] ids,
+        OperationsItineraryPolicy.RouteAnchor[] anchors, CancellationToken ct)
+    {
+        var exact = await ResolveLocationsAsync(ids, ct);
+        if (exact is not null || channel is null) return exact;
+        var client = new ConfigCatalogGrpc.ConfigCatalogGrpcClient(channel);
+        var result = new Dictionary<Guid, OperationsItineraryPolicy.Location>();
+        try
+        {
+            foreach (var id in ids)
+            {
+                var stored = await ResolveLocationsAsync([id], ct);
+                if (stored is not null) { result.Add(id, stored[id]); continue; }
+                var anchor = anchors.SingleOrDefault(a => a.Id == id);
+                if (anchor is null || string.IsNullOrWhiteSpace(anchor.Label) || anchor.Label.Length > 250) return null;
+                var role = anchor.Role.ToLowerInvariant();
+                var matches = new List<Guid>();
+                foreach (var group in new[] { role, "land-" + role })
+                {
+                    var response = await client.ResolveCatalogItemAsync(new ResolveCatalogItemGrpcRequest
+                    {
+                        CatalogGroupSlug = group,
+                        Value = anchor.Label
+                    }, deadline: DateTime.UtcNow.AddSeconds(5), cancellationToken: ct);
+                    var item = response.Item;
+                    // Reject fuzzy Config results for historical recovery.
+                    if (response.Found && item is not null && item.IsActive && IsRoleGroup(role, item.CatalogGroupSlug) &&
+                        new[] { item.Name, item.Value, item.Code, item.Slug }.Any(value =>
+                            string.Equals(value?.Trim(), anchor.Label.Trim(), StringComparison.OrdinalIgnoreCase)) &&
+                        (anchor.CountryCode is null || anchor.CountryCode == ReadVerifiedCountry(item.MetadataJson)) &&
+                        Guid.TryParse(item.Id, out var canonicalId))
+                        matches.Add(canonicalId);
+                }
+                if (matches.Distinct().ToArray() is not [var matched]) return null;
+                var verified = await ResolveLocationsAsync([matched], ct);
+                if (verified is null) return null;
+                result.Add(id, verified[matched] with { Id = id, CanonicalId = matched });
+            }
+            return result;
+        }
+        catch (Grpc.Core.RpcException) when (!ct.IsCancellationRequested) { return null; }
+    }
+
     public static bool IsRoleGroup(string role, string? group) =>
         role is ("pol" or "poe" or "pod") &&
         (string.Equals(group, role, StringComparison.OrdinalIgnoreCase) ||

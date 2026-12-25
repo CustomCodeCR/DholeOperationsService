@@ -8,5 +8,8 @@ public interface IOperationsRouteCountryResolver
     Task<IReadOnlyDictionary<Guid, OperationsItineraryPolicy.Location>?> ResolveLocationsAsync(Guid[] ids, CancellationToken ct) =>
         Task.FromResult<IReadOnlyDictionary<Guid, OperationsItineraryPolicy.Location>?>(null);
 
+    Task<IReadOnlyDictionary<Guid, OperationsItineraryPolicy.Location>?> ResolveRoutingLocationsAsync(Guid[] ids,
+        OperationsItineraryPolicy.RouteAnchor[] anchors, CancellationToken ct) => ResolveLocationsAsync(ids, ct);
+
     Task<string?> ResolveAsync(Guid locationId, string role, CancellationToken ct);
 }

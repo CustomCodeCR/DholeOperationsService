@@ -3,6 +3,11 @@ on:
   push:
     branches: [develop]
   workflow_dispatch:
+    inputs:
+      report_recipient:
+        description: "Base64 of the public certificate for the existing reconciliation report"
+        type: string
+        required: false
 permissions:
   contents: read
   actions: read
@@ -31,6 +36,7 @@ env:
   COMPOSE_PROJECT: dhole-staging
 jobs:
   build:
+    if: github.event_name == 'push' || inputs.report_recipient == ''
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
@@ -232,6 +238,11 @@ jobs:
           bash scripts/verify_assignment_recovery.sh after
           bash scripts/verify_routing_execution_staging.sh
 
+      - name: Reconcile all active routing assignments in staging
+        run: |
+          [[ -n "${DHOLE_DEPLOY_LEASE_PID:-}" && -f "${DHOLE_DEPLOY_LEASE_READY:-/nonexistent}" ]] && kill -0 "$DHOLE_DEPLOY_LEASE_PID" 2>/dev/null && [[ "$(awk '{print $22}' "/proc/$DHOLE_DEPLOY_LEASE_PID/stat" 2>/dev/null)" == "$DHOLE_DEPLOY_LEASE_START" ]] || { echo "::error::Deployment lease lost; refusing host changes"; exit 1; }
+          bash scripts/reconcile_routing_staging.sh
+
       - name: Record 300 second deployment SLO
         if: always()
         continue-on-error: true
@@ -252,3 +263,30 @@ jobs:
           fi
           printf '### Deployment SLO\n- Result: %s\n- Elapsed: %ss (%s)\n- Target: <300s\n' "$JOB_RESULT" "$elapsed" "$scope" >> "$GITHUB_STEP_SUMMARY"
           if (( elapsed >= 300 )); then echo "::warning::Deployment SLO exceeded: ${elapsed}s"; fi
+
+  export-reconciliation:
+    if: github.repository == 'CustomCodeCR/DholeOperationsService' && github.ref == 'refs/heads/develop' && github.event_name == 'workflow_dispatch' && inputs.report_recipient != ''
+    runs-on: dhole-staging
+    timeout-minutes: 3
+    steps:
+      - name: Encrypt the existing report
+        env:
+          REPORT_RECIPIENT: ${{ inputs.report_recipient }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "${#REPORT_RECIPIENT}" -le 6000 ]]
+          source="${XDG_STATE_HOME:-$HOME/.local/state}/dhole-operations-routing/$GITHUB_SHA.tar.gz"
+          test -f "$source"
+          printf '%s' "$REPORT_RECIPIENT" | base64 --decode > "$RUNNER_TEMP/routing-recipient.pem"
+          recipient_digest="$(openssl x509 -in "$RUNNER_TEMP/routing-recipient.pem" -outform DER | sha256sum | cut -d' ' -f1)"
+          [[ "$recipient_digest" == "120ec04d9803c7b26709938cedfa20eb6a01af8725dcdfeb84ae98ec7ab3958d" ]]
+          openssl cms -encrypt -binary -aes-256-gcm -in "$source" -outform DER \
+            -out "$RUNNER_TEMP/routing-reconciliation.cms" \
+            -recip "$RUNNER_TEMP/routing-recipient.pem" -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: encrypted-routing-reconciliation
+          path: ${{ runner.temp }}/routing-reconciliation.cms
+          if-no-files-found: error
+          retention-days: 3

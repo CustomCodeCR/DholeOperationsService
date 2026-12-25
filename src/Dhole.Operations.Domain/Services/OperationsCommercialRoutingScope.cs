@@ -47,13 +47,14 @@ public static class OperationsCommercialRoutingScope
     }
 
     public static ResolvedRoutingScope FromOpening(OperationsCase operation, IEnumerable<OperationsChecklistPolicy.Service> services,
-        QuotedRoutingScope? accepted = null)
+        QuotedRoutingScope? accepted = null, IReadOnlyDictionary<string, Guid>? verifiedLocations = null)
     {
         var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
         string? Text(string key) => opening[key] is JsonValue value && !string.IsNullOrWhiteSpace(value.ToString())
             ? value.ToString().Trim() : null;
         RoutingScopePoint Point(string role, string? country) => new(
-            Guid.TryParse(Text(role + "CatalogId"), out var id) ? id : Guid.Empty,
+            Guid.TryParse(Text(role + "CatalogId"), out var id) && id != Guid.Empty
+                ? id : verifiedLocations?.GetValueOrDefault(role) ?? Guid.Empty,
             Text(role) ?? "", Text(role + "CatalogCode") ?? "", country);
         var pol = Point("pol", operation.OriginCountryCode);
         var poe = Point("poe", Text("entryCountryCode"));
