@@ -52,7 +52,7 @@ public sealed class OperationsRoutingExecutionPostgresTests
         Assert.IsFalse(plan.RequiresReview, string.Join(",", plan.ReviewReasons));
         var created = await new OperationsCaseStore(db, new EligibleOperators()).CreateManualAsync(new CreateManualCaseCommand(
             operation.CompanyId, Guid.NewGuid(), actor, "FCL", 1, 1m, actor, "CN", "CR", operation.OpeningDataJson,
-            SendDirectlyToOrigin: true, Routing: new(plan, scope.Commercial, [], Guid.Empty)), CancellationToken.None);
+            Routing: new(plan, scope.Commercial, [], Guid.Empty)), CancellationToken.None);
         db.ChangeTracker.Clear();
         Assert.AreEqual(operation.Id, created.Id);
         var stages = await db.RoutingExecutionStages.Where(s => s.CaseId == created.Id).OrderBy(s => s.Sequence).ToArrayAsync();

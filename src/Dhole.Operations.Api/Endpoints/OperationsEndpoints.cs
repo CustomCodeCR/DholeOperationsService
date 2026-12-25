@@ -253,7 +253,7 @@ public static class OperationsEndpoints
                         request.AccountId, crmAccount.ExecutiveUserId!.Value, request.ModalityCode,
                         request.Priority, request.ComplexityPoints, actor.Value,
                         request.OriginCountryCode, request.DestinationCountryCode,
-                        openingData, SendDirectlyToOrigin: true, QuoteRateId: request.QuoteRateId, InitialCargo: initialCargo, Routing: routing), ct);
+                        openingData, QuoteRateId: request.QuoteRateId, InitialCargo: initialCargo, Routing: routing), ct);
                 return Results.Created($"/api/operations/cases/{result.Id}", result);
             }
             catch (ArgumentException e) { return Results.BadRequest(new { error = e.Message }); }

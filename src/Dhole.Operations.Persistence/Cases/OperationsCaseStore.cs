@@ -54,7 +54,6 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                 throw new ArgumentException("Quote already has an active reservation.");
         }
         var startRouting = input.Routing is { Plan.RequiresReview: false };
-        var legacyOrigin = input.SendDirectlyToOrigin && input.Routing is null;
         var next = await NextSequenceAsync("00000", ct);
         // One global, server-owned counter. No forced zeros or series in the visible IDTRA.
         var idtra = $"IDTRA{next}";
@@ -73,7 +72,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             DestinationCountryCode = input.DestinationCountryCode?.ToUpperInvariant(),
             Priority = input.Priority,
             ComplexityPoints = input.ComplexityPoints,
-            Status = startRouting || legacyOrigin ? "OPEN" : "DRAFT",
+            Status = startRouting ? "OPEN" : "DRAFT",
             CreatedBy = input.ActorUserId
         };
         var gcfData = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
@@ -91,20 +90,12 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         }
 
         var openingStage = new OperationsCaseStage { CaseId = operation.Id, DepartmentCode = "APERTURAS" };
-        if (legacyOrigin || startRouting)
+        if (startRouting)
         {
             openingStage.Status = "SKIPPED";
             openingStage.CompletedAtUtc = DateTimeOffset.UtcNow;
         }
         operation.Stages.Add(openingStage);
-        var initialStage = openingStage;
-        if (legacyOrigin)
-        {
-            initialStage = new OperationsCaseStage {
-                CaseId = operation.Id, DepartmentCode = "COORDINACION_ORIGEN", Status = "PENDING"
-            };
-            operation.Stages.Add(initialStage);
-        }
         var documentationStage = new OperationsCaseStage { CaseId = operation.Id, DepartmentCode = "DOCUMENTACION", Status = "PENDING" };
         operation.Stages.Add(documentationStage);
         OperationsAuditWriter.Case(db, operation.Id, documentationStage.Id, input.ActorUserId,
@@ -150,15 +141,6 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                 operation.Idtra, operation.ModalityCode, existingIdtras = siblings });
         }
         Enqueue("operations.case.created.v1", new { caseId = operation.Id, idtra, actorId = input.ActorUserId, version = operation.Version });
-        if (legacyOrigin)
-        {
-            OperationsAuditWriter.Case(db, operation.Id, initialStage.Id, input.ActorUserId,
-                "operations.manual.origin.queued", null, new { initialStage.DepartmentCode });
-            Enqueue("operations.manual.origin.queued.v1", new {
-                caseId = operation.Id, stageId = initialStage.Id, actorId = input.ActorUserId,
-                operation.CompanyId, version = operation.Version
-            });
-        }
         await db.SaveChangesAsync(ct);
         if (startRouting)
         {
@@ -179,7 +161,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         await OperationsChecklistSynchronizer.ReconcileAsync(db, operation.Id, ct);
         await db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
-        return new CaseCreatedResult(operation.Id, idtra, operation.Status, initialStage.Id);
+        return new CaseCreatedResult(operation.Id, idtra, operation.Status, openingStage.Id);
     }
 
     /// <summary>
