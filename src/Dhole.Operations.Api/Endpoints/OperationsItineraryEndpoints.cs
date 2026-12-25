@@ -118,13 +118,14 @@ public static class OperationsItineraryEndpoints
                     (s.Status is "READY" or "IN_PROGRESS")))
                     if (await access.CanEditAssignedStageAsync(stage.Id, http.User, ct)) editableTransit.Add(stage.Id);
             var legs = await db.ItineraryLegs.AsNoTracking().Where(x => x.CaseId == id && x.Status != "CANCELLED").OrderBy(x => x.Sequence).ToArrayAsync(ct);
+            var registeredLegIds = legs.Select(l => l.Id).ToHashSet();
             if (dynamicExecution)
             {
                 var saved = await db.RoutingExecutions.AsNoTracking().Where(r => r.CaseId == id)
                     .Select(r => r.PlanJson).SingleAsync(ct);
                 if (JsonSerializer.Deserialize<DynamicRoutingPlan>(saved) is { } route)
                 {
-                    var additional = route.Segments.Where(seg => routed.ContainsKey(seg.Id) && legs.All(l => l.Id != seg.Id))
+                    var additional = route.Segments.Where(seg => routed.ContainsKey(seg.Id) && !registeredLegIds.Contains(seg.Id))
                         .Select(seg =>
                         {
                             var (owner, dates) = routed[seg.Id];
@@ -192,7 +193,7 @@ public static class OperationsItineraryEndpoints
             // Panama receives only its road leg; no other country's destination profile is exposed.
             bool CanEditEstimate(OperationsItineraryLeg leg) =>
                 Has(http, "dhole.operations.itinerary.edit-estimates") &&
-                (CanEditLeg(leg) || sharedPlanner) && leg.Status is not ("COMPLETED" or "CANCELLED") &&
+                (CanEditLeg(leg) || sharedPlanner && registeredLegIds.Contains(leg.Id)) && leg.Status is not ("COMPLETED" or "CANCELLED") &&
                 operation.Status is not ("COMPLETED" or "CANCELLED");
             bool CanEditAirline(OperationsItineraryLeg leg) => !dynamicExecution && leg.TransportCode == "AIR" && CanEditEstimate(leg);
             object ProjectLeg(OperationsItineraryLeg x, bool execution) => new {
@@ -607,6 +608,11 @@ public static class OperationsItineraryEndpoints
                     OperationsAuditWriter.Case(db, id, owner.Id, actor.Value, "operations.itinerary.estimates.updated",
                         new { legId, plan.EstimatedStart, plan.EstimatedEnd }, new { legId, revised.EstimatedStart, revised.EstimatedEnd });
                     await OperationsWorkflow2027Endpoints.Changed(db, operation, ct);
+                    await OperationsOutboxFactory.QueueScheduleChangeAsync(db, operation, "ETD", plan.EstimatedStart?.ToString("O"),
+                        revised.EstimatedStart?.ToString("O"), "Itinerario · tramo", ct, legId);
+                    await OperationsOutboxFactory.QueueScheduleChangeAsync(db, operation, "ETA", plan.EstimatedEnd?.ToString("O"),
+                        revised.EstimatedEnd?.ToString("O"), "Itinerario · tramo", ct, legId);
+                    await db.SaveChangesAsync(ct);
                     await tx.CommitAsync(ct);
                     return Results.Ok(new { caseId = id, legId, caseVersion = operation.Version, legVersion = dates.Version, changed = true });
                 }
