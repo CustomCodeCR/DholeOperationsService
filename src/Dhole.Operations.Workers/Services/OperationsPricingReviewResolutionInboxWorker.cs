@@ -439,7 +439,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                 foreach (var row in comparison.Differences.Where(row => fields.Contains(row.Field)))
                 {
                     if (!correction)
-                        OperationsAuditWriter.Case(db, operation.Id, null, decision.DecidedBy,
+                        OperationsAuditWriter.Case(db, operation.Id, null, decision.DecidedBy!.Value,
                             OperationsDiscrepancyDecisions.AuthorizationAction, null,
                             new OperationsDiscrepancyDecisions.Authorization(review.QuoteId, review.AcceptedOptionId, review.Id, row));
                     resolutions.Add(new { row.Field, row.Label, row.Quoted, row.Current, row.Change,
@@ -453,7 +453,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
             {
                 var pending = OperationsQuoteComparison.BuildResult(snapshot, live);
                 if (pending.Fingerprint != review.Fingerprint)
-                    evidence = await RefreshEvidenceAsync(db, operation, review, snapshot, pending, decision.DecidedBy, ct);
+                    evidence = await RefreshEvidenceAsync(db, operation, review, snapshot, pending, decision.DecidedBy!.Value, ct);
             }
         }
         review.LatestPricingVersion = decision.Version;
@@ -463,7 +463,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
         review.DecisionReason = reason;
         operation.Version++;
         operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
-        OperationsAuditWriter.Case(db, operation.Id, null, decision.DecidedBy,
+        OperationsAuditWriter.Case(db, operation.Id, null, decision.DecidedBy!.Value,
             "operations.pricing-review.field-decision", null,
             new { reviewId = review.Id, decision.Status, decision.Version, fields, resolutions, reason });
         db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.pricing-review.resolved.v1",
@@ -473,7 +473,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
 
     private static async Task<string> RefreshEvidenceAsync(OperationsDbContext db, OperationsCase operation,
         OperationsQuoteDiscrepancyReview review, OperationsAcceptedQuoteSnapshot snapshot,
-        OperationsQuoteComparison.Result pending, Guid? actor, CancellationToken ct)
+        OperationsQuoteComparison.Result pending, Guid actor, CancellationToken ct)
     {
         OperationsAuditWriter.Case(db, operation.Id, null, actor, "operations.pricing-review.amended",
             new { review.Id, review.AmendmentVersion, review.Fingerprint, review.DifferencesJson, review.CommercialRevision },
@@ -535,7 +535,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
             before = await OperationsDiscrepancyDecisions.ExcludeAuthorizedAsync(db, snapshot, before, ct);
             before = await OperationsDiscrepancyDecisions.WithSourcesAsync(db, operation.Id, before, ct);
             if (discrepancy.ReconciledRevision.HasValue)
-                OperationsAuditWriter.Case(db, operation.Id, null, decision.DecidedBy,
+                OperationsAuditWriter.Case(db, operation.Id, null, decision.DecidedBy!.Value,
                     OperationsCostRevisionReference.ReferenceHistoryAction, null,
                     new OperationsCostRevisionReference.ReferenceHistory(discrepancy.QuoteId, discrepancy.AcceptedOptionId,
                         discrepancy.ReconciledRevision.Value, discrepancy.ReconciledSnapshotJson!));
@@ -602,7 +602,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                 : $"Revisión {revision} sincronizada. Quedan diferencias por resolver.";
             if (!closed && residual.Count > 0)
                 evidence = await RefreshEvidenceAsync(db, operation, discrepancy, updated,
-                    OperationsQuoteComparison.BuildResult(updated, residual), decision.DecidedBy, ct);
+                    OperationsQuoteComparison.BuildResult(updated, residual), decision.DecidedBy!.Value, ct);
         }
         discrepancy.LatestPricingVersion = decision.Version;
         discrepancy.PricingRequestId = decision.PricingReviewId;
