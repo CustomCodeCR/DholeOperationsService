@@ -162,8 +162,8 @@ public static class OperationsCostRevisionReference
         return true;
     }
 
-    // Only requested fields and verified costs are projected. Original acceptance
-    // and its sales remain immutable; extra unrelated changes are not approved.
+    // Commercial acceptance replaces the working reference and keeps the original
+    // snapshot immutable. Legacy requests still require an exact operational match.
     public static bool TryBuildSavedSnapshot(OperationsCase operation, OperationsAcceptedQuoteSnapshot snapshot,
         OperationsQuoteDiscrepancyReview review, int savedRevision, IReadOnlyList<SavedCost> savedCosts,
         IReadOnlyList<OperationsCostCheck> checks, string savedSnapshotJson, out string? referenceJson, out string reason,
@@ -172,7 +172,7 @@ public static class OperationsCostRevisionReference
     {
         referenceJson = null;
         reason = "La revisión guardada no coincide con la identidad de la solicitud.";
-        if (savedRevision <= snapshot.CommercialRevision || (review.CommercialRevision != snapshot.CommercialRevision) ||
+        if (savedRevision <= snapshot.CommercialRevision || (reconciledCosts is null && review.CommercialRevision != snapshot.CommercialRevision) ||
             review.CaseId != snapshot.CaseId || review.QuoteId != snapshot.QuoteId ||
             review.AcceptedOptionId != snapshot.AcceptedOptionId) return false;
         try
@@ -205,7 +205,14 @@ public static class OperationsCostRevisionReference
             var requested = reconciledCosts is null ? differences :
                 (JsonSerializer.Deserialize<OperationsQuoteComparison.Row[]>(review.DifferencesJson) ?? [])
                     .Concat(differences).DistinctBy(x => x.Field).ToArray();
-            foreach (var field in requested.Where(x => !x.Field.StartsWith("cost:", StringComparison.Ordinal)))
+            var useAcceptedReference = commerciallyAccepted && reconciledCosts is not null;
+            if (useAcceptedReference)
+                foreach (var key in new[] { "shipmentMode", "transportType", "operationType", "incoterm", "incotermName",
+                    "route", "cargo", "providers", "equipment", "services", "pickupAddress", "pickupLocationsJson",
+                    "inlandServiceLocationsJson", "warehouseId", "warehouseName", "deliveries", "delivery",
+                    "crmAccountId", "clientName", "commercialRoutingScope" })
+                    if (source.ContainsKey(key)) Copy(key);
+            foreach (var field in requested.Where(x => !useAcceptedReference && !x.Field.StartsWith("cost:", StringComparison.Ordinal)))
             {
                 var matches = savedComparison.Rows.Any(x => x.Field == field.Field && x.Status == "MATCH");
                 if (!matches && reconciledCosts is null)
@@ -293,7 +300,8 @@ public static class OperationsCostRevisionReference
             var validChecks = checks.Where(x => x.CaseId == snapshot.CaseId && x.SnapshotId == snapshot.Id &&
                 x.CommercialRevision == snapshot.CommercialRevision).GroupBy(x => x.LineId, StringComparer.OrdinalIgnoreCase)
                 .Where(x => x.Count() == 1).ToDictionary(x => x.Key, x => x.Single(), StringComparer.OrdinalIgnoreCase);
-            bool ValidSaved(SavedCost cost) => cost.LineId != Guid.Empty && cost.Quantity > 0 &&
+            bool ValidSaved(SavedCost cost) => cost.LineId != Guid.Empty &&
+                (useAcceptedReference ? cost.Quantity >= 0 : cost.Quantity > 0) &&
                 cost.UnitCost >= 0 && cost.CostAmount >= 0 && cost.UnitCost * cost.Quantity == cost.CostAmount;
             var matchedAdditions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             bool ApplyCost(OperationsQuoteComparison.Row change)
@@ -345,7 +353,7 @@ public static class OperationsCostRevisionReference
                 if (original is null || !proposed.TryGetValue(id, out var saved) || !ValidSaved(saved) ||
                     check.Status != "CHANGED" || check.QuotedAmount != original.CostAmount ||
                     check.ActualAmount != saved.CostAmount || !SameCode(check.CurrencyCode, original.CurrencyCode) ||
-                    !SameCurrency(original.CurrencyCode, saved) || original.Quantity != saved.Quantity ||
+                    !SameCurrency(original.CurrencyCode, saved) || (!useAcceptedReference && original.Quantity != saved.Quantity) ||
                     !SameCode(original.ChargeBasis, saved.ChargeBasis) || !SameCode(original.CostDetailType, saved.CostDetailType)) return false;
                 var item = lines.OfType<JsonObject>().SingleOrDefault(x => SameCode(x["rateDetailId"]?.ToString(), id));
                 if (item is null) return false;
@@ -387,6 +395,7 @@ public static class OperationsCostRevisionReference
                 }
                 root["costLines"] = approvedLines;
             }
+            if (useAcceptedReference) Copy("commercialRevision");
             root["operationsCostRevision"] = savedRevision;
             referenceJson = root.ToJsonString();
             reason = $"Tarifa modificada (revisión {savedRevision}). Los cambios solicitados coinciden con Operations.";

@@ -11,10 +11,40 @@ public sealed class OperationsQuoteComparisonTests
     {
         var row = new OperationsQuoteComparison.Row("cost:example", "Flete", "USD 10", "USD 12 (diferencia +2; motivo: original)",
             "CHANGED", CostValue: new("USD", 10m, 12m));
-        var unchanged = row with { Label = "Flete marítimo", Current = "USD 12 (diferencia +2; motivo: editado)" };
+        var unchanged = row with { Label = "Flete marítimo", Quoted = "Dólar estadounidense 10",
+            Current = "Dólar estadounidense 12 (diferencia +2; motivo: editado)" };
         Assert.IsTrue(OperationsDiscrepancyDecisions.SameValue(unchanged, row));
         var different = unchanged with { CostValue = new("USD", 10m, 12.00001m) };
         Assert.IsFalse(OperationsDiscrepancyDecisions.SameValue(different, row));
+    }
+
+    [TestMethod]
+    public void AcceptedRevisionComparesAgainstNewerOperationalValuesAndKeepsOriginalSnapshot()
+    {
+        var snapshot = new OperationsAcceptedQuoteSnapshot {
+            CaseId = Guid.NewGuid(), QuoteId = Guid.NewGuid(), AcceptedOptionId = Guid.NewGuid(),
+            CommercialRevision = 1, SnapshotJson = """{"shipmentMode":"Fcl","cargo":{"weightKg":18000},"costLines":[]}"""
+        };
+        var operation = new OperationsCase { Id = snapshot.CaseId, ModalityCode = "FCL",
+            OpeningDataJson = """{"actualWeightValue":27000,"actualWeightUnit":"KG"}""" };
+        var comparison = OperationsQuoteComparison.Compare(operation, snapshot);
+        var review = new OperationsQuoteDiscrepancyReview { CaseId = snapshot.CaseId, QuoteId = snapshot.QuoteId,
+            AcceptedOptionId = snapshot.AcceptedOptionId, CommercialRevision = 1,
+            DifferencesJson = System.Text.Json.JsonSerializer.Serialize(comparison.Differences) };
+        var accepted = System.Text.Json.JsonSerializer.Serialize(new {
+            quoteId = snapshot.QuoteId, acceptedOptionId = snapshot.AcceptedOptionId, commercialRevision = 2,
+            shipmentMode = "Fcl", cargo = new { weightKg = 23000m }, costLines = Array.Empty<object>()
+        });
+        Assert.IsTrue(OperationsCostRevisionReference.TryBuildSavedSnapshot(operation, snapshot, review, 2, [], [],
+            accepted, out var reference, out var reason, commerciallyAccepted: true,
+            reconciledCosts: new Dictionary<string, string>()), reason);
+        var revised = new OperationsAcceptedQuoteSnapshot { SnapshotJson = reference!, CommercialRevision = 2 };
+        var remaining = OperationsQuoteComparison.Compare(operation, revised).Differences.Single(x => x.Field == "weightValue");
+        Assert.AreNotEqual(comparison.Differences.Single(x => x.Field == "weightValue").Quoted, remaining.Quoted);
+        Assert.AreEqual(comparison.Differences.Single(x => x.Field == "weightValue").Current, remaining.Current);
+        using var document = System.Text.Json.JsonDocument.Parse(reference!);
+        Assert.AreEqual(23000m, document.RootElement.GetProperty("cargo").GetProperty("weightKg").GetDecimal());
+        Assert.IsTrue(snapshot.SnapshotJson.Contains("18000", StringComparison.Ordinal));
     }
 
     [TestMethod]
