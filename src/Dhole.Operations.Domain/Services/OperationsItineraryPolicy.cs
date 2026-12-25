@@ -112,7 +112,7 @@ public static class OperationsItineraryPolicy
 
     public static bool Country(string? code) => code is { Length: 2 } && code.All(c => c is >= 'A' and <= 'Z');
 
-    private static bool Compatible(string transport, string from, string to) => transport switch
+    public static bool Compatible(string transport, string from, string to) => transport switch
     {
         "MARITIME" => from == "CY" && to == "CY",
         "AIR" => from == "APT" && to == "APT",

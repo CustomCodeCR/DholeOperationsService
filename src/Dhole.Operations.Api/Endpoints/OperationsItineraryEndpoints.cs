@@ -66,6 +66,7 @@ public static class OperationsItineraryEndpoints
     public static IEndpointRouteBuilder MapOperationsItineraryEndpoints(this IEndpointRouteBuilder app)
     {
         var api = app.MapGroup("/api/operations").RequireAuthorization();
+        OperationsDynamicRoutingEndpoints.Map(api);
         api.MapGet("/cases/{id:guid}/itinerary", async (Guid id, HttpContext http,
             OperationsCaseAccess access, OperationsDbContext db, IConfiguration config, OperationsItineraryCatalog catalog, CancellationToken ct) =>
         {
@@ -291,6 +292,7 @@ public static class OperationsItineraryEndpoints
             {
                 await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
                 await OperationsStageChecklistGate.LockAsync(db, id, ct);
+                if (await OperationsRoutingExecutionStore.HasPlanAsync(db,id,ct)) return Results.Conflict(new {code="ROUTING_USE_DYNAMIC_EXECUTION"});
                 var key = "itinerary-draft:" + id.ToString("N");
                 await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0));", ct);
                 if (!await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();

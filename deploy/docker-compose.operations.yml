@@ -17,6 +17,7 @@ services:
       PricingDynamicsBinding__InternalServiceKey: ${DHOLE_PRICING_OPERATIONS_BINDING_KEY:-}
       OperationsItinerary__Enabled: ${OPERATIONS_ITINERARY_ENABLED:-false}
       OperationsWorkflow2027__Enabled: ${OPERATIONS_WORKFLOW_2027_ENABLED:-false}
+      OperationsRoutingExecution__Enabled: ${OPERATIONS_ROUTING_EXECUTION_ENABLED:-false}
       OperationsDocuments__Enabled: ${OPERATIONS_DOCUMENTS_ENABLED:-false}
       OperationsDocuments__StorageBaseUrl: ${STORAGE_HTTP_URL:-http://storage-api:5207}
       OperationsDocuments__DataExtractionBaseUrl: ${DATAEXTRACTION_HTTP_URL:-http://dataextraction-api:5205}
