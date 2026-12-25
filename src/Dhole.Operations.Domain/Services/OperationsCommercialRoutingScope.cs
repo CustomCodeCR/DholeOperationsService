@@ -102,18 +102,30 @@ public static class OperationsCommercialRoutingScope
         var delivery = accepted?.Delivery == true || rows.Any(s => OperationsOpeningDraftPolicy.IsDeliveryService(s.Code, s.Name));
         var freight = accepted?.International == true || costs.Contains("Freight") || Has("INT_TRANSPORT") &&
             (accepted is null || !accepted.ServiceCodes.Contains("INT_TRANSPORT"));
+        var customsDirection = direction;
+        if (direction == "TRANSITDOMESTIC")
+        {
+            var startCountry = OperationsOriginRouting.Country(pol.Country, null);
+            var endCountry = OperationsOriginRouting.Country(pod.Id == Guid.Empty ? poe.Country : pod.Country, null);
+            customsDirection = (startCountry, endCountry) switch
+            {
+                ("CR", not (null or "CR")) => "EXPORT",
+                (not (null or "CR"), "CR") => "IMPORT",
+                _ => direction
+            };
+        }
         var origin = accepted?.Origin == true || pickup || Has("PACKING") || costs.Contains("OriginCharge") ||
-            (direction == "IMPORT" && Has("CUSTOMS_FOREIGN") || direction == "EXPORT" && Has("CUSTOMS_CR"));
+            (customsDirection == "IMPORT" && Has("CUSTOMS_FOREIGN") || customsDirection == "EXPORT" && Has("CUSTOMS_CR"));
         var destination = accepted?.Destination == true || delivery || Has("RECEPTION") || Has("STORAGE") || Has("INVENTORY_CONTROL") || Has("PICKING") ||
             Has("EXONERATION") || costs.Contains("DestinationCharge") ||
-            (direction == "IMPORT" && Has("CUSTOMS_CR") || direction == "EXPORT" && Has("CUSTOMS_FOREIGN"));
+            (customsDirection == "IMPORT" && Has("CUSTOMS_CR") || customsDirection == "EXPORT" && Has("CUSTOMS_FOREIGN"));
         var review = new List<string>();
         if (modality != "MULTIMODAL" && modality != shipment && !(airConsolidation && modality == "LCL") ||
             !OperationsOriginTransport.IsValid(transport, shipment)) review.Add("SHIPMENT_TRANSPORT_CONFLICT");
         if (term is null) review.Add("INCOTERM_UNRESOLVED");
         if (term is ("FAS" or "FOB" or "CFR" or "CIF") && transport != "MARITIME") review.Add("INCOTERM_TRANSPORT_CONFLICT");
         if (direction is not ("IMPORT" or "EXPORT" or "OTHER" or "TRANSITDOMESTIC")) review.Add("OPERATION_TYPE_UNRESOLVED");
-        if ((direction is "OTHER" or "TRANSITDOMESTIC") && (Has("CUSTOMS_CR") || Has("CUSTOMS_FOREIGN")))
+        if ((customsDirection is "OTHER" or "TRANSITDOMESTIC") && (Has("CUSTOMS_CR") || Has("CUSTOMS_FOREIGN")))
             review.Add("SERVICE_LOCATION_UNRESOLVED");
         if (accepted is not null)
             review.AddRange(accepted.ReviewReasons.Where(r => r is "SERVICE_LOCATION_UNRESOLVED" or "UNCLASSIFIED_SERVICE"));
