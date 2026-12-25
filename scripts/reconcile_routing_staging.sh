@@ -5,7 +5,7 @@ mode="${1:?diagnose or apply}"
 [[ "${GITHUB_REF:-}" == refs/heads/develop && "${COMPOSE_PROJECT:-}" == dhole-staging && "${DHOLE_NETWORK:-}" == dhole-staging ]]
 [[ "${DHOLE_ENV_FILE##*/}" == .env.staging && -r "$DHOLE_ENV_FILE" ]]
 [[ "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ ]]
-if ! python3 -c 'import json,sys; sys.exit(json.load(open("version.json"))["releaseId"] != "DH-20261225-OPERATIONS-P0-RECOVERY-73815")'; then
+if ! python3 -c 'import json,sys; sys.exit(json.load(open("version.json"))["releaseId"] != "DH-20261225-OPERATIONS-P0-RECOVERY-VERIFICATION-73816")'; then
   exit 0
 fi
 mapfile -t workers < <(docker ps -q --filter 'label=com.docker.compose.project=dhole-staging' --filter 'label=com.docker.compose.service=operations-workers')
@@ -52,6 +52,9 @@ lines += ["Motivos (por tipo): " + str(dict(sorted(Counter(
     reason.split(":", 1)[0] for row in rows for reason in row["reasons"]).items())))]
 if mode == "apply":
     changes = [row for row in report["applied"] if row["changed"]]
+    rejected = Counter(reason.split(":", 1)[0] for row in report["applied"] if not row["changed"]
+                       for reason in row["reasons"])
+    lines.append("Motivos de candidatos conservados: " + str(dict(sorted(rejected.items()))))
     evidence = report["evidence"]
     lines += [f"Candidatos procesados: {len(report['applied'])}", f"Expedientes corregidos: {len(changes)}",
               f"Eventos publicados al comprobar: {sum(row['published'] for row in evidence)}"]
@@ -68,7 +71,9 @@ if mode == "apply":
     by_idtra = {row["idtra"].replace("-", "").upper(): row for row in rows}
     for idtra in ("IDTRA12978", "IDTRA12982", "IDTRA12983"):
         row = by_idtra.get(idtra)
-        lines.append(f"{idtra} (regresión adicional): {row['result'] if row else 'AUSENTE_EN_STAGING'}")
+        result = row["result"] if row else "AUSENTE_EN_STAGING"
+        reasons = ", ".join(reason.split(":", 1)[0] for reason in row["reasons"]) if row else ""
+        lines.append(f"{idtra} (regresión adicional): {result} {reasons}".rstrip())
 print("\n".join(lines))
 if os.environ.get("GITHUB_STEP_SUMMARY"):
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
