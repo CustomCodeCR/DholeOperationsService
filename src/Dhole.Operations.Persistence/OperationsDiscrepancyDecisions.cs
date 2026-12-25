@@ -26,7 +26,7 @@ public static class OperationsDiscrepancyDecisions
         Identity(current with { CostValue = historical.CostValue is null ? null : current.CostValue,
             MeasurementValue = historical.MeasurementValue is null ? null : current.MeasurementValue }) == Identity(historical);
 
-    private static string? ActorName(ClaimsPrincipal principal)
+    public static string? ActorName(ClaimsPrincipal principal)
     {
         var name = (principal.FindFirst(ClaimTypes.Name)?.Value ?? principal.FindFirst("name")?.Value ??
             principal.Identity?.Name)?.Trim();
