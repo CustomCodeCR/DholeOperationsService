@@ -428,7 +428,7 @@ public sealed class OperationsRoutingExecutionPostgresTests
         var stage=new DynamicRoutingStage(Guid.NewGuid(),1,"HUB",point.Id,point.Name,"PA",Guid.NewGuid(),"ROAD","FTL",
             "PANAMA",team.Id,team.Name,"PLANNED",null,null,null,null,null,false,null);
         var plan=new DynamicRoutingPlan(operation.Id,operation.Version,[stage],[team.Id],[]);
-        var result=await OperationsRoutingExecutionEndpoints.PrepareAsync(db,operation,plan,snapshot.Id,scope,actor,CancellationToken.None);
+        var result=await OperationsRoutingExecutionEndpoints.PrepareAsync(db,operation,plan,snapshot.Id,scope,actor,new EligibleOperators(),CancellationToken.None);
         Assert.AreEqual(409,((IStatusCodeHttpResult)result).StatusCode);
         using var rejection=JsonDocument.Parse(JsonSerializer.Serialize(((IValueHttpResult)result).Value));
         Assert.AreEqual("ROUTING_LEGACY_EXECUTION_EXISTS",rejection.RootElement.GetProperty("code").GetString());
