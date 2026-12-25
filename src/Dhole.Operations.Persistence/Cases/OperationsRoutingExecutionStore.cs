@@ -199,6 +199,7 @@ public static class OperationsRoutingExecutionStore
             if (route.Fingerprint == OperationsRoutingExecutionPolicy.Fingerprint(operation, routing.SnapshotId) &&
                 planUnchanged && pendingChecksUnchanged) return null;
 
+            // Release live sequence slots while retaining every superseded stage.
             foreach (var row in prior.Where(s => s.State == "PENDING")) { row.State = "SUPERSEDED"; row.Version++; }
             await db.SaveChangesAsync(ct);
             route.Version++;

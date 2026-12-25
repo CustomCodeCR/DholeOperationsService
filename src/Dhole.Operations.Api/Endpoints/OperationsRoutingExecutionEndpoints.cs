@@ -46,38 +46,16 @@ public static class OperationsRoutingExecutionEndpoints
             if (current.Status is "CANCELLED" or "COMPLETED") return Results.Conflict(new {code="ROUTING_CASE_CLOSED"});
             if (!await OperationsRoutingExecutionStore.TeamsValidAsync(db,current.CompanyId,plan.Stages.Select(s=>s.TeamId!.Value),ct))
                 return Results.Conflict(new {code="ROUTING_TEAM_REVIEW_REQUIRED"});
-            var route = await db.RoutingExecutions.SingleOrDefaultAsync(r=>r.CaseId==current.Id,ct);
-            if (route is null)
-            {
-                if (current.Status is not ("DRAFT" or "PENDING_VALIDATION" or "APERTURA_REQUIERE_CAMBIOS") ||
-                    await db.CaseStages.AnyAsync(s=>s.CaseId==current.Id && s.DepartmentCode!="APERTURAS" && s.DepartmentCode!="DOCUMENTACION",ct))
-                    return Results.Conflict(new {code="ROUTING_LEGACY_EXECUTION_EXISTS"});
-                route = new OperationsRoutingExecution { CaseId=current.Id };
-                db.RoutingExecutions.Add(route);
-            }
-            else if (route.State == "COMPLETED") return Results.Conflict(new {code="ROUTING_ALREADY_COMPLETED"});
-            var prior = await db.RoutingExecutionStages.Where(s=>s.CaseId==current.Id && s.State!="SUPERSEDED").ToArrayAsync(ct);
-            if (!OperationsRoutingExecutionPolicy.PrefixPreserved(prior,plan))
-                return Results.Conflict(new {code="ROUTING_EXECUTED_PREFIX_IMMUTABLE"});
-            // Retain prior executed/current rows and all superseded future history. Flush the suffix
-            // state changes first to release only the live sequence index within this transaction.
-            foreach (var s in prior.Where(s=>s.State=="PENDING")) { s.State="SUPERSEDED"; s.Version++; }
-            await db.SaveChangesAsync(ct);
-            var serviceRows = await db.CaseServiceLines.AsNoTracking().Where(s=>s.CaseId==current.Id && !s.RequiresPricingReview)
-                .Select(s=>new OperationsChecklistPolicy.Service(s.ServiceCode,s.ServiceName)).ToArrayAsync(ct);
-            foreach (var live in prior.Where(s=>s.State=="READY"))
-            {
-                var proposed = plan.Stages.Single(s=>s.Id==live.PlanStageId);
-                var newChecks = OperationsRoutingExecutionPolicy.Checklist(proposed,commercial,serviceRows);
-                if (!newChecks.Select(c=>c.Code).ToHashSet().SetEquals(ReadChecks(live).Select(c=>c.Code)))
-                    return Results.Conflict(new {code="ROUTING_ACTIVE_CHECKLIST_REVIEW_REQUIRED"});
-            }
-            OperationsRoutingExecutionStore.AddStages(db,current,plan.Stages.Where(p=>!prior.Any(s=>
-                s.State is ("COMPLETED" or "READY") && s.PlanStageId==p.Id)),commercial,serviceRows);
-            route.SnapshotId=snapshotId; route.Fingerprint=OperationsRoutingExecutionPolicy.Fingerprint(current,snapshotId);
-            route.PlanJson=JsonSerializer.Serialize(plan); route.Version++;
-            OperationsAuditWriter.Case(db,current.Id,null,actor,"operations.routing.plan.prepared",null,
-                new { route.Version,route.State,stageIds=plan.Stages.Select(s=>s.Id).ToArray() });
+            if (!await OperationsRoutingExecutionStore.HasPlanAsync(db, current.Id, ct) &&
+                (current.Status is not ("DRAFT" or "PENDING_VALIDATION" or "APERTURA_REQUIERE_CAMBIOS") ||
+                 await db.CaseStages.AnyAsync(s => s.CaseId == current.Id && s.DepartmentCode != "APERTURAS" &&
+                     s.DepartmentCode != "DOCUMENTACION", ct)))
+                return Results.Conflict(new { code = "ROUTING_LEGACY_EXECUTION_EXISTS" });
+            var services = await db.CaseServiceLines.AsNoTracking().Where(s => s.CaseId == current.Id && !s.RequiresPricingReview)
+                .Select(s => new OperationsChecklistPolicy.Service(s.ServiceCode, s.ServiceName)).ToArrayAsync(ct);
+            var error = await OperationsRoutingExecutionStore.SaveOpeningPlanAsync(db, current, new(plan, commercial, services, snapshotId), actor, ct);
+            if (error is not null) return Results.Conflict(new { code = error });
+            var route = await db.RoutingExecutions.SingleAsync(r => r.CaseId == current.Id, ct);
             await OperationsWorkflow2027Endpoints.Changed(db,current,ct);
             await tx.CommitAsync(ct);
             return Results.Ok(new {caseId=current.Id,caseVersion=current.Version,routeVersion=route.Version,route.State});
