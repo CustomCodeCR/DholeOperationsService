@@ -259,6 +259,7 @@ public static class OperationsCostCheckEndpoints
                 await db.SaveChangesAsync(ct);
                 await OperationsChecklistSynchronizer.ReconcileAsync(db, operation.Id, ct);
                 await db.SaveChangesAsync(ct);
+                await OperationsRoutingExecutionStore.QueueFinanceAsync(db, operation, actor.Value, ct);
                 await OperationsPreparationEndpoints.AssignQueuedReceiversAsync(id, http, db, ct);
             }
             catch (DbUpdateException) { return Results.Conflict(new { code = "OPERATIONS_COST_CONCURRENT_UPDATE" }); }
