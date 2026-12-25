@@ -695,6 +695,7 @@ public static class OperationsEndpoints
                 .Select(r => new { r.Case.Id, r.Etd, r.Eta, r.CargoReady, r.OpenEta, r.StatusCode, r.FinancialStatusCode, r.StageId, r.OperatorId }).ToArrayAsync(ct);
             var pageIds = orderedPage.Select(r => r.Id).ToArray();
             var managementPageIds = (await managementCases.Where(id=>pageIds.Contains(id)).Distinct().ToArrayAsync(ct)).ToHashSet();
+            var reviewable = OperationsTeamValidationEndpoints.ReviewableValidations(db, http);
             var rawItems = await query.Where(c => pageIds.Contains(c.Id)).Select(c => new
                 {
                     c.Id, c.Idtra, c.AccountId, c.ExecutiveUserId, c.ModalityCode,
@@ -707,6 +708,7 @@ public static class OperationsEndpoints
                         .OrderByDescending(q => q.SnapshotVersion).Select(q => q.QuoteNumber).FirstOrDefault(),
                     c.Status, c.Priority, c.CreatedAtUtc, c.UpdatedAtUtc,
                     c.IsUrgent,
+                    CanReview = c.ApertureType == "AUTOMATIC" && reviewable.Any(v => v.CaseStage.CaseId == c.Id),
                     UnassignedDepartments = unassignedStages.Where(s => s.CaseId == c.Id)
                         .Select(s => s.DepartmentCode).ToArray(),
                     PendingValidatorIds = db.ApertureValidations.Where(v => v.CaseStage.CaseId == c.Id &&
@@ -738,7 +740,7 @@ public static class OperationsEndpoints
                     CurrentQuoteNumber = primaryQuote?.QuoteNumber, c.Status, c.Priority, c.CreatedAtUtc, c.UpdatedAtUtc,
                     row.Etd, row.Eta, row.CargoReady, row.OpenEta, row.StatusCode, FinancialStatusCode=canSeeFinance?row.FinancialStatusCode:null,
                     ManagementValidationStatusCode=managementPageIds.Contains(c.Id)?OperationsOperationalStatusCatalog.ManagementValidation:null,
-                    c.IsUrgent, c.UnassignedDepartments, c.PendingValidatorIds, CurrentStageId = row.StageId,
+                    c.IsUrgent, c.CanReview, c.UnassignedDepartments, c.PendingValidatorIds, CurrentStageId = row.StageId,
                     DepartmentCode = stage?.DepartmentCode, DepartmentStatus = stage?.Status, TeamName = stage?.TeamName,
                     AssignedUserId = row.OperatorId,
                     c.OriginStatusCode

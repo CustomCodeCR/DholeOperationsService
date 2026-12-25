@@ -23,7 +23,7 @@ public static class OperationsDashboardEndpoints
                 return Results.Forbid();
 
             var isAdmin = OperationsCaseAccess.IsSystemAdministrator(http.User);
-            var canReview = OperationsCaseAccess.HasScope(http.User, "operations.aperture.validation.review");
+            var reviewable = OperationsTeamValidationEndpoints.ReviewableValidations(db, http);
             var company = await access.ResolveCompanyIdAsync(http.User, ct);
             if (!isAdmin && company is null) return Results.Forbid();
 
@@ -84,10 +84,7 @@ public static class OperationsDashboardEndpoints
                     c.ApertureType, c.SourceQuoteId,
                     c.CreatedAtUtc,
                     Stages = c.Stages.Select(s => new { s.Id, s.DepartmentCode, s.Status, s.StartedAtUtc, s.TeamId }).ToArray(),
-                    CanReview = canReview && c.ApertureType == "AUTOMATIC" && db.ApertureValidations.Any(v =>
-                        v.CaseStage.CaseId == c.Id && v.UserId == actor.Value &&
-                        v.Status == "PENDING" && v.CaseStage.Status == "PENDING_VALIDATION" &&
-                        !db.ApertureValidations.Any(previous => previous.CaseStageId == v.CaseStageId && previous.Status == "PENDING" && previous.Slot < v.Slot)),
+                    CanReview = c.ApertureType == "AUTOMATIC" && reviewable.Any(v => v.CaseStage.CaseId == c.Id),
                     ApprovedReviews = db.ApertureValidations.Count(v =>
                         v.CaseStage.CaseId == c.Id && v.Status == "APPROVED"),
                     PendingReviews = db.ApertureValidations.Count(v =>
