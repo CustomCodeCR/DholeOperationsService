@@ -9,12 +9,17 @@ namespace Dhole.Operations.Persistence.Cases;
 
 public static class OperationsChecklistSynchronizer
 {
+    public static Task LockAsync(OperationsDbContext db, Guid caseId, CancellationToken ct)
+    {
+        var key = "operations-collaboration:" + caseId.ToString("N");
+        return db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0));", ct);
+    }
+
     /// <summary>Call in a transaction. Audit actor and timestamp are authoritative.
     /// The same case lock is used by manual checklist commands.</summary>
     public static async Task ReconcileAsync(OperationsDbContext db, Guid caseId, CancellationToken ct, bool documentationOnly = false)
     {
-        var key = "operations-collaboration:" + caseId.ToString("N");
-        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0));",ct);
+        await LockAsync(db, caseId, ct);
         var operation = await db.Cases.AsNoTracking().SingleOrDefaultAsync(c => c.Id == caseId && c.Status != "CANCELLED" && c.Status != "COMPLETED",ct);
         if (operation is null) return;
         var allStages = await db.CaseStages.AsNoTracking().Where(s => s.CaseId == caseId && s.Status != "SKIPPED").ToArrayAsync(ct);

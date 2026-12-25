@@ -63,8 +63,17 @@ public sealed class OperationsIncotermCatalog : IDisposable
             var codes = new[] { item.Value, item.Name, item.Slug, item.Code }.Select(Code)
                 .Where(code => code is not null).Distinct().ToArray();
             if (codes.Length == 1) result[key] = codes[0]!;
+            else if (codes.Length == 0 && item.Code?.Trim().ToUpperInvariant() is { } configuredCode &&
+                Regex.IsMatch(configuredCode, @"^[A-Z]{3}$"))
+                result[key] = configuredCode;
         }
         return result;
+    }
+
+    public async Task<IReadOnlyDictionary<string, string>> ResolveRoutingAsync(CancellationToken ct, string?[] documents)
+    {
+        try { return await ResolveAsync(ct, documents); }
+        catch (Grpc.Core.RpcException) when (!ct.IsCancellationRequested) { return new Dictionary<string, string>(); }
     }
 
     public void Dispose() => channel?.Dispose();

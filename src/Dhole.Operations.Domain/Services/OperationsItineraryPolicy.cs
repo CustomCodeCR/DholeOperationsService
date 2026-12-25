@@ -6,7 +6,7 @@ namespace Dhole.Operations.Domain.Services;
 public static class OperationsItineraryPolicy
 {
     public sealed record Location(Guid Id, string Label, string CountryCode, string TerminalType, Guid? CanonicalId = null);
-    public sealed record RouteAnchor(Guid Id, string Role, string Label, string? CountryCode = null);
+    public sealed record RouteAnchor(Guid Id, string Role, string Label, string? CountryCode = null, string? Code = null);
     public sealed record LegInput(Guid FromLocationId, Guid ToLocationId, string TransportCode,
         Guid TransitStageId, string DestinationKind, Guid? DestinationStageId, Guid? DestinationServiceLineId);
 

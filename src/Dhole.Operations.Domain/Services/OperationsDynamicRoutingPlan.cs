@@ -10,11 +10,16 @@ public sealed record DynamicRoutingStage(Guid Id, int Sequence, string Kind, Gui
     DateTimeOffset? ActualEnd, Guid? PreviousStageId, bool RequiresTeamTransfer, Guid? HubServiceLineId);
 public sealed record DynamicRoutingSegment(Guid Id, int Sequence, Guid FromLocationId, Guid ToLocationId,
     string FromCountry, string ToCountry, string Transport, string? Shipment, bool Provisional);
+public sealed record RoutingInputLeg(Guid Id, Guid FromLocationId, Guid ToLocationId, string Transport,
+    string DestinationKind, Guid? ServiceLineId, string? Shipment);
+public sealed record RoutingInput(RoutingInputLeg[] Legs, Guid? EntryHubServiceLineId);
+
 public sealed record DynamicRoutingPlan(Guid CaseId, long CaseVersion, DynamicRoutingStage[] Stages,
     Guid[] ParticipatingTeamIds, string[] ReviewReasons)
 {
     public bool RequiresReview => ReviewReasons.Length != 0;
     public DynamicRoutingSegment[] Segments { get; init; } = [];
+    public RoutingInput? Input { get; init; }
 }
 
 /// <summary>Read-only physical plan. Stage identity is instance-based, never the legacy department key.</summary>
@@ -24,7 +29,7 @@ public static class OperationsDynamicRoutingPlan
     public static DynamicRoutingPlan Build(OperationsCase operation, ResolvedRoutingScope resolved,
         IReadOnlyList<OperationsItineraryLeg> itinerary, IReadOnlyDictionary<Guid, OperationsItineraryPolicy.Location> locations,
         IReadOnlyCollection<OperationsTeam> teams, IReadOnlyCollection<OperationsAssignmentRule> rules,
-        IReadOnlySet<Guid> approvedServices, IReadOnlyDictionary<Guid, string>? legShipments = null, Guid? entryHubServiceLineId = null)
+        IReadOnlySet<Guid> approvedServices, IReadOnlyDictionary<Guid, string>? legShipments = null, Guid? entryHubServiceLineId = null, bool opening = false)
     {
         var stages = new List<DynamicRoutingStage>();
         var segments = new List<DynamicRoutingSegment>();
@@ -50,7 +55,7 @@ public static class OperationsDynamicRoutingPlan
         var synthetic = false;
         if (legs.Length == 0 && scope.International && !onward && Same(final,poe) && !Same(pol,poe))
         {
-            synthetic = true;
+            synthetic = !opening;
             legs = [new() { Id = Stable(operation.Id, "MAIN", Canonical(pol), Canonical(poe)), CaseId = operation.Id,
                 Sequence = 1, FromLocationId = pol.Id, ToLocationId = poe.Id, TransportCode = scope.TransportType }];
         }
