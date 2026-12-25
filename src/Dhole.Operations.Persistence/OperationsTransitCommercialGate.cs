@@ -10,7 +10,7 @@ public static class OperationsTransitCommercialGate
     public const string CostsPending = "OPERATIONS_STAGE_COSTS_PENDING";
     public const string CostAssignmentRequired = "OPERATIONS_COST_ASSIGNMENT_REQUIRED";
 
-    public sealed record Boundary(Guid? StageId = null, Guid? SegmentId = null, bool AllCosts = false);
+    public sealed record Boundary(Guid? StageId = null, Guid? SegmentId = null, bool AllCosts = false, bool LegacyDirect = false);
 
     public static async Task<bool> CanTransferAsync(OperationsDbContext db, OperationsCase operation, CancellationToken ct) =>
         await BlockerAsync(db, operation, new(), ct) is null;
@@ -32,13 +32,14 @@ public static class OperationsTransitCommercialGate
         if (snapshot is null || snapshot.CommercialRevision < 1)
         {
             if (!checkCommercial) return null;
-            if (!boundary.AllCosts) return CommercialPending;
-            var manual = operation.ApertureType == "MANUAL" && operation.SourceQuoteId is null && operation.SourceQuoteOptionId is null &&
-                await db.CaseStages.AnyAsync(s => s.CaseId == operation.Id && s.DepartmentCode == "APERTURAS" &&
-                    (s.Status == "COMPLETED" || s.Status == "SKIPPED"), ct) &&
+            if (!boundary.AllCosts && !boundary.LegacyDirect) return CommercialPending;
+            var unquoted = operation.SourceQuoteId is null && operation.SourceQuoteOptionId is null &&
                 !await db.CaseQuoteLinks.AnyAsync(l => l.CaseId == operation.Id && l.IsPrimary &&
                     (l.Status == "ACCEPTED" || l.Status == "LINKED"), ct);
-            return manual && !await HasLegacyReviewAsync(db, operation.Id, ct) &&
+            var manual = operation.ApertureType == "MANUAL" &&
+                await db.CaseStages.AnyAsync(s => s.CaseId == operation.Id && s.DepartmentCode == "APERTURAS" &&
+                    (s.Status == "COMPLETED" || s.Status == "SKIPPED"), ct);
+            return unquoted && (manual || boundary.LegacyDirect) && !await HasLegacyReviewAsync(db, operation.Id, ct) &&
                 !await db.QuoteDiscrepancyReviews.AnyAsync(x => x.CaseId == operation.Id &&
                     (x.Status == "PENDING_PRICING" || x.Status == "REVIEWING"), ct) ? null : CommercialPending;
         }

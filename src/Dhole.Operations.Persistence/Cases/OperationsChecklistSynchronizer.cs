@@ -371,7 +371,8 @@ public static class OperationsChecklistSynchronizer
                     (!roadOrigin || rules.All(r => OperationsFtlChecklistPolicy.CurrentFacts(r.Code, opening, stageDocuments))) &&
                     (!airOrigin || rules.All(r => OperationsAirChecklistPolicy.CurrentFacts(r.Code, opening, documents))))
                 {
-                    if (!await OperationsTransitCommercialGate.CanTransferAsync(db, operation, ct)) continue;
+                    if (await OperationsTransitCommercialGate.BlockerAsync(db, operation,
+                        new(stage.Id, LegacyDirect: directNonMaritime), ct) is not null) continue;
                     if (directNonMaritime)
                     {
                         // Direct movements remain with their actual Origin operator until real arrival.
