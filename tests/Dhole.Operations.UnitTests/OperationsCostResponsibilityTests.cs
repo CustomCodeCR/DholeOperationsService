@@ -23,6 +23,12 @@ public sealed class OperationsCostResponsibilityTests
         Assert.IsNotNull(assigned);
         Assert.AreEqual(first.Id, assigned.Stage.Id);
         Assert.IsFalse(assigned.Stage.CanValidate);
+        var onward = new DynamicRoutingSegment(Guid.NewGuid(), 2, pa, cr, "PA", "CR", "ROAD", "LTL", false);
+        var transport = line with { ServiceId = null, CostDetailType = "InlandTransport", FromLocationId = pa, ToLocationId = cr };
+        var outbound = OperationsCostResponsibility.Resolve(transport, [first, second], [onward]);
+        Assert.IsNotNull(outbound);
+        Assert.AreEqual(first.Id, outbound.Stage.Id);
+        Assert.AreEqual(onward.Id, outbound.SegmentId);
     }
 
     [TestMethod]

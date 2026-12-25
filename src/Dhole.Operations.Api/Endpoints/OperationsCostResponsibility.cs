@@ -81,6 +81,7 @@ internal static class OperationsCostResponsibility
     {
         var category = line.CostDetailType?.ToUpperInvariant();
         var freight = category is "FREIGHT" or "FLETE";
+        var inland = category == "INLANDTRANSPORT";
         var role = line.PortRole?.ToUpperInvariant();
         var kind = OperationsCostRevisionReference.IsPickup(line) ? "ORIGIN" : category switch
         {
@@ -104,16 +105,19 @@ internal static class OperationsCostResponsibility
         }
         else if (kind is not null) possible = possible.Where(s => s.Kind == kind &&
             (line.LocationId is null || s.LocationId is null || s.LocationId == line.LocationId)).ToArray();
-        else if (locationMatches.Length > 0 && !freight) possible = locationMatches.Where(s => s.Kind is "ORIGIN" or "HUB" or "DESTINATION").ToArray();
-        else if (freight && (segment is not null || segments.Count <= 1))
+        else if (locationMatches.Length > 0 && !freight && !inland) possible = locationMatches.Where(s => s.Kind is "ORIGIN" or "HUB" or "DESTINATION").ToArray();
+        else if ((freight && (segment is not null || segments.Count <= 1)) ||
+            (inland && segment is not null && line.FromLocationId.HasValue && line.ToLocationId.HasValue))
         {
             var departures = possible.Where(s => segment is not null && s.Kind == "ORIGIN" && s.LocationId == segment.FromLocationId).ToArray();
             if (departures.Length > 0) possible = departures;
-            else if (segment is not null && possible.Where(s => s.Kind == "HUB" && s.LocationId == segment.FromLocationId).ToArray() is [var hub])
-                possible = [hub];
+            else if (segment is not null && possible.Where(s => s.Kind == "HUB" &&
+                s.LocationId == segment.FromLocationId).ToArray() is { Length: > 0 } hubs)
+                possible = hubs;
             else if (possible.Where(s => s.Kind == "ORIGIN" && s.LocationId is null).ToArray() is [var legacy] &&
                 (segment is null || segment.Sequence == 1)) possible = [legacy];
-            else possible = possible.Where(s => s.Kind is ("TRANSIT" or "REGIONAL") && s.SegmentId == segment?.Id).ToArray();
+            else possible = possible.Where(s => s.SegmentId == segment?.Id && (s.Kind is ("TRANSIT" or "REGIONAL") ||
+                inland && s.Kind == "DESTINATION" && segment?.FromCountry == segment?.ToCountry)).ToArray();
         }
         else if (category == "AGENTCHARGE" && role is null && line.LocationId is null &&
             segments.Count <= 1) possible = possible.Where(s => s.Kind == "ORIGIN").ToArray();
@@ -126,7 +130,7 @@ internal static class OperationsCostResponsibility
                 x.ToLocationId == stage.LocationId).ToArray();
             if (adjacent is [var only]) segment = only;
         }
-        var label = segment is null ? "Tramo local" :
+        var label = segment is null ? (freight ? "Tramo principal" : "Tramo local") :
             $"{segment.FromCountry} → {segment.ToCountry} · Tramo {segment.Sequence}";
         return new(stage, segment?.Id, label, line.ServiceName ?? line.CostDetailType ?? "Servicio por identificar", line.ServiceId);
     }
