@@ -85,10 +85,10 @@ public static class OperationsCostCheckEndpoints
                 x.QuoteId == snapshot.QuoteId && x.AcceptedOptionId == snapshot.AcceptedOptionId &&
                 (x.CommercialRevision == snapshot.CommercialRevision || x.ReconciledRevision == snapshot.CommercialRevision))
                 .OrderByDescending(x => x.RequestedAtUtc).ToArrayAsync(ct);
-            var history = await db.CaseAuditEntries.AsNoTracking().Where(x => x.CaseId == id &&
+            var checkedHistory = await db.CaseAuditEntries.AsNoTracking().Where(x => x.CaseId == id &&
                 x.ActionCode == CheckedAction && x.AfterJson != null).OrderByDescending(x => x.OccurredAtUtc)
                 .Select(x => x.AfterJson!).ToArrayAsync(ct);
-            var checkedLines = history.Select(x => JsonSerializer.Deserialize<CheckedLine>(x,
+            var checkedLines = checkedHistory.Select(x => JsonSerializer.Deserialize<CheckedLine>(x,
                 new JsonSerializerOptions(JsonSerializerDefaults.Web))!).Where(x =>
                     x.SnapshotId == snapshot.Id && x.CommercialRevision == snapshot.CommercialRevision).ToLookup(x => x.LineId);
             var updated = await db.CaseAuditEntries.AsNoTracking().Where(x => x.CaseId == id &&
