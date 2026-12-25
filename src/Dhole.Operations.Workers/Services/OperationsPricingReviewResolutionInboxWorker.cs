@@ -418,6 +418,17 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
             await OperationsChecklistSynchronizer.ReconcileAsync(db, operation.Id, ct);
         }
 
+        if (operation.Status is not ("CANCELLED" or "COMPLETED") &&
+            eventType is EventType or RevisionSavedEvent && db.Entry(operation).Property(x => x.Version).IsModified)
+        {
+            // The same automatic handoff that reacts to departure can resume
+            // when Pricing releases the last discrepancy.
+            await db.SaveChangesAsync(ct);
+            await OperationsChecklistSynchronizer.ReconcileAsync(db, operation.Id, ct);
+            await db.SaveChangesAsync(ct);
+            await OperationsRoutingExecutionStore.QueueFinanceAsync(db, operation, decision.DecidedBy!.Value, ct);
+        }
+
         var receipt = new InboxMessage
         {
             EventId = eventId, EventType = eventType, EventName = eventType,

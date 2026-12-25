@@ -346,10 +346,18 @@ public static class OperationsRoutingExecutionStore
     }
     public static async Task<Guid?> QueueFinanceAsync(OperationsDbContext db, OperationsCase operation, Guid actor, CancellationToken ct)
     {
-        if (!await db.RoutingExecutions.AnyAsync(r => r.CaseId == operation.Id && r.State == "COMPLETED",ct)) return null;
+        var route = await db.RoutingExecutions.Where(r => r.CaseId == operation.Id).Select(r => r.State).SingleOrDefaultAsync(ct);
         var stages = await db.CaseStages.Where(s => s.CaseId == operation.Id).ToListAsync(ct);
-        if (!stages.Any(s => s.DepartmentCode == "DOCUMENTACION" && s.Status == "COMPLETED") ||
+        if (operation.Status is "CANCELLED" or "COMPLETED" ||
+            !stages.Any(s => s.DepartmentCode == "DOCUMENTACION" && s.Status == "COMPLETED") ||
             stages.Any(s => s.DepartmentCode == "FINANZAS" || s.Status is not ("COMPLETED" or "SKIPPED" or "CANCELLED"))) return null;
+        if (route is null
+            ? !OperationsTransportOwnership.TransitSatisfied(operation, stages) ||
+              !stages.Any(s => OperationsItineraryPolicy.DestinationCountry(s.DepartmentCode) == operation.DestinationCountryCode &&
+                  s.Status == "COMPLETED")
+            : route != "COMPLETED") return null;
+        if (await OperationsTransitCommercialGate.BlockerAsync(db, operation, new(AllCosts: true), ct) is not null) return null;
+
         var finance = new OperationsCaseStage { CaseId = operation.Id, DepartmentCode = "FINANZAS", Status = "PENDING" };
         db.Set<OperationsCaseStage>().Add(finance);
         OperationsAuditWriter.Case(db,operation.Id,finance.Id,actor,"operations.workflow.stage.queued",null,new {finance.DepartmentCode});

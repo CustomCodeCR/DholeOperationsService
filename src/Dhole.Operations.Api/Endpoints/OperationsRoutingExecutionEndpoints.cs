@@ -144,8 +144,11 @@ public static class OperationsRoutingExecutionEndpoints
     private static async Task<string[]> TransferBlockersAsync(OperationsDbContext db, OperationsCase operation,
         OperationsRoutingExecutionStage stage, RoutingExecutionCheck[] checks, CancellationToken ct)
     {
-        if (!await OperationsTransitCommercialGate.CanTransferAsync(db, operation, ct))
-            return ["OPERATIONS_COMMERCIAL_REVIEW_REQUIRED"];
+        var last = !await db.RoutingExecutionStages.AnyAsync(s => s.CaseId == operation.Id &&
+            s.Sequence > stage.Sequence && s.Status == "PENDING", ct);
+        var commercial = await OperationsTransitCommercialGate.BlockerAsync(db, operation,
+            new(stage.Id, AllCosts: last), ct);
+        if (commercial is not null) return [commercial];
         if (stage.ManagementValidationPending) return ["OPERATIONS_MANAGEMENT_VALIDATION_PENDING"];
         var manual = await db.CaseTasks.AsNoTracking().Where(t => t.CaseId == operation.Id && t.RuleCode == null &&
             (t.CaseStageId == stage.Id && (t.OwnerTeamId == null || t.OwnerTeamId == stage.TeamId) ||
@@ -214,7 +217,8 @@ public static class OperationsRoutingExecutionEndpoints
             {
                 var pending = await TransferBlockersAsync(db, operation, stage, checks, ct);
                 if (pending.Length > 0)
-                    return pending[0] is "OPERATIONS_COMMERCIAL_REVIEW_REQUIRED" or "OPERATIONS_MANAGEMENT_VALIDATION_PENDING"
+                    return pending[0] is OperationsTransitCommercialGate.CommercialPending or OperationsTransitCommercialGate.CostsPending or
+                        OperationsTransitCommercialGate.CostAssignmentRequired or "OPERATIONS_MANAGEMENT_VALIDATION_PENDING"
                         ? Results.Conflict(new { code = pending[0] })
                         : Results.Conflict(new { code = "OPERATIONS_STAGE_CHECKLIST_INCOMPLETE", pendingCodes = pending });
                 var next=await db.RoutingExecutionStages.SingleOrDefaultAsync(s=>s.CaseId==id && s.Sequence==stage.Sequence+1 && s.Status=="PENDING",ct);
