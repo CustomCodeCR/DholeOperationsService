@@ -235,7 +235,6 @@ public static class OperationsWorkflow2027Endpoints
                     await db.SaveChangesAsync(ct);
                     await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);
                     await db.SaveChangesAsync(ct);
-                    var ownerId = OperationsPanamaHandoffPolicy.EffectiveOwnerStageId(leg, legs, regionalHub, now);
                     var ownerLeg = legs.FirstOrDefault(x => x.Sequence == leg.Sequence - 1 && x.DestinationStageId == ownerId);
                     var commercial = await OperationsTransitCommercialGate.BlockerAsync(db, operation,
                         new(ownerId, ownerLeg?.Id ?? leg.Id), ct);
