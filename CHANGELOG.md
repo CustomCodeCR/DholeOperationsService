@@ -1,3 +1,8 @@
+## [1.36.8] - 2026-12-25
+
+- Resuelve referencias históricas con códigos y etiquetas normalizadas inequívocas de Config. Unifica la conciliación autenticada y de staging y conserva etapas futuras con identidad física verificada.
+- Envía roles de ubicación en el formato requerido por Config durante Aperturas y verifica la segunda pasada después de las publicaciones.
+
 ## [1.36.7] - 2026-12-25
 
 - Reconcilia expedientes históricos con evidencia comercial anterior al contrato v1 y conserva la identidad de las etapas con progreso compatible.

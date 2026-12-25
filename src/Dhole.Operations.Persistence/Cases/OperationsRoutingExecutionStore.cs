@@ -223,8 +223,10 @@ public static class OperationsRoutingExecutionStore
                 var definition = plan.Stages.SingleOrDefault(p => p.Id == row.PlanStageId);
                 if (materialize && definition is not null && row.Sequence == definition.Sequence && row.Kind == definition.Kind &&
                     row.DepartmentCode == definition.Department && row.TeamId == definition.TeamId &&
-                    JsonNode.DeepEquals(JsonNode.Parse(row.ChecklistJson), JsonSerializer.SerializeToNode(
-                        OperationsRoutingExecutionPolicy.Checklist(definition, routing.Commercial!, routing.Services))))
+                    (JsonSerializer.Deserialize<RoutingExecutionCheck[]>(row.ChecklistJson) ?? [])
+                        .Select(c => (c.Code, c.Blocking, c.TransitionOnly, c.RequiresActual)).ToHashSet()
+                        .SetEquals(OperationsRoutingExecutionPolicy.Checklist(definition, routing.Commercial!, routing.Services)
+                            .Select(c => (c.Code, c.Blocking, c.TransitionOnly, c.RequiresActual))))
                 {
                     retainedPending.Add(row.PlanStageId);
                     var details = JsonSerializer.Serialize(definition);

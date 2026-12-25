@@ -54,7 +54,10 @@ public static class OperationsDynamicRoutingPlan
                 l.DestinationServiceLineId is Guid service && approvedServices.Contains(service)));
         var onward = (scope.Delivery && scope.Inland || trackedHub || verifiedOnward) && !Same(poe, pod);
         if (!Same(poe,pod) && !onward && poe.CountryCode != pod.CountryCode) review.Add("ONWARD_SCOPE_UNRESOLVED");
-        var final = onward || scope.Delivery && poe.CountryCode == pod.CountryCode ? pod : poe;
+        var persistedLocalDestination = poe.CountryCode == pod.CountryCode && scope.Destination &&
+            legs.LastOrDefault() is { DestinationKind: "FINAL" } storedFinal &&
+            locations.TryGetValue(storedFinal.ToLocationId, out var localFinal) && Same(localFinal, pod);
+        var final = onward || persistedLocalDestination || scope.Delivery && poe.CountryCode == pod.CountryCode ? pod : poe;
         if (legs.Length > 100 || legs.Any(l => l.Id == Guid.Empty || l.CaseId != operation.Id) ||
             legs.Select(l => l.Id).Distinct().Count() != legs.Length ||
             legs.Select(l => l.Sequence).Distinct().Count() != legs.Length) return Invalid("INVALID_LEG_IDENTITY");

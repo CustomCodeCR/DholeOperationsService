@@ -35,7 +35,7 @@ public static class OperationsDynamicRoutingEndpoints
     }
 
     private static async Task<IResult> RecoverActiveAsync(int? offset, bool? apply, HttpContext http, OperationsDbContext db,
-        OperationsCaseAccess access, OperationsItineraryCatalog catalog, IConfiguration configuration, CancellationToken ct)
+        OperationsCaseAccess access, IConfiguration configuration, CancellationToken ct)
     {
         if (!configuration.GetValue<bool>("OperationsRoutingExecution:Enabled") ||
             !OperationsCaseAccess.HasScope(http.User, "dhole.operations.workflow.prepare") ||
@@ -53,7 +53,7 @@ public static class OperationsDynamicRoutingEndpoints
         foreach (var candidate in candidates.Take(limit))
         {
             if (!await access.IsCaseLeadershipAsync(candidate.Id, http.User, ct)) continue;
-            var row = await ReconcileAsync(candidate.Id, candidate.Version, apply ?? true, http, db, catalog, ct);
+            var row = await ReconcileAsync(candidate.Id, candidate.Version, apply ?? true, http, db, ct);
             results.Add(row is not null ? row : new { caseId = candidate.Id, candidate.Idtra,
                 result = "REVISION_POR_PROGRESO", reasons = new[] { "OPERATIONS_CASE_VERSION_CONFLICT" } });
             db.ChangeTracker.Clear();
@@ -62,7 +62,7 @@ public static class OperationsDynamicRoutingEndpoints
     }
 
     private static async Task<IResult> RecoverAsync(Guid id, RecoveryRequest request, HttpContext http,
-        OperationsDbContext db, OperationsCaseAccess access, OperationsItineraryCatalog catalog, IConfiguration configuration, CancellationToken ct)
+        OperationsDbContext db, OperationsCaseAccess access, IConfiguration configuration, CancellationToken ct)
     {
         var actor = OperationsCaseAccess.UserId(http.User);
         if (actor is null || !configuration.GetValue<bool>("OperationsRoutingExecution:Enabled") ||
@@ -72,7 +72,7 @@ public static class OperationsDynamicRoutingEndpoints
             !await access.IsCaseLeadershipAsync(id, http.User, ct) && !OperationsCaseAccess.IsSystemAdministrator(http.User))
             return Results.Forbid();
 
-        var row = await ReconcileAsync(id, request.ExpectedCaseVersion, true, http, db, catalog, ct);
+        var row = await ReconcileAsync(id, request.ExpectedCaseVersion, true, http, db, ct);
         if (row is null) return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" });
         return row.Changed || row.Result == "CORRECTO"
             ? Results.Ok(new { caseId = id, caseVersion = row.Version, duplicate = !row.Changed, teamId = row.After.TeamId, reconciliation = row })
@@ -80,10 +80,11 @@ public static class OperationsDynamicRoutingEndpoints
     }
 
     private static Task<OperationsRoutingReconciliation.Row?> ReconcileAsync(Guid id, long version, bool apply,
-        HttpContext http, OperationsDbContext db, OperationsItineraryCatalog catalog, CancellationToken ct) =>
+        HttpContext http, OperationsDbContext db, CancellationToken ct) =>
         OperationsRoutingReconciliation.ReconcileAsync(db, id, OperationsCaseAccess.UserId(http.User), apply,
-            (operation, token) => OperationsOpeningRouting.ResolveAsync(db, catalog, operation,
-                http.Request.Headers.Authorization.ToString(), token, historical: true),
+            (operation, token) => Persistence.Cases.OperationsOpeningRouting.ResolveAsync(db, operation,
+                http.RequestServices.GetRequiredService<IOperationsRouteCountryResolver>().ResolveRoutingLocationsAsync,
+                token, historical: true),
             http.RequestServices.GetRequiredService<IOperationsAssignmentEligibility>(), ct, version);
 
     private static async Task<IResult> Preview(Guid id, PreviewRequest? request, HttpContext http,

@@ -55,7 +55,8 @@ public sealed class OperationsItineraryCatalog(IHttpClientFactory factory, IConf
         using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(new Uri(baseUri.AbsoluteUri.TrimEnd('/') + "/"),
             "api/config/operations/route-locations/resolve"));
         request.Headers.Authorization = bearer;
-        request.Content = JsonContent.Create(new { ids, anchors });
+        request.Content = JsonContent.Create(new { ids,
+            anchors = anchors?.Select(a => a with { Role = a.Role.ToLowerInvariant() }) });
         try
         {
             using var response = await factory.CreateClient("config-operations-opening").SendAsync(request, ct);
