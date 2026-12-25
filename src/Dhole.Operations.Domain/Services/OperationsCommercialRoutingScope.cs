@@ -1,21 +1,18 @@
-using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Dhole.Operations.Domain.Models;
+using System.Text.Json;
 
 namespace Dhole.Operations.Domain.Services;
 
-// Common versioned contract for accepted quotes and registered opening facts.
+// Versioned wire contract from Pricing; no commercial rules or tariff calculations in Operations.
 public sealed record RoutingScopePoint(Guid Id, string Name, string Code, string? Country);
 public sealed record QuotedRoutingScope(
     int SchemaVersion, string? Incoterm, string? IncotermDescription, string OperationType, string ShipmentMode,
     string TransportType, RoutingScopePoint Pol, RoutingScopePoint Poe, RoutingScopePoint? Pod,
     string? CarrierRoute, string? PickupAddress, string? PickupLocationsJson, string? InlandLocationsJson, string[] ServiceCodes, string[] CostDetailTypes,
     bool Pickup, bool Origin, bool International, bool Destination, bool Delivery, bool Inland,
-    bool DefaultFreightExcluded, string[] ReviewReasons)
-{
-    public bool TracksTransit => International || Incoterm is "CFR" or "CIF";
-}
+    bool DefaultFreightExcluded, string[] ReviewReasons);
 public sealed record RoutingScopeStage(string Kind, RoutingScopePoint Start, RoutingScopePoint End, string? TeamHint);
 public sealed record ResolvedRoutingScope(
     QuotedRoutingScope? Commercial, RoutingScopePoint? OperationalStart, RoutingScopePoint? OperationalEnd,
@@ -28,7 +25,7 @@ public sealed record ResolvedRoutingScope(
 /// Physical itinerary generation and binding of real team IDs are later phases.</summary>
 public static class OperationsCommercialRoutingScope
 {
-    public static IReadOnlyList<string> StageKinds { get; } = Array.AsReadOnly(new[] { "ORIGIN", "TRANSIT", "HUB", "REGIONAL", "DESTINATION" });
+    private static readonly string[] Kinds = ["ORIGIN", "TRANSIT", "HUB", "REGIONAL", "DESTINATION"];
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     public static ResolvedRoutingScope ReadAcceptedSnapshot(string? json)
@@ -181,7 +178,7 @@ public static class OperationsCommercialRoutingScope
 
         // Freight entails coordination at its departure point, but not pickup tasks.
         if (scope.Origin || scope.International) Add("ORIGIN", pol, pol, OriginTeam(pol, poe));
-        if (scope.TracksTransit)
+        if (scope.International)
         {
             // Air and road tracking remain within their operational scope, never the maritime pool.
             Add("TRANSIT", pol, poe, scope.TransportType == "MARITIME" ? "Tránsito" : OriginTeam(pol, poe));
@@ -202,7 +199,7 @@ public static class OperationsCommercialRoutingScope
         }
         if (stages.Count == 0) review.Add("NO_LOCATED_OPERATIONAL_SERVICE");
         return new(scope, stages.FirstOrDefault()?.Start, stages.LastOrDefault()?.End, stages.ToArray(),
-            review.Count == 0 ? StageKinds.Except(stages.Select(x => x.Kind), StringComparer.Ordinal).ToArray() : [], review.Distinct().ToArray());
+            review.Count == 0 ? Kinds.Except(stages.Select(x => x.Kind), StringComparer.Ordinal).ToArray() : [], review.Distinct().ToArray());
     }
 
     private static RoutingScopePoint Normalize(RoutingScopePoint point) =>

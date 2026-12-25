@@ -17,19 +17,4 @@ internal static class OperationsOpeningRouting
             resolveIncoterms: catalog.ResolveIncotermsAsync, proposed: proposed, visibleItinerary: visibleItinerary,
             previousOpening: previousOpening, previousTransport: previousTransport);
     }
-
-    internal static object Project(OpeningRoutingPlan routing) => new
-    {
-        teamId = routing.Plan.RequiresReview ? null : routing.Plan.Stages.FirstOrDefault()?.TeamId,
-        teamName = routing.Plan.RequiresReview ? null : routing.Plan.Stages.FirstOrDefault()?.TeamName,
-        routing.Plan.ReviewReasons,
-        notApplicable = routing.Plan.RequiresReview ? [] : OperationsCommercialRoutingScope.StageKinds
-            .Except(routing.Plan.Stages.Select(stage => stage.Kind)).ToArray(),
-        services = routing.Commercial?.ServiceCodes ?? [],
-        stages = routing.Plan.Stages.Select(stage => new {
-            stage.Kind, stage.TeamId, stage.TeamName, stage.Country,
-            checklist = OperationsRoutingExecutionPolicy.Checklist(stage, routing.Commercial!, routing.Services)
-        })
-    };
-
 }
