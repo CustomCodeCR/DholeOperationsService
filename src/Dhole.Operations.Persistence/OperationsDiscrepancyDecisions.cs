@@ -51,13 +51,13 @@ public static class OperationsDiscrepancyDecisions
         var prior = entry.State == EntityState.Added ? null :
             FormattableString.Invariant($"{previous.CurrencyCode} {previous.ActualAmount}");
         var source = new OperationsQuoteComparison.ChangeSource(check.CheckedBy, teamId, team, stage,
-            check.CheckedAtUtc, prior, check.StageId, ActorName(principal), country, segment, service);
+            check.CheckedAtUtc, prior, check.StageId, ActorName(principal), country, segment, service, check.Reason);
         OperationsAuditWriter.Case(db, check.CaseId, null, check.CheckedBy, ChangeAction,
             new { field, previous = prior }, new FieldChange(field, null, null, source));
     }
 
     public static async Task RecordChangesAsync(OperationsDbContext db, OperationsCase operation,
-        Guid actor, string stage, Guid? stageId, Guid? teamId, ClaimsPrincipal principal, CancellationToken ct, string? openingJson = null)
+        Guid actor, string stage, Guid? stageId, Guid? teamId, ClaimsPrincipal principal, CancellationToken ct, string? openingJson = null, string? reason = null)
     {
         var entry = db.Entry(operation);
         var previous = (OperationsCase)entry.OriginalValues.ToObject();
@@ -67,17 +67,33 @@ public static class OperationsDiscrepancyDecisions
             previous.ModalityCode == current.ModalityCode && previous.AccountId == current.AccountId) return;
         var snapshot = await OperationsCostRevisionReference.LoadAsync(db, operation.Id, ct);
         if (snapshot is null) return;
+        var team = teamId is null ? null : await db.Teams.AsNoTracking().Where(x => x.Id == teamId && x.CompanyId == operation.CompanyId)
+            .Select(x => x.Name).SingleOrDefaultAsync(ct);
         var before = OperationsQuoteComparison.Compare(previous, snapshot).Rows.ToLookup(x => x.Field);
         var after = OperationsQuoteComparison.Compare(current, snapshot).Rows;
         foreach (var row in after)
         {
             var old = before[row.Field].FirstOrDefault();
             if (old?.Current == row.Current && old?.ReferenceFingerprint == row.ReferenceFingerprint) continue;
-            var source = new OperationsQuoteComparison.ChangeSource(actor, teamId, null, stage,
-                DateTimeOffset.UtcNow, old?.Current, stageId, ActorName(principal));
+            var source = new OperationsQuoteComparison.ChangeSource(actor, teamId, team, stage,
+                DateTimeOffset.UtcNow, old?.Current, stageId, ActorName(principal), Reason: reason);
             OperationsAuditWriter.Case(db, operation.Id, null, actor, ChangeAction,
                 new { row.Field, previous = old?.Current }, new FieldChange(row.Field, row.Current, row.ReferenceFingerprint, source));
         }
+    }
+
+    public static async Task RecordServiceProposalAsync(OperationsDbContext db, OperationsCaseServiceLine proposal,
+        OperationsCaseStage? stage, ClaimsPrincipal actor, string reason, CancellationToken ct)
+    {
+        var team = stage?.TeamId is Guid id ? await db.Teams.AsNoTracking().Where(x => x.Id == id)
+            .Select(x => x.Name).SingleOrDefaultAsync(ct) : null;
+        var remove = OperationsQuoteComparison.IsServiceRemoval(proposal);
+        var field = "service:" + proposal.PricingServiceId!.Value.ToString("D");
+        var source = new OperationsQuoteComparison.ChangeSource(proposal.CreatedBy, stage?.TeamId, team,
+            stage?.DepartmentCode, proposal.CreatedAtUtc, remove ? proposal.ServiceName : null, stage?.Id,
+            ActorName(actor), Service: proposal.ServiceName, Reason: reason);
+        OperationsAuditWriter.Case(db, proposal.CaseId, null, proposal.CreatedBy, ChangeAction,
+            new { field, previous = source.Previous }, new FieldChange(field, remove ? null : proposal.ServiceName, null, source));
     }
 
     public static async Task<OperationsQuoteComparison.Result> WithSourcesAsync(OperationsDbContext db, Guid caseId,

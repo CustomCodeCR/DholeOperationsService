@@ -221,9 +221,18 @@ public static class OperationsCostRevisionReference
                         return false;
                     var acceptedService = savedServices.OfType<JsonObject>().SingleOrDefault(x =>
                         Guid.TryParse(x["serviceId"]?.ToString(), out var id) && id == serviceId);
-                    if (acceptedService is null || originalServices.OfType<JsonObject>().Any(x =>
-                        Guid.TryParse(x["serviceId"]?.ToString(), out var id) && id == serviceId)) return false;
-                    originalServices.Add(acceptedService.DeepClone());
+                    var originalService = originalServices.OfType<JsonObject>().SingleOrDefault(x =>
+                        Guid.TryParse(x["serviceId"]?.ToString(), out var id) && id == serviceId);
+                    if (field.Current is null)
+                    {
+                        if (acceptedService is not null || originalService is null) return false;
+                        originalServices.Remove(originalService);
+                    }
+                    else
+                    {
+                        if (acceptedService is null || originalService is not null) return false;
+                        originalServices.Add(acceptedService.DeepClone());
+                    }
                     continue;
                 }
                 switch (field.Field)

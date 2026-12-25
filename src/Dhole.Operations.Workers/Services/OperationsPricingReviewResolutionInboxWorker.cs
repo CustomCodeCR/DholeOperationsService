@@ -474,7 +474,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                 OperationsDiscrepancyDecisions.SameValue(current, row)));
             reason = blocked ? "La recolecta requiere una revisión comercial aceptada o una corrección operativa."
                 : stale ? "Los valores cambiaron. Se actualizaron las diferencias vigentes."
-                : correction ? "Corrección solicitada por Pricing. " + decision.DecisionReason
+                : correction ? OperationsReviewCorrections.Prefix + " " + decision.DecisionReason
                 : decision.DecisionReason!;
             if (reason.Length > 2000) reason = reason[..2000];
             if (!blocked && !stale)
@@ -508,8 +508,9 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
         operation.Version++;
         operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
         OperationsAuditWriter.Case(db, operation.Id, null, decision.DecidedBy!.Value,
-            "operations.pricing-review.field-decision", null,
-            new { reviewId = review.Id, decision.Status, decision.Version, fields, resolutions, reason });
+            OperationsReviewCorrections.DecisionAction, null,
+            new { reviewId = review.Id, decision.Status, decision.Version, fields, resolutions, reason,
+                decision.DecidedBy, decision.DecidedAtUtc });
         db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.pricing-review.resolved.v1",
             JsonSerializer.Serialize(new { caseId = operation.Id, reviewId = review.Id, review.Status, version = operation.Version })));
         EnqueueResult(db, review, decision, closed, reason, decision.Status, evidence, resolutions);
@@ -586,10 +587,19 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
             discrepancy.ReconciledRevision = revision;
             discrepancy.ReconciledSnapshotJson = referenceJson;
             if (OperationsQuoteComparison.TryReadQuotedServiceIds(referenceJson!, out var acceptedServices))
-                foreach (var proposal in proposals.Where(x => x.PricingServiceId.HasValue && acceptedServices.Contains(x.PricingServiceId.Value)))
+                foreach (var proposal in proposals.Where(x => x.PricingServiceId.HasValue && acceptedServices.Contains(x.PricingServiceId.Value) ==
+                    !OperationsQuoteComparison.IsServiceRemoval(x)))
                 {
                     proposal.RequiresPricingReview = false;
-                    proposal.ReviewStatus = "RESOLVED_MODIFIED";
+                    if (OperationsQuoteComparison.IsServiceRemoval(proposal))
+                    {
+                        proposal.ReviewStatus = OperationsQuoteComparison.QuoteRemovalResolved;
+                        var removed = await db.CaseServiceLines.Where(x => x.CaseId == operation.Id &&
+                            x.PricingServiceId == proposal.PricingServiceId && x.Id != proposal.Id && !x.RequiresPricingReview &&
+                            x.ReviewStatus != OperationsQuoteComparison.QuoteRemovalResolved).ToArrayAsync(ct);
+                        foreach (var service in removed) service.ReviewStatus = OperationsQuoteComparison.QuoteRemovalResolved;
+                    }
+                    else proposal.ReviewStatus = "RESOLVED_MODIFIED";
                 }
             var newCosts = OperationsCommercialSnapshotReader.Costs(referenceJson, false)
                 .ToDictionary(x => x.Id, StringComparer.OrdinalIgnoreCase);
@@ -637,7 +647,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                     ? savedCosts.ContainsKey(row.Field[5..])
                     : current.Rows.Any(x => x.Field == row.Field && x.Status == "MATCH") ||
                       (row.Field.StartsWith("service:", StringComparison.Ordinal) &&
-                       Guid.TryParse(row.Field[8..], out var serviceId) && acceptedServices.Contains(serviceId));
+                       Guid.TryParse(row.Field[8..], out var serviceId) && acceptedServices.Contains(serviceId) == (row.Current is not null));
                 if (verified)
                     reconciled.Add(new { row.Field, row.Label, row.Quoted, row.Current, row.Change,
                         outcome = "RESOLVED_MODIFIED", decision.DecidedBy, decision.DecidedAtUtc, savedRevision = revision });

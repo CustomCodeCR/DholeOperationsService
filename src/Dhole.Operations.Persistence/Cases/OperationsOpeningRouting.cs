@@ -25,7 +25,8 @@ public static class OperationsOpeningRouting
         if (operation.ApertureType != "MANUAL" && accepted is null && !useHistorical) return Pending("ACCEPTED_SCOPE_UNRESOLVED");
         var rows = draft
             ? ReadSelections(operation.OpeningDataJson)
-            : await db.CaseServiceLines.AsNoTracking().Where(s => s.CaseId == operation.Id && (!s.RequiresPricingReview ||
+            : await db.CaseServiceLines.AsNoTracking().Where(s => s.CaseId == operation.Id &&
+                s.ReviewStatus != OperationsQuoteComparison.QuoteRemovalResolved && (!s.RequiresPricingReview ||
                 s.ReviewStatus == "RESOLVED_NO_PRICE_CHANGE" || s.ReviewStatus == "RESOLVED_MODIFIED")).ToArrayAsync(ct);
         var services = rows.Select(s => new OperationsChecklistPolicy.Service(s.ServiceCode, s.ServiceName)).ToArray();
         var facts = operation;
