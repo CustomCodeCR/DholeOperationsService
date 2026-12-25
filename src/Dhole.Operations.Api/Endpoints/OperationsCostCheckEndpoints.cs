@@ -103,6 +103,10 @@ public static class OperationsCostCheckEndpoints
             var updatedLines = updated.Select(x => JsonSerializer.Deserialize<OperationsCostRevisionReference.UpdatedLine>(x)!)
                 .Where(x => x.CommercialRevision == snapshot.CommercialRevision).Select(x => x.LineId)
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var comparison = OperationsQuoteComparison.WithCostChecks(
+                OperationsQuoteComparison.BuildResult(snapshot, []), snapshot, checks.Values.ToArray());
+            var approved = await OperationsDiscrepancyDecisions.ExcludeAuthorizedAsync(db, snapshot, comparison, ct);
+            var authorized = approved.Rows.Where(x => x.Status == "AUTHORIZED").Select(x => x.Field).ToHashSet();
             var evidence = reviews.Select(x => (Review: x, Rows: ReadEvidence(x))).ToArray();
             var items = lines.GroupBy(x => x.Id).Where(g => g.Count() == 1).Select(g => g.Single()).Select(row =>
             {
@@ -112,9 +116,11 @@ public static class OperationsCostCheckEndpoints
                 var review = check is null ? null : evidence.FirstOrDefault(x => x.Rows.Any(r =>
                     r.Field == "cost:" + row.Id && r.CostValue is { } value &&
                     check.Status == "CHANGED" && value.Quoted == check.QuotedAmount && value.Actual == check.ActualAmount)).Review;
+                var acceptedDifference = authorized.Contains("cost:" + row.Id);
                 var state = check?.Status switch
                 {
                     "MATCH" => updatedLines.Contains(row.Id) ? "UPDATED" : "MATCH",
+                    "CHANGED" when acceptedDifference => "MATCH",
                     "CHANGED" when review?.Status == "REVIEWING" => "IN_REVIEW",
                     "CHANGED" when review?.Status == "PENDING_PRICING" => "SENT_TO_PRICING",
                     "CHANGED" => "CHANGED",
@@ -126,7 +132,7 @@ public static class OperationsCostCheckEndpoints
                     canValidate = eligible && ValidLine(row) && stage?.CanValidate == true &&
                         state is not ("IN_REVIEW" or "SENT_TO_PRICING"),
                     status = state, actualAmount = check?.ActualAmount,
-                    confirmedAmount = check?.Status == "MATCH" ? check.ActualAmount : (decimal?)null,
+                    confirmedAmount = check?.Status == "MATCH" || acceptedDifference ? check?.ActualAmount : null,
                     requestedAmount = check?.Status == "CHANGED" ? check.ActualAmount : (decimal?)null,
                     difference = check?.Difference, reason = check?.Reason,
                     checkedBy = check?.CheckedBy, checkedAtUtc = check?.CheckedAtUtc };
@@ -263,7 +269,8 @@ public static class OperationsCostCheckEndpoints
             check.QuotedAmount = row.CostAmount!.Value; check.ActualAmount = evaluated.ActualAmount!.Value;
             check.Difference = evaluated.Difference!.Value; check.Reason = reason;
             check.CheckedBy = actor.Value; check.CheckedAtUtc = DateTimeOffset.UtcNow;
-            OperationsDiscrepancyDecisions.RecordCostChange(db, check, http.User, assignment.Stage.TeamId, assignment.Stage.Kind);
+            OperationsDiscrepancyDecisions.RecordCostChange(db, check, http.User, assignment.Stage.TeamId, assignment.Stage.Kind,
+                assignment.Stage.Country, assignment.Segment, assignment.Service, assignment.Stage.Team);
             operation.Version++; operation.UpdatedAtUtc = check.CheckedAtUtc;
             OperationsAuditWriter.Case(db, id, stageId, actor.Value, "operations.cost.checked", before,
                 new { snapshotId = snapshot.Id, snapshot.CommercialRevision, area = assignment.Stage.Kind, assignment.Stage.TeamId, assignment.Stage.Country, assignment.SegmentId, assignment.ServiceId, check.LineId, check.Status, check.CurrencyCode,
