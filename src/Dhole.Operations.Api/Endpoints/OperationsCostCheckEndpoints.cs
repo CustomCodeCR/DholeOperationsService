@@ -116,6 +116,9 @@ public static class OperationsCostCheckEndpoints
                 OperationsQuoteComparison.BuildResult(snapshot, []), snapshot, checks.Values.ToArray());
             var approved = await OperationsDiscrepancyDecisions.ExcludeAuthorizedAsync(db, snapshot, comparison, ct);
             var authorized = approved.Rows.Where(x => x.Status == "AUTHORIZED").Select(x => x.Field).ToHashSet();
+            var corrections = new Dictionary<Guid, OperationsReviewCorrections.Decision?>();
+            foreach (var review in reviews.Where(x => x.Status == "REVIEWING"))
+                corrections[review.Id] = await OperationsReviewCorrections.PendingAsync(db, review, ct);
             var evidence = reviews.Select(x => (Review: x, Rows: ReadEvidence(x))).ToArray();
             var items = lines.GroupBy(x => x.Id).Where(g => g.Count() == 1).Select(g => g.Single()).Select(row =>
             {
@@ -142,7 +145,8 @@ public static class OperationsCostCheckEndpoints
                     teamId = stage?.TeamId, team = stage?.Team, segmentId = assignment?.SegmentId, segment = assignment?.Segment,
                     serviceId = assignment?.ServiceId, service = assignment?.Service ?? row.ServiceName ?? row.CostDetailType,
                     canValidate = eligible && ValidLine(row) && stage?.CanValidate == true &&
-                        state is not ("IN_REVIEW" or "SENT_TO_PRICING"),
+                        (state is not ("IN_REVIEW" or "SENT_TO_PRICING") ||
+                         review is not null && OperationsReviewCorrections.CanCorrectCost(corrections.GetValueOrDefault(review.Id), row.Id)),
                     status = state, actualAmount = check?.ActualAmount,
                     confirmedAmount = confirmed,
                     requestedAmount = check?.Status == "CHANGED" ? check.ActualAmount : (decimal?)null,
@@ -267,8 +271,9 @@ public static class OperationsCostCheckEndpoints
             var activeEvidence = await db.QuoteDiscrepancyReviews.AsNoTracking().Where(x => x.CaseId == id &&
                 x.CommercialRevision == snapshot.CommercialRevision && (x.Status == "PENDING_PRICING" || x.Status == "REVIEWING"))
                 .ToArrayAsync(ct);
-            if (activeEvidence.Any(x => ReadEvidence(x).Any(r => r.Field == "cost:" + row.Id)))
-                return Results.Conflict(new { code = "OPERATIONS_PRICING_REVIEW_ALREADY_OPEN" });
+            foreach (var review in activeEvidence.Where(x => ReadEvidence(x).Any(r => r.Field == "cost:" + row.Id)))
+                if (!OperationsReviewCorrections.CanCorrectCost(await OperationsReviewCorrections.PendingAsync(db, review, ct), row.Id))
+                    return Results.Conflict(new { code = "OPERATIONS_PRICING_REVIEW_ALREADY_OPEN" });
             var before = check is null
                 ? new { Status = "PENDING", ActualAmount = row.CostAmount, Difference = (decimal?)null, Reason = (string?)null }
                 : new { check.Status, ActualAmount = (decimal?)check.ActualAmount, Difference = (decimal?)check.Difference, check.Reason };
@@ -292,7 +297,12 @@ public static class OperationsCostCheckEndpoints
                     check.QuotedAmount, check.ActualAmount, check.Difference, check.Reason });
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
                 JsonSerializer.Serialize(new { caseId = id, version = operation.Version })));
-            try { await db.SaveChangesAsync(ct); }
+            try
+            {
+                await db.SaveChangesAsync(ct);
+                await OperationsCommercialReviewEndpoints.QueueActiveReviewChangesAsync(db, operation, actor.Value, http, ct);
+                await db.SaveChangesAsync(ct);
+            }
             catch (DbUpdateException) { return Results.Conflict(new { code = "OPERATIONS_COST_CONCURRENT_UPDATE" }); }
             await tx.CommitAsync(ct);
             return Results.Ok(new { operation.Version, duplicate = false });

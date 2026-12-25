@@ -231,7 +231,8 @@ public static class OperationsOutboxFactory
                 rows = rows.RootElement, costs });
         return JsonSerializer.Serialize(new { schemaVersion = 1, commercialRevision = review.CommercialRevision,
             amendmentVersion = review.AmendmentVersion, amendedAtUtc = review.AmendedAtUtc,
-            rows = rows.RootElement, costs });
+            rows = rows.RootElement, costs,
+            resolvedInOperations = review.Status == "RESOLVED_NO_PRICE_CHANGE" && rows.RootElement.GetArrayLength() == 0 });
     }
 
     public static OutboxMessage ReplayQuoteDiscrepancyReview(OperationsCase operation, OperationsQuoteDiscrepancyReview review,
