@@ -408,12 +408,12 @@ public static class OperationsQuoteComparison
             if (quotedWeight.HasValue || mode == "AIR")
                 AddMeasurement("cargoChargeableKg", "Peso cobrable (kg)", quotedWeight, weight, "kg", overrides.ChargeableWeightKg);
         }
+        OperationsCargoCommercialEvidence.EquipmentWeightGroup[]? weightDraft = null;
         if (detail is { Lines.Length: > 0 } && detail.Modality == mode)
         {
             // Partial line evidence is never filled by legacy aggregate or quote estimates.
             OperationsCargoCommercialEvidence.Profile? actual = null;
             OperationsCargoCommercialEvidence.DraftLine[]? draft = null;
-            OperationsCargoCommercialEvidence.EquipmentWeightGroup[]? weightDraft = null;
             var cargoStart = rows.Count;
             try {
                 var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
@@ -421,7 +421,7 @@ public static class OperationsQuoteComparison
                 var ids = equipment.Select(x=>x.Id).ToHashSet();
                 actual = OperationsCargoCommercialEvidence.Actual(detail,ids,Number(cargo,"overweightThresholdKg"),overrides,Number(cargo,"kgPerCbm"));
                 draft = OperationsCargoCommercialEvidence.ConsolidatedDraft(detail,ids);
-                weightDraft = OperationsCargoCommercialEvidence.FullEquipmentDraft(detail,equipment,opening);
+                weightDraft = OperationsCargoCommercialEvidence.FullEquipmentDraft(detail,equipment);
             }
             catch (ArgumentException) { /* incompatible legacy equipment: show unconfirmed, never fabricate */ }
             Add("packageCount", "Bultos", Quantity(quoted.Packages,"bultos"),Quantity(actual?.Packages,"bultos"));
@@ -433,7 +433,9 @@ public static class OperationsQuoteComparison
             if (!fullLoad)
             {
                 Add("cargoDimensions", "Dimensiones unitarias y cantidades",quoted.Dimensions,actual?.Dimensions);
+                MarkInformational("cargoDimensions", quoted.Dimensions is not null && actual?.Dimensions is not null);
                 Add("cargoStackability", "Estibabilidad por tamaño",quoted.Stackability,actual?.Stackability);
+                MarkInformational("cargoStackability", quoted.Stackability is not null && actual?.Stackability is not null);
                 AddChargeable(actual?.ChargeableVolumeCbm,actual?.ChargeableKg);
             }
             if (fullLoad && Number(cargo,"overweightThresholdKg") is > 0)
@@ -443,7 +445,7 @@ public static class OperationsQuoteComparison
             // Restrict size to fit the existing stream envelope; incomplete or
             // excessive drafts still show discrepancies, never auto-distribute.
             var firstCargoChange = rows.FindIndex(cargoStart,r=>r.Status=="CHANGED");
-            if (firstCargoChange >= 0 && draft is { Length: > 0 and <= 500 } && quoted.Dimensions is not null && quoted.Stackability is not null && quoted.GrossKg.HasValue && quoted.VolumeCbm.HasValue && quoted.Packages.HasValue)
+            if (firstCargoChange >= 0 && draft is { Length: > 0 and <= 500 })
                 rows[firstCargoChange] = rows[firstCargoChange] with { CargoDraft=draft };
             var firstWeightChange = rows.FindIndex(cargoStart,r=>r.Status=="CHANGED" && (r.Field is "weightValue" or "cargoOverweightUnits"));
             if (firstWeightChange >= 0 && weightDraft is { Length: > 0 })
@@ -490,6 +492,12 @@ public static class OperationsQuoteComparison
         Add("equipment", "Equipos y cantidades", Equipment(Get(quote, "equipment"), "equipmentName", "equipmentCode"),
             Equipment(Get(current, "equipment"), "equipmentName", "equipmentType"));
         MarkInformational("equipment", fullLoad);
+        if (rows[^1].Status == "CHANGED" && weightDraft is { Length: > 0 })
+        {
+            var previousWeight = rows.FindIndex(row => row.EquipmentWeightDraft is not null);
+            if (previousWeight >= 0) rows[previousWeight] = rows[previousWeight] with { EquipmentWeightDraft = null };
+            rows[^1] = rows[^1] with { EquipmentWeightDraft = weightDraft };
+        }
         var currentConsolidationType = Text(current, "consolidationType");
         if (string.IsNullOrWhiteSpace(currentConsolidationType) &&
             (!string.IsNullOrWhiteSpace(Text(current, "consolidationId")) || Number(current, "consolidationNumber") > 0))
@@ -612,7 +620,7 @@ public static class OperationsQuoteComparison
                 check.Difference != check.ActualAmount - check.QuotedAmount ||
                 (check.Status == "MATCH" && check.Difference != 0) ||
                 (check.Status == "CHANGED" && check.Difference == 0)) continue;
-            var currency = Label(line.CurrencyName) ?? Label(line.CurrencyCode) ?? "Moneda registrada";
+            var currency = Label(line.CurrencyName) ?? Label(line.CurrencyCode) ?? "Moneda no identificada";
             string Amount(decimal n) => currency + " " + n.ToString("0.####", CultureInfo.InvariantCulture);
             var actual = Amount(check.ActualAmount);
             if (check.Status == "CHANGED")

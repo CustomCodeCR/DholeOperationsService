@@ -789,6 +789,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                 .ToDictionary(x => x.Id, StringComparer.OrdinalIgnoreCase);
             var oldCosts = OperationsCommercialSnapshotReader.Costs(snapshot.SnapshotJson, false)
                 .ToDictionary(x => x.Id, StringComparer.OrdinalIgnoreCase);
+            var sameEquipment = OperationsCostRevisionReference.SameCostEquipment(snapshot.SnapshotJson, referenceJson!);
             var carried = new List<OperationsCostCheck>();
             foreach (var check in checks)
             {
@@ -807,8 +808,9 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                 if (newCosts.TryGetValue(lineId, out var newCost) && newCost.CostAmount is decimal amount &&
                     (savedCosts.ContainsKey(previousLineId) ||
                      (oldCosts.TryGetValue(check.LineId, out var oldCost) && check.Status is "MATCH" or "CHANGED" &&
-                      check.QuotedAmount == oldCost.CostAmount && (check.Status == "CHANGED" || oldCost.Quantity == newCost.Quantity) &&
-                      oldCost.ChargeBasis == newCost.ChargeBasis && oldCost.CostDetailType == newCost.CostDetailType &&
+                      check.QuotedAmount == oldCost.CostAmount && oldCost.Quantity == newCost.Quantity &&
+                      OperationsCostRevisionReference.SameCostIdentity(oldCost, newCost) &&
+                      (sameEquipment || oldCost.ChargeBasis != "PerContainer") &&
                       string.Equals(check.CurrencyCode, newCost.CurrencyCode, StringComparison.OrdinalIgnoreCase))))
                 {
                     next.QuotedAmount = amount;

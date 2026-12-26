@@ -255,7 +255,7 @@ public static class OperationsCostCheckEndpoints
             try
             {
                 await db.SaveChangesAsync(ct);
-                await OperationsCommercialReviewEndpoints.QueueActiveReviewChangesAsync(db, operation, actor.Value, http, ct);
+                await OperationsCommercialReviewEndpoints.QueueCommercialChangesAsync(db, operation, actor.Value, http, ct);
                 await db.SaveChangesAsync(ct);
                 await OperationsChecklistSynchronizer.ReconcileAsync(db, operation.Id, ct);
                 await db.SaveChangesAsync(ct);
@@ -355,7 +355,7 @@ public static class OperationsCostCheckEndpoints
         try
         {
             await db.SaveChangesAsync(ct);
-            await OperationsCommercialReviewEndpoints.QueueActiveReviewChangesAsync(db, operation, actor, http, ct);
+            await OperationsCommercialReviewEndpoints.QueueCommercialChangesAsync(db, operation, actor, http, ct);
             await db.SaveChangesAsync(ct);
         }
         catch (DbUpdateException) { return Results.Conflict(new { code = "OPERATIONS_COST_CONCURRENT_UPDATE" }); }

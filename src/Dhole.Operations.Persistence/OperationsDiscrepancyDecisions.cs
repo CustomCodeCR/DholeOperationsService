@@ -148,6 +148,13 @@ public static class OperationsDiscrepancyDecisions
             new { field, previous = source.Previous }, new FieldChange(field, remove ? null : proposal.ServiceName, null, source));
     }
 
+    public static bool HasChangesInUnitOfWork(OperationsDbContext db, Guid caseId,
+        OperationsQuoteComparison.Result comparison) =>
+        db.CaseAuditEntries.Local.Where(entry => entry.CaseId == caseId && entry.ActionCode == ChangeAction && entry.AfterJson != null)
+            .Select(entry => JsonSerializer.Deserialize<FieldChange>(entry.AfterJson!)!)
+            .Any(change => change.ValuesChanged != false && comparison.Differences.Any(row => row.Field == change.Field &&
+                row.Change?.AtUtc.ToUnixTimeMilliseconds() == change.Source.AtUtc.ToUnixTimeMilliseconds()));
+
     public static async Task<OperationsQuoteComparison.Result> WithSourcesAsync(OperationsDbContext db, Guid caseId,
         OperationsQuoteComparison.Result comparison, CancellationToken ct)
     {

@@ -380,7 +380,10 @@ public static class OperationsCaseWorkspaceEndpoints
                 .OrderByDescending(x => x.CommercialRevision)
                 .Select(x => new { x.SnapshotJson, x.RecoveredDocumentStorageIds }).FirstOrDefaultAsync(ct);
             var snapshotJson = acceptedSnapshot?.SnapshotJson;
-            var commercialData = documentOnly ? null : OperationsCommercialSnapshotReader.Summary(await db.Cases.AnyAsync(c => c.Id == id && c.SourceQuoteId.HasValue, ct) ? snapshotJson : null);
+            var commercialReference = documentOnly ? null : await OperationsCostRevisionReference.LoadAsync(db, id, ct);
+            var commercialData = OperationsCommercialSnapshotReader.Summary(commercialReference?.SnapshotJson);
+            var cargoOperation = documentOnly ? null : await db.Cases.AsNoTracking().SingleOrDefaultAsync(c => c.Id == id, ct);
+            var cargoTotals = cargoOperation is null ? null : OperationsCargoDetailEndpoints.ConfirmedTotals(cargoOperation);
             var quoteDocumentStorageIds = OperationsQuoteDocumentReferences.Read(snapshotJson)
                 .Concat(acceptedSnapshot?.RecoveredDocumentStorageIds ?? []).Distinct().ToArray();
             // Related IDTRAs share a confirmed QUO, customer and company.
@@ -427,7 +430,7 @@ public static class OperationsCaseWorkspaceEndpoints
             var people = await labels.ReadAsync(validators.Select(v => v.UserId)
                 .Concat(stages.Where(s => s.AssignedUserId.HasValue).Select(s => s.AssignedUserId!.Value))
                 .Concat(stages.SelectMany(s => s.SupervisorUserIds)), ct);
-            return Results.Ok(new { caseId = id, caseVersion = currentCase.Version, currentStageId, stages, assignmentTeams, summaryLegs, validators, quotes, milestones, tasks, commercialData, quoteDocumentStorageIds, people, relatedCases });
+            return Results.Ok(new { caseId = id, caseVersion = currentCase.Version, currentStageId, stages, assignmentTeams, summaryLegs, validators, quotes, milestones, tasks, commercialData, cargoTotals, quoteDocumentStorageIds, people, relatedCases });
         });
 
         // Provisional read-only Origin cost contract. The legacy contract remains
@@ -782,8 +785,8 @@ public static class OperationsCaseWorkspaceEndpoints
                     operation.DestinationCountryCode, operation.OpeningDataJson, operation.CargoDetailJson, operation.Version });
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
                 JsonSerializer.Serialize(new { caseId = id, version = operation.Version })));
-            if (cargoChanged)
-                await OperationsCommercialReviewEndpoints.QueueActiveReviewChangesAsync(db, operation, actor.Value, http, ct);
+            if (cargoChanged || before.OpeningDataJson != operation.OpeningDataJson)
+                await OperationsCommercialReviewEndpoints.QueueCommercialChangesAsync(db, operation, actor.Value, http, ct);
             if (cargoChanged)
                 db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.cargo.changed.v1",
                     JsonSerializer.Serialize(new { caseId = id, version = operation.Version })));
