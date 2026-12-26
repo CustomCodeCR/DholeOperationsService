@@ -1,3 +1,7 @@
+## [1.43.2] - 2026-12-25
+
+- Admite la validación individual sin cambio de tarifa con conciliación auditada de Operations.
+
 ## [1.43.1] - 2026-12-25
 
 - Revierte la Fase 7 en producción y restaura el comportamiento comercial y operativo de la versión anterior.
