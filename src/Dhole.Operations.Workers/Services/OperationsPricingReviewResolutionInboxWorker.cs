@@ -458,7 +458,11 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
         }
 
         if (operation.Status is not ("CANCELLED" or "COMPLETED") &&
-            eventType == EventType && db.Entry(operation).Property(x => x.Version).IsModified)
+            (eventType == EventType || (eventType == RevisionSavedEvent &&
+                db.ChangeTracker.Entries<OperationsQuoteDiscrepancyReview>().Any(entry =>
+                    entry.Entity.Id == decision.OperationsRequestId && entry.Entity.Status == "RESOLVED_MODIFIED" &&
+                    entry.Property(x => x.Status).IsModified))) &&
+            db.Entry(operation).Property(x => x.Version).IsModified)
         {
             // The same automatic handoff that reacts to departure can resume
             // when Pricing releases the last discrepancy.
@@ -702,7 +706,6 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
     private async Task ApplySavedRevisionAsync(OperationsDbContext db, OperationsCase operation,
         OperationsQuoteDiscrepancyReview discrepancy, Decision decision, CancellationToken ct)
     {
-        if (decision.Version < discrepancy.LatestPricingVersion) return;
         var revision = decision.SavedRevision!.Value;
         // The browser callback, server save and legacy recovery may deliver the
         // same persisted revision with different review versions. Re-acknowledge
@@ -715,20 +718,17 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                 "RESOLVED_MODIFIED", OperationsOutboxFactory.QuoteReviewEvidence(discrepancy, accepted));
             return;
         }
-        if (decision.Version == discrepancy.LatestPricingVersion) return;
-        if (!decision.ReplayAcceptedReference && discrepancy.ReconciledRevision == revision && discrepancy.Status is "PENDING_PRICING" or "REVIEWING")
-        {
-            var accepted = await OperationsCostRevisionReference.LoadAsync(db, operation.Id, ct, revision);
-            EnqueueResult(db, discrepancy, decision, false, $"Revisión {revision} sincronizada. Quedan diferencias por resolver.",
-                "RESOLVED_MODIFIED", OperationsOutboxFactory.QuoteReviewEvidence(discrepancy, accepted));
-            return;
-        }
+        if (decision.Version <= discrepancy.LatestPricingVersion) return;
         if (discrepancy.Status is "RESOLVED_MODIFIED" or "RESOLVED_NO_PRICE_CHANGE" or "REJECTED") return;
         var snapshot = await OperationsCostRevisionReference.LoadAsync(db, operation.Id, ct);
         if (snapshot?.CommercialRevision > revision) return;
-        var replay = decision.ReplayAcceptedReference && snapshot?.CommercialRevision == revision;
-        if (!replay && snapshot?.CommercialRevision == revision && discrepancy.CommercialRevision < revision)
-            snapshot = await OperationsCostRevisionReference.LoadAsync(db, operation.Id, ct, discrepancy.CommercialRevision);
+        if (snapshot?.CommercialRevision == revision && discrepancy.ReconciledRevision != revision &&
+            discrepancy.CommercialRevision < revision)
+        {
+            var baseline = await OperationsCostRevisionReference.LoadAsync(db, operation.Id, ct, discrepancy.CommercialRevision);
+            if (baseline is not null || !decision.ReplayAcceptedReference) snapshot = baseline;
+        }
+        var replay = snapshot?.CommercialRevision == revision;
         var canCarryCosts = snapshot is not null &&
             await OperationsCostRevisionReference.HasUnambiguousAllocationAsync(db, operation, snapshot, ct);
         var checks = !canCarryCosts || snapshot is null ? Array.Empty<OperationsCostCheck>() :
@@ -790,7 +790,9 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
             var oldCosts = OperationsCommercialSnapshotReader.Costs(snapshot.SnapshotJson, false)
                 .ToDictionary(x => x.Id, StringComparer.OrdinalIgnoreCase);
             var sameEquipment = OperationsCostRevisionReference.SameCostEquipment(snapshot.SnapshotJson, referenceJson!);
-            var carried = new List<OperationsCostCheck>();
+            var carried = replay ? new List<OperationsCostCheck>() :
+                await db.Set<OperationsCostCheck>().Where(x => x.CaseId == operation.Id && x.SnapshotId == snapshot.Id &&
+                    x.CommercialRevision == revision).ToListAsync(ct);
             foreach (var check in checks)
             {
                 var lineId = savedCosts.GetValueOrDefault(check.LineId, check.LineId);
@@ -800,6 +802,8 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                     carried.Add(check);
                     continue;
                 }
+                if (!replay && carried.Any(existing => existing.LineId == lineId))
+                    continue;
                 var previousLineId = check.LineId;
                 var next = replay ? check : (OperationsCostCheck)db.Entry(check).CurrentValues.ToObject();
                 if (!replay) next.Id = Guid.NewGuid();
@@ -837,13 +841,11 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
             var submitted = JsonSerializer.Deserialize<OperationsQuoteComparison.Row[]>(discrepancy.DifferencesJson) ?? [];
             foreach (var row in before.Differences.Concat(submitted).DistinctBy(x => x.Field))
             {
-                var verified = row.Field.StartsWith("cost:", StringComparison.Ordinal)
-                    ? savedCosts.ContainsKey(row.Field[5..]) ||
-                      current.Rows.Any(x => x.Field == row.Field && x.Status == "MATCH")
-                    : current.Rows.Any(x => x.Field == row.Field && x.Status == "MATCH") ||
-                      (row.Field.StartsWith("service:", StringComparison.Ordinal) &&
-                       Guid.TryParse(row.Field[8..], out var serviceId) && acceptedServices.Contains(serviceId) == (row.Current is not null) &&
-                       !current.Differences.Any(x => x.Field == row.Field));
+                var verified = current.Rows.Any(x => x.Field == row.Field && x.Status == "MATCH") ||
+                    (row.Field.StartsWith("cost:", StringComparison.Ordinal) && savedCosts.ContainsKey(row.Field[5..])) ||
+                    (row.Field.StartsWith("service:", StringComparison.Ordinal) &&
+                     Guid.TryParse(row.Field[8..], out var serviceId) && acceptedServices.Contains(serviceId) == (row.Current is not null) &&
+                     !current.Differences.Any(x => x.Field == row.Field));
                 if (verified)
                     reconciled.Add(new { row.Field, row.Label, row.Quoted, row.Current, row.Change,
                         outcome = "RESOLVED_MODIFIED", decision.DecidedBy, decision.DecidedAtUtc, savedRevision = revision });
