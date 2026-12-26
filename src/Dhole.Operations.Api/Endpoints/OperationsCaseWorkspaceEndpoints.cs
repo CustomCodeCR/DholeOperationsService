@@ -1044,6 +1044,11 @@ public static class OperationsCaseWorkspaceEndpoints
                 return Results.Ok(new { operation.Id, operation.Version });
             }
             var data = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
+            var operationalPickupEdit = input.Incoterm is null && (input.PickupLocations.HasValue || input.PickupServiceId.HasValue);
+            var pickupRoute = dynamicStage && operationalPickupEdit
+                ? await db.RoutingExecutions.SingleOrDefaultAsync(x => x.CaseId == id, ct) : null;
+            var pickupRouteWasCurrent = pickupRoute is not null &&
+                await OperationsRoutingExecutionStore.CurrentAsync(db, operation, pickupRoute, ct);
             var previousGcf = data["gcf"]?.ToString();
             var previousData = (JsonObject)data.DeepClone();
             var previousOrigin = operation.OriginCountryCode;
@@ -1270,7 +1275,13 @@ public static class OperationsCaseWorkspaceEndpoints
             // service. Preserve an existing explicit pickup if the term changes away.
             OperationsPricingReviewRequest? newPickupReview = null;
             OperationsCaseServiceLine? newPickupService = null;
-            var exw = string.Equals(data["incotermName"]?.ToString() ?? data["incoterm"]?.ToString(), "EXW", StringComparison.OrdinalIgnoreCase);
+            var exw = OperationsQuoteComparison.Term(JsonSerializer.SerializeToElement(data), null) == "EXW";
+            if (!exw && operationalPickupEdit)
+            {
+                var incoterms = await http.RequestServices.GetRequiredService<Dhole.Operations.Infrastructure.OperationsIncotermCatalog>()
+                    .ResolveRoutingAsync(ct, [data.ToJsonString()]);
+                exw = OperationsQuoteComparison.Term(JsonSerializer.SerializeToElement(data), incoterms) == "EXW";
+            }
             if (input.PickupLocations.HasValue || input.PickupServiceId.HasValue || (exw && input.Incoterm is not null))
             {
                 if (!exw) return Results.BadRequest(new { code = "OPERATIONS_EXW_PICKUP_NOT_APPLICABLE" });
@@ -1580,7 +1591,7 @@ public static class OperationsCaseWorkspaceEndpoints
             await OperationsDiscrepancyDecisions.RecordChangesAsync(db, operation, actor.Value, stage.DepartmentCode, stage.Id, stage.TeamId, http.User, ct,
                 reason: input.RouteCorrectionReason);
             if (newPickupReview is null && (classificationChanged || input.Route is { Count: > 0 } || input.Incoterm is not null || input.OperationType is not null ||
-                input.CarrierId.HasValue || input.AgentId.HasValue || input.Airline is not null || input.Equipment is not null || input.Cargo?.Equipment is not null ||
+                input.CarrierId.HasValue || input.AgentId.HasValue || input.Airline is not null || input.Equipment is not null || input.Cargo?.Equipment is not null || input.PickupLocations.HasValue ||
                 input.OriginDetails?.Keys.Any(k => k is "carrier" or "roadCarrier" or "airlineId") == true))
                 await OperationsCommercialReviewEndpoints.TryQueueRouteCommercialReviewAsync(operation, previousData.ToJsonString(),
                     previousModality, actor.Value, http, access, db, configuration, ct);
@@ -1697,14 +1708,27 @@ public static class OperationsCaseWorkspaceEndpoints
             try
             {
                 await db.SaveChangesAsync(ct);
+                // EXW collection details can change without replacing the authorized route or approving a new service.
+                var pickupDetailsOnly = exw && operationalPickupEdit;
                 if (dynamicStage && OperationsRoutingExecutionPolicy.ModificationChangesRoute(operation,
-                    previousData.ToJsonString(), previousModality, previousOrigin, previousDestination))
+                    previousData.ToJsonString(), previousModality, previousOrigin, previousDestination,
+                    pickupDetailsOnly, newPickupService?.PricingServiceId))
                 {
                     var update = await OperationsOpeningRouting.ResolveAsync(db, itineraryCatalog, operation,
                         http.Request.Headers.Authorization.ToString(), ct,
                         previousOpening: previousData.ToJsonString(), previousTransport: currentTransport);
                     var routeError = await OperationsRoutingModification.ApplyAsync(db, operation, update, actor.Value, eligibility, ct);
                     if (routeError is not null) return Results.Conflict(new { code = routeError, update.Plan.ReviewReasons });
+                }
+                else if (pickupDetailsOnly && pickupRouteWasCurrent && pickupRoute is not null)
+                {
+                    var fingerprint = OperationsRoutingExecutionPolicy.Fingerprint(operation, pickupRoute.SnapshotId);
+                    if (pickupRoute.Fingerprint != fingerprint)
+                    {
+                        pickupRoute.Fingerprint = fingerprint;
+                        pickupRoute.Version++;
+                        await db.SaveChangesAsync(ct);
+                    }
                 }
                 if (coverageChanged || input.Route is { Count: > 0 } || input.Incoterm is not null || input.OriginTeamId.HasValue ||
                     OperationsMaritimeChecklistPolicy.Applies(operation.ModalityCode, data) || OperationsFtlChecklistPolicy.Applies(operation.ModalityCode, data) || OperationsAirChecklistPolicy.Applies(operation.ModalityCode, data))

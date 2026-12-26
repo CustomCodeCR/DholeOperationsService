@@ -22,7 +22,7 @@ public static class OperationsRoutingExecutionPolicy
         "serviceSelections","pickupAddress","pickupLocations","deliveryLocations","inlandLocations","sharedItineraryId",
         "entryCountryCode","portHandlingMode"];
     public static bool ModificationChangesRoute(OperationsCase operation, string previousOpening, string previousModality,
-        string? previousOrigin, string? previousDestination)
+        string? previousOrigin, string? previousDestination, bool pickupDetailsOnly = false, Guid? addedPickupServiceId = null)
     {
         if (previousModality != operation.ModalityCode || previousOrigin != operation.OriginCountryCode ||
             previousDestination != operation.DestinationCountryCode) return true;
@@ -30,8 +30,10 @@ public static class OperationsRoutingExecutionPolicy
         var current = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
         return RouteFields.Concat(["operationDirection", "operationType", "entryCountryCode", "serviceSelections", "polCatalogCode", "poeCatalogCode", "podCatalogCode", "incotermId",
                 "incotermCode", "incotermCatalogCode", "equipment"]).Except(["services", "serviceSelections"]).Any(field =>
+            !(pickupDetailsOnly && field is ("pickupAddress" or "pickupLocations")) &&
             !JsonNode.DeepEquals(previous[field], current[field])) ||
-            !ServiceKeys(previous).SetEquals(ServiceKeys(current));
+            !ServiceKeys(previous).SetEquals(ServiceKeys(current)
+                .Where(key => !(pickupDetailsOnly && addedPickupServiceId.HasValue && Guid.TryParse(key, out var id) && id == addedPickupServiceId)));
 
         static HashSet<string> ServiceKeys(JsonObject opening) =>
             new[] { opening["services"], opening["serviceSelections"] }.OfType<JsonArray>()

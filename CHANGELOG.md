@@ -1,3 +1,7 @@
+## [1.43.12] - 2026-12-26
+
+- Concilia solicitudes por evidencia de su propia revisión, registra recolecta EXW y reutiliza evidencia operativa para transferencias.
+
 ## [1.43.11] - 2026-12-26
 
 - Reconcilia revisiones aceptadas de forma idempotente y conserva la referencia vigente y el historial.

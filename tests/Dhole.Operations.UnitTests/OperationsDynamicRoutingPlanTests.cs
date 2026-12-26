@@ -49,6 +49,25 @@ public sealed class OperationsDynamicRoutingPlanTests
     }
 
     [TestMethod]
+    public void ExistingExwPickupDoesNotReplanAuthorizedRoute()
+    {
+        var serviceId = Guid.NewGuid();
+        const string original = """{"incoterm":"EXW","pol":"Puerto de salida"}""";
+        var operation = new OperationsCase
+        {
+            ModalityCode = "FCL",
+            OpeningDataJson = JsonSerializer.Serialize(new { incoterm = "EXW", pol = "Puerto de salida",
+                pickupAddress = "Punto de recolecta", services = new[] { new { serviceId } } })
+        };
+
+        Assert.IsTrue(OperationsRoutingExecutionPolicy.ModificationChangesRoute(operation, original, "FCL", null, null));
+        Assert.IsFalse(OperationsRoutingExecutionPolicy.ModificationChangesRoute(operation, original, "FCL", null, null, true, serviceId));
+        Assert.IsTrue(OperationsRoutingExecutionPolicy.ModificationChangesRoute(operation, original, "FCL", null, null, true, Guid.NewGuid()));
+        Assert.IsTrue(OperationsRoutingExecutionPolicy.ModificationChangesRoute(operation, """{"incoterm":"EXW","pol":"Otro puerto"}""",
+            "FCL", null, null, true, serviceId));
+    }
+
+    [TestMethod]
     [DataRow("EXW", "IMPORT", "FCL", "MARITIME", "CN,CR", "ORIGIN,TRANSIT,DESTINATION")]
     [DataRow("EXW", "IMPORT", "FCL", "MULTIMODAL", "CN,PA,CR", "ORIGIN,TRANSIT,HUB,DESTINATION")]
     [DataRow("FCA", "IMPORT", "FCL", "MARITIME", "CN,CR", "ORIGIN,TRANSIT,DESTINATION")]
