@@ -613,7 +613,8 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
             var linkedPickup = await db.PricingReviewRequests.AnyAsync(x => x.Id == review.Id && x.CaseId == operation.Id, ct);
             var blocked = linkedPickup && !decision.DirectFieldDecision && !correction && selected.Any(x =>
                 x.Field is "incoterm" or "pickupAddress" or "cost:pickup:unquoted" || x.Field.StartsWith("service:", StringComparison.Ordinal));
-            var validFields = selected.Where(row => live.Any(current =>
+            var validFields = selected.Where(row => comparison.Rows.Any(current =>
+                (current.Status == "CHANGED" || (decision.DirectFieldDecision && current.Status == "AUTHORIZED")) &&
                 OperationsDiscrepancyDecisions.SameValue(current, row))).Select(row => row.Field).ToHashSet(StringComparer.Ordinal);
             var stale = validFields.Count != selected.Length;
             reason = blocked ? "La recolecta requiere una revisión comercial aceptada o una corrección operativa."
@@ -624,9 +625,10 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
             if (!blocked && (!stale || decision.DirectFieldDecision))
             {
                 comparison = await OperationsDiscrepancyDecisions.WithSourcesAsync(db, operation.Id, comparison, ct);
-                foreach (var row in comparison.Differences.Where(row => validFields.Contains(row.Field)))
+                foreach (var row in comparison.Rows.Where(row => validFields.Contains(row.Field) &&
+                    (row.Status is "CHANGED" or "AUTHORIZED")))
                 {
-                    if (!correction)
+                    if (!correction && row.Status == "CHANGED")
                         OperationsAuditWriter.Case(db, operation.Id, null, decision.DecidedBy,
                             OperationsDiscrepancyDecisions.AuthorizationAction, null,
                             new OperationsDiscrepancyDecisions.Authorization(review.QuoteId, review.AcceptedOptionId, review.Id, row,
@@ -642,7 +644,9 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
             if ((closed || live.Length > 0) && (!blocked || stale))
             {
                 var pending = OperationsQuoteComparison.BuildResult(snapshot, live);
-                if (closed || pending.Fingerprint != OperationsQuoteComparison.BuildResult(snapshot, rows).Fingerprint)
+                if (closed || snapshot.CommercialRevision != review.CommercialRevision ||
+                    live.Length != rows.Length || live.Any(row => !rows.Any(previous =>
+                        OperationsDiscrepancyDecisions.SameValue(row, previous))))
                     evidence = await RefreshEvidenceAsync(db, operation, review, snapshot, pending, decision.DecidedBy, ct);
             }
         }
@@ -747,6 +751,9 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                         discrepancy.ReconciledRevision.Value, discrepancy.ReconciledSnapshotJson!));
             discrepancy.ReconciledRevision = revision;
             discrepancy.ReconciledSnapshotJson = referenceJson;
+            var link = await db.CaseQuoteLinks.SingleOrDefaultAsync(x => x.CaseId == operation.Id && x.IsPrimary &&
+                x.Status == "ACCEPTED" && x.QuoteId == discrepancy.QuoteId && x.QuoteOptionId == discrepancy.AcceptedOptionId, ct);
+            if (link is not null && link.SnapshotVersion < revision) link.SnapshotVersion = revision;
             if (OperationsQuoteComparison.TryReadQuotedServiceIds(referenceJson!, out var acceptedServices))
                 foreach (var proposal in proposals.Where(x => x.PricingServiceId.HasValue).GroupBy(x => x.PricingServiceId)
                     .Select(x => x.OrderByDescending(y => y.CreatedAtUtc).First())

@@ -1,3 +1,7 @@
+## [1.43.6] - 2026-12-26
+
+- Concilia decisiones por valores equivalentes y actualiza la revisión de la QUO vinculada al IDTRA existente.
+
 ## [1.43.5] - 2026-12-26
 
 - Actualiza la revisión comercial del IDTRA existente con una aceptación de Pricing y archiva el snapshot anterior.

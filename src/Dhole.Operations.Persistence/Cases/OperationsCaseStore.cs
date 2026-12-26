@@ -47,19 +47,23 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
     {
         var stored = await db.AcceptedQuoteSnapshots.SingleOrDefaultAsync(x => x.CaseId == operation.Id, ct);
         if (stored is null || stored.QuoteId != input.QuoteId || stored.AcceptedOptionId != input.AcceptedOptionId ||
-            link.QuoteNumber != input.QuoteNumber || input.CommercialRevision <= stored.CommercialRevision)
+            link.QuoteNumber != input.QuoteNumber || input.CommercialRevision < stored.CommercialRevision ||
+            (input.CommercialRevision == stored.CommercialRevision && link.SnapshotVersion >= input.CommercialRevision))
             return;
         var reference = await OperationsCostRevisionReference.LoadAsync(db, operation.Id, ct);
         if (reference is null || input.CommercialRevision < reference.CommercialRevision) return;
-        OperationsAuditWriter.Case(db, operation.Id, null, input.ActorUserId,
-            OperationsCostRevisionReference.ReferenceHistoryAction, null,
-            new OperationsCostRevisionReference.ReferenceHistory(stored.QuoteId, stored.AcceptedOptionId,
-                stored.CommercialRevision, stored.SnapshotJson));
-        stored.RecoveredDocumentStorageIds = stored.RecoveredDocumentStorageIds
-            .Union(OperationsQuoteDocumentReferences.Read(stored.SnapshotJson)).ToArray();
-        stored.CommercialRevision = input.CommercialRevision;
-        stored.SnapshotJson = input.CommercialSnapshotJson;
-        stored.AcceptedAtUtc = input.AcceptedAtUtc;
+        if (input.CommercialRevision > stored.CommercialRevision)
+        {
+            OperationsAuditWriter.Case(db, operation.Id, null, input.ActorUserId,
+                OperationsCostRevisionReference.ReferenceHistoryAction, null,
+                new OperationsCostRevisionReference.ReferenceHistory(stored.QuoteId, stored.AcceptedOptionId,
+                    stored.CommercialRevision, stored.SnapshotJson));
+            stored.RecoveredDocumentStorageIds = stored.RecoveredDocumentStorageIds
+                .Union(OperationsQuoteDocumentReferences.Read(stored.SnapshotJson)).ToArray();
+            stored.CommercialRevision = input.CommercialRevision;
+            stored.SnapshotJson = input.CommercialSnapshotJson;
+            stored.AcceptedAtUtc = input.AcceptedAtUtc;
+        }
         link.SnapshotVersion = input.CommercialRevision;
         operation.Version++;
         operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
@@ -577,7 +581,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             }
             else if (primary.QuoteId != input.QuoteId || primary.QuoteOptionId != input.AcceptedOptionId || primary.Status != "ACCEPTED" || primary.QuoteNumber != input.QuoteNumber)
                 throw new InvalidOperationException("Existing primary QUO link conflicts with accepted quotation.");
-            if (!processed) await AdvanceAcceptedQuoteAsync(existingCase, primary, input, ct);
+            await AdvanceAcceptedQuoteAsync(existingCase, primary, input, ct);
             // A verified historical replay can supply missing references even after the
             // IDTRA reconciliation. Do not replace the commercial snapshot or create a case.
             if (!processed && historicalNumber.HasValue && !multi && explicitIds.Count == 1 && previous.SequenceNumber == historicalNumber.Value)

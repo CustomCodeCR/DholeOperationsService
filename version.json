@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "1.43.5",
-  "ecosystemVersion": "7.45.5",
-  "releaseId": "DH-20261226-PRICING-OPERATIONS-COMMERCIAL-SYNC-7455",
+  "version": "1.43.6",
+  "ecosystemVersion": "7.45.6",
+  "releaseId": "DH-20261226-PRICING-OPERATIONS-COMMERCIAL-SYNC-7456",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261226-PRICING-OPERATIONS-COMMERCIAL-SYNC-7455"
+  "businessReleaseId": "DH-20261226-PRICING-OPERATIONS-COMMERCIAL-SYNC-7456"
 }
