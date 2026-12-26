@@ -1,3 +1,7 @@
+## [1.43.14] - 2026-12-26
+
+- Mantiene un estado comercial coherente, protege la conciliación de eventos tardíos y retira el checklist de transferencia anterior.
+
 ## [1.43.13] - 2026-12-26
 
 - Concilia diferencias de la solicitud asociada a la revisión aceptada y separa la edición de recolecta de la actualización de ruta.
