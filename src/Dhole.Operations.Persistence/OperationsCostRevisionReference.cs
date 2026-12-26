@@ -103,8 +103,7 @@ public static class OperationsCostRevisionReference
     {
         referenceJson = null;
         reason = "La revisión fue guardada, pero no se verificó la coincidencia de todos los costos solicitados.";
-        if (savedRevision < snapshot.CommercialRevision ||
-            (savedRevision == snapshot.CommercialRevision && !replayAcceptedReference) || (review.CommercialRevision != snapshot.CommercialRevision) ||
+        if (savedRevision <= snapshot.CommercialRevision || (review.CommercialRevision != snapshot.CommercialRevision) ||
             review.CaseId != snapshot.CaseId || review.QuoteId != snapshot.QuoteId ||
             review.AcceptedOptionId != snapshot.AcceptedOptionId || savedCosts.Count == 0) return false;
         var comparison = OperationsQuoteComparison.WithCostChecks(
