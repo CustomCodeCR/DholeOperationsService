@@ -195,6 +195,12 @@ jobs:
           set -euo pipefail
           docker compose --env-file "$DHOLE_ENV_FILE" -f "$COMPOSE_BASE" -f "$COMPOSE_OPERATIONS" -p "$COMPOSE_PROJECT" up -d --no-deps --force-recreate --pull never operations-api operations-workers
           docker compose --env-file "$DHOLE_ENV_FILE" -f "$COMPOSE_BASE" -f "$COMPOSE_OPERATIONS" -p "$COMPOSE_PROJECT" ps operations-api operations-workers
+          for service in operations-api operations-workers; do
+            container="$(docker compose --env-file "$DHOLE_ENV_FILE" -f "$COMPOSE_BASE" -f "$COMPOSE_OPERATIONS" -p "$COMPOSE_PROJECT" ps -q "$service")"
+            image="$(docker image inspect -f '{{.Id}}' "dhole/$service:staging-${GITHUB_SHA::12}")"
+            test "$(docker inspect -f '{{.Image}}' "$container")" = "$image"
+            echo "Verified running image: $service ${GITHUB_SHA::12} $image"
+          done
       - name: Verify Operations API readiness
         run: |
           [[ -n "${DHOLE_DEPLOY_LEASE_PID:-}" && -f "${DHOLE_DEPLOY_LEASE_READY:-/nonexistent}" ]] && kill -0 "$DHOLE_DEPLOY_LEASE_PID" 2>/dev/null && [[ "$(awk '{print $22}' "/proc/$DHOLE_DEPLOY_LEASE_PID/stat" 2>/dev/null)" == "$DHOLE_DEPLOY_LEASE_START" ]] || { echo "::error::Deployment lease lost; refusing host changes"; exit 1; }
