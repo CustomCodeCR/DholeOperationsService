@@ -619,8 +619,10 @@ public sealed class OperationsQuoteComparisonTests
         Assert.IsTrue(accepted.All(cost => cost.SaleAmount is null));
     }
 
-    [TestMethod]
-    public void AcceptedCostUsesCommercialSubtotalAndCatalogCurrencyForTwoContainers()
+    [DataTestMethod]
+    [DataRow(2, 4625)]
+    [DataRow(1, 9250)]
+    public void AcceptedCostUsesCommercialSubtotalAndCatalogCurrency(int acceptedQuantity, int acceptedUnitCost)
     {
         var operation = new OperationsCase { ModalityCode = "FCL" };
         var line = Guid.NewGuid();
@@ -640,10 +642,10 @@ public sealed class OperationsQuoteComparisonTests
         var saved = System.Text.Json.JsonSerializer.Serialize(new { quoteId = snapshot.QuoteId,
             acceptedOptionId = snapshot.AcceptedOptionId, commercialRevision = 4, shipmentMode = "Fcl", equipment,
             costLines = new[] { new { rateDetailId = line, serviceId = service, currencyCode = "USD",
-                chargeBasis = "PerContainer", costDetailType = "Freight", quantity = 2, unitCost = 4625 } } });
+                chargeBasis = "PerContainer", costDetailType = "Freight", quantity = acceptedQuantity, unitCost = acceptedUnitCost } } });
         var matches = new Dictionary<string, string>();
         Assert.IsTrue(OperationsCostRevisionReference.TryBuildSavedSnapshot(operation, snapshot, review, 4,
-            [new(line, "USD", "PerContainer", "Freight", 2, 4625, 9250, "USD", CurrencyCatalogId: currency)],
+            [new(line, "USD", "PerContainer", "Freight", acceptedQuantity, acceptedUnitCost, 9250, "USD", CurrencyCatalogId: currency)],
             [check], saved, out var reference, out var reason, commerciallyAccepted: true, reconciledCosts: matches), reason);
         Assert.AreEqual(line.ToString("D"), matches[check.LineId]);
         Assert.AreEqual(9250m, OperationsCommercialSnapshotReader.Costs(reference, false).Single().CostAmount);

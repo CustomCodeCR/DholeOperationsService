@@ -348,7 +348,9 @@ public static class OperationsCostRevisionReference
             bool ApplyCost(OperationsQuoteComparison.Row change)
             {
                 var id = change.Field[5..];
-                if (!validChecks.TryGetValue(id, out var check)) return false;
+                if (!validChecks.TryGetValue(id, out var check) ||
+                    change.CostValue is { } expected &&
+                    (expected.Actual != check.ActualAmount || !SameCode(expected.CurrencyCode, check.CurrencyCode))) return false;
                 if (id == UnquotedPickupLine)
                 {
                     if (check.Status != "ADDITIONAL" || check.ActualAmount <= 0 || (!replayAcceptedReference && originalCosts.Any(IsPickup))) return false;
@@ -396,7 +398,7 @@ public static class OperationsCostRevisionReference
                 if (original is null || acceptedLine is null || !proposed.TryGetValue(id, out var saved) || !ValidSaved(saved) ||
                     check.Status != "CHANGED" || check.QuotedAmount != original.CostAmount ||
                     check.ActualAmount != saved.CostAmount || !SameCurrency(check.CurrencyCode, saved) ||
-                    !SameCurrency(original.CurrencyCode, saved) || original.Quantity != saved.Quantity ||
+                    !SameCurrency(original.CurrencyCode, saved) || (!useAcceptedReference && original.Quantity != saved.Quantity) ||
                     !SameCostIdentity(original, acceptedLine) ||
                     (!sameEquipment && SameCode(original.ChargeBasis, "PerContainer"))) return false;
                 var item = lines.OfType<JsonObject>().SingleOrDefault(x => SameCode(x["rateDetailId"]?.ToString(), id));
@@ -407,7 +409,7 @@ public static class OperationsCostRevisionReference
                 reconciledCosts?.Add(id, id);
                 return true;
             }
-            foreach (var change in differences.Where(x => x.Field.StartsWith("cost:", StringComparison.Ordinal)))
+            foreach (var change in requested.Where(x => x.Field.StartsWith("cost:", StringComparison.Ordinal)))
             {
                 if (!ApplyCost(change) && reconciledCosts is null)
                 {
