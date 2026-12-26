@@ -912,6 +912,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
         var requests = await db.PricingReviewRequests.Where(x =>
             (x.Id == discrepancy.Id || pickupIds.Contains(x.Id)) && x.CaseId == operation.Id && x.ServiceLineId != discrepancy.Id &&
             x.QuoteId == discrepancy.QuoteId && x.AcceptedOptionId == discrepancy.AcceptedOptionId &&
+            (x.Status == "PENDING_PRICING" || x.Status == "REVIEWING") &&
             decision.Version > x.LatestPricingVersion).ToArrayAsync(ct);
         foreach (var serviceReview in requests)
         {

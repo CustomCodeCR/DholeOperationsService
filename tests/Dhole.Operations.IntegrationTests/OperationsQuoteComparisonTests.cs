@@ -619,7 +619,7 @@ public sealed class OperationsQuoteComparisonTests
         Assert.IsTrue(accepted.All(cost => cost.SaleAmount is null));
     }
 
-    [DataTestMethod]
+    [TestMethod]
     [DataRow(2, 4625)]
     [DataRow(1, 9250)]
     public void AcceptedCostUsesCommercialSubtotalAndCatalogCurrency(int acceptedQuantity, int acceptedUnitCost)
