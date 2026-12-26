@@ -609,7 +609,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
             comparison = await OperationsDiscrepancyDecisions.ExcludeAuthorizedAsync(db, snapshot, comparison, ct);
             var live = comparison.Differences.ToArray();
             var unverified = rows.Where(row => !comparison.Rows.Any(current => current.Field == row.Field &&
-                current.Status is "CHANGED" or "MATCH" or "AUTHORIZED")).ToArray();
+                current.Status is "CHANGED" or "MATCH" or "AUTHORIZED" or "INFORMATIONAL")).ToArray();
             var selected = submitted;
             var correction = decision.Status == "CORRECTION_REQUESTED";
             var linkedPickup = await db.PricingReviewRequests.AnyAsync(x => x.Id == review.Id && x.CaseId == operation.Id, ct);
@@ -623,9 +623,10 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                 submittedReference = OperationsQuoteComparison.Compare(operation, historical, proposals, historicalTerms);
             }
             var validFields = selected.Where(row => comparison.Rows.Any(current =>
-                (current.Status == "CHANGED" || (decision.DirectFieldDecision && current.Status == "AUTHORIZED")) &&
+                (current.Status == "CHANGED" || (decision.DirectFieldDecision && !correction &&
+                    current.Status is "AUTHORIZED" or "INFORMATIONAL")) &&
                 (OperationsDiscrepancyDecisions.SameValue(current, row) ||
-                    (current.Field == row.Field && submittedReference?.Differences.Any(reference =>
+                    (current.Field == row.Field && submittedReference?.Rows.Any(reference =>
                         OperationsDiscrepancyDecisions.SameValue(reference, row)) == true))))
                 .Select(row => row.Field).ToHashSet(StringComparer.Ordinal);
             var stale = validFields.Count != selected.Length;
@@ -638,7 +639,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
             {
                 comparison = await OperationsDiscrepancyDecisions.WithSourcesAsync(db, operation.Id, comparison, ct);
                 foreach (var row in comparison.Rows.Where(row => validFields.Contains(row.Field) &&
-                    (row.Status is "CHANGED" or "AUTHORIZED")))
+                    (row.Status is "CHANGED" or "AUTHORIZED" or "INFORMATIONAL")))
                 {
                     if (!correction && row.Status == "CHANGED")
                         OperationsAuditWriter.Case(db, operation.Id, null, decision.DecidedBy,
@@ -656,7 +657,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
             if ((closed || live.Length > 0) && (!blocked || stale))
             {
                 var pending = OperationsQuoteComparison.BuildResult(snapshot, live);
-                if (closed || snapshot.CommercialRevision != review.CommercialRevision ||
+                if (closed || stale || snapshot.CommercialRevision != review.CommercialRevision ||
                     live.Length != rows.Length || live.Any(row => !rows.Any(previous =>
                         OperationsDiscrepancyDecisions.SameValue(row, previous))))
                     evidence = await RefreshEvidenceAsync(db, operation, review, snapshot, pending, decision.DecidedBy, ct);

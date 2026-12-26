@@ -1,3 +1,7 @@
+## [1.43.8] - 2026-12-26
+
+- Distingue mediciones informativas de discrepancias tarifarias y concilia decisiones con los valores vigentes.
+
 ## [1.43.7] - 2026-12-26
 
 - Valida decisiones contra los valores vigentes y la referencia comercial de la solicitud cuando cambió la revisión vinculada.

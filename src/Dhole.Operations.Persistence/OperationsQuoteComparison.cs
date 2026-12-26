@@ -361,7 +361,7 @@ public static class OperationsQuoteComparison
             : new HashSet<string?>(StringComparer.OrdinalIgnoreCase);
         var compareWeight = !fullLoad || bases.Overlaps(["PerKg","Per100Kg","PerTon","PerLb"]);
         var compareVolume = !fullLoad || bases.Overlaps(["PerCbm","PerCft","PerChargeableCbm","PerChargeableCft"]);
-        var comparePackages = !fullLoad || bases.Contains("PerPackage");
+        var comparePackages = !fullLoad && bases.Contains("PerPackage");
         var quoted = OperationsCargoCommercialEvidence.Quoted(cargo);
         // Historical air snapshots already have immutable freight quantities. Use
         // those only when every freight row has the same known weight basis.
@@ -392,6 +392,11 @@ public static class OperationsQuoteComparison
             if (applicable)
                 rows[^1] = rows[^1] with { MeasurementManual = manual.HasValue, MeasurementValue = after };
         }
+        void MarkInformational(string field, bool commercial)
+        {
+            if (!commercial && rows[^1].Field == field && rows[^1].Status != "MATCH")
+                rows[^1] = rows[^1] with { Status = "INFORMATIONAL" };
+        }
         void AddChargeable(decimal? volume, decimal? weight)
         {
             if (!OperationsCargoOverrides.Applies(mode)) return;
@@ -419,9 +424,12 @@ public static class OperationsQuoteComparison
                 weightDraft = OperationsCargoCommercialEvidence.FullEquipmentDraft(detail,equipment,opening);
             }
             catch (ArgumentException) { /* incompatible legacy equipment: show unconfirmed, never fabricate */ }
-            if (comparePackages) Add("packageCount", "Bultos", Quantity(quoted.Packages,"bultos"),Quantity(actual?.Packages,"bultos"));
-            if (compareWeight) AddMeasurement("weightValue", "Peso bruto (kg)", quoted.GrossKg, actual?.GrossKg, "kg", overrides.PhysicalWeightKg);
-            if (compareVolume) AddMeasurement("volumeValue", "Volumen (CBM)", quoted.VolumeCbm, actual?.VolumeCbm, "CBM", overrides.PhysicalVolumeCbm);
+            Add("packageCount", "Bultos", Quantity(quoted.Packages,"bultos"),Quantity(actual?.Packages,"bultos"));
+            MarkInformational("packageCount", comparePackages);
+            AddMeasurement("weightValue", "Peso bruto (kg)", quoted.GrossKg, actual?.GrossKg, "kg", overrides.PhysicalWeightKg);
+            MarkInformational("weightValue", compareWeight);
+            AddMeasurement("volumeValue", "Volumen (CBM)", quoted.VolumeCbm, actual?.VolumeCbm, "CBM", overrides.PhysicalVolumeCbm);
+            MarkInformational("volumeValue", compareVolume);
             if (!fullLoad)
             {
                 Add("cargoDimensions", "Dimensiones unitarias y cantidades",quoted.Dimensions,actual?.Dimensions);
@@ -444,11 +452,10 @@ public static class OperationsQuoteComparison
         else if (detail is not { Lines.Length: > 0 })
         {
             // Backward compatible legacy evidence for cases without detailed lines.
-            if (comparePackages) Add("packageCount", "Bultos", Quantity(Number(cargo, "packages"), "bultos"),
+            Add("packageCount", "Bultos", Quantity(Number(cargo, "packages"), "bultos"),
                 Quantity(Get(current, "packageCount").ValueKind != JsonValueKind.Undefined ? Number(current, "packageCount") : Number(current, "packages"), "bultos"));
-            // Historic full-load cases recorded explicitly confirmed physical weights, often
-            // before the quote carried a structured overweight limit. Preserve that existing
-            // review path; never infer actual weight from a quote estimate.
+            MarkInformational("packageCount", comparePackages);
+            // Never infer actual weight from a quote estimate.
             var legacyActualWeight = CurrentQuantity(current, "actualWeightValue", "actualWeightUnit", "actualWeightKg", "KG", "LB", 0.45359237m);
             var legacyWeight = legacyActualWeight
                 ?? (Number(current, "quotedWeightKg").HasValue || operation.ApertureType == "AUTOMATIC"
@@ -457,8 +464,10 @@ public static class OperationsQuoteComparison
             var legacy = overrides.Apply(OperationsCargoDetail.Sum([], mode, OperationsCargoDetail.DefaultAirFactor)
                 with { GrossKg = legacyWeight, VolumeCbm = legacyVolume }, mode, detail?.AirFactor ?? OperationsCargoDetail.DefaultAirFactor,
                 Number(cargo,"kgPerCbm"));
-            if (compareWeight || legacyActualWeight.HasValue) AddMeasurement("weightValue", "Peso (kg)", quoted.GrossKg, legacy.GrossKg, "kg", overrides.PhysicalWeightKg);
-            if (compareVolume) AddMeasurement("volumeValue", "Volumen (CBM)", quoted.VolumeCbm, legacy.VolumeCbm, "CBM", overrides.PhysicalVolumeCbm);
+            AddMeasurement("weightValue", "Peso (kg)", quoted.GrossKg, legacy.GrossKg, "kg", overrides.PhysicalWeightKg);
+            MarkInformational("weightValue", compareWeight);
+            AddMeasurement("volumeValue", "Volumen (CBM)", quoted.VolumeCbm, legacy.VolumeCbm, "CBM", overrides.PhysicalVolumeCbm);
+            MarkInformational("volumeValue", compareVolume);
             AddChargeable(legacy.ChargeableVolumeCbm,legacy.ChargeableKg);
             if (mode is "LCL" or "LTL" or "AIR")
             {
@@ -480,6 +489,7 @@ public static class OperationsQuoteComparison
             Add("destinationAddress", "Dirección de entrega", deliveryBefore, deliveryAfter);
         Add("equipment", "Equipos y cantidades", Equipment(Get(quote, "equipment"), "equipmentName", "equipmentCode"),
             Equipment(Get(current, "equipment"), "equipmentName", "equipmentType"));
+        MarkInformational("equipment", fullLoad);
         var currentConsolidationType = Text(current, "consolidationType");
         if (string.IsNullOrWhiteSpace(currentConsolidationType) &&
             (!string.IsNullOrWhiteSpace(Text(current, "consolidationId")) || Number(current, "consolidationNumber") > 0))
