@@ -1,3 +1,7 @@
+## [1.43.4] - 2026-12-26
+
+- Registra la revocación de diferencias autorizadas y las devoluciones. Vincula la recolecta verificada con su solicitud comercial activa.
+
 ## [1.43.3] - 2026-12-26
 
 - Procesa decisiones de discrepancia por valores exactos y concilia la revisión comercial aceptada con el IDTRA vigente.

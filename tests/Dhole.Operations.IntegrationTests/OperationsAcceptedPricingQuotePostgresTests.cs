@@ -695,6 +695,42 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         }
     }
     [TestMethod]
+    public async Task PricingRevocationRestoresOnlyTheSelectedDifferenceAfterReload()
+    {
+        await using var db = Db();
+        await db.Database.MigrateAsync();
+        var ct = CancellationToken.None;
+        var input = Quote(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+            Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), []);
+        var created = await new OperationsCaseStore(db).CreateAcceptedQuoteAsync(input, ct);
+        var snapshot = await db.AcceptedQuoteSnapshots.AsNoTracking().SingleAsync(x => x.CaseId == created.Id, ct);
+        var incoterm = new OperationsQuoteComparison.Row("incoterm", "Incoterm", "FOB", "EXW", "CHANGED");
+        var carrier = new OperationsQuoteComparison.Row("carrierReference", "Naviera", "Original", "Actual", "CHANGED");
+        var comparison = OperationsQuoteComparison.BuildResult(snapshot, [incoterm, carrier]);
+        var reviewId = Guid.NewGuid();
+        foreach (var row in comparison.Differences)
+            Dhole.Operations.Persistence.Audit.OperationsAuditWriter.Case(db, created.Id, null, input.ActorUserId,
+                OperationsDiscrepancyDecisions.AuthorizationAction, null,
+                new OperationsDiscrepancyDecisions.Authorization(snapshot.QuoteId, snapshot.AcceptedOptionId,
+                    reviewId, row, snapshot.CommercialRevision, PricingVersion: 2));
+        await db.SaveChangesAsync(ct);
+        Assert.IsFalse((await OperationsDiscrepancyDecisions.ExcludeAuthorizedAsync(db, snapshot, comparison, ct)).Differences.Any());
+
+        Dhole.Operations.Persistence.Audit.OperationsAuditWriter.Case(db, created.Id, null, input.ActorUserId,
+            OperationsDiscrepancyDecisions.RevocationAction, null,
+            new OperationsDiscrepancyDecisions.Authorization(snapshot.QuoteId, snapshot.AcceptedOptionId,
+                reviewId, incoterm, snapshot.CommercialRevision, PricingVersion: 3));
+        await db.SaveChangesAsync(ct);
+
+        await using var reloaded = Db();
+        var visible = await OperationsDiscrepancyDecisions.ExcludeAuthorizedAsync(reloaded, snapshot, comparison, ct);
+        Assert.AreEqual("incoterm", visible.Differences.Single().Field);
+        Assert.AreEqual("AUTHORIZED", visible.Rows.Single(x => x.Field == "carrierReference").Status);
+        Assert.AreEqual(2, await reloaded.CaseAuditEntries.CountAsync(x => x.CaseId == created.Id &&
+            x.ActionCode == OperationsDiscrepancyDecisions.AuthorizationAction, ct));
+    }
+
+    [TestMethod]
     public async Task ManualQuoteLinkPreservesIdtraAndOpeningAndIsIdempotent()
     {
         await using var db = Db();

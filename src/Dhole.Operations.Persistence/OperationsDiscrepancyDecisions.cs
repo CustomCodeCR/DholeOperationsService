@@ -9,6 +9,7 @@ namespace Dhole.Operations.Persistence;
 public static class OperationsDiscrepancyDecisions
 {
     public const string AuthorizationAction = "operations.pricing-review.difference-authorized";
+    public const string RevocationAction = "operations.pricing-review.difference-reopened";
     public sealed record Authorization(Guid QuoteId, Guid AcceptedOptionId, Guid ReviewId, OperationsQuoteComparison.Row Row,
         int? CommercialRevision = null, long? AmendmentVersion = null, long? PricingVersion = null);
 
@@ -156,7 +157,7 @@ public static class OperationsDiscrepancyDecisions
         if (snapshot is null || !comparison.Differences.Any()) return comparison;
         var history = await db.CaseAuditEntries.AsNoTracking()
             .Where(x => x.CaseId == snapshot.CaseId && x.AfterJson != null &&
-                (x.ActionCode == AuthorizationAction || x.ActionCode == ChangeAction))
+                (x.ActionCode == AuthorizationAction || x.ActionCode == RevocationAction || x.ActionCode == ChangeAction))
             .Select(x => new { x.ActionCode, x.AfterJson, x.OccurredAtUtc }).ToArrayAsync(ct);
         var currentChanges = history.Where(x => x.ActionCode == ChangeAction)
             .Select(x => JsonSerializer.Deserialize<FieldChange>(x.AfterJson!)!)
@@ -164,14 +165,14 @@ public static class OperationsDiscrepancyDecisions
                 db.Entry(x).State == EntityState.Added).Select(x => JsonSerializer.Deserialize<FieldChange>(x.AfterJson!)!))
             .Where(x => x.ValuesChanged != false)
             .GroupBy(x => x.Field).ToDictionary(x => x.Key, x => x.Max(row => row.Source.AtUtc));
-        var authorized = history.Where(x => x.ActionCode == AuthorizationAction)
-            .Select(x => (Value: JsonSerializer.Deserialize<Authorization>(x.AfterJson!)!, x.OccurredAtUtc))
+        var decisions = history.Where(x => x.ActionCode is AuthorizationAction or RevocationAction)
+            .Select(x => (Value: JsonSerializer.Deserialize<Authorization>(x.AfterJson!)!, x.OccurredAtUtc, x.ActionCode))
             .Where(x => x.Value.QuoteId == snapshot.QuoteId && x.Value.AcceptedOptionId == snapshot.AcceptedOptionId &&
                 (!x.Value.CommercialRevision.HasValue || x.Value.CommercialRevision <= snapshot.CommercialRevision) &&
                 currentChanges.GetValueOrDefault(x.Value.Row.Field) <= x.OccurredAtUtc)
-            .Select(x => x.Value.Row).ToLookup(x => x.Field);
+            .OrderByDescending(x => x.OccurredAtUtc).ToLookup(x => x.Value.Row.Field);
         return OperationsQuoteComparison.BuildResult(snapshot, comparison.Rows.Select(row =>
-            row.Status == "CHANGED" && authorized[row.Field].Any(old => SameValue(row, old))
+            row.Status == "CHANGED" && decisions[row.Field].FirstOrDefault(old => SameValue(row, old.Value.Row)).ActionCode == AuthorizationAction
                 ? row with { Status = "AUTHORIZED" } : row).ToArray());
     }
 }

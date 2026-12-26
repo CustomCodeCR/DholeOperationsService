@@ -436,7 +436,7 @@ public static class OperationsCommercialReviewEndpoints
                 return Results.Conflict(new { code = "OPERATIONS_PRICING_REVIEW_ALREADY_OPEN", openReviewId = activeId });
             activeId ??= input.ReviewId ?? await db.QuoteDiscrepancyReviews.AsNoTracking()
                 .Where(x => x.CaseId == caseId && x.QuoteId == snapshot.QuoteId && x.AcceptedOptionId == snapshot.AcceptedOptionId &&
-                    x.Status == "RESOLVED_NO_PRICE_CHANGE" && x.Fingerprint == comparison.Fingerprint)
+                    (x.Status == "RESOLVED_NO_PRICE_CHANGE" || x.Status == "REJECTED") && x.Fingerprint == comparison.Fingerprint)
                 .Select(x => (Guid?)x.Id).FirstOrDefaultAsync(ct);
             if (activeId is Guid reviewId)
             {
@@ -451,7 +451,7 @@ public static class OperationsCommercialReviewEndpoints
                     !comparison.Differences.Any() && ReviewRows(amended).Length == 0)
                     return Results.Ok(new { reviewId, amended.Status, duplicate = true });
                 if (amended is null || (amended.Status is not ("PENDING_PRICING" or "REVIEWING") &&
-                    (amended.Status != "RESOLVED_NO_PRICE_CHANGE" || amended.Fingerprint != comparison.Fingerprint)))
+                    (amended.Status is not ("RESOLVED_NO_PRICE_CHANGE" or "REJECTED") || amended.Fingerprint != comparison.Fingerprint)))
                     return Results.Conflict(new { code = "OPERATIONS_REVIEW_NOT_PENDING" });
                 var previousRows = ReviewRows(amended);
                 var correction = await OperationsReviewCorrections.PendingAsync(db, amended, ct);
@@ -464,7 +464,7 @@ public static class OperationsCommercialReviewEndpoints
                     return Results.Conflict(new { code = "OPERATIONS_COST_SNAPSHOT_OR_ALLOCATION_INVALID" });
                 var merged = OperationsQuoteComparison.BuildResult(snapshot, newRows);
                 var previous = OperationsQuoteComparison.BuildResult(snapshot, previousRows.OrderBy(x => x.Field, StringComparer.Ordinal).ToArray());
-                if (correction is null && merged.Fingerprint == previous.Fingerprint && amended.Status != "RESOLVED_NO_PRICE_CHANGE")
+                if (correction is null && merged.Fingerprint == previous.Fingerprint && amended.Status is "PENDING_PRICING" or "REVIEWING")
                     return Results.Ok(new { reviewId, amended.Status, duplicate = true });
                 if (operation.Version != input.ExpectedVersion || input.ExpectedAmendmentVersion is long expected && expected != amended.AmendmentVersion)
                     return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" });
@@ -930,7 +930,16 @@ public static class OperationsCommercialReviewEndpoints
         if (!linked && await db.QuoteDiscrepancyReviews.AsNoTracking().AnyAsync(x =>
             x.CaseId == operation.Id && x.Fingerprint == review.Fingerprint, ct)) return false;
         var queued = await QueueOperationalChangeAsync(db, operation, snapshot, review, http.User, ct);
-        if (queued is null || queued.Id != serviceReview.Id) return linked;
+        if (queued is null)
+        {
+            queued = await db.QuoteDiscrepancyReviews.SingleOrDefaultAsync(x => x.CaseId == operation.Id &&
+                x.QuoteId == snapshot.QuoteId && x.AcceptedOptionId == snapshot.AcceptedOptionId &&
+                x.CommercialRevision == snapshot.CommercialRevision && x.Fingerprint == review.Fingerprint &&
+                (x.Status == "PENDING_PRICING" || x.Status == "REVIEWING"), ct);
+            if (queued is null) return linked;
+        }
+        OperationsReviewCorrections.ConsolidatePickup(db, operation, queued, serviceReview, snapshot,
+            serviceReview.RequestedBy, alreadyPublished: false);
         review = queued;
         OperationsAuditWriter.Case(db, operation.Id, null, review.RequestedBy, "operations.pricing-review.exw-routed",
             null, new { reviewId = review.Id, review.CommercialRevision, review.Fingerprint });

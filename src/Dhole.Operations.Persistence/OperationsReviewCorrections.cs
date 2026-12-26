@@ -1,3 +1,5 @@
+using Dhole.Operations.Persistence.Audit;
+using Dhole.Operations.Persistence.Messaging;
 using System.Text.Json;
 using Dhole.Operations.Domain.Models;
 using Microsoft.EntityFrameworkCore;
@@ -21,6 +23,25 @@ public static class OperationsReviewCorrections
         return entries.Select(x => JsonSerializer.Deserialize<Decision>(x, new JsonSerializerOptions(JsonSerializerDefaults.Web)))
             .FirstOrDefault(x => x?.ReviewId == review.Id && x.Version == review.LatestPricingVersion &&
                 x.Status == "CORRECTION_REQUESTED");
+    }
+
+    public const string PickupConsolidatedAction = "operations.pricing-review.pickup-consolidated";
+    public sealed record PickupConsolidation(Guid ReviewId, Guid PickupRequestId);
+
+    public static void ConsolidatePickup(OperationsDbContext db, OperationsCase operation,
+        OperationsQuoteDiscrepancyReview canonical, OperationsPricingReviewRequest pickup,
+        OperationsAcceptedQuoteSnapshot snapshot, Guid actor, bool alreadyPublished)
+    {
+        if (canonical.Id == pickup.Id || pickup.Status != "PENDING_PRICING" ||
+            pickup.CaseId != operation.Id || canonical.CaseId != operation.Id ||
+            pickup.QuoteId != canonical.QuoteId || pickup.AcceptedOptionId != canonical.AcceptedOptionId) return;
+        pickup.Status = "SUPERSEDED";
+        pickup.ResolvedAtUtc = DateTimeOffset.UtcNow;
+        OperationsAuditWriter.Case(db, operation.Id, null, actor, PickupConsolidatedAction,
+            new { pickup.Id, pickup.Reason, pickup.RequestedBy, pickup.RequestedAtUtc },
+            new PickupConsolidation(canonical.Id, pickup.Id));
+        if (alreadyPublished)
+            db.OutboxMessages.Add(OperationsOutboxFactory.CreateQuoteDiscrepancyReview(operation, canonical, snapshot, pickup.Id));
     }
 
     public static bool CanCorrectCost(Decision? pending, string lineId) =>
