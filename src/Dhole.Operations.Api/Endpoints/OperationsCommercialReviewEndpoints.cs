@@ -321,10 +321,11 @@ public static class OperationsCommercialReviewEndpoints
                 (costOnly != true || openCostOnly))
                 current = history.FirstOrDefault(x => x.Id == openReview.Id);
             var canRequest = await CanRequestDiscrepancyAsync(operation, http, access, db, ct);
+            var severity = OperationsQuoteComparison.Severity(comparison, openRequest?.Status ?? current?.Status, CostThreshold(configuration));
             return Results.Ok(new {
                 comparison.HasSnapshot, comparison.Fingerprint, comparison.Rows, operation.Version,
                 costOnlyFingerprint = costComparison.Fingerprint,
-                severity = OperationsQuoteComparison.Severity(comparison, current?.Status, CostThreshold(configuration)),
+                severity = openRequest is not null && severity == "GREEN" ? "YELLOW" : severity,
                 requiresFullRequotation = OperationsQuoteComparison.RequiresFullRequotation(comparison, CostThreshold(configuration)),
                 currentReview = current, openReview, history, canRequest,
                 costReferenceRevision = snapshot?.CommercialRevision,
