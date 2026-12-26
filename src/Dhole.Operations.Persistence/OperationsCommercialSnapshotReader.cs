@@ -218,7 +218,8 @@ public static class OperationsCommercialSnapshotReader
         decimal? CostAmount, decimal? SaleAmount, string? CostDetailType, string? ChargeBasis,
         string? SourceCostId, string? SupplierId, decimal? TaxAmount, decimal? SaleTotal,
         Guid? ServiceId = null, string? ServiceName = null, string? PortRole = null,
-        Guid? LocationId = null, Guid? FromLocationId = null, Guid? ToLocationId = null, string? Notes = null)
+        Guid? LocationId = null, Guid? FromLocationId = null, Guid? ToLocationId = null,
+        [property: System.Text.Json.Serialization.JsonIgnore] string? Notes = null)
     {
         public decimal? Utility => SaleAmount - CostAmount;
         public decimal? Margin => SaleAmount > 0 ? Utility / SaleAmount * 100 : null;
