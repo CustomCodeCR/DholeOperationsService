@@ -1,5 +1,9 @@
 ## [1.43.9] - 2026-12-26
 
+## [1.43.10] - 2026-12-26
+
+- Usa la referencia comercial vigente, concilia costos totales y crea solicitudes independientes para cambios posteriores.
+
 - Relaciona los cargos aceptados con los registros operativos y cierra la revisión comercial sin alterar el flujo del trámite.
 
 ## [1.43.8] - 2026-12-26

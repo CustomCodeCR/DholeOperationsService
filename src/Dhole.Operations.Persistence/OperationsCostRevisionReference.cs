@@ -10,7 +10,7 @@ namespace Dhole.Operations.Persistence;
 public static class OperationsCostRevisionReference
 {
     public sealed record SavedCost(Guid LineId, string CurrencyCode, string ChargeBasis, string CostDetailType,
-        decimal Quantity, decimal UnitCost, decimal CostAmount, string? CurrencyIso = null, string? CurrencyCatalogCode = null);
+        decimal Quantity, decimal UnitCost, decimal CostAmount, string? CurrencyIso = null, string? CurrencyCatalogCode = null, Guid? CurrencyCatalogId = null);
 
     public const string ReferenceHistoryAction = "operations.pricing-review.reference-archived";
     public sealed record ReferenceHistory(Guid QuoteId, Guid AcceptedOptionId, int Revision, string SnapshotJson);
@@ -49,13 +49,15 @@ public static class OperationsCostRevisionReference
 
     private static string? VerifiedIso(SavedCost saved) =>
         saved.CurrencyIso is { Length: 3 } iso && iso.All(c => c is >= 'A' and <= 'Z') &&
-        (SameCode(saved.CurrencyCode, iso) || SameCode(saved.CurrencyCode, saved.CurrencyCatalogCode))
+        (SameCode(saved.CurrencyCode, iso) || SameCode(saved.CurrencyCode, saved.CurrencyCatalogCode) ||
+            SameCode(saved.CurrencyCode, saved.CurrencyCatalogId?.ToString("D")))
             ? iso : null;
 
     private static bool SameCurrency(string? historical, SavedCost saved) =>
         SameCode(historical, saved.CurrencyCode) ||
         (VerifiedIso(saved) is { } iso && (SameCode(historical, iso) ||
-            SameCode(historical, saved.CurrencyCatalogCode)));
+            SameCode(historical, saved.CurrencyCatalogCode) ||
+            SameCode(historical, saved.CurrencyCatalogId?.ToString("D"))));
 
     public static async Task<OperationsAcceptedQuoteSnapshot?> LoadAsync(OperationsDbContext db, Guid caseId,
         CancellationToken ct, int? revision = null)
@@ -186,6 +188,21 @@ public static class OperationsCostRevisionReference
             line.Quantity == extra.Quantity && line.UnitCost == extra.UnitCost;
     }
 
+    public static bool SameCostEquipment(string oldSnapshot, string newSnapshot)
+    {
+        static string[] Groups(string json) => JsonNode.Parse(json)?["equipment"] is JsonArray equipment
+            ? equipment.OfType<JsonObject>().Select(group =>
+                $"{group["equipmentId"] ?? group["equipmentCode"]}:{group["quantity"]}").Order(StringComparer.OrdinalIgnoreCase).ToArray()
+            : [];
+        return Groups(oldSnapshot).SequenceEqual(Groups(newSnapshot), StringComparer.OrdinalIgnoreCase);
+    }
+
+    public static bool SameCostIdentity(OperationsCommercialSnapshotReader.SnapshotCost original,
+        OperationsCommercialSnapshotReader.SnapshotCost accepted) =>
+        original.ServiceId == accepted.ServiceId && SameCode(original.ChargeBasis, accepted.ChargeBasis) &&
+        SameCode(original.CostDetailType, accepted.CostDetailType) &&
+        string.Equals(original.SourceCostId, accepted.SourceCostId, StringComparison.OrdinalIgnoreCase);
+
     public static bool TryBuildSavedSnapshot(OperationsCase operation, OperationsAcceptedQuoteSnapshot snapshot,
         OperationsQuoteDiscrepancyReview review, int savedRevision, IReadOnlyList<SavedCost> savedCosts,
         IReadOnlyList<OperationsCostCheck> checks, string savedSnapshotJson, out string? referenceJson, out string reason,
@@ -233,7 +250,7 @@ public static class OperationsCostRevisionReference
                 foreach (var key in new[] { "shipmentMode", "transportType", "operationType", "incoterm", "incotermName",
                     "route", "cargo", "providers", "equipment", "services", "pickupAddress", "pickupLocationsJson",
                     "inlandServiceLocationsJson", "warehouseId", "warehouseName", "deliveries", "delivery",
-                    "crmAccountId", "clientName", "commercialRoutingScope" })
+                    "crmAccountId", "clientName", "crmDivisionId", "crmDivisionName", "commercialRoutingScope" })
                     if (source.ContainsKey(key)) Copy(key);
             foreach (var field in requested.Where(x => !useAcceptedReference && !x.Field.StartsWith("cost:", StringComparison.Ordinal)))
             {
@@ -327,6 +344,7 @@ public static class OperationsCostRevisionReference
                 (useAcceptedReference ? cost.Quantity >= 0 : cost.Quantity > 0) &&
                 cost.UnitCost >= 0 && cost.CostAmount >= 0 && cost.UnitCost * cost.Quantity == cost.CostAmount;
             var matchedAdditions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var sameEquipment = SameCostEquipment(snapshot.SnapshotJson, savedSnapshotJson);
             bool ApplyCost(OperationsQuoteComparison.Row change)
             {
                 var id = change.Field[5..];
@@ -374,11 +392,13 @@ public static class OperationsCostRevisionReference
                     return true;
                 }
                 var original = originalCosts.SingleOrDefault(x => SameCode(x.Id, id));
-                if (original is null || !proposed.TryGetValue(id, out var saved) || !ValidSaved(saved) ||
+                var acceptedLine = savedRows.SingleOrDefault(row => SameCode(row.Id, id));
+                if (original is null || acceptedLine is null || !proposed.TryGetValue(id, out var saved) || !ValidSaved(saved) ||
                     check.Status != "CHANGED" || check.QuotedAmount != original.CostAmount ||
-                    check.ActualAmount != saved.CostAmount || !SameCode(check.CurrencyCode, original.CurrencyCode) ||
-                    !SameCurrency(original.CurrencyCode, saved) || (!useAcceptedReference && original.Quantity != saved.Quantity) ||
-                    !SameCode(original.ChargeBasis, saved.ChargeBasis) || !SameCode(original.CostDetailType, saved.CostDetailType)) return false;
+                    check.ActualAmount != saved.CostAmount || !SameCurrency(check.CurrencyCode, saved) ||
+                    !SameCurrency(original.CurrencyCode, saved) || original.Quantity != saved.Quantity ||
+                    !SameCostIdentity(original, acceptedLine) ||
+                    (!sameEquipment && SameCode(original.ChargeBasis, "PerContainer"))) return false;
                 var item = lines.OfType<JsonObject>().SingleOrDefault(x => SameCode(x["rateDetailId"]?.ToString(), id));
                 if (item is null) return false;
                 item["commercialUnitCost"] = saved.UnitCost;

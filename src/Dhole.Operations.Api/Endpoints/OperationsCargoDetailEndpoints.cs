@@ -61,7 +61,7 @@ public static class OperationsCargoDetailEndpoints
                 JsonSerializer.Serialize(new { caseId=id,version=operation.Version })));
             try
             {
-                await OperationsCommercialReviewEndpoints.QueueActiveReviewChangesAsync(db, operation, actor.Value, http, ct);
+                await OperationsCommercialReviewEndpoints.QueueCommercialChangesAsync(db, operation, actor.Value, http, ct);
                 await db.SaveChangesAsync(ct);
                 await OperationsChecklistSynchronizer.ReconcileAsync(db,id,ct);
                 await db.SaveChangesAsync(ct);
@@ -388,6 +388,20 @@ public static class OperationsCargoDetailEndpoints
             totals = totals with { GrossKg = OperationsCargoMeasurements.Positive(opening["actualWeightKg"]) ?? OperationsCargoMeasurements.Positive(opening["weightKg"]),
                 VolumeCbm = OperationsCargoMeasurements.Positive(opening["volumeCbm"]) };
         return OperationsCargoOverrides.Read(opening).Apply(totals,detail.Modality,detail.AirFactor);
+    }
+
+    internal static object? ConfirmedTotals(OperationsCase operation)
+    {
+        var detail = Read(operation.CargoDetailJson);
+        if (detail?.ConfirmedAtUtc is null || detail.Lines.Length == 0) return null;
+        var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
+        if (detail.Modality != Modality(operation.ModalityCode, opening)) return null;
+        try
+        {
+            var totals = ProjectMeasurements(opening, detail, EquipmentFor(operation.Id, opening));
+            return new { totals.GrossKg, totals.VolumeCbm, totals.Packages };
+        }
+        catch (ArgumentException) { return null; }
     }
 
     private static object Project(OperationsCase operation,IConfiguration config,CargoAccess permissions)

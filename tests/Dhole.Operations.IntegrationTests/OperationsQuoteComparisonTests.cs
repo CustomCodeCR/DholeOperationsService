@@ -620,6 +620,37 @@ public sealed class OperationsQuoteComparisonTests
     }
 
     [TestMethod]
+    public void AcceptedCostUsesCommercialSubtotalAndCatalogCurrencyForTwoContainers()
+    {
+        var operation = new OperationsCase { ModalityCode = "FCL" };
+        var line = Guid.NewGuid();
+        var currency = Guid.NewGuid();
+        var equipment = new[] { new { equipmentId = Guid.NewGuid(), quantity = 2 } };
+        var service = Guid.NewGuid();
+        var snapshot = new OperationsAcceptedQuoteSnapshot { Id = Guid.NewGuid(), CaseId = operation.Id,
+            QuoteId = Guid.NewGuid(), AcceptedOptionId = Guid.NewGuid(), CommercialRevision = 3,
+            SnapshotJson = System.Text.Json.JsonSerializer.Serialize(new { shipmentMode = "Fcl", equipment,
+                costLines = new[] { new { rateDetailId = line, serviceId = service, currencyCode = currency.ToString("D"),
+                    chargeBasis = "PerContainer", costDetailType = "Freight", quantity = 2, unitCost = 4550 } } }) };
+        var check = new OperationsCostCheck { CaseId = operation.Id, SnapshotId = snapshot.Id, CommercialRevision = 3,
+            LineId = line.ToString("D"), Status = "CHANGED", CurrencyCode = currency.ToString("D"),
+            QuotedAmount = 9100, ActualAmount = 9250, Difference = 150, Reason = "Flete confirmado" };
+        var review = new OperationsQuoteDiscrepancyReview { CaseId = operation.Id, QuoteId = snapshot.QuoteId,
+            AcceptedOptionId = snapshot.AcceptedOptionId, CommercialRevision = 3 };
+        var saved = System.Text.Json.JsonSerializer.Serialize(new { quoteId = snapshot.QuoteId,
+            acceptedOptionId = snapshot.AcceptedOptionId, commercialRevision = 4, shipmentMode = "Fcl", equipment,
+            costLines = new[] { new { rateDetailId = line, serviceId = service, currencyCode = "USD",
+                chargeBasis = "PerContainer", costDetailType = "Freight", quantity = 2, unitCost = 4625 } } });
+        var matches = new Dictionary<string, string>();
+        Assert.IsTrue(OperationsCostRevisionReference.TryBuildSavedSnapshot(operation, snapshot, review, 4,
+            [new(line, "USD", "PerContainer", "Freight", 2, 4625, 9250, "USD", CurrencyCatalogId: currency)],
+            [check], saved, out var reference, out var reason, commerciallyAccepted: true, reconciledCosts: matches), reason);
+        Assert.AreEqual(line.ToString("D"), matches[check.LineId]);
+        Assert.AreEqual(9250m, OperationsCommercialSnapshotReader.Costs(reference, false).Single().CostAmount);
+        Assert.AreEqual(9100m, OperationsCommercialSnapshotReader.Costs(snapshot.SnapshotJson, false).Single().CostAmount);
+    }
+
+    [TestMethod]
     public void AdditionalCostsAreDistinctVersionedEvidenceAndNeverChangeAcceptedSnapshot()
     {
         var operation = new OperationsCase { ModalityCode = "FCL" };
