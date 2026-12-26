@@ -1,3 +1,7 @@
+## [1.43.11] - 2026-12-26
+
+- Reconcilia revisiones aceptadas de forma idempotente y conserva la referencia vigente y el historial.
+
 ## [1.43.9] - 2026-12-26
 
 ## [1.43.10] - 2026-12-26

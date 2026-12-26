@@ -63,16 +63,16 @@ public static class OperationsCostRevisionReference
         CancellationToken ct, int? revision = null)
     {
         var accepted = await db.AcceptedQuoteSnapshots.AsNoTracking().SingleOrDefaultAsync(x => x.CaseId == caseId && x.Case.SourceQuoteId == x.QuoteId && x.Case.SourceQuoteOptionId == x.AcceptedOptionId, ct);
-        if (accepted is null || revision == accepted.CommercialRevision) return accepted;
+        if (accepted is null) return null;
         var query = db.QuoteDiscrepancyReviews.AsNoTracking().Where(x => x.CaseId == caseId &&
             x.QuoteId == accepted.QuoteId && x.AcceptedOptionId == accepted.AcceptedOptionId &&
             x.ReconciledSnapshotJson != null);
         query = revision.HasValue ? query.Where(x => x.ReconciledRevision == revision.Value)
-            : query.Where(x => x.ReconciledRevision > accepted.CommercialRevision);
-        var reference = await query.OrderByDescending(x => x.ReconciledRevision).FirstOrDefaultAsync(ct);
+            : query.Where(x => x.ReconciledRevision >= accepted.CommercialRevision);
+        var reference = await query.OrderByDescending(x => x.ReconciledRevision).ThenByDescending(x => x.RequestedAtUtc).FirstOrDefaultAsync(ct);
         if (reference is null)
         {
-            if (!revision.HasValue) return accepted;
+            if (!revision.HasValue || revision == accepted.CommercialRevision) return accepted;
             var history = await db.CaseAuditEntries.AsNoTracking()
                 .Where(x => x.CaseId == caseId && x.ActionCode == ReferenceHistoryAction && x.AfterJson != null)
                 .Select(x => x.AfterJson!).ToArrayAsync(ct);
