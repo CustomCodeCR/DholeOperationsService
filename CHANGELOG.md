@@ -1,3 +1,7 @@
+## [1.43.7] - 2026-12-26
+
+- Valida decisiones contra los valores vigentes y la referencia comercial de la solicitud cuando cambió la revisión vinculada.
+
 ## [1.43.6] - 2026-12-26
 
 - Concilia decisiones por valores equivalentes y actualiza la revisión de la QUO vinculada al IDTRA existente.
