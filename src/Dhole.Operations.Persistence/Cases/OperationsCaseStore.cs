@@ -42,6 +42,32 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         return true;
     }
 
+    private async Task AdvanceAcceptedQuoteAsync(OperationsCase operation, OperationsCaseQuoteLink link,
+        CreateAcceptedQuoteCaseCommand input, CancellationToken ct)
+    {
+        var stored = await db.AcceptedQuoteSnapshots.SingleOrDefaultAsync(x => x.CaseId == operation.Id, ct);
+        if (stored is null || stored.QuoteId != input.QuoteId || stored.AcceptedOptionId != input.AcceptedOptionId ||
+            link.QuoteNumber != input.QuoteNumber || input.CommercialRevision <= stored.CommercialRevision)
+            return;
+        var reference = await OperationsCostRevisionReference.LoadAsync(db, operation.Id, ct);
+        if (reference is null || input.CommercialRevision < reference.CommercialRevision) return;
+        OperationsAuditWriter.Case(db, operation.Id, null, input.ActorUserId,
+            OperationsCostRevisionReference.ReferenceHistoryAction, null,
+            new OperationsCostRevisionReference.ReferenceHistory(stored.QuoteId, stored.AcceptedOptionId,
+                stored.CommercialRevision, stored.SnapshotJson));
+        stored.RecoveredDocumentStorageIds = stored.RecoveredDocumentStorageIds
+            .Union(OperationsQuoteDocumentReferences.Read(stored.SnapshotJson)).ToArray();
+        stored.CommercialRevision = input.CommercialRevision;
+        stored.SnapshotJson = input.CommercialSnapshotJson;
+        stored.AcceptedAtUtc = input.AcceptedAtUtc;
+        link.SnapshotVersion = input.CommercialRevision;
+        operation.Version++;
+        operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
+        OperationsAuditWriter.Case(db, operation.Id, null, input.ActorUserId, "operations.quote.revision-accepted", null,
+            new { input.QuoteId, input.AcceptedOptionId, input.CommercialRevision, input.SourceEventId, operation.Idtra });
+        Enqueue("operations.case.updated.v1", new { caseId = operation.Id, version = operation.Version, quoteId = input.QuoteId });
+    }
+
     public async Task<CaseCreatedResult> CreateManualAsync(CreateManualCaseCommand input, CancellationToken ct)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
@@ -289,6 +315,17 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         var manualCaseId = GuidProperty(accepted, "manualCaseId");
         var requestId = GuidProperty(accepted, "quoteLinkRequestId");
         var explicitManualEvent = manualCaseId != Guid.Empty || requestId != Guid.Empty;
+        var recoveryOnly = accepted.TryGetProperty("existingBindingOnly", out var existingBindingOnly) &&
+            existingBindingOnly.ValueKind == JsonValueKind.True;
+        if (recoveryOnly && (!historicalNumber.HasValue || !await db.Cases.AsNoTracking().AnyAsync(c =>
+            c.SourceQuoteId == input.QuoteId && c.SourceQuoteOptionId == input.AcceptedOptionId &&
+            c.SequenceNumber == historicalNumber && c.CompanyId == input.CompanyId && c.AccountId == input.AccountId, ct)))
+        {
+            if (!processed) AddPricingInboxReceipt(input.SourceEventId);
+            await db.SaveChangesAsync(ct);
+            await transaction.CommitAsync(ct);
+            return new AcceptedQuoteCaseCreatedResult(Guid.Empty, "", true);
+        }
         if (!explicitManualEvent && await db.CaseQuoteLinks.AsNoTracking().AnyAsync(l =>
             l.QuoteOptionId == input.AcceptedOptionId && (l.Status == "REPLACED_OPERATIONAL" || l.Status == "UNLINKED_OPERATIONAL"), ct))
         {
@@ -405,6 +442,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             }
             if (pending.Status == "ACCEPTED" && target.SourceQuoteId == input.QuoteId && target.SourceQuoteOptionId == input.AcceptedOptionId)
             {
+                if (target.Status != "CANCELLED") await AdvanceAcceptedQuoteAsync(target, pending, input, ct);
                 if (!processed) { AddPricingInboxReceipt(input.SourceEventId, explicitManualEvent ? "pricing.quote.linked.v1" : "pricing.quote.accepted.v1"); await db.SaveChangesAsync(ct); }
                 await OperationsQuoteBindingSnapshot.EnqueueAsync(db, input.AcceptedOptionId, input.CompanyId,
                 input.AccountId, input.ActorUserId, Math.Max(1, explicitIds.Count), !processed, ct);
@@ -539,6 +577,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             }
             else if (primary.QuoteId != input.QuoteId || primary.QuoteOptionId != input.AcceptedOptionId || primary.Status != "ACCEPTED" || primary.QuoteNumber != input.QuoteNumber)
                 throw new InvalidOperationException("Existing primary QUO link conflicts with accepted quotation.");
+            if (!processed) await AdvanceAcceptedQuoteAsync(existingCase, primary, input, ct);
             // A verified historical replay can supply missing references even after the
             // IDTRA reconciliation. Do not replace the commercial snapshot or create a case.
             if (!processed && historicalNumber.HasValue && !multi && explicitIds.Count == 1 && previous.SequenceNumber == historicalNumber.Value)

@@ -1,3 +1,7 @@
+## [1.43.5] - 2026-12-26
+
+- Actualiza la revisión comercial del IDTRA existente con una aceptación de Pricing y archiva el snapshot anterior.
+
 ## [1.43.4] - 2026-12-26
 
 - Registra la revocación de diferencias autorizadas y las devoluciones. Vincula la recolecta verificada con su solicitud comercial activa.

@@ -337,7 +337,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                     await ApplySavedRevisionAsync(db, operation, discrepancy, decision, ct);
             }
             else if (decision.AmendmentVersion < discrepancy.AmendmentVersion &&
-                !(decision.DirectFieldDecision && decision.FieldEvidence is { Length: > 0 }))
+                !(decision.DirectFieldDecision && (decision.Status == "APPLY" || decision.FieldEvidence is { Length: > 0 })))
             {
                 logger.LogInformation("Ignoring superseded Pricing decision {EventId}", eventId);
                 if (decision.Status == "APPLY")
@@ -522,7 +522,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
         string? evidence = null;
         var reason = "La diferencia autorizada cambió. Revise los valores vigentes.";
         if (snapshot is not null && snapshot.QuoteId == review.QuoteId &&
-            snapshot.AcceptedOptionId == review.AcceptedOptionId && snapshot.CommercialRevision == review.CommercialRevision &&
+            snapshot.AcceptedOptionId == review.AcceptedOptionId &&
             review.Status is "REVIEWING" or "PENDING_PRICING" && operation.Status is not ("CANCELLED" or "COMPLETED"))
         {
             var proposals = await db.CaseServiceLines.AsNoTracking().Where(line => line.CaseId == operation.Id &&
@@ -589,7 +589,8 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
         string? evidence = null;
         var resolutions = new List<object>();
         if (snapshot is not null && snapshot.QuoteId == review.QuoteId &&
-            snapshot.AcceptedOptionId == review.AcceptedOptionId && snapshot.CommercialRevision == review.CommercialRevision &&
+            snapshot.AcceptedOptionId == review.AcceptedOptionId &&
+            (decision.DirectFieldDecision || snapshot.CommercialRevision == review.CommercialRevision) &&
             operation.Status is not ("CANCELLED" or "COMPLETED") &&
             review.Status is "PENDING_PRICING" or "REVIEWING")
         {
@@ -707,6 +708,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
         }
         if (discrepancy.Status is "RESOLVED_MODIFIED" or "RESOLVED_NO_PRICE_CHANGE" or "REJECTED") return;
         var snapshot = await OperationsCostRevisionReference.LoadAsync(db, operation.Id, ct);
+        if (snapshot?.CommercialRevision > revision) return;
         if (snapshot?.CommercialRevision == revision && discrepancy.CommercialRevision < revision)
             snapshot = await OperationsCostRevisionReference.LoadAsync(db, operation.Id, ct, discrepancy.CommercialRevision);
         var canCarryCosts = snapshot is not null &&

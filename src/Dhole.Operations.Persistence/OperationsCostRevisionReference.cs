@@ -64,9 +64,9 @@ public static class OperationsCostRevisionReference
         if (accepted is null || revision == accepted.CommercialRevision) return accepted;
         var query = db.QuoteDiscrepancyReviews.AsNoTracking().Where(x => x.CaseId == caseId &&
             x.QuoteId == accepted.QuoteId && x.AcceptedOptionId == accepted.AcceptedOptionId &&
-            x.ReconciledRevision > accepted.CommercialRevision &&
             x.ReconciledSnapshotJson != null);
-        if (revision.HasValue) query = query.Where(x => x.ReconciledRevision == revision.Value);
+        query = revision.HasValue ? query.Where(x => x.ReconciledRevision == revision.Value)
+            : query.Where(x => x.ReconciledRevision > accepted.CommercialRevision);
         var reference = await query.OrderByDescending(x => x.ReconciledRevision).FirstOrDefaultAsync(ct);
         if (reference is null)
         {
