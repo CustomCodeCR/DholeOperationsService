@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Globalization;
 using System.Security.Claims;
 using Dhole.Operations.Domain.Models;
 using Dhole.Operations.Persistence.Audit;
@@ -28,6 +29,10 @@ public static class OperationsDiscrepancyDecisions
             return catalog == previousCatalog;
         if (current.ReferenceFingerprint is not null || historical.ReferenceFingerprint is not null)
             return current.ReferenceFingerprint == historical.ReferenceFingerprint;
+        if (current.Field is "packageCount" or "volumeValue" or "weightValue" or "cargoChargeableKg" or "cargoChargeableCbm")
+            return SameQuantity(current.Quoted, historical.Quoted) && SameQuantity(current.Current, historical.Current) &&
+                (current.MeasurementValue is not decimal value || historical.MeasurementValue is not decimal previousValue ||
+                    Math.Round(value, 6) == Math.Round(previousValue, 6));
         if (current.Field.StartsWith("service:", StringComparison.Ordinal))
             return (current.Quoted is null) == (historical.Quoted is null) &&
                 (current.Current is null) == (historical.Current is null);
@@ -39,6 +44,17 @@ public static class OperationsDiscrepancyDecisions
             ? text?.Split("; motivo: ", 2, StringSplitOptions.None)[0] : text;
         static bool SameText(string? left, string? right) =>
             string.Equals(left?.Trim(), right?.Trim(), StringComparison.OrdinalIgnoreCase);
+
+        static bool SameQuantity(string? left, string? right)
+        {
+            if (SameText(left, right)) return true;
+            var a = left?.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            var b = right?.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            return a is { Length: 2 } && b is { Length: 2 } && SameText(a[1], b[1]) &&
+                decimal.TryParse(a[0], NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var first) &&
+                decimal.TryParse(b[0], NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var second) &&
+                first == second;
+        }
     }
 
     public static string? ActorName(ClaimsPrincipal principal)
