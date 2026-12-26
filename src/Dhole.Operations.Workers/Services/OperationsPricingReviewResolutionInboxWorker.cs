@@ -386,7 +386,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                 operation.Version++;
                 operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
                 OperationsAuditWriter.Case(db, operation.Id, null, decision.DecidedBy.Value,
-                    "operations.pricing-review.resolved", null, new { reviewId = discrepancy.Id, decision.Status, decision.Version });
+                    "operations.pricing-review.resolved", null, new { reviewId = discrepancy.Id, decision.Status, decision.Version, decision.DecisionReason });
                 db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.pricing-review.resolved.v1",
                     JsonSerializer.Serialize(new { caseId = operation.Id, reviewId = discrepancy.Id,
                         discrepancy.Status, version = operation.Version })));
@@ -423,7 +423,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
             OperationsAuditWriter.Case(db, operation.Id, null, decision.DecidedBy.Value,
                 "operations.pricing-review.resolved", null,
                 new { reviewId = request.Id, decision.Status,
-                    decision.Version, decision.DecidedAtUtc });
+                    decision.Version, decision.DecidedAtUtc, decision.DecisionReason });
             db.OutboxMessages.Add(OperationsOutboxFactory.Create(
                 "operations.pricing-review.resolved.v1",
                 JsonSerializer.Serialize(new { caseId = operation.Id,
