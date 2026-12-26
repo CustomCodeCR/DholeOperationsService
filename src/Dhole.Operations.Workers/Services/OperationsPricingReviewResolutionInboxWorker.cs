@@ -38,7 +38,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
         Guid ServiceId, Guid? QuoteId, Guid? AcceptedOptionId,
         string Status, Guid? DecidedBy, DateTimeOffset? DecidedAtUtc,
         string? DecisionReason, long Version, int? SavedRevision = null,
-        OperationsCostRevisionReference.SavedCost[]? Costs = null, string? SavedSnapshotJson = null, long AmendmentVersion = 0, bool CommerciallyAccepted = false, string[]? Fields = null);
+        OperationsCostRevisionReference.SavedCost[]? Costs = null, string? SavedSnapshotJson = null, long AmendmentVersion = 0, bool CommerciallyAccepted = false, string[]? Fields = null, bool DirectFieldDecision = false);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -468,7 +468,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
             var selected = rows.Where(x => fields.Contains(x.Field)).ToArray();
             var correction = decision.Status == "CORRECTION_REQUESTED";
             var linkedPickup = await db.PricingReviewRequests.AnyAsync(x => x.Id == review.Id && x.CaseId == operation.Id, ct);
-            var blocked = linkedPickup && !correction && selected.Any(x =>
+            var blocked = linkedPickup && !decision.DirectFieldDecision && !correction && selected.Any(x =>
                 x.Field is "incoterm" or "pickupAddress" or "cost:pickup:unquoted" || x.Field.StartsWith("service:", StringComparison.Ordinal));
             var stale = selected.Any(row => !live.Any(current =>
                 OperationsDiscrepancyDecisions.SameValue(current, row)));
@@ -494,7 +494,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                 if (!correction) live = live.Where(row => !fields.Contains(row.Field)).ToArray();
             }
             live = live.Concat(unverified).ToArray();
-            closed = !correction && live.Length == 0 && !linkedPickup && !blocked;
+            closed = !correction && live.Length == 0 && (!linkedPickup || decision.DirectFieldDecision) && !blocked;
             if ((closed || live.Length > 0) && (!blocked || stale))
             {
                 var pending = OperationsQuoteComparison.BuildResult(snapshot, live);
@@ -507,6 +507,8 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
         review.Status = closed ? "RESOLVED_NO_PRICE_CHANGE" : "REVIEWING";
         review.ResolvedAtUtc = closed ? DateTimeOffset.UtcNow : null;
         review.DecisionReason = reason;
+        if (closed && decision.DirectFieldDecision)
+            await SyncLinkedPickupReviewAsync(db, operation, review, decision, true, ct);
         operation.Version++;
         operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
         OperationsAuditWriter.Case(db, operation.Id, null, decision.DecidedBy!.Value,
@@ -709,7 +711,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
         var terminal = matched || discrepancy.Status == "REJECTED";
         serviceReview.LatestPricingVersion = decision.Version;
         serviceReview.PricingRequestId = decision.PricingReviewId;
-        serviceReview.Status = matched ? "RESOLVED_MODIFIED" : discrepancy.Status == "REJECTED" ? "REJECTED" : "REVIEWING";
+        serviceReview.Status = matched ? discrepancy.Status : discrepancy.Status == "REJECTED" ? "REJECTED" : "REVIEWING";
         serviceReview.ResolvedAtUtc = terminal ? discrepancy.ResolvedAtUtc : null;
         service.ReviewStatus = serviceReview.Status;
         alert.Status = matched ? "RESOLVED" : terminal ? "PENDING_ACTION" : "PENDING_PRICING";
