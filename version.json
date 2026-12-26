@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "1.43.2",
-  "ecosystemVersion": "7.45.2",
-  "releaseId": "DH-20261225-PRICING-TIER-RECONCILIATION-7452",
+  "version": "1.43.3",
+  "ecosystemVersion": "7.45.3",
+  "releaseId": "DH-20261226-PRICING-OPERATIONS-RECONCILIATION-7453",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261225-PRICING-TIER-RECONCILIATION-7452"
+  "businessReleaseId": "DH-20261226-PRICING-OPERATIONS-RECONCILIATION-7453"
 }

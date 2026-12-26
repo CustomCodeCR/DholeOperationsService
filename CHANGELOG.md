@@ -1,3 +1,7 @@
+## [1.43.3] - 2026-12-26
+
+- Procesa decisiones de discrepancia por valores exactos y concilia la revisión comercial aceptada con el IDTRA vigente.
+
 ## [1.43.2] - 2026-12-25
 
 - Admite la validación individual sin cambio de tarifa con conciliación auditada de Operations.
