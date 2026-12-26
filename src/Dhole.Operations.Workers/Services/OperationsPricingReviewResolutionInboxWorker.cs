@@ -340,6 +340,9 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                 !(decision.DirectFieldDecision && decision.FieldEvidence is { Length: > 0 }))
             {
                 logger.LogInformation("Ignoring superseded Pricing decision {EventId}", eventId);
+                if (decision.Status == "APPLY")
+                    EnqueueResult(db, discrepancy, decision, false,
+                        "El trámite cambió. Revise los valores vigentes antes de reabrir la diferencia.", "APPLY");
             }
             else if (started)
             {
