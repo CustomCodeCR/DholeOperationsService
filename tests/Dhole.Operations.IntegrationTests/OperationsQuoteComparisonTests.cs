@@ -579,6 +579,47 @@ public sealed class OperationsQuoteComparisonTests
     }
 
     [TestMethod]
+    public void AcceptedRevisionFourReconcilesLegacyPickupAndOriginChargeByCostAndProvider()
+    {
+        var operation = new OperationsCase { ModalityCode = "FCL" };
+        var snapshot = new OperationsAcceptedQuoteSnapshot { Id = Guid.NewGuid(), CaseId = operation.Id,
+            QuoteId = Guid.NewGuid(), AcceptedOptionId = Guid.NewGuid(), CommercialRevision = 3,
+            SnapshotJson = """{"shipmentMode":"Fcl","costLines":[]}""" };
+        OperationsCostCheck Extra(string name, string basis, string category, decimal quantity, decimal unit) => new() {
+            CaseId = operation.Id, SnapshotId = snapshot.Id, CommercialRevision = 3,
+            LineId = Guid.NewGuid().ToString("D"), Status = "ADDITIONAL", CurrencyCode = "USD",
+            ExtraDescription = name, ExtraSupplierName = "WWL", ExtraArea = "ORIGIN",
+            ExtraChargeBasis = basis, ExtraQuantity = quantity, ExtraUnitCost = unit, ExtraCostDetailType = category,
+            ActualAmount = quantity * unit, Difference = quantity * unit, Reason = "Costo informado"
+        };
+        var pickup = Extra("Recolecta", "PerContainer", "InlandTransport", 2, 1250);
+        var origin = Extra("Cargos en Origen", "PerShipment", "OriginCharge", 1, 250);
+        var checks = new[] { pickup, origin };
+        var comparison = OperationsQuoteComparison.WithCostChecks(OperationsQuoteComparison.Compare(operation, snapshot), snapshot, checks);
+        var review = new OperationsQuoteDiscrepancyReview { CaseId = snapshot.CaseId, QuoteId = snapshot.QuoteId,
+            AcceptedOptionId = snapshot.AcceptedOptionId, CommercialRevision = 3, Fingerprint = comparison.Fingerprint,
+            DifferencesJson = System.Text.Json.JsonSerializer.Serialize(comparison.Differences) };
+        var ids = new[] { Guid.NewGuid(), Guid.NewGuid() };
+        var saved = System.Text.Json.JsonSerializer.Serialize(new { quoteId = snapshot.QuoteId,
+            acceptedOptionId = snapshot.AcceptedOptionId, commercialRevision = 4, shipmentMode = "Fcl",
+            costLines = checks.Select((check, index) => new { rateDetailId = ids[index],
+                description = check.ExtraDescription, currencyCode = "CUR-2026-001", chargeBasis = check.ExtraChargeBasis,
+                costDetailType = check.ExtraCostDetailType, quantity = check.ExtraQuantity, unitCost = check.ExtraUnitCost,
+                unitSale = index == 0 ? 1350 : 350, notes = "Operations · WWL · Costo informado" }) });
+        var costs = checks.Select((check, index) => new OperationsCostRevisionReference.SavedCost(ids[index],
+            "CUR-2026-001", check.ExtraChargeBasis!, check.ExtraCostDetailType!, check.ExtraQuantity!.Value,
+            check.ExtraUnitCost!.Value, check.ActualAmount, "USD", "CUR-2026-001")).ToArray();
+        var matched = new Dictionary<string, string>();
+        Assert.IsTrue(OperationsCostRevisionReference.TryBuildSavedSnapshot(operation, snapshot, review, 4, costs,
+            checks, saved, out var reconciled, out var reason, commerciallyAccepted: true, reconciledCosts: matched), reason);
+        Assert.AreEqual(ids[0].ToString("D"), matched[pickup.LineId]);
+        Assert.AreEqual(ids[1].ToString("D"), matched[origin.LineId]);
+        var accepted = OperationsCommercialSnapshotReader.Costs(reconciled, true);
+        CollectionAssert.AreEqual(new decimal?[] { 2500, 250 }, accepted.Select(cost => cost.CostAmount).ToArray());
+        Assert.IsTrue(accepted.All(cost => cost.SaleAmount is null));
+    }
+
+    [TestMethod]
     public void AdditionalCostsAreDistinctVersionedEvidenceAndNeverChangeAcceptedSnapshot()
     {
         var operation = new OperationsCase { ModalityCode = "FCL" };

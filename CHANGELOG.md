@@ -1,3 +1,7 @@
+## [1.43.9] - 2026-12-26
+
+- Relaciona los cargos aceptados con los registros operativos y cierra la revisión comercial sin alterar el flujo del trámite.
+
 ## [1.43.8] - 2026-12-26
 
 - Distingue mediciones informativas de discrepancias tarifarias y concilia decisiones con los valores vigentes.

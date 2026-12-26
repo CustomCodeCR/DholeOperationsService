@@ -164,15 +164,38 @@ public static class OperationsCostRevisionReference
 
     // Commercial acceptance replaces the working reference and keeps the original
     // snapshot immutable. Legacy requests still require an exact operational match.
+    internal static string? OperationsChargeId(string? notes) =>
+        notes?.Split('·', StringSplitOptions.TrimEntries)
+            .FirstOrDefault(part => part.StartsWith("Rubro Operations: ", StringComparison.Ordinal))?["Rubro Operations: ".Length..];
+
+    internal static bool MatchesAdditionalCharge(OperationsCommercialSnapshotReader.SnapshotCost line,
+        string operationLineId, OperationsQuoteComparison.AdditionalCostEvidence extra, Guid? sourceCostId)
+    {
+        var linked = OperationsChargeId(line.Notes);
+        if (linked is not null && !SameCode(linked, operationLineId)) return false;
+        if (sourceCostId.HasValue && !SameCode(line.SourceCostId, sourceCostId.Value.ToString("D"))) return false;
+        var notes = line.Notes?.Split('·', StringSplitOptions.TrimEntries) ?? [];
+        var supplier = line.SupplierName ?? notes.FirstOrDefault(part =>
+            part.StartsWith("Proveedor Operations: ", StringComparison.Ordinal))?["Proveedor Operations: ".Length..];
+        var legacySupplier = supplier is null && notes.SkipWhile(part => part != "Operations").Skip(1).FirstOrDefault() is { } legacy &&
+            SameCode(legacy, extra.SupplierName);
+        return SameCode(line.Description, extra.Description) &&
+            (SameCode(supplier, extra.SupplierName) || legacySupplier ||
+                supplier is null && sourceCostId.HasValue && !notes.Contains("Operations")) &&
+            SameCode(line.CostDetailType, extra.CostDetailType) && SameCode(line.ChargeBasis, extra.ChargeBasis) &&
+            line.Quantity == extra.Quantity && line.UnitCost == extra.UnitCost;
+    }
+
     public static bool TryBuildSavedSnapshot(OperationsCase operation, OperationsAcceptedQuoteSnapshot snapshot,
         OperationsQuoteDiscrepancyReview review, int savedRevision, IReadOnlyList<SavedCost> savedCosts,
         IReadOnlyList<OperationsCostCheck> checks, string savedSnapshotJson, out string? referenceJson, out string reason,
         bool commerciallyAccepted = false, IEnumerable<OperationsCaseServiceLine>? serviceProposals = null,
-        IReadOnlyDictionary<string, string>? incoterms = null, Dictionary<string, string>? reconciledCosts = null)
+        IReadOnlyDictionary<string, string>? incoterms = null, Dictionary<string, string>? reconciledCosts = null, bool replayAcceptedReference = false)
     {
         referenceJson = null;
         reason = "La revisión guardada no coincide con la identidad de la solicitud.";
-        if (savedRevision <= snapshot.CommercialRevision || (reconciledCosts is null && review.CommercialRevision != snapshot.CommercialRevision) ||
+        if (savedRevision < snapshot.CommercialRevision ||
+            (savedRevision == snapshot.CommercialRevision && !replayAcceptedReference) || (reconciledCosts is null && review.CommercialRevision != snapshot.CommercialRevision) ||
             review.CaseId != snapshot.CaseId || review.QuoteId != snapshot.QuoteId ||
             review.AcceptedOptionId != snapshot.AcceptedOptionId) return false;
         try
@@ -310,8 +333,10 @@ public static class OperationsCostRevisionReference
                 if (!validChecks.TryGetValue(id, out var check)) return false;
                 if (id == UnquotedPickupLine)
                 {
-                    if (check.Status != "ADDITIONAL" || check.ActualAmount <= 0 || originalCosts.Any(IsPickup)) return false;
-                    var candidates = savedRows.Where(IsPickup).Where(x => !originalCosts.Any(o => SameCode(o.Id, x.Id))).ToArray();
+                    if (check.Status != "ADDITIONAL" || check.ActualAmount <= 0 || (!replayAcceptedReference && originalCosts.Any(IsPickup))) return false;
+                    var candidates = savedRows.Where(IsPickup).Where(x =>
+                        (replayAcceptedReference || !originalCosts.Any(o => SameCode(o.Id, x.Id))) &&
+                        (OperationsChargeId(x.Notes) is not { } linked || SameCode(linked, id))).ToArray();
                     if (candidates.Length != 1 || !proposed.TryGetValue(candidates[0].Id, out var pickup) ||
                         !ValidSaved(pickup) || !SameCurrency(check.CurrencyCode, pickup) ||
                         pickup.CostAmount != check.ActualAmount) return false;
@@ -329,15 +354,14 @@ public static class OperationsCostRevisionReference
                 if (change.AdditionalCost is { } extra)
                 {
                     if (check.Status != "ADDITIONAL" || check.QuotedAmount != 0 || check.ActualAmount <= 0) return false;
-                    var candidates = savedRows.Where(x => !originalCosts.Any(o => SameCode(o.Id, x.Id)) &&
-                        SameCode(x.Description, extra.Description) && SameCode(x.SupplierName, extra.SupplierName) &&
-                        (!change.SourceCostId.HasValue || SameCode(x.SourceCostId, change.SourceCostId.Value.ToString("D"))) &&
-                        SameCode(x.CostDetailType, extra.CostDetailType) && SameCode(x.ChargeBasis, extra.ChargeBasis) &&
-                        x.Quantity == extra.Quantity && x.UnitCost == extra.UnitCost && x.CostAmount == check.ActualAmount &&
+                    var candidates = savedRows.Where(x => (replayAcceptedReference || !originalCosts.Any(o => SameCode(o.Id, x.Id))) &&
+                        MatchesAdditionalCharge(x, id, extra, change.SourceCostId) && x.CostAmount == check.ActualAmount &&
                         proposed.TryGetValue(x.Id, out var candidate) && ValidSaved(candidate) &&
                         SameCurrency(extra.CurrencyCode, candidate) && candidate.CostAmount == check.ActualAmount &&
                         candidate.Quantity == extra.Quantity && candidate.UnitCost == extra.UnitCost &&
                         SameCode(candidate.ChargeBasis, extra.ChargeBasis) && SameCode(candidate.CostDetailType, extra.CostDetailType)).ToArray();
+                    var linked = candidates.Where(row => SameCode(OperationsChargeId(row.Notes), id)).ToArray();
+                    if (linked.Length > 0) candidates = linked;
                     if (candidates.Length != 1 || !matchedAdditions.Add(candidates[0].Id)) return false;
                     var newLine = proposedLines.OfType<JsonObject>().SingleOrDefault(x => SameCode(x["rateDetailId"]?.ToString(), candidates[0].Id));
                     if (newLine is null) return false;
