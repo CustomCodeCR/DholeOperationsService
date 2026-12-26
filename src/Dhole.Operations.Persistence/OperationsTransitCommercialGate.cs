@@ -118,7 +118,7 @@ public static class OperationsTransitCommercialGate
         !await db.CaseAuditEntries.AsNoTracking().AnyAsync(x => x.CaseId == snapshot.CaseId &&
             x.ActionCode == OperationsDiscrepancyDecisions.AuthorizationAction, ct);
 
-    private static async Task<bool> HasLegacyReviewAsync(OperationsDbContext db, Guid caseId, CancellationToken ct) =>
+    public static async Task<bool> HasLegacyReviewAsync(OperationsDbContext db, Guid caseId, CancellationToken ct) =>
         await db.PricingReviewRequests.AsNoTracking().AnyAsync(x => x.CaseId == caseId &&
             x.Status != "RESOLVED_NO_PRICE_CHANGE" && x.Status != "RESOLVED_MODIFIED", ct) ||
         await db.CommercialAlerts.AsNoTracking().AnyAsync(x => x.CaseId == caseId && x.Status != "RESOLVED", ct);

@@ -322,10 +322,18 @@ public static class OperationsCommercialReviewEndpoints
                 current = history.FirstOrDefault(x => x.Id == openReview.Id);
             var canRequest = await CanRequestDiscrepancyAsync(operation, http, access, db, ct);
             var severity = OperationsQuoteComparison.Severity(comparison, openRequest?.Status ?? current?.Status, CostThreshold(configuration));
+            var activeAlerts = await db.CommercialAlerts.AsNoTracking().Where(x => x.CaseId == caseId &&
+                x.Status != "RESOLVED" && x.Severity != "GREEN").Select(x => x.Severity).ToArrayAsync(ct);
+            var pendingServices = await db.CaseServiceLines.AsNoTracking().CountAsync(x =>
+                x.CaseId == caseId && x.RequiresPricingReview, ct);
+            var pendingServiceReview = await OperationsTransitCommercialGate.HasLegacyReviewAsync(db, caseId, ct);
+            var pricingPending = openRequest is not null || pendingServiceReview || pendingServices > 0;
             return Results.Ok(new {
                 comparison.HasSnapshot, comparison.Fingerprint, comparison.Rows, operation.Version,
+                pricingPending, pendingServices,
+                commercialReady = await OperationsTransitCommercialGate.IsReadyAsync(db, operation, ct),
                 costOnlyFingerprint = costComparison.Fingerprint,
-                severity = openRequest is not null && severity == "GREEN" ? "YELLOW" : severity,
+                severity = activeAlerts.Contains("RED") ? "RED" : pricingPending && severity is ("GREEN" or "UNKNOWN") ? "YELLOW" : severity,
                 requiresFullRequotation = OperationsQuoteComparison.RequiresFullRequotation(comparison, CostThreshold(configuration)),
                 currentReview = current, openReview, history, canRequest,
                 costReferenceRevision = snapshot?.CommercialRevision,

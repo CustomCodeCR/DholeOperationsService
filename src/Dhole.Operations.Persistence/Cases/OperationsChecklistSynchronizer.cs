@@ -29,7 +29,7 @@ public static class OperationsChecklistSynchronizer
         var routingStages = await db.RoutingExecutionStages.AsNoTracking().Where(s => s.CaseId == caseId).ToArrayAsync(ct);
         var routedStageIds = routingStages.Select(s => s.Id).ToHashSet();
         var routedOwners = routingStages.Where(s => OperationsStageChecklistPolicy.IsActive(s.Status));
-        if (routingStages.Any(s => s.Status is "READY" or "IN_PROGRESS" or "COMPLETED")) allowHandoff = false;
+        if (allowHandoff && await OperationsRoutingExecutionStore.HasPlanAsync(db, caseId, ct)) allowHandoff = false;
         var retired = OperationsChecklistPolicy.RetiredRuleCodes;
         // Exclude retired historical records from reconciliation without deleting or rewriting their evidence.
         var tasks = await db.CaseTasks.Where(t => t.CaseId == caseId && (t.CaseStageId != null || t.OwnerTeamId != null) &&

@@ -59,7 +59,6 @@ builder.Services.AddHttpClient("config-operations-opening", client => client.Tim
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddScoped<OperationsOpeningCatalogValidator>();
 builder.Services.AddScoped<OperationsDestinationCatalog>();
-builder.Services.AddScoped<OperationsTransitionChecklist>();
 builder.Services.AddScoped<OperationsItineraryCatalog>();
 builder.Services.AddAuthorization(options =>
 {

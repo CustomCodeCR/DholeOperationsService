@@ -183,7 +183,7 @@ public static class OperationsPreparationEndpoints
 
         api.MapPost("/cases/{id:guid}/origin/departure-confirmations", async (Guid id,
             ConfirmDeparture input, HttpContext http, OperationsCaseAccess access,
-            OperationsDbContext db, OperationsTransitionChecklist checklist, CancellationToken ct) =>
+            OperationsDbContext db, IConfiguration configuration, CancellationToken ct) =>
         {
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null || !OperationsCaseAccess.HasScope(http.User, "operations.origin.departure.confirm") ||
@@ -215,10 +215,10 @@ public static class OperationsPreparationEndpoints
             }
             if (actualAt == default || actualAt > DateTimeOffset.UtcNow || (!dateOnly && (!input.EvidenceStorageFileId.HasValue || input.EvidenceStorageFileId == Guid.Empty)))
                 return Results.BadRequest(new { code = "DEPARTURE_EVIDENCE_REQUIRED" });
-            // When the new workflow is enabled, departure evidence and transfer
-            // are separate commands. No legacy shortcut may complete the stage.
+            var routed = await OperationsRoutingExecutionStore.HasPlanAsync(db, id, ct);
+            var requireEvidence = configuration.GetValue<bool>("OperationsTransitions:Enabled") || routed || fcl;
             if (!await access.CanConfirmOriginDepartureAsync(stage.Id, http.User, ct)) return Results.Forbid();
-            if (!dateOnly && (checklist.EnforcementEnabled || fcl) &&
+            if (!dateOnly && requireEvidence &&
                 !await db.Documents.AsNoTracking().AnyAsync(d => d.Status != "REMOVED" && d.CaseId == id && d.OwnerStageId == stage.Id &&
                     d.AccessClass == OperationsDocumentPolicy.Operational && d.Status != "ANNULLED" &&
                     d.Versions.Any(v => v.StorageFileId == input.EvidenceStorageFileId &&
@@ -243,7 +243,7 @@ public static class OperationsPreparationEndpoints
             if (fcl && !OperationsFclChecklistPolicy.BookingReady(opening, DateTimeOffset.UtcNow,
                 OperationsFclChecklistPolicy.HasShippingOrder(await db.Documents.AsNoTracking().Where(d => d.Status != "REMOVED" && d.CaseId == id).ToArrayAsync(ct), stage.Id)))
                 return Results.Conflict(new { code = "OPERATIONS_BOOKING_REQUIRED" });
-            if (!checklist.EnforcementEnabled && !unifiedOrigin)
+            if (!routed && !unifiedOrigin)
             {
                 var checklistBlocked = await OperationsStageChecklistGate.CheckAsync(db, operation, stage, actor.Value, "ORIGIN_DEPARTURE", ct);
                 if (checklistBlocked is not null) return checklistBlocked;
@@ -260,7 +260,7 @@ public static class OperationsPreparationEndpoints
             progress.EvidenceStorageFileId = dateOnly ? null : input.EvidenceStorageFileId;
             progress.UpdatedAtUtc = DateTimeOffset.UtcNow;
             progress.Version++;
-            if (!checklist.EnforcementEnabled && !unifiedOrigin)
+            if (!routed && !unifiedOrigin)
             {
                 // Preserve the previous workflow until business approval and validation.
                 stage.Status = "COMPLETED";

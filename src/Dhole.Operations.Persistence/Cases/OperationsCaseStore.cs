@@ -52,6 +52,10 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             return;
         var reference = await OperationsCostRevisionReference.LoadAsync(db, operation.Id, ct);
         if (reference is null || input.CommercialRevision < reference.CommercialRevision) return;
+        // The dedicated reconciliation advances the reference and cost checks together.
+        if (await db.QuoteDiscrepancyReviews.AnyAsync(x => x.CaseId == operation.Id &&
+            x.QuoteId == input.QuoteId && x.AcceptedOptionId == input.AcceptedOptionId &&
+            (x.Status == "PENDING_PRICING" || x.Status == "REVIEWING"), ct)) return;
         if (input.CommercialRevision > stored.CommercialRevision)
         {
             OperationsAuditWriter.Case(db, operation.Id, null, input.ActorUserId,

@@ -341,6 +341,10 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                 else
                     await ApplySavedRevisionAsync(db, operation, discrepancy, decision, ct);
             }
+            else if (discrepancy.Status is "RESOLVED_MODIFIED" or "RESOLVED_NO_PRICE_CHANGE" or "REJECTED")
+            {
+                logger.LogInformation("Ignoring Pricing decision {EventId} for a terminal request", eventId);
+            }
             else if (decision.AmendmentVersion < discrepancy.AmendmentVersion &&
                 !(decision.DirectFieldDecision && (decision.Status == "APPLY" || decision.FieldEvidence is { Length: > 0 })))
             {
