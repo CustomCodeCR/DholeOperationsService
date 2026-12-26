@@ -484,7 +484,8 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
     private static async Task ReturnRequestAsync(OperationsDbContext db, OperationsCase operation,
         OperationsQuoteDiscrepancyReview review, Decision decision, CancellationToken ct)
     {
-        var rows = JsonSerializer.Deserialize<OperationsQuoteComparison.Row[]>(review.DifferencesJson) ?? [];
+        var rows = JsonSerializer.Deserialize<OperationsQuoteComparison.Row[]>(review.DifferencesJson,
+            new JsonSerializerOptions(JsonSerializerDefaults.Web)) ?? [];
         var reason = OperationsReviewCorrections.Prefix + " " + decision.DecisionReason;
         review.Status = "REVIEWING";
         review.DecisionReason = reason[..Math.Min(reason.Length, 2000)];
@@ -540,14 +541,14 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                 entry.ActionCode == OperationsDiscrepancyDecisions.AuthorizationAction && entry.AfterJson != null)
                 .Select(entry => entry.AfterJson!).ToArrayAsync(ct);
             var previous = history.Select(json => JsonSerializer.Deserialize<OperationsDiscrepancyDecisions.Authorization>(json)!)
-                .Where(item => item.ReviewId == review.Id);
-            var restored = comparison.Differences.Where(row => decision.Fields?.Contains(row.Field) == true &&
+                .Where(item => item.QuoteId == review.QuoteId && item.AcceptedOptionId == review.AcceptedOptionId);
+            var sourcedComparison = await OperationsDiscrepancyDecisions.WithSourcesAsync(db, operation.Id, comparison, ct);
+            var restored = sourcedComparison.Differences.Where(row => decision.Fields?.Contains(row.Field) == true &&
                 authorized.Rows.Any(item => item.Field == row.Field && item.Status == "AUTHORIZED") &&
                 previous.Any(item => OperationsDiscrepancyDecisions.SameValue(row, item.Row))).ToArray();
             foreach (var row in restored)
             {
-                var sourced = previous.Where(item => OperationsDiscrepancyDecisions.SameValue(row, item.Row))
-                    .OrderByDescending(item => item.PricingVersion).First().Row;
+                var sourced = row;
                 OperationsAuditWriter.Case(db, operation.Id, null, decision.DecidedBy!.Value,
                     OperationsDiscrepancyDecisions.RevocationAction, null,
                     new OperationsDiscrepancyDecisions.Authorization(review.QuoteId, review.AcceptedOptionId, review.Id, sourced,
@@ -573,7 +574,8 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
     private async Task ApplyFieldDecisionAsync(OperationsDbContext db, OperationsCase operation,
         OperationsQuoteDiscrepancyReview review, Decision decision, CancellationToken ct)
     {
-        var rows = JsonSerializer.Deserialize<OperationsQuoteComparison.Row[]>(review.DifferencesJson) ?? [];
+        var rows = JsonSerializer.Deserialize<OperationsQuoteComparison.Row[]>(review.DifferencesJson,
+            new JsonSerializerOptions(JsonSerializerDefaults.Web)) ?? [];
         var submittedFields = decision.Fields ?? [];
         var fields = submittedFields.ToHashSet(StringComparer.Ordinal);
         var submitted = decision.DirectFieldDecision && decision.FieldEvidence is { Length: > 0 }
@@ -613,9 +615,19 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
             var linkedPickup = await db.PricingReviewRequests.AnyAsync(x => x.Id == review.Id && x.CaseId == operation.Id, ct);
             var blocked = linkedPickup && !decision.DirectFieldDecision && !correction && selected.Any(x =>
                 x.Field is "incoterm" or "pickupAddress" or "cost:pickup:unquoted" || x.Field.StartsWith("service:", StringComparison.Ordinal));
+            OperationsQuoteComparison.Result? submittedReference = null;
+            if (decision.DirectFieldDecision && snapshot.CommercialRevision != review.CommercialRevision &&
+                await OperationsCostRevisionReference.LoadAsync(db, operation.Id, ct, review.CommercialRevision) is { } historical)
+            {
+                var historicalTerms = await incotermCatalog.ResolveAsync(ct, operation.OpeningDataJson, historical.SnapshotJson);
+                submittedReference = OperationsQuoteComparison.Compare(operation, historical, proposals, historicalTerms);
+            }
             var validFields = selected.Where(row => comparison.Rows.Any(current =>
                 (current.Status == "CHANGED" || (decision.DirectFieldDecision && current.Status == "AUTHORIZED")) &&
-                OperationsDiscrepancyDecisions.SameValue(current, row))).Select(row => row.Field).ToHashSet(StringComparer.Ordinal);
+                (OperationsDiscrepancyDecisions.SameValue(current, row) ||
+                    (current.Field == row.Field && submittedReference?.Differences.Any(reference =>
+                        OperationsDiscrepancyDecisions.SameValue(reference, row)) == true))))
+                .Select(row => row.Field).ToHashSet(StringComparer.Ordinal);
             var stale = validFields.Count != selected.Length;
             reason = blocked ? "La recolecta requiere una revisión comercial aceptada o una corrección operativa."
                 : stale ? "Los valores cambiaron. Se actualizaron las diferencias vigentes."
@@ -634,7 +646,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                             new OperationsDiscrepancyDecisions.Authorization(review.QuoteId, review.AcceptedOptionId, review.Id, row,
                                 snapshot.CommercialRevision, review.AmendmentVersion, decision.Version));
                     resolutions.Add(new { row.Field, row.Label, row.Quoted, row.Current, row.Change,
-                        outcome = decision.Status, decision.DecidedBy, decision.DecidedAtUtc, reason,
+                        outcome = decision.Status, decision.DecidedBy, decision.DecidedAtUtc, reason, row,
                         commercialRevision = snapshot.CommercialRevision });
                 }
                 if (!correction) live = live.Where(row => !validFields.Contains(row.Field)).ToArray();

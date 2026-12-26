@@ -20,7 +20,7 @@ public static class OperationsDiscrepancyDecisions
 
     public static bool SameValue(OperationsQuoteComparison.Row current, OperationsQuoteComparison.Row historical)
     {
-        if (current.Field != historical.Field) return false;
+        if (!string.Equals(current.Field, historical.Field, StringComparison.OrdinalIgnoreCase)) return false;
         if (current.CostValue is { } cost && historical.CostValue is { } previous)
             return string.Equals(cost.CurrencyCode, previous.CurrencyCode, StringComparison.OrdinalIgnoreCase) &&
                 cost.Quoted == previous.Quoted && cost.Actual == previous.Actual &&
@@ -30,9 +30,10 @@ public static class OperationsDiscrepancyDecisions
         if (current.ReferenceFingerprint is not null || historical.ReferenceFingerprint is not null)
             return current.ReferenceFingerprint == historical.ReferenceFingerprint;
         if (current.Field is "packageCount" or "volumeValue" or "weightValue" or "cargoChargeableKg" or "cargoChargeableCbm")
-            return SameQuantity(current.Quoted, historical.Quoted) && SameQuantity(current.Current, historical.Current) &&
-                (current.MeasurementValue is not decimal value || historical.MeasurementValue is not decimal previousValue ||
-                    Math.Round(value, 6) == Math.Round(previousValue, 6));
+            return SameQuantity(current.Quoted, historical.Quoted) &&
+                (current.MeasurementValue is decimal value && historical.MeasurementValue is decimal previousValue
+                    ? Math.Round(value, 6) == Math.Round(previousValue, 6)
+                    : SameQuantity(current.Current, historical.Current));
         if (current.Field.StartsWith("service:", StringComparison.Ordinal))
             return (current.Quoted is null) == (historical.Quoted is null) &&
                 (current.Current is null) == (historical.Current is null);
@@ -48,12 +49,24 @@ public static class OperationsDiscrepancyDecisions
         static bool SameQuantity(string? left, string? right)
         {
             if (SameText(left, right)) return true;
-            var a = left?.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-            var b = right?.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-            return a is { Length: 2 } && b is { Length: 2 } && SameText(a[1], b[1]) &&
-                decimal.TryParse(a[0], NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var first) &&
-                decimal.TryParse(b[0], NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var second) &&
-                first == second;
+            var a = Quantity(left);
+            var b = Quantity(right);
+            return a.HasValue && a == b;
+
+            static (decimal Amount, string Unit)? Quantity(string? text)
+            {
+                var parts = text?.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+                if (parts is not { Length: 2 } || !decimal.TryParse(parts[0].Replace(',', '.'),
+                    NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var value)) return null;
+                return parts[1].ToUpperInvariant() switch
+                {
+                    "BULTO" or "BULTOS" => (value, "BULTOS"),
+                    "CBM" or "M³" or "M3" => (value, "CBM"),
+                    "KG" => (value, "KG"),
+                    "LB" or "LBS" => (value * 0.45359237m, "KG"),
+                    _ => null
+                };
+            }
         }
     }
 
