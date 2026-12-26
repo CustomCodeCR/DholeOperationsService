@@ -930,7 +930,16 @@ public static class OperationsCommercialReviewEndpoints
         if (!linked && await db.QuoteDiscrepancyReviews.AsNoTracking().AnyAsync(x =>
             x.CaseId == operation.Id && x.Fingerprint == review.Fingerprint, ct)) return false;
         var queued = await QueueOperationalChangeAsync(db, operation, snapshot, review, http.User, ct);
-        if (queued is null || queued.Id != serviceReview.Id) return linked;
+        if (queued is null)
+        {
+            queued = await db.QuoteDiscrepancyReviews.SingleOrDefaultAsync(x => x.CaseId == operation.Id &&
+                x.QuoteId == snapshot.QuoteId && x.AcceptedOptionId == snapshot.AcceptedOptionId &&
+                x.CommercialRevision == snapshot.CommercialRevision && x.Fingerprint == review.Fingerprint &&
+                (x.Status == "PENDING_PRICING" || x.Status == "REVIEWING"), ct);
+            if (queued is null) return linked;
+        }
+        OperationsReviewCorrections.ConsolidatePickup(db, operation, queued, serviceReview, snapshot,
+            serviceReview.RequestedBy, alreadyPublished: false);
         review = queued;
         OperationsAuditWriter.Case(db, operation.Id, null, review.RequestedBy, "operations.pricing-review.exw-routed",
             null, new { reviewId = review.Id, review.CommercialRevision, review.Fingerprint });

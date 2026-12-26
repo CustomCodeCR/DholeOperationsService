@@ -38,7 +38,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
         Guid ServiceId, Guid? QuoteId, Guid? AcceptedOptionId,
         string Status, Guid? DecidedBy, DateTimeOffset? DecidedAtUtc,
         string? DecisionReason, long Version, int? SavedRevision = null,
-        OperationsCostRevisionReference.SavedCost[]? Costs = null, string? SavedSnapshotJson = null, long AmendmentVersion = 0, bool CommerciallyAccepted = false, string[]? Fields = null, bool DirectFieldDecision = false, OperationsQuoteComparison.Row[]? FieldEvidence = null);
+        OperationsCostRevisionReference.SavedCost[]? Costs = null, string? SavedSnapshotJson = null, long AmendmentVersion = 0, bool CommerciallyAccepted = false, string[]? Fields = null, bool DirectFieldDecision = false, OperationsQuoteComparison.Row[]? FieldEvidence = null, bool RequestAction = false);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -228,6 +228,29 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                             JsonSerializer.Serialize(new { caseId = operation.Id, version = operation.Version })));
                         queued = true;
                     }
+                    else if (review is not null)
+                    {
+                        var canonical = await db.QuoteDiscrepancyReviews.Where(x => x.CaseId == operation.Id &&
+                            x.QuoteId == snapshot.QuoteId && x.AcceptedOptionId == snapshot.AcceptedOptionId &&
+                            x.CommercialRevision == snapshot.CommercialRevision &&
+                            (x.Status == "PENDING_PRICING" || x.Status == "REVIEWING"))
+                            .OrderBy(x => x.RequestedAtUtc).FirstOrDefaultAsync(ct);
+                        if (canonical is not null)
+                        {
+                            var rows = JsonSerializer.Deserialize<OperationsQuoteComparison.Row[]>(canonical.DifferencesJson) ?? [];
+                            var live = comparison.Differences.Where(row => row.Field is "incoterm" or "pickupAddress").ToArray();
+                            if (live.Length > 0 && live.All(row => rows.Any(previous => OperationsDiscrepancyDecisions.SameValue(row, previous))))
+                            {
+                                OperationsReviewCorrections.ConsolidatePickup(db, operation, canonical, serviceReview, snapshot,
+                                    request.RequestedByPricing, alreadyPublished: true);
+                                operation.Version++;
+                                operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
+                                db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
+                                    JsonSerializer.Serialize(new { caseId = operation.Id, version = operation.Version })));
+                                queued = true;
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -262,7 +285,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
             decision.ServiceId == Guid.Empty || decision.DecidedBy is null ||
             decision.DecidedBy == Guid.Empty || decision.Version < (started ? 1 : 2) ||
             (started ? decision.Status != "REVIEW_STARTED" : decision.Status is not (
-                "NO_PRICE_CHANGE_REQUIRED" or "REVISION_REQUIRED" or "REJECTED" or "PARTIAL_VALIDATION" or "CORRECTION_REQUESTED")))
+                "NO_PRICE_CHANGE_REQUIRED" or "REVISION_REQUIRED" or "REJECTED" or "PARTIAL_VALIDATION" or "CORRECTION_REQUESTED" or "APPLY")))
             throw new InvalidOperationException("Invalid Pricing decision or reviewer.");
         if (eventType == RevisionSavedEvent && (decision.Status != "REVISION_REQUIRED" ||
             decision.SavedRevision is null or < 2 || decision.Costs is null))
@@ -333,6 +356,16 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                     db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
                         JsonSerializer.Serialize(new { caseId = operation.Id, version = operation.Version })));
                 }
+            }
+            else if (decision.RequestAction && decision.Status == "CORRECTION_REQUESTED")
+            {
+                if (decision.Version > discrepancy.LatestPricingVersion && discrepancy.Status is "PENDING_PRICING" or "REVIEWING")
+                    await ReturnRequestAsync(db, operation, discrepancy, decision, ct);
+            }
+            else if (decision.Status == "APPLY")
+            {
+                if (decision.Version > discrepancy.LatestPricingVersion)
+                    await ReopenFieldsAsync(db, operation, discrepancy, decision, ct);
             }
             else if (decision.Fields is { Length: > 0 })
             {
@@ -443,6 +476,95 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
         db.Entry(receipt).Property("PayloadJson").CurrentValue = "{}";
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
+    }
+
+    private static async Task ReturnRequestAsync(OperationsDbContext db, OperationsCase operation,
+        OperationsQuoteDiscrepancyReview review, Decision decision, CancellationToken ct)
+    {
+        var rows = JsonSerializer.Deserialize<OperationsQuoteComparison.Row[]>(review.DifferencesJson) ?? [];
+        var reason = OperationsReviewCorrections.Prefix + " " + decision.DecisionReason;
+        review.Status = "REVIEWING";
+        review.DecisionReason = reason[..Math.Min(reason.Length, 2000)];
+        review.LatestPricingVersion = decision.Version;
+        review.PricingRequestId = decision.PricingReviewId;
+        operation.Version++;
+        operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
+        OperationsAuditWriter.Case(db, operation.Id, null, decision.DecidedBy!.Value,
+            OperationsReviewCorrections.DecisionAction, null, new { reviewId = review.Id, decision.Status,
+                decision.Version, fields = rows.Select(row => row.Field), reason = review.DecisionReason,
+                decision.DecidedBy, decision.DecidedAtUtc });
+        var teamIds = rows.Select(row => row.Change?.TeamId).OfType<Guid>().Distinct().ToArray();
+        var supervisors = await db.TeamMembers.AsNoTracking().Where(member => teamIds.Contains(member.TeamId) &&
+            member.Team.IsActive && member.Team.CompanyId == operation.CompanyId && member.IsSupervisor)
+            .Select(member => member.UserId).Distinct().ToArrayAsync(ct);
+        foreach (var recipient in supervisors.Append(review.RequestedBy).Where(id => id != Guid.Empty).Distinct())
+            db.OutboxMessages.Add(OperationsOutboxFactory.Create(OperationsOutboxFactory.NotificationRequested,
+                JsonSerializer.Serialize(new {
+                    notificationType = "operations.pricing-review.returned", channel = "System", entityType = "OperationsCase",
+                    entityId = operation.Id.ToString("D"), subject = $"Pricing devolvió la solicitud de {operation.Idtra}",
+                    body = $"Revise la corrección solicitada en el expediente {operation.Idtra}.",
+                    idempotencyKey = $"operations:pricing-review:returned:{review.Id:D}:{decision.Version}:{recipient:D}",
+                    recipients = new[] { new { userId = recipient.ToString("D") } },
+                    payload = new { caseId = operation.Id, route = $"/operations/cases/{operation.Id:D}" }
+                })));
+        db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
+            JsonSerializer.Serialize(new { caseId = operation.Id, version = operation.Version })));
+    }
+
+    private async Task ReopenFieldsAsync(OperationsDbContext db, OperationsCase operation,
+        OperationsQuoteDiscrepancyReview review, Decision decision, CancellationToken ct)
+    {
+        var snapshot = await OperationsCostRevisionReference.LoadAsync(db, operation.Id, ct);
+        var reopened = new List<object>();
+        string? evidence = null;
+        var reason = "La diferencia autorizada cambió. Revise los valores vigentes.";
+        if (snapshot is not null && snapshot.QuoteId == review.QuoteId &&
+            snapshot.AcceptedOptionId == review.AcceptedOptionId && snapshot.CommercialRevision == review.CommercialRevision &&
+            review.Status is "REVIEWING" or "PENDING_PRICING" && operation.Status is not ("CANCELLED" or "COMPLETED"))
+        {
+            var proposals = await db.CaseServiceLines.AsNoTracking().Where(line => line.CaseId == operation.Id &&
+                line.Source == OperationsQuoteComparison.QuoteProposalSource).ToArrayAsync(ct);
+            var incoterms = await incotermCatalog.ResolveAsync(ct, operation.OpeningDataJson, snapshot.SnapshotJson);
+            var comparison = OperationsQuoteComparison.Compare(operation, snapshot, proposals, incoterms);
+            if (await OperationsCostRevisionReference.HasUnambiguousAllocationAsync(db, operation, snapshot, ct))
+            {
+                var checks = await db.Set<OperationsCostCheck>().AsNoTracking().Where(check => check.CaseId == operation.Id &&
+                    check.SnapshotId == snapshot.Id && check.CommercialRevision == snapshot.CommercialRevision).ToArrayAsync(ct);
+                comparison = OperationsQuoteComparison.WithCostChecks(comparison, snapshot, checks);
+            }
+            var authorized = await OperationsDiscrepancyDecisions.ExcludeAuthorizedAsync(db, snapshot, comparison, ct);
+            var history = await db.CaseAuditEntries.AsNoTracking().Where(entry => entry.CaseId == operation.Id &&
+                entry.ActionCode == OperationsDiscrepancyDecisions.AuthorizationAction && entry.AfterJson != null)
+                .Select(entry => entry.AfterJson!).ToArrayAsync(ct);
+            var previous = history.Select(json => JsonSerializer.Deserialize<OperationsDiscrepancyDecisions.Authorization>(json)!)
+                .Where(item => item.ReviewId == review.Id);
+            var restored = comparison.Differences.Where(row => decision.Fields?.Contains(row.Field) == true &&
+                authorized.Rows.Any(item => item.Field == row.Field && item.Status == "AUTHORIZED") &&
+                previous.Any(item => OperationsDiscrepancyDecisions.SameValue(row, item.Row))).ToArray();
+            foreach (var row in restored)
+            {
+                var sourced = previous.Where(item => OperationsDiscrepancyDecisions.SameValue(row, item.Row))
+                    .OrderByDescending(item => item.PricingVersion).First().Row;
+                OperationsAuditWriter.Case(db, operation.Id, null, decision.DecidedBy!.Value,
+                    OperationsDiscrepancyDecisions.RevocationAction, null,
+                    new OperationsDiscrepancyDecisions.Authorization(review.QuoteId, review.AcceptedOptionId, review.Id, sourced,
+                        snapshot.CommercialRevision, review.AmendmentVersion, decision.Version));
+                reopened.Add(new { sourced.Field, sourced.Label, sourced.Quoted, sourced.Current, sourced.Change,
+                    outcome = "APPLY", decision.DecidedBy, decision.DecidedAtUtc, row = sourced });
+            }
+            if (restored.Length > 0)
+            {
+                reason = decision.DecisionReason!;
+                var pending = OperationsQuoteComparison.BuildResult(snapshot, authorized.Differences.Concat(restored).ToArray());
+                evidence = await RefreshEvidenceAsync(db, operation, review, snapshot, pending, decision.DecidedBy!.Value, ct);
+            }
+        }
+        review.LatestPricingVersion = decision.Version;
+        operation.Version++;
+        operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
+        db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
+            JsonSerializer.Serialize(new { caseId = operation.Id, version = operation.Version })));
+        EnqueueResult(db, review, decision, false, reason, "APPLY", evidence, reopened);
     }
 
     private async Task ApplyFieldDecisionAsync(OperationsDbContext db, OperationsCase operation,
@@ -725,28 +847,36 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
     private static async Task SyncLinkedPickupReviewAsync(OperationsDbContext db, OperationsCase operation,
         OperationsQuoteDiscrepancyReview discrepancy, Decision decision, bool matched, CancellationToken ct)
     {
-        var serviceReview = await db.PricingReviewRequests.SingleOrDefaultAsync(x =>
-            x.Id == discrepancy.Id && x.CaseId == operation.Id && x.ServiceLineId != discrepancy.Id &&
-            x.QuoteId == discrepancy.QuoteId && x.AcceptedOptionId == discrepancy.AcceptedOptionId, ct);
-        if (serviceReview is null || decision.Version <= serviceReview.LatestPricingVersion) return;
-        var service = await db.CaseServiceLines.SingleAsync(x => x.Id == serviceReview.ServiceLineId &&
-            x.CaseId == operation.Id, ct);
-        var alert = await db.CommercialAlerts.SingleAsync(x => x.ServiceLineId == service.Id, ct);
-        var terminal = matched || discrepancy.Status == "REJECTED";
-        serviceReview.LatestPricingVersion = decision.Version;
-        serviceReview.PricingRequestId = decision.PricingReviewId;
-        serviceReview.Status = matched ? discrepancy.Status : discrepancy.Status == "REJECTED" ? "REJECTED" : "REVIEWING";
-        serviceReview.ResolvedAtUtc = terminal ? discrepancy.ResolvedAtUtc : null;
-        service.ReviewStatus = serviceReview.Status;
-        alert.Status = matched ? "RESOLVED" : terminal ? "PENDING_ACTION" : "PENDING_PRICING";
-        if (matched)
+        var consolidated = await db.CaseAuditEntries.AsNoTracking().Where(entry => entry.CaseId == operation.Id &&
+            entry.ActionCode == OperationsReviewCorrections.PickupConsolidatedAction && entry.AfterJson != null)
+            .Select(entry => entry.AfterJson!).ToArrayAsync(ct);
+        var pickupIds = consolidated.Select(json => JsonSerializer.Deserialize<OperationsReviewCorrections.PickupConsolidation>(json)!)
+            .Where(entry => entry.ReviewId == discrepancy.Id).Select(entry => entry.PickupRequestId).ToArray();
+        var requests = await db.PricingReviewRequests.Where(x =>
+            (x.Id == discrepancy.Id || pickupIds.Contains(x.Id)) && x.CaseId == operation.Id && x.ServiceLineId != discrepancy.Id &&
+            x.QuoteId == discrepancy.QuoteId && x.AcceptedOptionId == discrepancy.AcceptedOptionId &&
+            decision.Version > x.LatestPricingVersion).ToArrayAsync(ct);
+        foreach (var serviceReview in requests)
         {
-            alert.Severity = "GREEN";
-            alert.ResolvedAtUtc = discrepancy.ResolvedAtUtc;
+            var service = await db.CaseServiceLines.SingleAsync(x => x.Id == serviceReview.ServiceLineId &&
+                x.CaseId == operation.Id, ct);
+            var alert = await db.CommercialAlerts.SingleAsync(x => x.ServiceLineId == service.Id, ct);
+            var terminal = matched || discrepancy.Status == "REJECTED";
+            serviceReview.LatestPricingVersion = decision.Version;
+            serviceReview.PricingRequestId = decision.PricingReviewId;
+            serviceReview.Status = matched ? discrepancy.Status : discrepancy.Status == "REJECTED" ? "REJECTED" : "REVIEWING";
+            serviceReview.ResolvedAtUtc = terminal ? discrepancy.ResolvedAtUtc : null;
+            service.ReviewStatus = serviceReview.Status;
+            alert.Status = matched ? "RESOLVED" : terminal ? "PENDING_ACTION" : "PENDING_PRICING";
+            if (matched)
+            {
+                alert.Severity = "GREEN";
+                alert.ResolvedAtUtc = discrepancy.ResolvedAtUtc;
+            }
+            OperationsAuditWriter.Case(db, operation.Id, null, decision.DecidedBy!.Value,
+                "operations.pricing-review.exw-service-reconciled", null,
+                new { reviewId = discrepancy.Id, serviceId = service.Id, serviceReview.Status, decision.Version });
         }
-        OperationsAuditWriter.Case(db, operation.Id, null, decision.DecidedBy!.Value,
-            "operations.pricing-review.exw-service-reconciled", null,
-            new { reviewId = discrepancy.Id, serviceId = service.Id, serviceReview.Status, decision.Version });
     }
 
     private static void EnqueueResult(OperationsDbContext db, OperationsQuoteDiscrepancyReview review,
