@@ -292,6 +292,11 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         await store.CreateAcceptedQuoteAsync(initial with { SourceEventId = Guid.NewGuid() }, ct);
         db.ChangeTracker.Clear();
 
+        revision["historicalIdtra"] = "IDTRA999.9999999";
+        revision["historicalIdtras"] = JsonSerializer.SerializeToNode(new[] { "IDTRA999.9999999" });
+        var unmatched = await store.CreateAcceptedQuoteAsync(accepted with { SourceEventId = Guid.NewGuid(),
+            CommercialSnapshotJson = revision.ToJsonString() }, ct);
+        Assert.AreEqual(Guid.Empty, unmatched.Id);
         Assert.AreEqual(created.Id, synchronized.Id);
         Assert.AreEqual(created.Idtra, synchronized.Idtra);
         Assert.AreEqual(1, await db.Cases.CountAsync(x => x.SourceQuoteId == initial.QuoteId, ct));
