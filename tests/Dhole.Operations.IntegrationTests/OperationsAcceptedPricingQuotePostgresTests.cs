@@ -261,6 +261,61 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
     }
 
     [TestMethod]
+    public async Task AcceptedRevisionAdvancesSameIdtraAndArchivesPreviousSnapshotInPostgres()
+    {
+        await using var db = Db();
+        await db.Database.MigrateAsync();
+        var ct = CancellationToken.None;
+        var initial = Quote(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+            Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), [Guid.NewGuid(), Guid.NewGuid()]);
+        var store = new OperationsCaseStore(db);
+        var created = await store.CreateAcceptedQuoteAsync(initial, ct);
+        var operation = await db.Cases.AsNoTracking().SingleAsync(x => x.Id == created.Id, ct);
+        var revision = System.Text.Json.Nodes.JsonNode.Parse(initial.CommercialSnapshotJson)!.AsObject();
+        revision["commercialRevision"] = initial.CommercialRevision + 1;
+        revision["incoterm"] = "EXW";
+        revision["pickupAddress"] = "Ningbo";
+        revision["historicalIdtra"] = created.Idtra;
+        revision["historicalIdtras"] = JsonSerializer.SerializeToNode(new[] { created.Idtra });
+        revision["existingBindingOnly"] = true;
+        var firstCost = revision["costLines"]!.AsArray()[0]!;
+        firstCost["unitCost"] = 125;
+        firstCost["unitSale"] = 175;
+        var accepted = initial with { CommercialRevision = initial.CommercialRevision + 1,
+            SourceEventId = Guid.NewGuid(), CommercialSnapshotJson = revision.ToJsonString() };
+        db.ChangeTracker.Clear();
+
+        var synchronized = await store.CreateAcceptedQuoteAsync(accepted, ct);
+        db.ChangeTracker.Clear();
+        await store.CreateAcceptedQuoteAsync(accepted, ct);
+        db.ChangeTracker.Clear();
+        await store.CreateAcceptedQuoteAsync(initial with { SourceEventId = Guid.NewGuid() }, ct);
+        db.ChangeTracker.Clear();
+
+        revision["historicalIdtra"] = "IDTRA999.9999999";
+        revision["historicalIdtras"] = JsonSerializer.SerializeToNode(new[] { "IDTRA999.9999999" });
+        var unmatched = await store.CreateAcceptedQuoteAsync(accepted with { SourceEventId = Guid.NewGuid(),
+            CommercialSnapshotJson = revision.ToJsonString() }, ct);
+        Assert.AreEqual(Guid.Empty, unmatched.Id);
+        Assert.AreEqual(created.Id, synchronized.Id);
+        Assert.AreEqual(created.Idtra, synchronized.Idtra);
+        Assert.AreEqual(1, await db.Cases.CountAsync(x => x.SourceQuoteId == initial.QuoteId, ct));
+        var current = await OperationsCostRevisionReference.LoadAsync(db, created.Id, ct);
+        Assert.AreEqual(accepted.CommercialRevision, current!.CommercialRevision);
+        Assert.AreEqual(accepted.CommercialRevision, await db.CaseQuoteLinks.Where(x => x.CaseId == created.Id && x.IsPrimary)
+            .Select(x => x.SnapshotVersion).SingleAsync(ct));
+        var archived = await OperationsCostRevisionReference.LoadAsync(db, created.Id, ct, initial.CommercialRevision);
+        using var original = JsonDocument.Parse(archived!.SnapshotJson);
+        using var updated = JsonDocument.Parse(current.SnapshotJson);
+        Assert.AreEqual("FOB", original.RootElement.GetProperty("incoterm").GetString());
+        Assert.AreEqual("EXW", updated.RootElement.GetProperty("incoterm").GetString());
+        Assert.AreEqual(175m, updated.RootElement.GetProperty("costLines")[0].GetProperty("unitSale").GetDecimal());
+        Assert.AreEqual(operation.OpeningDataJson, (await db.Cases.AsNoTracking().SingleAsync(x => x.Id == created.Id, ct)).OpeningDataJson);
+        Assert.AreEqual(1, await db.CaseAuditEntries.CountAsync(x => x.CaseId == created.Id &&
+            x.ActionCode == "operations.quote.revision-accepted", ct));
+    }
+
+    [TestMethod]
     public async Task ExactlyOneIdtraForRepeatedEventAndSameParentQuote()
     {
         var company=Guid.NewGuid(); var quoteId=Guid.NewGuid();var option=Guid.NewGuid();

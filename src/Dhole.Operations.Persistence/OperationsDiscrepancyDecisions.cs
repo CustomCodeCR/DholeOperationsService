@@ -13,13 +13,6 @@ public static class OperationsDiscrepancyDecisions
     public sealed record Authorization(Guid QuoteId, Guid AcceptedOptionId, Guid ReviewId, OperationsQuoteComparison.Row Row,
         int? CommercialRevision = null, long? AmendmentVersion = null, long? PricingVersion = null);
 
-    public static string Identity(OperationsQuoteComparison.Row row) => JsonSerializer.Serialize(row with
-    {
-        Label = "", ConfirmedCostIds = null, Change = null, MeasurementManual = null,
-        Current = row.Field.StartsWith("cost:", StringComparison.Ordinal)
-            ? row.Current?.Split("; motivo: ", 2, StringSplitOptions.None)[0] : row.Current
-    });
-
     private const string ChangeAction = "operations.commercial-field.changed";
     public sealed record FieldChange(string Field, string? Current, string? ReferenceFingerprint,
         OperationsQuoteComparison.ChangeSource Source, bool? ValuesChanged = null);
@@ -33,8 +26,19 @@ public static class OperationsDiscrepancyDecisions
                 current.AdditionalCost == historical.AdditionalCost && current.SourceCostId == historical.SourceCostId;
         if (current.CatalogChange is { } catalog && historical.CatalogChange is { } previousCatalog)
             return catalog == previousCatalog;
-        return Identity(current with { CostValue = historical.CostValue is null ? null : current.CostValue,
-            MeasurementValue = historical.MeasurementValue is null ? null : current.MeasurementValue }) == Identity(historical);
+        if (current.ReferenceFingerprint is not null || historical.ReferenceFingerprint is not null)
+            return current.ReferenceFingerprint == historical.ReferenceFingerprint;
+        if (current.Field.StartsWith("service:", StringComparison.Ordinal))
+            return (current.Quoted is null) == (historical.Quoted is null) &&
+                (current.Current is null) == (historical.Current is null);
+        return current.AdditionalCost == historical.AdditionalCost && current.SourceCostId == historical.SourceCostId &&
+            (current.MeasurementValue is null || historical.MeasurementValue is null || current.MeasurementValue == historical.MeasurementValue) &&
+            SameText(current.Quoted, historical.Quoted) && SameText(CostText(current.Current), CostText(historical.Current));
+
+        string? CostText(string? text) => current.Field.StartsWith("cost:", StringComparison.Ordinal)
+            ? text?.Split("; motivo: ", 2, StringSplitOptions.None)[0] : text;
+        static bool SameText(string? left, string? right) =>
+            string.Equals(left?.Trim(), right?.Trim(), StringComparison.OrdinalIgnoreCase);
     }
 
     public static string? ActorName(ClaimsPrincipal principal)

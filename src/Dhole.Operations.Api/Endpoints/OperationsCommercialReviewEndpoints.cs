@@ -927,8 +927,6 @@ public static class OperationsCommercialReviewEndpoints
             x.CaseId == operation.Id && x.QuoteId == snapshot.QuoteId && x.AcceptedOptionId == snapshot.AcceptedOptionId &&
             (x.Status == "PENDING_PRICING" || x.Status == "REVIEWING"), ct);
         if (review is null) return linked;
-        if (!linked && await db.QuoteDiscrepancyReviews.AsNoTracking().AnyAsync(x =>
-            x.CaseId == operation.Id && x.Fingerprint == review.Fingerprint, ct)) return false;
         var queued = await QueueOperationalChangeAsync(db, operation, snapshot, review, http.User, ct);
         if (queued is null)
         {
