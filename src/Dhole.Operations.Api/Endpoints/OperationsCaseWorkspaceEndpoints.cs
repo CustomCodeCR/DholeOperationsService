@@ -1045,6 +1045,9 @@ public static class OperationsCaseWorkspaceEndpoints
             }
             var data = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
             var operationalPickupEdit = input.Incoterm is null && (input.PickupLocations.HasValue || input.PickupServiceId.HasValue);
+            var pickupOnly = operationalPickupEdit && input == new UpdateOriginPlanningRequest(
+                input.ExpectedVersion, null, null, null, PickupLocations: input.PickupLocations,
+                PickupServiceId: input.PickupServiceId, GeneralEdit: input.GeneralEdit);
             var pickupRoute = dynamicStage && operationalPickupEdit
                 ? await db.RoutingExecutions.SingleOrDefaultAsync(x => x.CaseId == id, ct) : null;
             var pickupRouteWasCurrent = pickupRoute is not null &&
@@ -1331,17 +1334,6 @@ public static class OperationsCaseWorkspaceEndpoints
                         AcceptedOptionId = operation.SourceQuoteOptionId,
                         Reason = "Servicio de recolección requerido por cambio operativo a EXW.", RequestedBy = actor.Value
                     };
-                    if (operation.SourceQuoteId.HasValue && operation.SourceQuoteOptionId.HasValue)
-                    {
-                        var commercialLock = "operations-quote-discrepancy:" + id.ToString("N");
-                        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({commercialLock}, 0));", ct);
-                        var activeId = await db.QuoteDiscrepancyReviews.AsNoTracking().Where(x => x.CaseId == id &&
-                            x.QuoteId == operation.SourceQuoteId && x.AcceptedOptionId == operation.SourceQuoteOptionId &&
-                            (x.Status == "PENDING_PRICING" || x.Status == "REVIEWING"))
-                            .OrderBy(x => x.RequestedAtUtc).Select(x => (Guid?)x.Id).FirstOrDefaultAsync(ct);
-                        if (activeId.HasValue && !await db.PricingReviewRequests.AnyAsync(x => x.Id == activeId, ct))
-                            review.Id = activeId.Value;
-                    }
                     db.CaseServiceLines.Add(service);
                     db.CommercialAlerts.Add(alert);
                     db.PricingReviewRequests.Add(review);
@@ -1569,7 +1561,7 @@ public static class OperationsCaseWorkspaceEndpoints
                 OperationsAuditWriter.Case(db,id,stage.Id,actor.Value,"operations.origin.equipment-plan.updated",
                     previousData["equipmentUnits"],data["equipmentUnits"]);
             }
-            else if (!OperationsCargoDetail.PreservesEquipment(OperationsCargoDetail.Read(operation.CargoDetailJson),previousData,data))
+            else if (!pickupOnly && !OperationsCargoDetail.PreservesEquipment(OperationsCargoDetail.Read(operation.CargoDetailJson),previousData,data))
                 return Results.Conflict(new { code = "OPERATIONS_CARGO_DETAIL_EQUIPMENT_REVIEW_REQUIRED" });
             var cargoChanged = false;
             if (input.Cargo is not null)
@@ -1579,6 +1571,15 @@ public static class OperationsCaseWorkspaceEndpoints
                     actor.Value,data,http,db,access,catalog,clients,configuration,ct);
                 if (outcome.Error is not null) return outcome.Error;
                 cargoChanged = outcome.Changed;
+            }
+            if (pickupOnly)
+            {
+                // The origin editor also normalizes legacy cargo and route data. A pickup-only save
+                // must persist only the fields it owns and cannot trigger a route replacement.
+                var pickupData = (JsonObject)previousData.DeepClone();
+                foreach (var field in new[] { "pickupAddress", "pickupLocations", "requiresPickup", "services", "serviceSelections" })
+                    if (data.TryGetPropertyValue(field, out var value)) pickupData[field] = value?.DeepClone();
+                data = pickupData;
             }
             OperationsConsolidationTransportProjection.PreserveInheritedOrigin(data, previousData);
             operation.OpeningDataJson = data.ToJsonString();
@@ -1626,7 +1627,7 @@ public static class OperationsCaseWorkspaceEndpoints
             string? teamResult = null;
             try
             {
-                if (!dynamicStage) teamResult = await OperationsRouteEditCoordinator.ReconcileAsync(db, operation, stage, actor.Value,
+                if (!dynamicStage && !pickupOnly) teamResult = await OperationsRouteEditCoordinator.ReconcileAsync(db, operation, stage, actor.Value,
                     previousDestination, coverageChanged, selectedOrigin, selectedOwner,
                     OperationsCaseAccess.HasScope(http.User, "operations.assignment.manage"), eligibility, ct);
             }
@@ -1710,7 +1711,7 @@ public static class OperationsCaseWorkspaceEndpoints
                 await db.SaveChangesAsync(ct);
                 // EXW collection details can change without replacing the authorized route or approving a new service.
                 var pickupDetailsOnly = exw && operationalPickupEdit;
-                if (dynamicStage && OperationsRoutingExecutionPolicy.ModificationChangesRoute(operation,
+                if (dynamicStage && !pickupOnly && OperationsRoutingExecutionPolicy.ModificationChangesRoute(operation,
                     previousData.ToJsonString(), previousModality, previousOrigin, previousDestination,
                     pickupDetailsOnly, newPickupService?.PricingServiceId))
                 {

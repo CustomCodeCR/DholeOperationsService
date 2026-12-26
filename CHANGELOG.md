@@ -1,3 +1,7 @@
+## [1.43.13] - 2026-12-26
+
+- Concilia diferencias de la solicitud asociada a la revisión aceptada y separa la edición de recolecta de la actualización de ruta.
+
 ## [1.43.12] - 2026-12-26
 
 - Concilia solicitudes por evidencia de su propia revisión, registra recolecta EXW y reutiliza evidencia operativa para transferencias.
