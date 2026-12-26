@@ -246,13 +246,15 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
 
     private async Task ApplyAsync(Guid eventId, string eventType, string payload, CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(payload) || payload.Length > (eventType == RevisionSavedEvent ? 262144 : 32768))
+        if (string.IsNullOrWhiteSpace(payload) || payload.Length > 262144)
             throw new InvalidOperationException("Invalid Pricing review resolution payload.");
         using var doc = JsonDocument.Parse(payload);
         var decision = doc.RootElement.Deserialize<Decision>(
             new JsonSerializerOptions(JsonSerializerDefaults.Web) {
                 PropertyNameCaseInsensitive = true
             }) ?? throw new InvalidOperationException("Empty Pricing review decision.");
+        if (payload.Length > 32768 && eventType != RevisionSavedEvent && !decision.DirectFieldDecision)
+            throw new InvalidOperationException("Invalid Pricing review resolution payload.");
         var started = eventType == StartedEvent;
         if (decision.PricingReviewId == Guid.Empty ||
             decision.OperationsRequestId == Guid.Empty ||
