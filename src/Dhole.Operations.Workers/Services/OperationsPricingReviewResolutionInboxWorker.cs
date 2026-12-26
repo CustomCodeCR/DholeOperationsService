@@ -38,7 +38,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
         Guid ServiceId, Guid? QuoteId, Guid? AcceptedOptionId,
         string Status, Guid? DecidedBy, DateTimeOffset? DecidedAtUtc,
         string? DecisionReason, long Version, int? SavedRevision = null,
-        OperationsCostRevisionReference.SavedCost[]? Costs = null, string? SavedSnapshotJson = null, long AmendmentVersion = 0, bool CommerciallyAccepted = false, string[]? Fields = null, bool DirectFieldDecision = false);
+        OperationsCostRevisionReference.SavedCost[]? Costs = null, string? SavedSnapshotJson = null, long AmendmentVersion = 0, bool CommerciallyAccepted = false, string[]? Fields = null, bool DirectFieldDecision = false, OperationsQuoteComparison.Row[]? FieldEvidence = null);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -246,13 +246,15 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
 
     private async Task ApplyAsync(Guid eventId, string eventType, string payload, CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(payload) || payload.Length > (eventType == RevisionSavedEvent ? 262144 : 32768))
+        if (string.IsNullOrWhiteSpace(payload) || payload.Length > 262144)
             throw new InvalidOperationException("Invalid Pricing review resolution payload.");
         using var doc = JsonDocument.Parse(payload);
         var decision = doc.RootElement.Deserialize<Decision>(
             new JsonSerializerOptions(JsonSerializerDefaults.Web) {
                 PropertyNameCaseInsensitive = true
             }) ?? throw new InvalidOperationException("Empty Pricing review decision.");
+        if (payload.Length > 32768 && eventType != RevisionSavedEvent && !decision.DirectFieldDecision)
+            throw new InvalidOperationException("Invalid Pricing review resolution payload.");
         var started = eventType == StartedEvent;
         if (decision.PricingReviewId == Guid.Empty ||
             decision.OperationsRequestId == Guid.Empty ||
@@ -311,7 +313,8 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                 else
                     await ApplySavedRevisionAsync(db, operation, discrepancy, decision, ct);
             }
-            else if (decision.AmendmentVersion < discrepancy.AmendmentVersion)
+            else if (decision.AmendmentVersion < discrepancy.AmendmentVersion &&
+                !(decision.DirectFieldDecision && decision.FieldEvidence is { Length: > 0 }))
             {
                 logger.LogInformation("Ignoring superseded Pricing decision {EventId}", eventId);
             }
@@ -437,8 +440,11 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
         var rows = JsonSerializer.Deserialize<OperationsQuoteComparison.Row[]>(review.DifferencesJson) ?? [];
         var submittedFields = decision.Fields ?? [];
         var fields = submittedFields.ToHashSet(StringComparer.Ordinal);
+        var submitted = decision.DirectFieldDecision && decision.FieldEvidence is { Length: > 0 }
+            ? decision.FieldEvidence : rows.Where(row => fields.Contains(row.Field)).ToArray();
         if (decision.Status is not ("NO_PRICE_CHANGE_REQUIRED" or "PARTIAL_VALIDATION" or "CORRECTION_REQUESTED") ||
-            fields.Count != submittedFields.Length || fields.Any(field => !rows.Any(row => row.Field == field)))
+            fields.Count != submittedFields.Length || submitted.Length != fields.Count ||
+            !fields.SetEquals(submitted.Select(row => row.Field)))
             throw new InvalidOperationException("Invalid selected discrepancy fields.");
 
         var snapshot = await OperationsCostRevisionReference.LoadAsync(db, operation.Id, ct);
@@ -465,22 +471,23 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
             var live = comparison.Differences.ToArray();
             var unverified = rows.Where(row => !comparison.Rows.Any(current => current.Field == row.Field &&
                 current.Status is "CHANGED" or "MATCH" or "AUTHORIZED")).ToArray();
-            var selected = rows.Where(x => fields.Contains(x.Field)).ToArray();
+            var selected = submitted;
             var correction = decision.Status == "CORRECTION_REQUESTED";
             var linkedPickup = await db.PricingReviewRequests.AnyAsync(x => x.Id == review.Id && x.CaseId == operation.Id, ct);
             var blocked = linkedPickup && !decision.DirectFieldDecision && !correction && selected.Any(x =>
                 x.Field is "incoterm" or "pickupAddress" or "cost:pickup:unquoted" || x.Field.StartsWith("service:", StringComparison.Ordinal));
-            var stale = selected.Any(row => !live.Any(current =>
-                OperationsDiscrepancyDecisions.SameValue(current, row)));
+            var validFields = selected.Where(row => live.Any(current =>
+                OperationsDiscrepancyDecisions.SameValue(current, row))).Select(row => row.Field).ToHashSet(StringComparer.Ordinal);
+            var stale = validFields.Count != selected.Length;
             reason = blocked ? "La recolecta requiere una revisión comercial aceptada o una corrección operativa."
                 : stale ? "Los valores cambiaron. Se actualizaron las diferencias vigentes."
                 : correction ? OperationsReviewCorrections.Prefix + " " + decision.DecisionReason
                 : decision.DecisionReason!;
             if (reason.Length > 2000) reason = reason[..2000];
-            if (!blocked && !stale)
+            if (!blocked && (!stale || decision.DirectFieldDecision))
             {
                 comparison = await OperationsDiscrepancyDecisions.WithSourcesAsync(db, operation.Id, comparison, ct);
-                foreach (var row in comparison.Differences.Where(row => fields.Contains(row.Field)))
+                foreach (var row in comparison.Differences.Where(row => validFields.Contains(row.Field)))
                 {
                     if (!correction)
                         OperationsAuditWriter.Case(db, operation.Id, null, decision.DecidedBy!.Value,
@@ -491,7 +498,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                         outcome = decision.Status, decision.DecidedBy, decision.DecidedAtUtc, reason,
                         commercialRevision = snapshot.CommercialRevision });
                 }
-                if (!correction) live = live.Where(row => !fields.Contains(row.Field)).ToArray();
+                if (!correction) live = live.Where(row => !validFields.Contains(row.Field)).ToArray();
             }
             live = live.Concat(unverified).ToArray();
             closed = !correction && live.Length == 0 && (!linkedPickup || decision.DirectFieldDecision) && !blocked;
@@ -564,7 +571,11 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
         }
         if (discrepancy.Status is "RESOLVED_MODIFIED" or "RESOLVED_NO_PRICE_CHANGE" or "REJECTED") return;
         var snapshot = await OperationsCostRevisionReference.LoadAsync(db, operation.Id, ct);
-        var checks = snapshot is null ? Array.Empty<OperationsCostCheck>() :
+        if (snapshot?.CommercialRevision == revision && discrepancy.CommercialRevision < revision)
+            snapshot = await OperationsCostRevisionReference.LoadAsync(db, operation.Id, ct, discrepancy.CommercialRevision);
+        var canCarryCosts = snapshot is not null &&
+            await OperationsCostRevisionReference.HasUnambiguousAllocationAsync(db, operation, snapshot, ct);
+        var checks = !canCarryCosts || snapshot is null ? Array.Empty<OperationsCostCheck>() :
             await db.Set<OperationsCostCheck>().AsNoTracking().Where(x => x.CaseId == operation.Id &&
                 x.SnapshotId == snapshot.Id && x.CommercialRevision == snapshot.CommercialRevision).ToArrayAsync(ct);
         var proposals = await db.CaseServiceLines.Where(x => x.CaseId == operation.Id &&
@@ -574,7 +585,6 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
         var reason = $"Revisión {revision} guardada; conciliación pendiente por diferencias o asignación no verificadas.";
         var reconciledCosts = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var matched = decision.CommerciallyAccepted && snapshot is not null && operation.Status is not ("CANCELLED" or "COMPLETED") &&
-            await OperationsCostRevisionReference.HasUnambiguousAllocationAsync(db, operation, snapshot, ct) &&
             !string.IsNullOrWhiteSpace(decision.SavedSnapshotJson) &&
             OperationsCostRevisionReference.TryBuildSavedSnapshot(operation, snapshot, discrepancy, revision,
                 decision.Costs!, checks, decision.SavedSnapshotJson, out referenceJson, out reason,
@@ -664,7 +674,8 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                       current.Rows.Any(x => x.Field == row.Field && x.Status == "MATCH")
                     : current.Rows.Any(x => x.Field == row.Field && x.Status == "MATCH") ||
                       (row.Field.StartsWith("service:", StringComparison.Ordinal) &&
-                       Guid.TryParse(row.Field[8..], out var serviceId) && acceptedServices.Contains(serviceId) == (row.Current is not null));
+                       Guid.TryParse(row.Field[8..], out var serviceId) && acceptedServices.Contains(serviceId) == (row.Current is not null) &&
+                       !current.Differences.Any(x => x.Field == row.Field));
                 if (verified)
                     reconciled.Add(new { row.Field, row.Label, row.Quoted, row.Current, row.Change,
                         outcome = "RESOLVED_MODIFIED", decision.DecidedBy, decision.DecidedAtUtc, savedRevision = revision });
@@ -672,8 +683,10 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                     !current.Rows.Any(x => x.Field == row.Field && x.Status == "AUTHORIZED"))
                     residual.Add(row);
             }
-            var pickupVerified = !linkedPickup || newCosts.Values.Any(OperationsCostRevisionReference.IsPickup) &&
-                !residual.Any(x => x.Field is "incoterm" or "pickupAddress" or "cost:pickup:unquoted");
+            var requiresPickup = OperationsCostRevisionReference.RequiresPickup(operation);
+            var pickupVerified = !linkedPickup || !residual.Any(x => x.Field is "incoterm" or "pickupAddress" or "cost:pickup:unquoted") &&
+                (!requiresPickup || newCosts.Values.Any(OperationsCostRevisionReference.IsPickup) ||
+                    current.Rows.Any(x => x.Field == "cost:pickup:unquoted" && x.Status == "AUTHORIZED"));
             closed = residual.Count == 0 && pickupVerified;
             reason = closed ? $"Revisión {revision} conciliada con el IDTRA vigente."
                 : $"Revisión {revision} sincronizada. Quedan diferencias por resolver.";
@@ -733,6 +746,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
             JsonSerializer.Serialize(new { decision.PricingReviewId, decision.OperationsRequestId,
                 decision.CaseId, decision.CompanyId, review.QuoteId, review.AcceptedOptionId,
                 decision.Version, savedRevision = decision.SavedRevision, matched, reason, outcome, evidenceJson, resolutions,
+                directFieldDecision = decision.DirectFieldDecision,
                 amendmentVersion = review.AmendmentVersion }),
             $"operations-review:{review.Id:D}:{decision.Version}"));
     }
