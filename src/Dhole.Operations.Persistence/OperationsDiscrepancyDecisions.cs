@@ -51,7 +51,8 @@ public static class OperationsDiscrepancyDecisions
             if (SameText(left, right)) return true;
             var a = Quantity(left);
             var b = Quantity(right);
-            return a.HasValue && a == b;
+            return a is { } first && b is { } second && first.Unit == second.Unit &&
+                Math.Round(first.Amount, 6) == Math.Round(second.Amount, 6);
 
             static (decimal Amount, string Unit)? Quantity(string? text)
             {
@@ -125,8 +126,7 @@ public static class OperationsDiscrepancyDecisions
         foreach (var row in after)
         {
             var old = before[row.Field].FirstOrDefault();
-            if (old?.Current == row.Current && old?.ReferenceFingerprint == row.ReferenceFingerprint &&
-                old?.MeasurementValue == row.MeasurementValue) continue;
+            if (old is not null && SameValue(old, row)) continue;
             var source = new OperationsQuoteComparison.ChangeSource(actor, teamId, team, stage,
                 DateTimeOffset.UtcNow, old?.Current, stageId, ActorName(principal), Reason: reason);
             OperationsAuditWriter.Case(db, operation.Id, null, actor, ChangeAction,

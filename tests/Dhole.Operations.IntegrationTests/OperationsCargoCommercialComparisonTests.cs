@@ -53,7 +53,9 @@ public sealed class OperationsCargoCommercialComparisonTests
             shipmentMode=mode,equipment=new[]{new { equipmentCode="40HC",quantity=1 }},
             cargo=new { weightKg=20000,volumeCbm=3,packages=10,overweightThresholdKg=21500,overweightUnits=0 } })};
         var result=OperationsQuoteComparison.Compare(operation,snapshot);
-        Assert.IsFalse(result.Rows.Any(x=>x.Field is "packageCount" or "weightValue" or "volumeValue" or "cargoDescription"));
+        foreach (var field in new[] { "packageCount", "weightValue", "volumeValue" })
+            Assert.AreEqual("INFORMATIONAL", result.Rows.Single(x => x.Field == field).Status);
+        Assert.IsFalse(result.Differences.Any(x => x.Field is "packageCount" or "weightValue" or "volumeValue"));
         Assert.AreEqual("CHANGED",result.Rows.Single(x=>x.Field=="cargoOverweightUnits").Status);
         Assert.AreEqual("MATCH",result.Rows.Single(x=>x.Field=="equipment").Status);
     }

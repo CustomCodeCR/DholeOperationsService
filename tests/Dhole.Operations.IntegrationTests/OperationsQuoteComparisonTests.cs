@@ -19,13 +19,23 @@ public sealed class OperationsQuoteComparisonTests
     }
 
     [TestMethod]
+    [DataRow("packageCount", "155 bultos", "155.00 BULTO", "156 BULTOS")]
+    [DataRow("volumeValue", "119.408 CBM", "119,4080 m³", "119.409 CBM")]
+    public void CommercialDecisionComparesNormalizedCargo(string field, string value, string formatted, string changed)
+    {
+        var row = new OperationsQuoteComparison.Row(field, field, value, value, "CHANGED");
+        Assert.IsTrue(OperationsDiscrepancyDecisions.SameValue(row, row with { Quoted = formatted, Current = formatted }));
+        Assert.IsFalse(OperationsDiscrepancyDecisions.SameValue(row, row with { Current = changed }));
+    }
+
+    [TestMethod]
     public void AcceptedRevisionComparesAgainstNewerOperationalValuesAndKeepsOriginalSnapshot()
     {
         var snapshot = new OperationsAcceptedQuoteSnapshot {
             CaseId = Guid.NewGuid(), QuoteId = Guid.NewGuid(), AcceptedOptionId = Guid.NewGuid(),
-            CommercialRevision = 1, SnapshotJson = """{"shipmentMode":"Fcl","cargo":{"weightKg":18000},"costLines":[]}"""
+            CommercialRevision = 1, SnapshotJson = """{"shipmentMode":"Lcl","cargo":{"weightKg":18000},"costLines":[]}"""
         };
-        var operation = new OperationsCase { Id = snapshot.CaseId, ModalityCode = "FCL",
+        var operation = new OperationsCase { Id = snapshot.CaseId, ModalityCode = "LCL",
             OpeningDataJson = """{"actualWeightValue":27000,"actualWeightUnit":"KG"}""" };
         var comparison = OperationsQuoteComparison.Compare(operation, snapshot);
         var review = new OperationsQuoteDiscrepancyReview { CaseId = snapshot.CaseId, QuoteId = snapshot.QuoteId,
@@ -33,7 +43,7 @@ public sealed class OperationsQuoteComparisonTests
             DifferencesJson = System.Text.Json.JsonSerializer.Serialize(comparison.Differences) };
         var accepted = System.Text.Json.JsonSerializer.Serialize(new {
             quoteId = snapshot.QuoteId, acceptedOptionId = snapshot.AcceptedOptionId, commercialRevision = 2,
-            shipmentMode = "Fcl", cargo = new { weightKg = 23000m }, costLines = Array.Empty<object>()
+            shipmentMode = "Lcl", cargo = new { weightKg = 23000m }, costLines = Array.Empty<object>()
         });
         Assert.IsTrue(OperationsCostRevisionReference.TryBuildSavedSnapshot(operation, snapshot, review, 2, [], [],
             accepted, out var reference, out var reason, commerciallyAccepted: true,
@@ -67,7 +77,7 @@ public sealed class OperationsQuoteComparisonTests
     public void AcceptedSnapshotIsIndependentOfOperationalChanges()
     {
         var snapshot = new OperationsAcceptedQuoteSnapshot {
-            CommercialRevision = 2, SnapshotJson = """{"shipmentMode":"Lcl","incoterm":"FOB","route":{"polName":"Miami","poeName":"Moín","podName":"San José"},"cargo":{"weightKg":100,"volumeCbm":1,"packages":5}}"""
+            CommercialRevision = 2, SnapshotJson = """{"shipmentMode":"Lcl","incoterm":"FOB","route":{"polName":"Miami","poeName":"Moín","podName":"San José"},"cargo":{"weightKg":100,"volumeCbm":1,"packages":5},"costLines":[{"chargeBasis":"PerPackage"}]}"""
         };
         var operation = new OperationsCase {
             ModalityCode = "LCL", OpeningDataJson = """{"incoterm":"FOB","pol":"Miami","poe":"Moín","pod":"San José","weightValue":220.46226218,"weightUnit":"LB","volumeValue":1,"volumeUnit":"CBM","packageCount":7}"""
@@ -541,13 +551,13 @@ public sealed class OperationsQuoteComparisonTests
         var surchargeId = Guid.NewGuid();
         var snapshot = new OperationsAcceptedQuoteSnapshot {
             CaseId = Guid.NewGuid(), QuoteId = Guid.NewGuid(), AcceptedOptionId = Guid.NewGuid(),
-            CommercialRevision = 1, SnapshotJson = """{"shipmentMode":"Fcl","cargo":{"weightKg":18000},"costLines":[]}"""
+            CommercialRevision = 1, SnapshotJson = """{"shipmentMode":"Fcl","cargo":{"weightKg":18000,"overweight":false},"costLines":[]}"""
         };
         var operation = new OperationsCase { Id = snapshot.CaseId, ModalityCode = "FCL",
-            OpeningDataJson = """{"actualWeightValue":23000,"actualWeightUnit":"KG"}""" };
+            OpeningDataJson = """{"actualWeightValue":23000,"actualWeightUnit":"KG","overweight":true}""" };
         var checks = Array.Empty<OperationsCostCheck>();
         var comparison = OperationsQuoteComparison.WithCostChecks(OperationsQuoteComparison.Compare(operation, snapshot), snapshot, checks);
-        Assert.IsTrue(comparison.Differences.Any(), "The changed weight must be detected");
+        Assert.IsTrue(comparison.Differences.Any(), "The confirmed overweight condition must be detected");
         var review = new OperationsQuoteDiscrepancyReview { CaseId = snapshot.CaseId, QuoteId = snapshot.QuoteId,
             AcceptedOptionId = snapshot.AcceptedOptionId, CommercialRevision = 1, Fingerprint = comparison.Fingerprint };
         var approved = System.Text.Json.JsonSerializer.Serialize(new {
