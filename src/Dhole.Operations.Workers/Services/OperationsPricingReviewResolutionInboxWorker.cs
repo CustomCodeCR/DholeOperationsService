@@ -755,6 +755,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
             JsonSerializer.Serialize(new { decision.PricingReviewId, decision.OperationsRequestId,
                 decision.CaseId, decision.CompanyId, review.QuoteId, review.AcceptedOptionId,
                 decision.Version, savedRevision = decision.SavedRevision, matched, reason, outcome, evidenceJson, resolutions,
+                directFieldDecision = decision.DirectFieldDecision,
                 amendmentVersion = review.AmendmentVersion }),
             $"operations-review:{review.Id:D}:{decision.Version}"));
     }
