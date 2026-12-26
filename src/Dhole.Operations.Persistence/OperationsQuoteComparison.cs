@@ -215,7 +215,7 @@ public static class OperationsQuoteComparison
             @"\b(EXW|FCA|FAS|FOB|CFR|CIF|CPT|CIP|DAP|DPU|DDP)\b");
         return match.Success ? match.Value : null;
     }
-    private static string? Term(JsonElement e, IReadOnlyDictionary<string, string>? incoterms)
+    public static string? Term(JsonElement e, IReadOnlyDictionary<string, string>? incoterms)
     {
         // A verified persisted identity takes precedence over a stale display name.
         foreach (var key in new[] { "incoterm", "incotermId", "incotermCode", "incotermCatalogCode" })

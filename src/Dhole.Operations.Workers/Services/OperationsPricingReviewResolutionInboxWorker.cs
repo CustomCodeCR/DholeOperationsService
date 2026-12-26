@@ -754,10 +754,6 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
         var closed = false;
         if (matched && snapshot is not null)
         {
-            var before = OperationsQuoteComparison.WithCostChecks(
-                OperationsQuoteComparison.Compare(operation, snapshot, proposals, incoterms), snapshot, checks);
-            before = await OperationsDiscrepancyDecisions.ExcludeAuthorizedAsync(db, snapshot, before, ct);
-            before = await OperationsDiscrepancyDecisions.WithSourcesAsync(db, operation.Id, before, ct);
             if (discrepancy.ReconciledRevision.HasValue && discrepancy.ReconciledRevision < revision)
                 OperationsAuditWriter.Case(db, operation.Id, null, decision.DecidedBy,
                     OperationsCostRevisionReference.ReferenceHistoryAction, null,
@@ -837,9 +833,10 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
             var current = OperationsQuoteComparison.WithCostChecks(
                 OperationsQuoteComparison.Compare(operation, updated, proposals, incoterms), updated, carried);
             current = await OperationsDiscrepancyDecisions.ExcludeAuthorizedAsync(db, updated, current, ct);
-            var residual = current.Differences.ToList();
             var submitted = JsonSerializer.Deserialize<OperationsQuoteComparison.Row[]>(discrepancy.DifferencesJson) ?? [];
-            foreach (var row in before.Differences.Concat(submitted).DistinctBy(x => x.Field))
+            var pendingByField = current.Differences.ToDictionary(x => x.Field, StringComparer.Ordinal);
+            var residual = new List<OperationsQuoteComparison.Row>();
+            foreach (var row in submitted.DistinctBy(x => x.Field))
             {
                 var verified = current.Rows.Any(x => x.Field == row.Field && x.Status == "MATCH") ||
                     (row.Field.StartsWith("cost:", StringComparison.Ordinal) && savedCosts.ContainsKey(row.Field[5..])) ||
@@ -849,15 +846,14 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                 if (verified)
                     reconciled.Add(new { row.Field, row.Label, row.Quoted, row.Current, row.Change,
                         outcome = "RESOLVED_MODIFIED", decision.DecidedBy, decision.DecidedAtUtc, savedRevision = revision });
-                else if (!residual.Any(x => x.Field == row.Field) &&
-                    !current.Rows.Any(x => x.Field == row.Field && x.Status is "AUTHORIZED" or "INFORMATIONAL"))
-                    residual.Add(row);
+                else if (!current.Rows.Any(x => x.Field == row.Field && x.Status is "AUTHORIZED" or "INFORMATIONAL"))
+                    residual.Add(pendingByField.GetValueOrDefault(row.Field, row));
             }
             var requiresPickup = OperationsCostRevisionReference.RequiresPickup(operation);
             var pickupVerified = !linkedPickup || !residual.Any(x => x.Field is "incoterm" or "pickupAddress" or "cost:pickup:unquoted") &&
                 (!requiresPickup || newCosts.Values.Any(OperationsCostRevisionReference.IsPickup) ||
                     current.Rows.Any(x => x.Field == "cost:pickup:unquoted" && x.Status == "AUTHORIZED"));
-            closed = residual.Count == 0 && pickupVerified;
+            closed = submitted.Length > 0 && residual.Count == 0 && pickupVerified;
             reason = closed ? $"Revisión {revision} conciliada con el IDTRA vigente."
                 : $"Revisión {revision} sincronizada. Quedan diferencias por resolver.";
             if (closed || residual.Count > 0)
@@ -878,6 +874,8 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
         db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.pricing-review.resolved.v1",
             JsonSerializer.Serialize(new { caseId = operation.Id, reviewId = discrepancy.Id,
                 discrepancy.Status, version = operation.Version })));
+        db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
+            JsonSerializer.Serialize(new { caseId = operation.Id, version = operation.Version })));
         EnqueueResult(db, discrepancy, decision, closed, reason, "RESOLVED_MODIFIED", evidence, reconciled);
     }
 

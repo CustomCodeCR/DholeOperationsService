@@ -87,7 +87,7 @@ public static class OperationsRoutingExecutionEndpoints
             foreach (var stage in stages)
             {
                 if (!await access.CanAccessRoutingStageAsync(stage,http.User,false,ct)) continue;
-                var checks = ReadChecks(stage);
+                var checks = await ChecksWithOperationalEvidenceAsync(db, stage, ct);
                 var canEdit = await access.CanAccessRoutingStageAsync(stage,http.User,true,ct);
                 var executable = canEdit && route.State == "ACTIVE" && !requiresReview && stage.TeamId is Guid team &&
                     await OperationsRoutingExecutionStore.TeamsValidAsync(db, operation.CompanyId, [team], ct);
@@ -139,6 +139,36 @@ public static class OperationsRoutingExecutionEndpoints
         return actor.HasValue && Has(http, "operations.assignment.manage") &&
             (OperationsCaseAccess.IsSystemAdministrator(http.User) || await access.IsCaseLeadershipAsync(stage.CaseId, http.User, ct) ||
              await db.TeamMembers.AnyAsync(m => m.TeamId == stage.TeamId && m.UserId == actor && m.IsSupervisor, ct));
+    }
+
+    private static async Task<RoutingExecutionCheck[]> ChecksWithOperationalEvidenceAsync(
+        OperationsDbContext db, OperationsRoutingExecutionStage stage, CancellationToken ct)
+    {
+        var checks = ReadChecks(stage);
+        if (stage.Status is not ("READY" or "IN_PROGRESS")) return checks;
+        var pending = checks.Where(c => !c.TransitionOnly && !c.RequiresActual && !c.CompletedBy.HasValue)
+            .Select(c => c.Code).ToArray();
+        var tasks = await db.CaseTasks.AsNoTracking().Where(t => t.CaseId == stage.CaseId &&
+            t.CaseStageId == stage.Id && (t.OwnerTeamId == null || t.OwnerTeamId == stage.TeamId) &&
+            t.RuleCode != null && pending.Contains(t.RuleCode) && t.Status == "COMPLETED" && t.CompletedAtUtc.HasValue)
+            .ToDictionaryAsync(t => t.RuleCode!, ct);
+        var plan = JsonSerializer.Deserialize<DynamicRoutingStage>(stage.PlanJson);
+        var now = DateTimeOffset.UtcNow;
+        var arrival = plan?.LegId is Guid legId && stage.Kind is ("TRANSIT" or "REGIONAL")
+            ? await db.ItineraryLegs.AsNoTracking().Where(l => l.CaseId == stage.CaseId && l.Id == legId &&
+                l.Status == "COMPLETED" && l.ActualArrivalAtUtc <= now).Select(l => l.ActualArrivalAtUtc).SingleOrDefaultAsync(ct)
+            : null;
+        return checks.Select(check =>
+        {
+            if (check.CompletedBy.HasValue) return check;
+            if (check.Code is ("ROUTE_ARRIVAL" or "TRANSIT_TRACKING") && arrival.HasValue)
+                return check with { CompletedBy = Guid.Empty, CompletedAt = arrival,
+                    ActualAt = check.RequiresActual ? arrival : null, Evidence = "ITINERARY_ACTUAL_ARRIVAL" };
+            return tasks.TryGetValue(check.Code, out var task)
+                ? check with { CompletedBy = task.CompletedBy ?? Guid.Empty, CompletedAt = task.CompletedAtUtc,
+                    Evidence = "OPERATIONAL_CHECKLIST:" + task.Id.ToString("D") }
+                : check;
+        }).ToArray();
     }
 
     private static async Task<string[]> TransferBlockersAsync(OperationsDbContext db, OperationsCase operation,
@@ -215,6 +245,7 @@ public static class OperationsRoutingExecutionEndpoints
             }
             else
             {
+                checks = await ChecksWithOperationalEvidenceAsync(db, stage, ct);
                 var pending = await TransferBlockersAsync(db, operation, stage, checks, ct);
                 if (pending.Length > 0)
                     return pending[0] is OperationsTransitCommercialGate.CommercialPending or OperationsTransitCommercialGate.CostsPending or
