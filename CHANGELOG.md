@@ -1,3 +1,7 @@
+## [1.43.2] - 2026-12-25
+
+- Admite la validación individual sin cambio de tarifa con conciliación auditada de Operations.
+
 ## [1.43.0] - 2026-12-25
 
 - Valida costos exigibles por etapa y tramo en traspasos y cierre, con responsabilidad y autorizaciones vigentes.
