@@ -59,6 +59,31 @@ public static class OperationsCostRevisionReference
             SameCode(historical, saved.CurrencyCatalogCode) ||
             SameCode(historical, saved.CurrencyCatalogId?.ToString("D"))));
 
+    /// <summary>Restore only missing, independently identified agent lines from the same accepted revision.</summary>
+    public static string? RecoverAgentCosts(string snapshot, string replay)
+    {
+        if (JsonNode.Parse(snapshot) is not JsonObject current || JsonNode.Parse(replay) is not JsonObject incoming ||
+            current["costLines"] is not JsonArray lines || incoming["costLines"] is not JsonArray source)
+            return null;
+        foreach (var key in new[] { "quoteId", "acceptedOptionId", "commercialRevision" })
+            if (current[key] is null || !JsonNode.DeepEquals(current[key], incoming[key])) return null;
+        var ids = OperationsCommercialSnapshotReader.Costs(snapshot, false)
+            .Select(row => row.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var added = false;
+        var candidates = OperationsCommercialSnapshotReader.Costs(replay, false)
+            .GroupBy(row => row.Id, StringComparer.OrdinalIgnoreCase)
+            .Where(group => group.Count() == 1).Select(group => group.Single())
+            .Where(row => SameCode(row.CostDetailType, "AgentCharge") && OperationsCostResponsibility.ValidLine(row));
+        foreach (var row in candidates)
+        {
+            if (!ids.Add(row.Id)) continue;
+            var item = source.OfType<JsonObject>().Single(line => SameCode(line["rateDetailId"]?.ToString(), row.Id));
+            lines.Add(item.DeepClone());
+            added = true;
+        }
+        return added ? current.ToJsonString() : null;
+    }
+
     public static async Task<OperationsAcceptedQuoteSnapshot?> LoadAsync(OperationsDbContext db, Guid caseId,
         CancellationToken ct, int? revision = null)
     {
@@ -85,8 +110,11 @@ public static class OperationsCostRevisionReference
         }
         // Retain the real snapshot ID: historical cost checks refer to it by FK,
         // with the commercial reference revision providing independent identity.
+        var referenceJson = reference.ReconciledSnapshotJson!;
+        if (reference.ReconciledRevision == accepted.CommercialRevision)
+            referenceJson = RecoverAgentCosts(referenceJson, accepted.SnapshotJson) ?? referenceJson;
         accepted.CommercialRevision = reference.ReconciledRevision!.Value;
-        accepted.SnapshotJson = reference.ReconciledSnapshotJson!;
+        accepted.SnapshotJson = referenceJson;
         return accepted;
     }
 
@@ -214,7 +242,7 @@ public static class OperationsCostRevisionReference
         var previous = OperationsCommercialSnapshotReader.Costs(historicalSnapshot, false)
             .Where(line => SameCode(line.Id, check.LineId)).ToArray();
         return previous is [var original] && original.CostAmount == check.QuotedAmount &&
-            SameCode(original.CurrencyCode, check.CurrencyCode) && original.Quantity == accepted.Quantity &&
+            SameCode(original.CurrencyCode, requested.QuotedCurrencyCode ?? check.CurrencyCode) && original.Quantity == accepted.Quantity &&
             SameCostIdentity(original with { ServiceId = original.ServiceId ?? accepted.ServiceId }, accepted) &&
             (!SameCode(original.ChargeBasis, "PerContainer") || SameCostEquipment(historicalSnapshot, acceptedSnapshot));
     }
@@ -414,7 +442,9 @@ public static class OperationsCostRevisionReference
                 if (original is null || acceptedLine is null || !proposed.TryGetValue(id, out var saved) || !ValidSaved(saved) ||
                     check.Status != "CHANGED" || check.QuotedAmount != original.CostAmount ||
                     check.ActualAmount != saved.CostAmount || !SameCurrency(check.CurrencyCode, saved) ||
-                    !SameCurrency(original.CurrencyCode, saved) || (!useAcceptedReference && original.Quantity != saved.Quantity) ||
+                    (!SameCurrency(original.CurrencyCode, saved) &&
+                        (!useAcceptedReference || !SameCode(original.CurrencyCode, change.CostValue?.QuotedCurrencyCode))) ||
+                    (!useAcceptedReference && original.Quantity != saved.Quantity) ||
                     !SameCostIdentity(original, acceptedLine) ||
                     (!sameEquipment && SameCode(original.ChargeBasis, "PerContainer"))) return false;
                 var item = lines.OfType<JsonObject>().SingleOrDefault(x => SameCode(x["rateDetailId"]?.ToString(), id));

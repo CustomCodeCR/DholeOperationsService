@@ -8,23 +8,24 @@ namespace Dhole.Operations.Api.Endpoints;
 
 internal static class OperationsCostAccess
 {
-    internal static Task<(OperationsCostResponsibility.Stage[] Stages, DynamicRoutingSegment[] Segments)> LoadAsync(
+    internal static async Task<(OperationsCostResponsibility.Stage[] Stages, DynamicRoutingSegment[] Segments)> LoadAsync(
         OperationsDbContext db, OperationsCase operation, HttpContext http, OperationsCaseAccess access, CancellationToken ct)
     {
         var actor = OperationsCaseAccess.UserId(http.User);
         var canWrite = OperationsCaseAccess.HasScope(http.User, "operations.cost.validate") &&
             operation.Status is not ("CANCELLED" or "COMPLETED") && actor.HasValue;
-        Task<bool> OwnsTeam(Guid? team) => db.TeamMembers.AsNoTracking().AnyAsync(m =>
-            m.TeamId == team && m.UserId == actor &&
-            m.Team.CompanyId == operation.CompanyId && m.Team.IsActive && m.IsAvailable, ct);
-        return OperationsCostResponsibility.LoadAsync(db, operation, ct,
-            async row => canWrite && await OwnsTeam(row.TeamId) &&
-                (await access.CanAccessRoutingStageAsync(row, http.User, true, ct) ||
-                    row.Status == "COMPLETED" && await access.CanAccessRoutingStageAsync(row, http.User, false, ct) &&
-                    OperationsCaseAccess.HasScope(http.User, row.Kind == "ORIGIN" ? "operations.origin.update" :
-                        row.Kind is "TRANSIT" or "REGIONAL" ? "operations.transit.update" : "operations.destination.update")),
-            async (row, kind) => canWrite && OperationsCaseAccess.HasScope(http.User, $"operations.{kind.ToLowerInvariant()}.update") &&
-                await OwnsTeam(row.TeamId) && await access.CanReadStageInstanceAsync(operation.Id, row.Id, http.User, ct) &&
-                (row.Status == "COMPLETED" || await access.CanEditAssignedStageAsync(row.Id, http.User, ct)));
+        var leadership = canWrite && await access.CanValidateAllCostsAsync(operation.Id, http.User, ct);
+        var members = db.TeamMembers.AsNoTracking().Where(m => m.UserId == actor &&
+            m.Team.CompanyId == operation.CompanyId && m.Team.IsActive);
+        return await OperationsCostResponsibility.LoadAsync(db, operation, ct,
+            async row => canWrite && row.Status is ("READY" or "IN_PROGRESS" or "COMPLETED") &&
+                await access.CanAccessRoutingStageAsync(row, http.User, false, ct) &&
+                (leadership || await members.AnyAsync(m => m.TeamId == row.TeamId &&
+                    (row.AssigneeId == actor || m.IsSupervisor && m.IsAvailable), ct)),
+            async (row, kind) => canWrite && row.Status is ("READY" or "IN_PROGRESS" or "COMPLETED") &&
+                await access.CanReadStageInstanceAsync(operation.Id, row.Id, http.User, ct) &&
+                (leadership || OperationsCaseAccess.HasScope(http.User, $"operations.{kind.ToLowerInvariant()}.update") &&
+                    await members.AnyAsync(m => m.TeamId == row.TeamId, ct) &&
+                    (row.Status == "COMPLETED" || await access.CanEditAssignedStageAsync(row.Id, http.User, ct))));
     }
 }

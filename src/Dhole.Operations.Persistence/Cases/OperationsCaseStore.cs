@@ -17,7 +17,7 @@ namespace Dhole.Operations.Persistence.Cases;
 public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssignmentEligibility? eligibility = null,
     IOperationsRouteCountryResolver? routeCountries = null, IConfiguration? configuration = null) : IOperationsCaseStore
 {
-    private async Task<bool> RecoverHistoricalQuoteDocumentsAsync(OperationsCase target,
+    private async Task<bool> RecoverHistoricalQuoteReferencesAsync(OperationsCase target,
         CreateAcceptedQuoteCaseCommand input, CancellationToken ct)
     {
         if (target.AccountId != input.AccountId || target.CompanyId != input.CompanyId ||
@@ -34,11 +34,19 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             .Concat(stored.RecoveredDocumentStorageIds).ToHashSet();
         var added = OperationsQuoteDocumentReferences.Read(input.CommercialSnapshotJson)
             .Where(id => known.Add(id)).ToArray();
-        if (added.Length == 0) return false;
-        stored.RecoveredDocumentStorageIds = stored.RecoveredDocumentStorageIds.Concat(added).ToArray();
+        if (added.Length > 0)
+        {
+            stored.RecoveredDocumentStorageIds = stored.RecoveredDocumentStorageIds.Concat(added).ToArray();
+            OperationsAuditWriter.Case(db, target.Id, null, input.ActorUserId,
+                "operations.quote.documents.recovered", null,
+                new { input.QuoteId, input.AcceptedOptionId, input.SourceEventId, count = added.Length });
+        }
+        var recovered = OperationsCostRevisionReference.RecoverAgentCosts(stored.SnapshotJson, input.CommercialSnapshotJson);
+        if (recovered is null) return added.Length > 0;
         OperationsAuditWriter.Case(db, target.Id, null, input.ActorUserId,
-            "operations.quote.documents.recovered", null,
-            new { input.QuoteId, input.AcceptedOptionId, input.SourceEventId, count = added.Length });
+            "operations.quote.agent-costs.recovered", null,
+            new { input.QuoteId, input.AcceptedOptionId, input.SourceEventId, input.CommercialRevision });
+        stored.SnapshotJson = recovered;
         return true;
     }
 
@@ -526,6 +534,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                     "Inbox event exists without an accepted quote Operations case.");
             // Repair a lost primary link only from the original immutable acceptance.
             // The quote lock and case lock serialize this with manual link changes.
+            await OperationsChecklistSynchronizer.LockAsync(db, previous.Id, ct);
             var existingCaseLock = "operations-quote-link:" + previous.Id.ToString("N");
             await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({existingCaseLock}, 0));", ct);
             var existingCase = (await db.Cases.FromSqlInterpolated(
@@ -591,7 +600,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             if (!processed && historicalNumber.HasValue && !multi && explicitIds.Count == 1 && previous.SequenceNumber == historicalNumber.Value)
             {
                 var target = await db.Cases.SingleAsync(x => x.Id == previous.Id, ct);
-                if (await RecoverHistoricalQuoteDocumentsAsync(target, input, ct))
+                if (await RecoverHistoricalQuoteReferencesAsync(target, input, ct))
                 {
                     target.Version++;
                     target.UpdatedAtUtc = DateTimeOffset.UtcNow;

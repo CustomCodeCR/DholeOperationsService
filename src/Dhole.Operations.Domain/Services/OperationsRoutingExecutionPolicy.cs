@@ -31,7 +31,7 @@ public static class OperationsRoutingExecutionPolicy
         var previous = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(previousOpening));
         var current = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
         return RouteFields.Concat(["operationDirection", "operationType", "entryCountryCode", "serviceSelections", "polCatalogCode", "poeCatalogCode", "podCatalogCode", "incotermId",
-                "incotermCode", "incotermCatalogCode", "equipment"]).Except(["services", "serviceSelections"]).Any(field =>
+                "incotermCode", "incotermCatalogCode"]).Except(["services", "serviceSelections"]).Any(field =>
             !(pickupDetailsOnly && field is ("pickupAddress" or "pickupLocations")) &&
             !JsonNode.DeepEquals(previous[field], current[field])) ||
             !ServiceKeys(previous).SetEquals(ServiceKeys(current)

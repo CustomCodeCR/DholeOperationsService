@@ -93,7 +93,7 @@ public static class OperationsCostResponsibility
             "DESTINATIONCHARGE" or "DELIVERY" or "DELIVERYCHARGE" => "DESTINATION",
             _ => role switch { "POL" => "ORIGIN", "POD" => "DESTINATION", _ => null }
         };
-        var possible = stages.Where(s => !string.IsNullOrWhiteSpace(s.Country)).ToArray();
+        var possible = stages.ToArray();
         var linked = possible.Where(s => s.Kind == "HUB" &&
             (line.ServiceId.HasValue && s.ServiceId == line.ServiceId || line.LocationId.HasValue && s.LocationId == line.LocationId)).ToArray();
         var legs = segments.Where(s => (!line.FromLocationId.HasValue || s.FromLocationId == line.FromLocationId) &&
@@ -103,7 +103,7 @@ public static class OperationsCostResponsibility
         var portOfEntryCost = role == "POE" && kind is null && !freight;
         var localDestination = destination.Where(s => s.LocationId.HasValue &&
             (s.LocationId == line.ToLocationId || (kind == "DESTINATION" && role is ("POE" or null or "ANY") || portOfEntryCost) &&
-                segments.Any(leg => leg.ToCountry == s.Country && leg.ToLocationId == line.LocationId &&
+                segments.Any(leg => s.Country is not null && leg.ToCountry == s.Country && leg.ToLocationId == line.LocationId &&
                     (leg.Id == s.SegmentId || leg.ToLocationId == s.LocationId ||
                         s.SegmentId is null && destination.Count(other => other.Country == s.Country) == 1)))).ToArray();
         var verifiedDestination = linked.Length == 0 && localDestination.Length == 1 &&

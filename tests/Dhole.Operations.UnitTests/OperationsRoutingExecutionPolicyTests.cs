@@ -19,6 +19,20 @@ public sealed class OperationsRoutingExecutionPolicyTests
     }
 
     [TestMethod]
+    public void RecordingFclEquipmentOnAnExistingRouteDoesNotRequireReplanning()
+    {
+        const string before = """
+            {"incoterm":"EXW","transportType":"MARITIME","shipmentType":"FCL","poe":"Caldera","equipment":[{"equipmentType":"40 High Cube","quantity":1}]}
+            """;
+        var operation = new OperationsCase { ModalityCode = "FCL", OpeningDataJson = """
+            {"incoterm":"EXW","transportType":"MARITIME","shipmentType":"FCL","poe":"Caldera","equipment":[{"equipmentType":"40HC","quantity":1}],"equipmentUnits":[{"containerNumber":"TEST1234567"}]}
+            """ };
+        Assert.IsFalse(OperationsRoutingExecutionPolicy.ModificationChangesRoute(operation, before, "FCL", null, null));
+        operation.OpeningDataJson = operation.OpeningDataJson.Replace("Caldera", "Moín", StringComparison.Ordinal);
+        Assert.IsTrue(OperationsRoutingExecutionPolicy.ModificationChangesRoute(operation, before, "FCL", null, null));
+    }
+
+    [TestMethod]
     public void RecalculationKeepsCompletedChecksAndIntroducesNewRequirements()
     {
         var completed = new RoutingExecutionCheck("OLD", "Previous", true, false, false, CompletedBy: Guid.NewGuid());

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Dhole.Operations.Api.Security;
+using Dhole.Operations.Api.Integrations;
 using Dhole.Operations.Domain.Models;
 using Dhole.Operations.Domain.Services;
 using Dhole.Operations.Persistence;
@@ -18,7 +19,7 @@ public static class OperationsCostCheckEndpoints
     public sealed record AdditionalCostInput(string Description, string SupplierName, string Area,
         string ChargeBasis, decimal Quantity, decimal UnitCost, string CurrencyCode, Guid? SourceCostId = null, string? CostDetailType = null);
     public sealed record CheckInput(long ExpectedVersion, Guid SnapshotId, int CommercialRevision,
-        string Status, decimal? ActualAmount, string? Reason, AdditionalCostInput? Additional = null, string? SupplierName = null);
+        string Status, decimal? ActualAmount, string? Reason, AdditionalCostInput? Additional = null, string? SupplierName = null, string? RequestedCurrency = null);
 
     public sealed record PickupCostInput(long ExpectedVersion, Guid SnapshotId, int CommercialRevision,
         decimal Amount, string CurrencyCode, string Reason);
@@ -106,7 +107,9 @@ public static class OperationsCostCheckEndpoints
                     status = state, actualAmount = check?.ActualAmount,
                     confirmedAmount = confirmed,
                     requestedAmount = check?.Status == "CHANGED" ? check.ActualAmount : (decimal?)null,
-                    difference = check?.Difference, reason = check?.Reason, supplierName = check?.ExtraSupplierName,
+                    difference = SameCurrency(check?.CurrencyCode, row.CurrencyCode) ? check?.Difference : null,
+                    requestedCurrency = check?.Status == "CHANGED" ? check.CurrencyCode : null,
+                    reason = check?.Reason, supplierName = check?.ExtraSupplierName,
                     checkedBy = check?.CheckedBy, checkedAtUtc = check?.CheckedAtUtc,
                     actorName = history.FirstOrDefault()?.ActorName };
             }).ToArray();
@@ -215,7 +218,19 @@ public static class OperationsCostCheckEndpoints
             if (input.Status is not ("MATCH" or "CHANGED")) return Results.BadRequest(new { code = "OPERATIONS_COST_STATUS_INVALID" });
             var amount = input.Status == "MATCH" ? row.CostAmount : input.ActualAmount;
             var baseline = new OperationsCostReconciliation.Baseline(row.CostAmount, row.CurrencyCode, row.ChargeBasis, row.Quantity);
-            var request = new OperationsCostReconciliation.Input(input.Status, amount, row.CurrencyCode, row.ChargeBasis, row.Quantity, input.Reason);
+            var currency = input.RequestedCurrency?.Trim().ToUpperInvariant() ?? row.CurrencyCode!;
+            if (!SameCurrency(currency, row.CurrencyCode))
+            {
+                if (input.Status != "CHANGED" || currency is not { Length: 3 } || !currency.All(c => c is >= 'A' and <= 'Z'))
+                    return Results.BadRequest(new { code = "OPERATIONS_COST_CURRENCY_INVALID" });
+                var catalog = http.RequestServices.GetService<OperationsDestinationCatalog>();
+                var options = catalog is null ? null :
+                    await catalog.OptionsAsync("currency", "", http.Request.Headers.Authorization.ToString(), ct);
+                if (options is null) return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+                if (!options.Any(option => SameCurrency(option.Label, currency)))
+                    return Results.BadRequest(new { code = "OPERATIONS_COST_CURRENCY_INVALID" });
+            }
+            var request = new OperationsCostReconciliation.Input(input.Status, amount, currency, row.ChargeBasis, row.Quantity, input.Reason);
             if (!OperationsCostReconciliation.TryEvaluate(baseline, request, out var evaluated, out var error) || evaluated is null)
                 return Results.BadRequest(new { code = error });
             var reason = input.Status == "CHANGED" ? input.Reason?.Trim() : null;
@@ -226,7 +241,7 @@ public static class OperationsCostCheckEndpoints
             if (supplier?.Length > 200) return Results.BadRequest(new { code = "OPERATIONS_COST_SUPPLIER_INVALID" });
             if (supplier == "") supplier = null;
             if (check is not null && check.Status == evaluated.Status && check.ActualAmount == evaluated.ActualAmount &&
-                check.Reason == reason && check.ExtraSupplierName == supplier)
+                SameCurrency(check.CurrencyCode, currency) && check.Reason == reason && check.ExtraSupplierName == supplier)
                 return Results.Ok(new { operation.Version, duplicate = true });
             if (operation.Version != input.ExpectedVersion) return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" });
             var activeEvidence = await db.QuoteDiscrepancyReviews.AsNoTracking().Where(x => x.CaseId == id &&
@@ -244,9 +259,9 @@ public static class OperationsCostCheckEndpoints
                     CommercialRevision = snapshot.CommercialRevision, LineId = row.Id };
                 db.Set<OperationsCostCheck>().Add(check);
             }
-            check.StageId = stageId; check.Status = evaluated.Status; check.CurrencyCode = row.CurrencyCode!;
+            check.StageId = stageId; check.Status = evaluated.Status; check.CurrencyCode = currency;
             check.QuotedAmount = row.CostAmount!.Value; check.ActualAmount = evaluated.ActualAmount!.Value;
-            check.Difference = evaluated.Difference!.Value; check.Reason = reason; check.ExtraSupplierName = supplier;
+            check.Difference = evaluated.Difference ?? 0m; check.Reason = reason; check.ExtraSupplierName = supplier;
             check.CheckedBy = actor.Value; check.CheckedAtUtc = DateTimeOffset.UtcNow;
             OperationsDiscrepancyDecisions.RecordCostChange(db, check, http.User, assignment.Stage.TeamId, assignment.Stage.Kind,
                 assignment.Stage.Country, assignment.Segment, assignment.Service, assignment.Stage.Team);
@@ -261,18 +276,21 @@ public static class OperationsCostCheckEndpoints
             try
             {
                 await db.SaveChangesAsync(ct);
-                await OperationsCommercialReviewEndpoints.QueueCommercialChangesAsync(db, operation, actor.Value, http, ct);
+                await OperationsCommercialReviewEndpoints.QueueCommercialChangesAsync(db, operation, actor.Value, http, ct, costOnly: true);
                 await db.SaveChangesAsync(ct);
                 await OperationsChecklistSynchronizer.ReconcileAsync(db, operation.Id, ct);
                 await db.SaveChangesAsync(ct);
                 await OperationsRoutingExecutionStore.QueueFinanceAsync(db, operation, actor.Value, ct);
                 await OperationsPreparationEndpoints.AssignQueuedReceiversAsync(id, http, db, ct);
             }
-            catch (DbUpdateException) { return Results.Conflict(new { code = "OPERATIONS_COST_CONCURRENT_UPDATE" }); }
+            catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" }); }
             await tx.CommitAsync(ct);
             return Results.Ok(new { operation.Version, duplicate = false });
         });
     }
+
+    private static bool SameCurrency(string? first, string? second) =>
+        string.Equals(first?.Trim(), second?.Trim(), StringComparison.OrdinalIgnoreCase);
 
     private static OperationsQuoteComparison.Row[] ReadEvidence(OperationsQuoteDiscrepancyReview review)
     {
