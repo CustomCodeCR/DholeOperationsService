@@ -526,6 +526,9 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
             var allocation = await OperationsCostRevisionReference.ResolveAllocationAsync(db, operation, snapshot, ct);
             var checks = await allocation.Checks(db, snapshot).AsNoTracking().ToArrayAsync(ct);
             comparison = OperationsQuoteComparison.WithCostChecks(comparison, snapshot, checks);
+            var immutable = await IsManualSubmissionAsync(db, review, ct);
+            if (immutable)
+                comparison = OperationsQuoteComparison.BuildResult(snapshot, ReadSubmittedRows(review));
             var authorized = await OperationsDiscrepancyDecisions.ExcludeAuthorizedAsync(db, snapshot, comparison, ct);
             var history = await db.CaseAuditEntries.AsNoTracking().Where(entry => entry.CaseId == operation.Id &&
                 entry.ActionCode == OperationsDiscrepancyDecisions.AuthorizationAction && entry.AfterJson != null)
@@ -549,7 +552,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
             if (restored.Length > 0)
             {
                 reason = decision.DecisionReason!;
-                if (!await IsManualSubmissionAsync(db, review, ct))
+                if (!immutable)
                 {
                     var pending = OperationsQuoteComparison.BuildResult(snapshot, authorized.Differences.Concat(restored).ToArray());
                     evidence = await RefreshEvidenceAsync(db, operation, review, snapshot, pending, decision.DecidedBy!.Value, ct);
@@ -568,8 +571,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
     private async Task ApplyFieldDecisionAsync(OperationsDbContext db, OperationsCase operation,
         OperationsQuoteDiscrepancyReview review, Decision decision, CancellationToken ct)
     {
-        var rows = JsonSerializer.Deserialize<OperationsQuoteComparison.Row[]>(review.DifferencesJson,
-            new JsonSerializerOptions(JsonSerializerDefaults.Web)) ?? [];
+        var rows = ReadSubmittedRows(review);
         var submittedFields = decision.Fields ?? [];
         var fields = submittedFields.ToHashSet(StringComparer.Ordinal);
         var submitted = decision.DirectFieldDecision && decision.FieldEvidence is { Length: > 0 }
@@ -624,9 +626,10 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
             var immutable = await IsManualSubmissionAsync(db, review, ct);
             if (immutable)
             {
-                if (!selected.All(row => rows.Any(original => OperationsDiscrepancyDecisions.SameValue(original, row))))
+                validFields = selected.Where(row => rows.Any(original =>
+                    OperationsDiscrepancyDecisions.SameValue(original, row))).Select(row => row.Field).ToHashSet(StringComparer.Ordinal);
+                if (!decision.DirectFieldDecision && validFields.Count != selected.Length)
                     throw new InvalidOperationException("Pricing decision does not match the submitted evidence.");
-                validFields = fields;
                 var remaining = await OperationsDiscrepancyDecisions.ExcludeAuthorizedAsync(db, snapshot,
                     OperationsQuoteComparison.BuildResult(snapshot, rows), ct);
                 live = remaining.Differences.ToArray();
@@ -641,7 +644,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
             if (!blocked && (!stale || decision.DirectFieldDecision))
             {
                 comparison = await OperationsDiscrepancyDecisions.WithSourcesAsync(db, operation.Id, comparison, ct);
-                var acceptedRows = immutable ? selected : comparison.Rows.Where(row => validFields.Contains(row.Field) &&
+                var acceptedRows = immutable ? selected.Where(row => validFields.Contains(row.Field)) : comparison.Rows.Where(row => validFields.Contains(row.Field) &&
                     (row.Status is "CHANGED" or "AUTHORIZED" or "INFORMATIONAL"));
                 foreach (var row in acceptedRows)
                 {
@@ -685,6 +688,12 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                 costOnly = OperationsQuoteComparison.IsCostOnlyDifferences(review.DifferencesJson) })));
         EnqueueResult(db, review, decision, closed, reason, decision.Status, evidence, resolutions);
     }
+
+    private static OperationsQuoteComparison.Row[] ReadSubmittedRows(OperationsQuoteDiscrepancyReview review) =>
+        (JsonSerializer.Deserialize<OperationsQuoteComparison.Row[]>(review.DifferencesJson,
+            new JsonSerializerOptions(JsonSerializerDefaults.Web)) ?? [])
+        .GroupBy(row => row.Field, StringComparer.Ordinal).Select(group => group.Last())
+        .Where(row => row.Status == "CHANGED").ToArray();
 
     private static Task<bool> IsManualSubmissionAsync(OperationsDbContext db, OperationsQuoteDiscrepancyReview review, CancellationToken ct)
     {
