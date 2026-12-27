@@ -1,3 +1,7 @@
+## [1.44.6] - 2026-12-27
+
+- Concilia decisiones por campo vigente y conserva la evidencia de los envíos comerciales.
+
 ## [1.44.5] - 2026-12-27
 
 - Concilia y transmite pesos por equipo, y recupera la solicitud de IDTRA12971 mediante una actualización versionada.
