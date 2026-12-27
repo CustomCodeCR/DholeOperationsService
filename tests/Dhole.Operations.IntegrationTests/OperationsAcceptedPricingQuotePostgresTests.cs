@@ -462,6 +462,8 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         builder.Services.AddScoped<AssignStageHandler>();
         builder.Services.AddScoped<IOperationsCaseStore, OperationsCaseStore>();
         builder.Services.AddScoped<OperationsCaseAccess>();
+        builder.Services.AddHttpClient();
+        builder.Services.AddScoped<OperationsOpeningCatalogValidator>();
         builder.Services.AddSingleton<Dhole.Operations.Infrastructure.OperationsIncotermCatalog>();
         builder.Services.AddAuthentication("test").AddScheme<AuthenticationSchemeOptions, RecoveryTestAuth>("test", _ => {});
         builder.Services.AddAuthorization();
@@ -469,6 +471,7 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         app.UseAuthentication();
         app.UseAuthorization();
         OperationsCostCheckEndpoints.Map(app.MapGroup("/api/operations").RequireAuthorization());
+        app.MapOperationsCommercialReviewEndpoints();
         await app.StartAsync(ct);
         using var client = app.GetTestClient();
         client.DefaultRequestHeaders.Authorization = new("Bearer", input.ActorUserId.ToString());
@@ -499,7 +502,26 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         var check = await db.Set<Dhole.Operations.Domain.Models.OperationsCostCheck>().AsNoTracking()
             .SingleAsync(x => x.CaseId == two.Id && x.LineId == lines[1].Id, ct);
         Assert.AreEqual(5m, check.Difference);
-        Assert.IsTrue(await db.QuoteDiscrepancyReviews.AnyAsync(x => x.CaseId == two.Id && x.Status == "PENDING_PRICING", ct));
+        Assert.IsFalse(await db.QuoteDiscrepancyReviews.AnyAsync(x => x.CaseId == two.Id, ct));
+        var reviewPath = $"/api/operations/cases/{two.Id}/commercial/comparison";
+        var draft = await client.GetFromJsonAsync<JsonElement>(reviewPath, ct);
+        Assert.IsFalse(draft.GetProperty("pricingPending").GetBoolean());
+        var pendingCost = draft.GetProperty("draft").GetProperty("rows").EnumerateArray()
+            .Single(row => row.GetProperty("field").GetString() == "cost:" + lines[1].Id);
+        Assert.AreEqual(5m, pendingCost.GetProperty("costValue").GetProperty("actual").GetDecimal());
+        var send = new OperationsCommercialReviewEndpoints.RequestDiscrepancyReview(
+            draft.GetProperty("version").GetInt64(), draft.GetProperty("fingerprint").GetString()!, null,
+            ExpectedRateId: input.AcceptedOptionId);
+        using var sent = await client.PostAsJsonAsync(reviewPath + "/review", send, ct);
+        Assert.AreEqual(HttpStatusCode.OK, sent.StatusCode, await sent.Content.ReadAsStringAsync(ct));
+        var sentId = (await sent.Content.ReadFromJsonAsync<JsonElement>(ct)).GetProperty("reviewId").GetGuid();
+        using var resent = await client.PostAsJsonAsync(reviewPath + "/review", send, ct);
+        Assert.AreEqual(HttpStatusCode.OK, resent.StatusCode, await resent.Content.ReadAsStringAsync(ct));
+        var receipt = await resent.Content.ReadFromJsonAsync<JsonElement>(ct);
+        Assert.AreEqual(sentId, receipt.GetProperty("reviewId").GetGuid());
+        Assert.IsTrue(receipt.GetProperty("duplicate").GetBoolean());
+        Assert.AreEqual(1, await db.OutboxMessages.CountAsync(x =>
+            x.EventName == "operations.pricing-review.requested.v1" && x.CorrelationId == sentId.ToString("D"), ct));
         var competing = assignment with { ExpectedVersion = first.Version, SnapshotId = firstSnapshot.Id };
         using var conflict = await client.PutAsJsonAsync($"/api/operations/cases/{one.Id}/commercial/cost-checks/{lines[1].Id}", competing, ct);
         Assert.AreEqual(HttpStatusCode.Conflict, conflict.StatusCode);

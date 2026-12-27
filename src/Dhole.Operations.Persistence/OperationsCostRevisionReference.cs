@@ -469,7 +469,8 @@ public static class OperationsCostRevisionReference
                 if (change.CostValue is { } expected)
                 {
                     if (useAcceptedReference)
-                        check = new OperationsCostCheck { Status = Guid.TryParse(id, out _) ? "CHANGED" : "ADDITIONAL",
+                        check = new OperationsCostCheck {
+                            Status = change.AdditionalCost is not null || id == UnquotedPickupLine ? "ADDITIONAL" : "CHANGED",
                             ActualAmount = expected.Actual, QuotedAmount = expected.Quoted, CurrencyCode = expected.CurrencyCode };
                     else if (expected.Actual != check.ActualAmount || !SameCode(expected.CurrencyCode, check.CurrencyCode))
                         return false;

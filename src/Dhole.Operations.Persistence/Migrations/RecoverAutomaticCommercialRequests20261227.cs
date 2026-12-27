@@ -8,6 +8,11 @@ namespace Dhole.Operations.Persistence.Migrations;
 public sealed class RecoverAutomaticCommercialRequests20261227 : Migration
 {
     protected override void Up(MigrationBuilder migrationBuilder) => migrationBuilder.Sql("""
+        DO $recovery$
+        BEGIN
+        IF NOT EXISTS (SELECT 1 FROM operations.outbox_messages WHERE event_name = 'operations.pricing-review.requested.v1') THEN
+            RETURN;
+        END IF;
         WITH automatic AS (
             SELECT r.id, r.case_id, r.quote_id, r.accepted_option_id, r.requested_by, r.id AS service_id
             FROM operations.operations_quote_discrepancy_reviews r
@@ -53,6 +58,8 @@ public sealed class RecoverAutomaticCommercialRequests20261227 : Migration
           AND NOT EXISTS (
             SELECT 1 FROM operations.outbox_messages o
             WHERE o.correlation_id = 'automatic-review:' || r.id);
+        END
+        $recovery$;
         """);
 
     protected override void Down(MigrationBuilder migrationBuilder)
