@@ -513,8 +513,39 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
             .SingleAsync(x => x.CaseId == two.Id && x.LineId == lines[1].Id, ct);
         Assert.AreEqual(5m, check.Difference);
         Assert.IsFalse(await db.QuoteDiscrepancyReviews.AnyAsync(x => x.CaseId == two.Id, ct));
+        await db.Entry(second).ReloadAsync(ct);
+        var opening = System.Text.Json.Nodes.JsonNode.Parse(second.OpeningDataJson)!.AsObject();
+        opening["incoterm"] = "EXW";
+        opening["incotermName"] = "EXW";
+        opening["pickupAddress"] = "Bodega operativa, andén 4";
+        opening["equipment"] = JsonSerializer.SerializeToNode(new[] {
+            new { equipmentType = "20DV", quantity = 1 },
+            new { equipmentType = "40HC", quantity = 1 }
+        });
+        second.OpeningDataJson = opening.ToJsonString();
+        var proposals = new[] { "Aduanas", "Entrega", "Recolecta" }.Select(service =>
+            new Dhole.Operations.Domain.Models.OperationsCaseServiceLine {
+                CaseId = two.Id, PricingServiceId = Guid.NewGuid(), ServiceCode = service.ToUpperInvariant(), ServiceName = service,
+                Source = OperationsQuoteComparison.QuoteProposalSource, RequiresPricingReview = true,
+                ReviewStatus = "PENDING_QUOTE", CreatedBy = input.ActorUserId
+            }).ToArray();
+        db.CaseServiceLines.AddRange(proposals);
+        var historicService = new Dhole.Operations.Domain.Models.OperationsPricingReviewRequest {
+            CaseId = two.Id, QuoteId = input.QuoteId, AcceptedOptionId = input.AcceptedOptionId,
+            ServiceLineId = proposals[0].Id, Status = "SUPERSEDED", RequestedBy = input.ActorUserId
+        };
+        db.PricingReviewRequests.Add(historicService);
+        db.CommercialAlerts.Add(new() { CaseId = two.Id, ServiceLineId = proposals[0].Id, CreatedBy = input.ActorUserId });
+        await db.SaveChangesAsync(ct);
+
         var reviewPath = $"/api/operations/cases/{two.Id}/commercial/comparison";
         var draft = await client.GetFromJsonAsync<JsonElement>(reviewPath, ct);
+        Assert.IsFalse(draft.GetProperty("commercialReady").GetBoolean());
+        Assert.AreEqual(3, draft.GetProperty("pendingServices").GetInt32());
+        var expectedFields = new[] { "incoterm", "equipment", "pickupAddress", "cost:" + lines[1].Id }
+            .Concat(proposals.Select(p => $"service:{p.PricingServiceId:D}")).ToArray();
+        var draftRows = draft.GetProperty("draft").GetProperty("rows").EnumerateArray().ToArray();
+        CollectionAssert.AreEquivalent(expectedFields, draftRows.Select(row => row.GetProperty("field").GetString()).ToArray());
         Assert.IsFalse(draft.GetProperty("pricingPending").GetBoolean());
         var pendingCost = draft.GetProperty("draft").GetProperty("rows").EnumerateArray()
             .Single(row => row.GetProperty("field").GetString() == "cost:" + lines[1].Id);
@@ -522,6 +553,19 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         var send = new OperationsCommercialReviewEndpoints.RequestDiscrepancyReview(
             draft.GetProperty("version").GetInt64(), draft.GetProperty("fingerprint").GetString()!, null,
             ExpectedRateId: input.AcceptedOptionId);
+        var historicalReview = new Dhole.Operations.Domain.Models.OperationsQuoteDiscrepancyReview {
+            CaseId = two.Id, QuoteId = input.QuoteId, AcceptedOptionId = input.AcceptedOptionId,
+            CommercialRevision = 7, Fingerprint = send.Fingerprint, Status = "SUPERSEDED", RequestedBy = input.ActorUserId
+        };
+        db.QuoteDiscrepancyReviews.Add(historicalReview);
+        historicService.Status = "PENDING_PRICING";
+        await db.SaveChangesAsync(ct);
+        var blockedDraft = await client.GetFromJsonAsync<JsonElement>(reviewPath, ct);
+        Assert.IsTrue(blockedDraft.GetProperty("pendingServiceReview").GetBoolean());
+        using var blockedSend = await client.PostAsJsonAsync(reviewPath + "/review", send, ct);
+        Assert.AreEqual(HttpStatusCode.Conflict, blockedSend.StatusCode);
+        historicService.Status = "SUPERSEDED";
+        await db.SaveChangesAsync(ct);
         using var sent = await client.PostAsJsonAsync(reviewPath + "/review", send, ct);
         Assert.AreEqual(HttpStatusCode.OK, sent.StatusCode, await sent.Content.ReadAsStringAsync(ct));
         var sentId = (await sent.Content.ReadFromJsonAsync<JsonElement>(ct)).GetProperty("reviewId").GetGuid();
@@ -530,8 +574,20 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         var receipt = await resent.Content.ReadFromJsonAsync<JsonElement>(ct);
         Assert.AreEqual(sentId, receipt.GetProperty("reviewId").GetGuid());
         Assert.IsTrue(receipt.GetProperty("duplicate").GetBoolean());
-        Assert.AreEqual(1, await db.OutboxMessages.CountAsync(x =>
-            x.EventName == "operations.pricing-review.requested.v1" && x.CorrelationId == sentId.ToString("D"), ct));
+        Assert.AreNotEqual(historicalReview.Id, sentId);
+        var outbound = await db.OutboxMessages.AsNoTracking().SingleAsync(x =>
+            x.EventName == "operations.pricing-review.requested.v1" && x.CorrelationId == sentId.ToString("D"), ct);
+        using var payload = JsonDocument.Parse(outbound.PayloadJson);
+        Assert.IsTrue(payload.RootElement.GetProperty("manualSubmission").GetBoolean());
+        using var evidence = JsonDocument.Parse(payload.RootElement.GetProperty("evidenceJson").GetString()!);
+        CollectionAssert.AreEquivalent(expectedFields, evidence.RootElement.GetProperty("rows").EnumerateArray()
+            .Select(row => row.GetProperty("Field").GetString()).ToArray());
+        var persistedReview = await client.GetFromJsonAsync<JsonElement>(reviewPath, ct);
+        Assert.AreEqual("PENDING_PRICING", persistedReview.GetProperty("openReview").GetProperty("status").GetString());
+        Assert.AreEqual(7, persistedReview.GetProperty("openReview").GetProperty("rows").GetArrayLength());
+        Assert.IsTrue(await db.QuoteDiscrepancyReviews.AsNoTracking().AnyAsync(x => x.Id == historicalReview.Id && x.Status == "SUPERSEDED", ct));
+        Assert.AreEqual(secondSnapshot.SnapshotJson, await db.AcceptedQuoteSnapshots.AsNoTracking()
+            .Where(x => x.Id == secondSnapshot.Id).Select(x => x.SnapshotJson).SingleAsync(ct));
         var competing = assignment with { ExpectedVersion = first.Version, SnapshotId = firstSnapshot.Id };
         using var conflict = await client.PutAsJsonAsync($"/api/operations/cases/{one.Id}/commercial/cost-checks/{lines[1].Id}", competing, ct);
         Assert.AreEqual(HttpStatusCode.Conflict, conflict.StatusCode);

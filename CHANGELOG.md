@@ -1,3 +1,7 @@
+## [1.44.3] - 2026-12-27
+
+- Alinea el bloqueo del borrador con las solicitudes activas de la QUO y sincroniza el envío explícito mediante la proyección comercial.
+
 ## [1.44.2] - 2026-12-27
 
 - Identifica el rubro validado o asignado en la invalidación durable de costos. Verifica la asignación, la validación en cero y el borrador comercial por API.

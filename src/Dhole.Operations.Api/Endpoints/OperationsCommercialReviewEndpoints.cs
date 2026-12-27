@@ -326,14 +326,16 @@ public static class OperationsCommercialReviewEndpoints
                 x.Status != "RESOLVED" && x.Severity != "GREEN").Select(x => x.Severity).ToArrayAsync(ct);
             var pendingServices = await db.CaseServiceLines.AsNoTracking().CountAsync(x =>
                 x.CaseId == caseId && x.RequiresPricingReview, ct);
-            var pendingServiceReview = await OperationsTransitCommercialGate.HasLegacyReviewAsync(db, caseId, ct);
+            var pendingServiceReview = snapshot is not null && await HasActiveServiceReviewAsync(db, snapshot, ct);
             var pricingPending = openRequest is not null || pendingServiceReview;
             var draftRows = OperationsQuoteComparison.PendingDraft(comparison, comparableSentRows);
+            var costPermissionRequired = !canReadCosts && canRequest && !pricingPending && draftRows.Length > 0 &&
+                (await CompareAuthorizedAsync(operation, snapshot, http, db, ct, includeCosts: true)).Differences.Any(x => IsCostField(x.Field));
             var canRetryDelivery = openRequest is { Status: "PENDING_PRICING", PricingRequestId: null } &&
                 await FailedDelivery(db, openRequest.Id).AnyAsync(ct);
             return Results.Ok(new {
                 comparison.HasSnapshot, comparison.Fingerprint, comparison.Rows, operation.Version,
-                pricingPending, pendingServices, canRetryDelivery,
+                pricingPending, pendingServices, canRetryDelivery, pendingServiceReview, costPermissionRequired,
                 draft = draftRows.Length == 0 || snapshot is null ? null : new
                 {
                     operation.Idtra, snapshot.QuoteId, snapshot.AcceptedOptionId, snapshot.CommercialRevision, rows = draftRows
@@ -588,8 +590,7 @@ public static class OperationsCommercialReviewEndpoints
             };
             if (OperationsOutboxFactory.QuoteReviewEvidence(review, snapshot).Length > 262144)
                 return Results.BadRequest(new { code = "OPERATIONS_REVIEW_EVIDENCE_TOO_LARGE" });
-            if (await db.PricingReviewRequests.AnyAsync(x => x.CaseId == caseId && x.QuoteId == snapshot.QuoteId &&
-                x.AcceptedOptionId == snapshot.AcceptedOptionId && (x.Status == "PENDING_PRICING" || x.Status == "REVIEWING"), ct))
+            if (await HasActiveServiceReviewAsync(db, snapshot, ct))
                 return Results.Conflict(new { code = "OPERATIONS_PRICING_REVIEW_ALREADY_OPEN" });
             if (existing is not null) AssignRecurringFingerprint(review);
             db.QuoteDiscrepancyReviews.Add(review);
@@ -603,7 +604,7 @@ public static class OperationsCommercialReviewEndpoints
             // For QUOTE_DISCREPANCY use the review ID, never create a fictional service.
             db.OutboxMessages.Add(OperationsOutboxFactory.CreateQuoteDiscrepancyReview(operation, review, snapshot, manualSubmission: true));
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.discrepancy.detected.v1",
-                JsonSerializer.Serialize(new { caseId, reviewRequestId = review.Id, severity = full ? "RED" : "YELLOW", version = operation.Version, costOnly = input.CostOnly })));
+                JsonSerializer.Serialize(new { caseId, reviewRequestId = review.Id, severity = full ? "RED" : "YELLOW", version = operation.Version, costOnly = input.CostOnly, commercialOnly = true })));
             try { await db.SaveChangesAsync(ct); }
             catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" }); }
             await tx.CommitAsync(ct);
@@ -985,6 +986,11 @@ public static class OperationsCommercialReviewEndpoints
         comparison = await OperationsDiscrepancyDecisions.ExcludeAuthorizedAsync(db, snapshot, comparison, ct);
         return await OperationsDiscrepancyDecisions.WithSourcesAsync(db, operation.Id, comparison, ct);
     }
+
+    private static Task<bool> HasActiveServiceReviewAsync(OperationsDbContext db,
+        OperationsAcceptedQuoteSnapshot snapshot, CancellationToken ct) =>
+        db.PricingReviewRequests.AsNoTracking().AnyAsync(x => x.CaseId == snapshot.CaseId && x.QuoteId == snapshot.QuoteId &&
+            x.AcceptedOptionId == snapshot.AcceptedOptionId && (x.Status == "PENDING_PRICING" || x.Status == "REVIEWING"), ct);
 
     private static async Task<bool> CanRequestDiscrepancyAsync(OperationsCase operation, HttpContext http,
         OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct)
