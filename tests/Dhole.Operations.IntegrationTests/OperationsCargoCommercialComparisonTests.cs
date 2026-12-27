@@ -80,7 +80,11 @@ public sealed class OperationsCargoCommercialComparisonTests
         var snapshot = new OperationsAcceptedQuoteSnapshot { SnapshotJson = JsonSerializer.Serialize(new {
             shipmentMode = "FCL",
             equipment = new[] { new { equipmentId = type, equipmentCode = "40HC", quantity = 2, unitWeightsKg = new[] { 20000, 23000 } } },
-            cargo = new { weightKg = 43000, overweightThresholdKg = 21500, overweightUnits = 1 }
+            cargo = new { weightKg = 43000, overweightThresholdKg = 21500, overweightUnits = 1,
+                cargoLinesJson = JsonSerializer.Serialize(new[] {
+                    new { operationsCargo = new { id = first, equipmentTypeId = type, type = "40HC", grossKg = 20000, overweight = false } },
+                    new { operationsCargo = new { id = second, equipmentTypeId = type, type = "40HC", grossKg = 23000, overweight = true } }
+                }) }
         }) };
         var comparison = OperationsQuoteComparison.Compare(operation, snapshot);
         var rows = comparison.Differences.Where(row => OperationsQuoteComparison.IsEquipmentOverweight(row.Field)).ToArray();
@@ -88,6 +92,10 @@ public sealed class OperationsCargoCommercialComparisonTests
             rows.Select(row => (Guid.Parse(row.Field[11..]), row.Quoted, row.Current)).ToArray());
         StringAssert.Contains(rows.Single(row => row.Field.EndsWith(first.ToString("D"))).Label, "FIRST · 40HC · 23000 kg");
         Assert.AreEqual(1, rows.Count(row => row.EquipmentWeightDraft is not null));
+        var weights = comparison.Differences.Where(row => row.Field.StartsWith("equipment-unit:")).ToArray();
+        Assert.AreEqual(2, weights.Length);
+        Assert.AreEqual(20000m, weights.Single(row => row.EquipmentAfter?.Id == first).EquipmentBefore!.GrossKg);
+        Assert.AreEqual(20000m, weights.Single(row => row.EquipmentAfter?.Id == second).EquipmentAfter!.GrossKg);
         Assert.IsFalse(OperationsQuoteComparison.PendingDraft(comparison, rows)
             .Any(row => OperationsQuoteComparison.IsEquipmentOverweight(row.Field)));
     }

@@ -498,7 +498,7 @@ public static class OperationsCommercialReviewEndpoints
                 var newRows = previousRows.Where(row => !fields.Contains(row.Field)).Concat(submittedRows)
                     .OrderBy(row => row.Field, StringComparer.Ordinal).ToArray();
                 bool EquipmentEvidence(string field) => field is "weightValue" or "equipment" or "cargoOverweightUnits" ||
-                    OperationsQuoteComparison.IsEquipmentOverweight(field);
+                    OperationsQuoteComparison.IsIndividualEquipment(field);
                 if (pending.Any(row => EquipmentEvidence(row.Field)))
                 {
                     var projection = comparison.Rows.FirstOrDefault(row => row.EquipmentWeightDraft is not null);

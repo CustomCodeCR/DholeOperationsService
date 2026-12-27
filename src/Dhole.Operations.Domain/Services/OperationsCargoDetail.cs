@@ -32,7 +32,7 @@ public static class OperationsCargoDetail
         public decimal? VolumeCft => VolumeCbm / 0.028316846592m;
     }
     public record Equipment(Guid Id, int Position, string? Number, Guid? CatalogId = null, string? Type = null,
-        string? Seal = null, string? LoadedDate = null, string? VehiclePlate = null, bool? Imo = null, bool? Overweight = null, JsonObject? Historical = null);
+        string? Seal = null, string? LoadedDate = null, string? VehiclePlate = null, bool? Imo = null, bool? Overweight = null, JsonObject? Historical = null, string? Size = null);
     public record EquipmentEdit(Guid Id, Guid? CatalogId, string? Number, string? Seal, string? LoadedDate,
         string? VehiclePlate, bool? Imo, bool? Overweight);
     public record Detail(string Modality, decimal AirFactor, Line[] Lines, DateTimeOffset? ConfirmedAtUtc = null, Guid? ConfirmedBy = null);
@@ -97,7 +97,7 @@ public static class OperationsCargoDetail
             bool? Flag(string name) => bool.TryParse(unit?[name]?.ToString(), out var flag) ? flag : null;
             return new Equipment(id,i,unit?["containerNumber"]?.ToString(),catalogId,
                 unit?["equipmentType"]?.ToString() ?? group?["equipmentType"]?.ToString(),unit?["sealNumber"]?.ToString(),
-                unit?["equipmentLoadedDate"]?.ToString(),unit?["vehiclePlate"]?.ToString(),Flag("dangerousGoods"),Flag("overweight"), unit is null ? null : new JsonObject(unit.Where(x=>x.Key is "weightValue" or "weightUnit" or "volumeValue" or "volumeUnit" or "packageCount" or "packageType" or "cargoDescription").Select(x=>KeyValuePair.Create(x.Key,x.Value?.DeepClone()))));
+                unit?["equipmentLoadedDate"]?.ToString(),unit?["vehiclePlate"]?.ToString(),Flag("dangerousGoods"),Flag("overweight"), unit is null ? null : new JsonObject(unit.Where(x=>x.Key is "weightValue" or "weightUnit" or "volumeValue" or "volumeUnit" or "packageCount" or "packageType" or "cargoDescription").Select(x=>KeyValuePair.Create(x.Key,x.Value?.DeepClone()))), unit?["equipmentSize"]?.ToString() ?? group?["equipmentSize"]?.ToString());
         }).ToArray();
     }
 

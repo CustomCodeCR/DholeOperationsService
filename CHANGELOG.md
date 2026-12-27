@@ -1,3 +1,7 @@
+## [1.44.5] - 2026-12-27
+
+- Concilia y transmite pesos por equipo, y recupera la solicitud de IDTRA12971 mediante una actualización versionada.
+
 ## [1.44.4] - 2026-12-27
 
 - Compara el sobrepeso por contenedor y agrega el borrador comercial a la solicitud activa mediante revisiones.
