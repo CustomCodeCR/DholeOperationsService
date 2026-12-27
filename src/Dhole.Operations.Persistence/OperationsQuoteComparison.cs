@@ -14,7 +14,7 @@ public static class OperationsQuoteComparison
     public sealed record AdditionalCostEvidence(string Description, string SupplierName, string Area, string CurrencyCode,
         string CostDetailType, string ChargeBasis, decimal Quantity, decimal UnitCost);
     public sealed record CatalogChangeEvidence(Guid OriginalId, Guid RequestedId);
-    public sealed record CostValue(string CurrencyCode, decimal Quoted, decimal Actual);
+    public sealed record CostValue(string CurrencyCode, decimal Quoted, decimal Actual, string? QuotedCurrencyCode = null);
     public sealed record ChangeSource(Guid ActorId, Guid? TeamId, string? Team, string? Stage,
         DateTimeOffset AtUtc, string? Previous, Guid? StageId = null, string? ActorName = null,
         string? Country = null, string? Segment = null, string? Service = null, string? Reason = null);
@@ -615,19 +615,24 @@ public static class OperationsQuoteComparison
         {
             if (!Guid.TryParse(line.Id, out var id) || id == Guid.Empty || line.CostAmount is null ||
                 !byId.TryGetValue(line.Id, out var check) || check.Status is not ("MATCH" or "CHANGED") ||
-                check.QuotedAmount != line.CostAmount.Value ||
-                !string.Equals(check.CurrencyCode, line.CurrencyCode, StringComparison.OrdinalIgnoreCase) ||
-                check.Difference != check.ActualAmount - check.QuotedAmount ||
+                check.QuotedAmount != line.CostAmount.Value) continue;
+            var sameCurrency = string.Equals(check.CurrencyCode, line.CurrencyCode, StringComparison.OrdinalIgnoreCase);
+            if (sameCurrency && (check.Difference != check.ActualAmount - check.QuotedAmount ||
                 (check.Status == "MATCH" && check.Difference != 0) ||
-                (check.Status == "CHANGED" && check.Difference == 0)) continue;
+                (check.Status == "CHANGED" && check.Difference == 0))) continue;
+            if (!sameCurrency && (check.Status != "CHANGED" || check.Difference != 0 ||
+                check.CurrencyCode is not { Length: 3 } code || !code.All(c => c is >= 'A' and <= 'Z') ||
+                string.IsNullOrWhiteSpace(check.Reason))) continue;
             var currency = Label(line.CurrencyName) ?? Label(line.CurrencyCode) ?? "Moneda no identificada";
-            string Amount(decimal n) => currency + " " + n.ToString("0.####", CultureInfo.InvariantCulture);
-            var actual = Amount(check.ActualAmount);
+            string Amount(string unit, decimal n) => unit + " " + n.ToString("0.####", CultureInfo.InvariantCulture);
+            var actual = Amount(sameCurrency ? currency : check.CurrencyCode, check.ActualAmount);
             if (check.Status == "CHANGED")
-                actual += " (diferencia " + check.Difference.ToString("+0.####;-0.####;0", CultureInfo.InvariantCulture) +
-                    "; motivo: " + check.Reason + ")";
-            rows.Add(new("cost:" + line.Id, "Costo · " + (Label(line.Description) ?? "Rubro"), Amount(check.QuotedAmount),
-                actual, check.Status, Change: new(check.CheckedBy, null, null, null, check.CheckedAtUtc, null, check.StageId), CostValue: new(check.CurrencyCode, check.QuotedAmount, check.ActualAmount)));
+                actual += sameCurrency
+                    ? " (diferencia " + check.Difference.ToString("+0.####;-0.####;0", CultureInfo.InvariantCulture) + "; motivo: " + check.Reason + ")"
+                    : " (cambio de moneda; motivo: " + check.Reason + ")";
+            rows.Add(new("cost:" + line.Id, "Costo · " + (Label(line.Description) ?? "Rubro"), Amount(currency, check.QuotedAmount),
+                actual, check.Status, Change: new(check.CheckedBy, null, null, null, check.CheckedAtUtc, null, check.StageId),
+                CostValue: new(check.CurrencyCode, check.QuotedAmount, check.ActualAmount, sameCurrency ? null : line.CurrencyCode)));
         }
         if (!OperationsCommercialSnapshotReader.Costs(snapshot.SnapshotJson, false).Any(OperationsCostRevisionReference.IsPickup) &&
             byId.TryGetValue(OperationsCostRevisionReference.UnquotedPickupLine, out var pickup) &&

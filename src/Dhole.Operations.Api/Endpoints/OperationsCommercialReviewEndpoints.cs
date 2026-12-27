@@ -1035,7 +1035,7 @@ public static class OperationsCommercialReviewEndpoints
     }
 
     internal static async Task QueueCommercialChangesAsync(OperationsDbContext db, OperationsCase operation,
-        Guid actor, HttpContext http, CancellationToken ct)
+        Guid actor, HttpContext http, CancellationToken ct, bool costOnly = false)
     {
         if (operation.Status is "CANCELLED" or "COMPLETED" or "CLOSED" ||
             operation.SourceQuoteId is null || operation.SourceQuoteOptionId is null) return;
@@ -1056,6 +1056,9 @@ public static class OperationsCommercialReviewEndpoints
                 .LogWarning(ex, "Unable to prepare commercial amendment for {CaseId}", operation.Id);
             return;
         }
+        if (costOnly && !active)
+            comparison = OperationsQuoteComparison.BuildResult(snapshot,
+                comparison.Rows.Where(row => IsCostField(row.Field)).ToArray());
         if (!comparison.Differences.Any() || (!active &&
             !OperationsDiscrepancyDecisions.HasChangesInUnitOfWork(db, operation.Id, comparison))) return;
         var candidate = new OperationsQuoteDiscrepancyReview {

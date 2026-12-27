@@ -1,3 +1,7 @@
+## [1.43.20] - 2026-12-27
+
+- Desacopla el registro de equipo de la replanificación y restaura la validación comercial por asignación vigente.
+
 ## [1.43.19] - 2026-12-27
 
 - Serializa las escrituras de Destino antes de consultar sus versiones, registra cambios de checklist por instancia y corrige la atribución de costos.

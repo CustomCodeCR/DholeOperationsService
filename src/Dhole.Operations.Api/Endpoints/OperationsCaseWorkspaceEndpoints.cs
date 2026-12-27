@@ -1278,6 +1278,7 @@ public static class OperationsCaseWorkspaceEndpoints
             // service. Preserve an existing explicit pickup if the term changes away.
             OperationsPricingReviewRequest? newPickupReview = null;
             OperationsCaseServiceLine? newPickupService = null;
+            Guid? authorizedPickupServiceId = null;
             var exw = OperationsQuoteComparison.Term(JsonSerializer.SerializeToElement(data), null) == "EXW";
             if (!exw && operationalPickupEdit)
             {
@@ -1338,6 +1339,7 @@ public static class OperationsCaseWorkspaceEndpoints
                     db.CommercialAlerts.Add(alert);
                     db.PricingReviewRequests.Add(review);
                     OperationsCommercialReviewEndpoints.AppendOpeningService(data, pickupId, service.ServiceCode, service.ServiceName);
+                    authorizedPickupServiceId = pickupId;
                     await OperationsDiscrepancyDecisions.RecordChangesAsync(db, operation, actor.Value, stage.DepartmentCode, stage.Id, stage.TeamId, http.User, ct, data.ToJsonString());
                     OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.pricing-review.requested", null,
                         new { serviceId = service.Id, alertId = alert.Id, reviewId = review.Id, service.ServiceCode });
@@ -1348,7 +1350,10 @@ public static class OperationsCaseWorkspaceEndpoints
                         JsonSerializer.Serialize(new { caseId = id, alertId = alert.Id, reviewRequestId = review.Id, severity = "YELLOW", version = operation.Version + 1 })));
                 }
                 else if (pickupService.PricingServiceId is Guid existingPickupId)
+                {
                     OperationsCommercialReviewEndpoints.AppendOpeningService(data, existingPickupId, pickupService.ServiceCode, pickupService.ServiceName);
+                    authorizedPickupServiceId = existingPickupId;
+                }
                 data["requiresPickup"] = true;
                 OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.origin.pickup.updated", beforePickup,
                     new { address = data["pickupAddress"], locations = data["pickupLocations"], required = true });
@@ -1652,8 +1657,8 @@ public static class OperationsCaseWorkspaceEndpoints
             }
             // Synchronize only the Origin POL/POE boundaries in the same transaction.
             // Each later HUB leg retains its own estimates and actual timestamps.
-            var departureChanged = input.Etd is not null || !JsonNode.DeepEquals(previousData["etm"], data["etm"]);
-            var arrivalChanged = input.Eta is not null || !JsonNode.DeepEquals(previousData["eta"], data["eta"]);
+            var departureChanged = !JsonNode.DeepEquals(previousData["etm"], data["etm"]);
+            var arrivalChanged = !JsonNode.DeepEquals(previousData["eta"], data["eta"]);
             if (departureChanged || arrivalChanged)
             {
                 var itineraryLegs = await db.ItineraryLegs.Where(l => l.CaseId == id && l.Status != "CANCELLED").ToArrayAsync(ct);
@@ -1713,7 +1718,7 @@ public static class OperationsCaseWorkspaceEndpoints
                 var pickupDetailsOnly = exw && operationalPickupEdit;
                 if (dynamicStage && !pickupOnly && OperationsRoutingExecutionPolicy.ModificationChangesRoute(operation,
                     previousData.ToJsonString(), previousModality, previousOrigin, previousDestination,
-                    pickupDetailsOnly, newPickupService?.PricingServiceId))
+                    pickupDetailsOnly, authorizedPickupServiceId))
                 {
                     var update = await OperationsOpeningRouting.ResolveAsync(db, itineraryCatalog, operation,
                         http.Request.Headers.Authorization.ToString(), ct,
@@ -1750,6 +1755,21 @@ public static class OperationsCaseWorkspaceEndpoints
             }
             catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" }); }
             return Results.Ok(new { operation.Id, operation.Version });
+        }).AddEndpointFilter(async (context, next) =>
+        {
+            var result = await next(context);
+            if (result is IStatusCodeHttpResult { StatusCode: StatusCodes.Status409Conflict } &&
+                result is IValueHttpResult { Value: { } body })
+            {
+                var code = JsonSerializer.SerializeToElement(body);
+                if (code.TryGetProperty("code", out var reason))
+                    context.HttpContext.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("OperationsOriginPlanning")
+                        .LogWarning("Origin planning conflict {Code}: case {CaseId}, stage {StageId}, expected version {ExpectedVersion}",
+                            reason.GetString(), context.Arguments.OfType<Guid>().FirstOrDefault(),
+                            context.HttpContext.Request.Query["stageId"].ToString(),
+                            context.Arguments.OfType<UpdateOriginPlanningRequest>().Single().ExpectedVersion);
+            }
+            return result;
         });
 
         // Manual origin progression, not a claim of confirmed physical departure.

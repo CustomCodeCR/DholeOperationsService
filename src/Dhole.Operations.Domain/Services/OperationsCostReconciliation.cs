@@ -47,9 +47,17 @@ public static class OperationsCostReconciliation
             !ValidContext(baseline.CurrencyCode, baseline.ChargeBasis, baseline.Quantity))
             return Fail("OPERATIONS_COST_BASELINE_INVALID", out error);
 
-        if (!SameCode(baseline.CurrencyCode, input.CurrencyCode) ||
-            !SameCode(baseline.ChargeBasis, input.ChargeBasis) || baseline.Quantity != input.Quantity)
+        if (!SameCode(baseline.ChargeBasis, input.ChargeBasis) || baseline.Quantity != input.Quantity)
             return Fail("OPERATIONS_COST_COMPARISON_CONTEXT_MISMATCH", out error);
+
+        if (!SameCode(baseline.CurrencyCode, input.CurrencyCode))
+        {
+            if (input.Status != Changed || !ValidReason(input.Reason) ||
+                input.CurrencyCode is not { Length: 3 } code || !code.All(c => c is >= 'A' and <= 'Z'))
+                return Fail("OPERATIONS_COST_COMPARISON_CONTEXT_MISMATCH", out error);
+            result = new(Changed, baseline.Amount, input.ActualAmount, null, null, TariffChanged);
+            return true;
+        }
 
         var difference = input.ActualAmount.Value - baseline.Amount.Value;
         if (input.Status == Match && difference != 0m ||

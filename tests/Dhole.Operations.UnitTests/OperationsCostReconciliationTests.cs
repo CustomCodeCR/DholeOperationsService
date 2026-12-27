@@ -48,11 +48,23 @@ public sealed class OperationsCostReconciliationTests
     }
 
     [TestMethod]
+    public void ChangingCurrencyRequiresReasonAndDoesNotSubtractDifferentCurrencies()
+    {
+        var baseline = new Baseline(150m, "USD", "PerContainer", 1m);
+        Assert.IsTrue(TryEvaluate(baseline, new(Changed, 150m, "CRC", "PerContainer", 1m, "Provider quoted CRC"),
+            out var result, out _));
+        Assert.IsNotNull(result);
+        Assert.IsNull(result.Difference);
+        Assert.AreEqual(TariffChanged, result.RequestType);
+        Assert.IsFalse(TryEvaluate(baseline, new(Changed, 150m, "CRC", "PerContainer", 1m, null), out _, out _));
+    }
+
+    [TestMethod]
     public void RejectsCurrencyBasisQuantityContradictionsAndUnknownValues()
     {
         var baseline = new Baseline(1800m, "USD", "PerContainer", 2m);
         Input[] invalid = [
-            new(Changed, 1950m, "CRC", "PerContainer", 2m, "Reason"),
+            new(Match, 1800m, "CRC", "PerContainer", 2m, null),
             new(Changed, 1950m, "USD", "PerShipment", 2m, "Reason"),
             new(Changed, 1950m, "USD", "PerContainer", 1m, "Reason"),
             new(Changed, 1950m, "USD", "PerContainer", 2m, null),
