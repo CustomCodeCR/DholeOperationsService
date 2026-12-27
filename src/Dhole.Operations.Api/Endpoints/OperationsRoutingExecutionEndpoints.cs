@@ -84,10 +84,15 @@ public static class OperationsRoutingExecutionEndpoints
             var stages=await db.RoutingExecutionStages.AsNoTracking().Where(s=>s.CaseId==id && s.Status!="SUPERSEDED").OrderBy(s=>s.Sequence).ToArrayAsync(ct);
             var visible = new List<object>();
             var requiresReview = !await OperationsRoutingExecutionStore.CurrentAsync(db,operation,route,ct);
+            OperationsDestinationCommonEndpoints.CaseData? destination = null;
             foreach (var stage in stages)
             {
                 if (!await access.CanAccessRoutingStageAsync(stage,http.User,false,ct)) continue;
+                if (stage.Kind is ("DESTINATION" or "HUB") && stage.Status != "COMPLETED")
+                    destination ??= await OperationsDestinationCommonEndpoints.ReadData(db, id, ct);
                 var checks = await ChecksWithOperationalEvidenceAsync(db, stage, ct);
+                if (destination is not null)
+                    checks = WithDestinationChecks(operation, stage, checks, destination);
                 var canEdit = await access.CanAccessRoutingStageAsync(stage,http.User,true,ct);
                 var executable = canEdit && route.State == "ACTIVE" && !requiresReview && stage.TeamId is Guid team &&
                     await OperationsRoutingExecutionStore.TeamsValidAsync(db, operation.CompanyId, [team], ct);
@@ -171,6 +176,34 @@ public static class OperationsRoutingExecutionEndpoints
         }).ToArray();
     }
 
+    private static RoutingExecutionCheck[] WithDestinationChecks(OperationsCase operation,
+        OperationsRoutingExecutionStage stage, RoutingExecutionCheck[] checks, OperationsDestinationCommonEndpoints.CaseData data)
+    {
+        if (stage.Kind is not ("DESTINATION" or "HUB") || stage.Status == "COMPLETED") return checks;
+        var facts = OperationsDestinationCommonPolicy.StageChecks(operation, stage, data.Legs, data.Services,
+            data.Stages, data.Documents, data.Tasks, DateTimeOffset.UtcNow);
+        if (facts.Length == 0) return checks;
+        var active = OperationsStageChecklistPolicy.IsActive(stage.Status);
+        var delivery = checks.FirstOrDefault(check => check.Code is "DELIVERY" or "DESTINATION_FTL_TER_12");
+        var generated = facts.Where(fact => fact.Code != "DES-12").Select(fact =>
+        {
+            var previous = fact.Code == "DES-08" ? delivery : null;
+            var done = active && fact.Complete;
+            return new RoutingExecutionCheck(previous?.Code ?? fact.Code, fact.Title, true, false, false,
+                Evidence: done ? previous?.Evidence : null,
+                CompletedBy: done ? previous?.CompletedBy ?? Guid.Empty : null,
+                CompletedAt: done ? previous?.CompletedAt : null, Automatic: true);
+        });
+        var validation = facts.FirstOrDefault(fact => fact.Code == "DES-12");
+        return generated.Concat(checks.Where(check => !check.Automatic &&
+                (check != delivery || check.CompletedBy.HasValue)).Select(check =>
+            check.Code == OperationsRoutingExecutionPolicy.LocalExecution && validation is not null
+                ? check with { Title = validation.Title, CompletedBy = validation.Complete ? check.CompletedBy : null,
+                    CompletedAt = validation.Complete ? check.CompletedAt : null,
+                    Evidence = validation.Complete ? check.Evidence : null }
+                : check)).DistinctBy(check => check.Code).ToArray();
+    }
+
     private static async Task<string[]> TransferBlockersAsync(OperationsDbContext db, OperationsCase operation,
         OperationsRoutingExecutionStage stage, RoutingExecutionCheck[] checks, CancellationToken ct)
     {
@@ -235,7 +268,9 @@ public static class OperationsRoutingExecutionEndpoints
             else if(input.Action=="CHECK")
             {
                 var index=Array.FindIndex(checks,c=>c.Code==input.RuleCode);
-                if(index<0 || checks[index].TransitionOnly || checks[index].Code == OperationsRoutingExecutionPolicy.LocalExecution || string.IsNullOrWhiteSpace(input.Evidence) ||
+                if(index<0 || checks[index].TransitionOnly || checks[index].Code == OperationsRoutingExecutionPolicy.LocalExecution ||
+                    stage.Kind is ("HUB" or "DESTINATION") && checks[index].Code is ("DELIVERY" or "DESTINATION_FTL_TER_12") ||
+                    string.IsNullOrWhiteSpace(input.Evidence) ||
                     checks[index].RequiresActual && (input.ActualAt is null || input.ActualAt>now))
                     return Results.BadRequest(new {code="ROUTING_CHECKLIST_EVIDENCE_REQUIRED"});
                 if(checks[index].CompletedBy is not null) return Results.Conflict(new {code="ROUTING_CHECK_ALREADY_COMPLETED"});
@@ -246,6 +281,9 @@ public static class OperationsRoutingExecutionEndpoints
             else
             {
                 checks = await ChecksWithOperationalEvidenceAsync(db, stage, ct);
+                if (stage.Kind is "DESTINATION" or "HUB")
+                    checks = WithDestinationChecks(operation, stage, checks,
+                        await OperationsDestinationCommonEndpoints.ReadData(db, id, ct));
                 var pending = await TransferBlockersAsync(db, operation, stage, checks, ct);
                 if (pending.Length > 0)
                     return pending[0] is OperationsTransitCommercialGate.CommercialPending or OperationsTransitCommercialGate.CostsPending or

@@ -98,8 +98,18 @@ public static class OperationsCostResponsibility
             (line.ServiceId.HasValue && s.ServiceId == line.ServiceId || line.LocationId.HasValue && s.LocationId == line.LocationId)).ToArray();
         var legs = segments.Where(s => (!line.FromLocationId.HasValue || s.FromLocationId == line.FromLocationId) &&
             (!line.ToLocationId.HasValue || s.ToLocationId == line.ToLocationId)).ToArray();
-        if (segments.Count > 0 && (line.FromLocationId.HasValue || line.ToLocationId.HasValue) && legs.Length == 0) return null;
         DynamicRoutingSegment? segment = legs.Length == 1 ? legs[0] : null;
+        var destination = possible.Where(s => s.Kind == "DESTINATION").ToArray();
+        var localDestination = destination.Where(s => s.LocationId.HasValue &&
+            (s.LocationId == line.ToLocationId || (kind == "DESTINATION" && role is ("POE" or null or "ANY") || role == "POE" && !freight) &&
+                segments.Any(leg => leg.ToCountry == s.Country && leg.ToLocationId == line.LocationId &&
+                    (leg.Id == s.SegmentId || leg.ToLocationId == s.LocationId ||
+                        s.SegmentId is null && destination.Count(other => other.Country == s.Country) == 1)))).ToArray();
+        var verifiedDestination = linked.Length == 0 && localDestination.Length == 1 &&
+            (kind == "DESTINATION" || role == "POE" && !freight ||
+                inland && line.FromLocationId.HasValue && (segment is null || segment.FromCountry == segment.ToCountry) &&
+                segments.Any(leg => leg.ToLocationId == line.FromLocationId && leg.ToCountry == localDestination[0].Country));
+        if (!verifiedDestination && segments.Count > 0 && (line.FromLocationId.HasValue || line.ToLocationId.HasValue) && legs.Length == 0) return null;
         var locationMatches = possible.Where(s => line.LocationId.HasValue && s.LocationId == line.LocationId).ToArray();
         if (linked.Length > 0)
         {
@@ -107,6 +117,7 @@ public static class OperationsCostResponsibility
             if (segment is not null && line.FromLocationId.HasValue && line.ToLocationId.HasValue)
                 possible = possible.Where(s => s.SegmentId == segment.Id || s.LocationId == segment.FromLocationId).ToArray();
         }
+        else if (verifiedDestination) possible = localDestination;
         else if (kind is not null) possible = possible.Where(s => s.Kind == kind &&
             (line.LocationId is null || s.LocationId is null || s.LocationId == line.LocationId)).ToArray();
         else if (locationMatches.Length > 0 && !freight && !inland) possible = locationMatches.Where(s => s.Kind is "ORIGIN" or "HUB" or "DESTINATION").ToArray();

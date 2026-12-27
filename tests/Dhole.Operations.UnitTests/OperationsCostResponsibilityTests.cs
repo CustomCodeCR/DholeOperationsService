@@ -41,4 +41,27 @@ public sealed class OperationsCostResponsibilityTests
         Assert.IsNull(OperationsCostResponsibility.Resolve(line, [stage], []));
         Assert.AreEqual(stage.Id, OperationsCostResponsibility.Resolve(line with { PortRole = "Pod", LocationId = location }, [stage], [])!.Stage.Id);
     }
+
+    [TestMethod]
+    public void DestinationOwnsVerifiedPortAndLocalDeliveryCostsWhenThereIsNoHub()
+    {
+        var port = Guid.NewGuid();
+        var pod = Guid.NewGuid();
+        var segment = new DynamicRoutingSegment(Guid.NewGuid(), 1, Guid.NewGuid(), port, "IN", "CR", "MARITIME", "FCL", false);
+        var destination = new OperationsCostResponsibility.Stage(Guid.NewGuid(), Guid.NewGuid(), "DESTINATION", "CR", pod, segment.Id, null);
+        var line = new OperationsCommercialSnapshotReader.SnapshotCost(Guid.NewGuid().ToString(), "Manejo", null,
+            null, "USD", null, 1, 50, 50, null, "DestinationCharge", "PerShipment", null, null, null, null,
+            PortRole: "Poe", LocationId: port);
+
+        Assert.AreEqual(destination.Id, OperationsCostResponsibility.Resolve(line, [destination], [segment])!.Stage.Id);
+        Assert.IsNull(OperationsCostResponsibility.Resolve(line with { LocationId = Guid.NewGuid() }, [destination], [segment]));
+        var inland = line with { CostDetailType = "InlandTransport", PortRole = null, LocationId = null,
+            FromLocationId = port, ToLocationId = pod };
+        Assert.AreEqual(destination.Id, OperationsCostResponsibility.Resolve(inland, [destination], [segment])!.Stage.Id);
+        Assert.IsNull(OperationsCostResponsibility.Resolve(inland with { ToLocationId = Guid.NewGuid() }, [destination], [segment]));
+
+        var hub = destination with { Id = Guid.NewGuid(), Kind = "HUB", LocationId = port };
+        Assert.AreEqual(hub.Id, OperationsCostResponsibility.Resolve(line, [destination, hub], [segment])!.Stage.Id);
+    }
+
 }
