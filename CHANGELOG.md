@@ -1,3 +1,7 @@
+## [1.43.16] - 2026-12-27
+
+- Guarda y recupera el proveedor informado al registrar diferencias de costo.
+
 ## [1.43.15] - 2026-12-27
 
 - Recupera cotejos históricos cuando coinciden la línea, el importe y la asignación comercial.
