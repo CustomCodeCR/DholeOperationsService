@@ -159,7 +159,8 @@ public static class OperationsDestinationCommonEndpoints
             if(input.ExpectedCaseVersion<1 || input.ExpectedStageVersion<1) return Results.BadRequest();
             try
             {
-                await using var tx=await db.Database.BeginTransactionAsync(IsolationLevel.Serializable,ct);
+                // Take the case lock before reading the versions committed by the previous writer.
+                await using var tx=await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted,ct);
                 await OperationsStageChecklistGate.LockAsync(db,id,ct);
                 var operation=await db.Cases.SingleOrDefaultAsync(c=>c.Id==id,ct);
                 var stage=await db.StageInstances.SingleOrDefaultAsync(s=>s.CaseId==id&&s.Id==stageId,ct);
@@ -190,7 +191,7 @@ public static class OperationsDestinationCommonEndpoints
             if(input.ExpectedCaseVersion<1 || input.ExpectedStageVersion<1) return Results.BadRequest();
             try
             {
-                await using var tx=await db.Database.BeginTransactionAsync(IsolationLevel.Serializable,ct);
+                await using var tx=await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted,ct);
                 await OperationsStageChecklistGate.LockAsync(db,id,ct);
                 var operation=await db.Cases.SingleOrDefaultAsync(c=>c.Id==id,ct);
                 var stage=await db.StageInstances.SingleOrDefaultAsync(s=>s.CaseId==id&&s.Id==stageId,ct);
@@ -337,7 +338,7 @@ public static class OperationsDestinationCommonEndpoints
             if(actor is null || !await access.CanReadAsync(id,http.User,ct)) return Results.Forbid();
             try
             {
-                await using var tx=await db.Database.BeginTransactionAsync(IsolationLevel.Serializable,ct);
+                await using var tx=await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted,ct);
                 await OperationsStageChecklistGate.LockAsync(db,id,ct);
                 var operation=await db.Cases.SingleOrDefaultAsync(c=>c.Id==id,ct);
                 var stages=await db.CaseStages.Where(s=>s.CaseId==id).ToListAsync(ct);

@@ -89,7 +89,7 @@ public static class OperationsCostResponsibility
         var role = line.PortRole?.ToUpperInvariant();
         var kind = OperationsCostRevisionReference.IsPickup(line) ? "ORIGIN" : category switch
         {
-            "ORIGINCHARGE" or "PICKUP" or "PICKUPCHARGE" => "ORIGIN",
+            "ORIGINCHARGE" or "AGENTCHARGE" or "PICKUP" or "PICKUPCHARGE" => "ORIGIN",
             "DESTINATIONCHARGE" or "DELIVERY" or "DELIVERYCHARGE" => "DESTINATION",
             _ => role switch { "POL" => "ORIGIN", "POD" => "DESTINATION", _ => null }
         };
@@ -133,11 +133,9 @@ public static class OperationsCostResponsibility
             else if (possible.Where(s => s.Kind == "ORIGIN" &&
                 (s.LocationId is null || segment is null)).ToArray() is [var legacy] &&
                 (segment is null || segment.Sequence == 1)) possible = [legacy];
-            else possible = possible.Where(s => s.SegmentId == segment?.Id && (s.Kind is ("TRANSIT" or "REGIONAL") ||
-                inland && s.Kind == "DESTINATION" && segment?.FromCountry == segment?.ToCountry)).ToArray();
+            else possible = possible.Where(s => s.SegmentId == segment?.Id && inland &&
+                s.Kind == "DESTINATION" && segment?.FromCountry == segment?.ToCountry).ToArray();
         }
-        else if (category == "AGENTCHARGE" && role is null && line.LocationId is null &&
-            segments.Count <= 1) possible = possible.Where(s => s.Kind == "ORIGIN").ToArray();
         else return null;
         if (possible is not [var stage]) return null;
         segment ??= segments.SingleOrDefault(x => x.Id == stage.SegmentId);

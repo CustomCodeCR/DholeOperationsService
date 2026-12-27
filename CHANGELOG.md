@@ -1,3 +1,7 @@
+## [1.43.19] - 2026-12-27
+
+- Serializa las escrituras de Destino antes de consultar sus versiones, registra cambios de checklist por instancia y corrige la atribución de costos.
+
 ## [1.43.18] - 2026-12-27
 
 - Proyecta las actividades operativas de Destino y de cada HUB desde sus evidencias. Resuelve costos locales con la ruta y la ubicación verificadas.
