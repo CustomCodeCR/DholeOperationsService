@@ -1,3 +1,7 @@
+## [1.43.15] - 2026-12-27
+
+- Recupera cotejos históricos cuando coinciden la línea, el importe y la asignación comercial.
+
 ## [1.43.14] - 2026-12-26
 
 - Mantiene un estado comercial coherente, protege la conciliación de eventos tardíos y retira el checklist de transferencia anterior.

@@ -7,6 +7,32 @@ namespace Dhole.Operations.IntegrationTests;
 public sealed class OperationsQuoteComparisonTests
 {
     [TestMethod]
+    public void HistoricalFreightCheckRequiresSameOperationalAmountAndCommercialLine()
+    {
+        var lineId = Guid.NewGuid();
+        var historical = $$"""
+            {"equipment":[{"equipmentCode":"40NOR","quantity":1}],
+             "costLines":[{"rateDetailId":"{{lineId:D}}","currencyCode":"CURUSD","costDetailType":"Freight",
+              "chargeBasis":"PerContainer","quantity":1,"unitCost":9100}]}
+            """;
+        var accepted = historical.Replace("9100", "9250").Replace("CURUSD", "USD");
+        var row = OperationsCommercialSnapshotReader.Costs(accepted, false).Single();
+        var check = new OperationsCostCheck { LineId = lineId.ToString("D"), CurrencyCode = "CURUSD", Status = "CHANGED",
+            QuotedAmount = 9100m, ActualAmount = 9250m };
+        var expected = new OperationsQuoteComparison.CostValue("USD", 9100m, 9250m);
+        var published = new OperationsCostRevisionReference.SavedCost(lineId, "USD", "PerContainer", "Freight", 1, 9250, 9250,
+            CurrencyIso: "USD", CurrencyCatalogCode: "CURUSD");
+        Assert.IsTrue(OperationsCostRevisionReference.MatchesHistoricalCostCheck(check, historical,
+            accepted, row with { ServiceId = Guid.NewGuid() }, published, expected));
+        Assert.IsFalse(OperationsCostRevisionReference.MatchesHistoricalCostCheck(check, historical,
+            accepted, row, published with { CurrencyIso = null }, expected));
+        Assert.IsFalse(OperationsCostRevisionReference.MatchesHistoricalCostCheck(check, historical,
+            accepted.Replace("40NOR", "40HC"), row, published, expected));
+        Assert.IsFalse(OperationsCostRevisionReference.MatchesHistoricalCostCheck(check, historical,
+            accepted, row, published, expected with { Actual = 9300m }));
+    }
+
+    [TestMethod]
     public void PricingAuthorizationMatchesExactCostDespiteDisplayAndAuditChanges()
     {
         var row = new OperationsQuoteComparison.Row("cost:example", "Flete", "USD 10", "USD 12 (diferencia +2; motivo: original)",
