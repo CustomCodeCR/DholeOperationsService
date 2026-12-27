@@ -21,6 +21,7 @@ internal static class OperationsRoutingReconciliationJob
     {
         using var scope = services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<OperationsDbContext>();
+        var destinationOnly = Environment.GetEnvironmentVariable("DHOLE_ROUTING_DESTINATION_ONLY") == "1";
         Row[]? baseline = null;
         Row[] applied = [];
         if (apply)
@@ -31,8 +32,8 @@ internal static class OperationsRoutingReconciliationJob
                 baseline.Select(row => row.CaseId).Distinct().Count() != baseline.Length)
                 throw new InvalidOperationException("Invalid read-only diagnosis.");
             var changes = new List<Row>();
-            foreach (var row in baseline.Where(row => row.Reasons.Contains("RECONCILIATION_REQUIRED")))
-                changes.Add(await InspectAsync(services, new(row.CaseId, row.Idtra, "ACTIVE", row.Version), true, ct));
+            foreach (var row in baseline.Where(row => row.Reasons.Contains("MISSING_DESTINATION_SUFFIX") || !destinationOnly && row.Reasons.Contains("RECONCILIATION_REQUIRED")))
+                changes.Add(await InspectAsync(services, new(row.CaseId, row.Idtra, "ACTIVE", row.Version), true, ct, destinationOnly));
             applied = changes.ToArray();
         }
 
@@ -40,7 +41,7 @@ internal static class OperationsRoutingReconciliationJob
             .Select(c => new Candidate(c.Id, c.Idtra, c.Status, c.Version)).ToArrayAsync(ct);
         var diagnosis = new List<Row>(candidates.Length);
         foreach (var candidate in candidates)
-            diagnosis.Add(await InspectAsync(services, candidate, false, ct));
+            diagnosis.Add(await InspectAsync(services, candidate, false, ct, destinationOnly));
 
         if (!apply)
         {
@@ -65,7 +66,7 @@ internal static class OperationsRoutingReconciliationJob
         Console.WriteLine(JsonSerializer.Serialize(new { applied, diagnosis, evidence }, Json));
     }
 
-    private static async Task<Row> InspectAsync(IServiceProvider services, Candidate candidate, bool apply, CancellationToken ct)
+    private static async Task<Row> InspectAsync(IServiceProvider services, Candidate candidate, bool apply, CancellationToken ct, bool destinationOnly)
     {
         var empty = new OperationsRoutingReconciliation.Owner(null, null, null, null);
         Row Pending(string result, params string[] reasons) =>
@@ -85,7 +86,7 @@ internal static class OperationsRoutingReconciliationJob
         {
             if (candidate.Status is "ACTIVE" or "OPEN" or "APERTURA_VALIDADA")
                 return await OperationsRoutingReconciliation.ReconcileAsync(db, candidate.Id, null, apply, Resolve,
-                    scope.ServiceProvider.GetRequiredService<IOperationsAssignmentEligibility>(), ct, candidate.Version)
+                    scope.ServiceProvider.GetRequiredService<IOperationsAssignmentEligibility>(), ct, candidate.Version, destinationOnly)
                     ?? Pending("REVISION_POR_PROGRESO", "CONCURRENT_CASE_UPDATE");
 
             await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
