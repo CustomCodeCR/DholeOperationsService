@@ -72,6 +72,8 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                     stored.CommercialRevision, stored.SnapshotJson));
             stored.RecoveredDocumentStorageIds = stored.RecoveredDocumentStorageIds
                 .Union(OperationsQuoteDocumentReferences.Read(stored.SnapshotJson)).ToArray();
+            if (input.CommercialRevision > reference.CommercialRevision)
+                await CarryUnchangedAcceptedChecksAsync(operation, reference, input, ct);
             stored.CommercialRevision = input.CommercialRevision;
             stored.SnapshotJson = input.CommercialSnapshotJson;
             stored.AcceptedAtUtc = input.AcceptedAtUtc;
@@ -81,7 +83,37 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
         OperationsAuditWriter.Case(db, operation.Id, null, input.ActorUserId, "operations.quote.revision-accepted", null,
             new { input.QuoteId, input.AcceptedOptionId, input.CommercialRevision, input.SourceEventId, operation.Idtra });
-        Enqueue("operations.case.updated.v1", new { caseId = operation.Id, version = operation.Version, quoteId = input.QuoteId });
+        Enqueue("operations.case.updated.v1", new { caseId = operation.Id, version = operation.Version, quoteId = input.QuoteId, commercialOnly = true });
+    }
+
+    private async Task CarryUnchangedAcceptedChecksAsync(OperationsCase operation,
+        OperationsAcceptedQuoteSnapshot previous, CreateAcceptedQuoteCaseCommand input, CancellationToken ct)
+    {
+        var allocation = await OperationsCostRevisionReference.ResolveAllocationAsync(db, operation, previous, ct);
+        var checks = await allocation.Checks(db, previous).AsNoTracking().Where(x => x.Status == "MATCH" || x.Status == "CHANGED")
+            .ToArrayAsync(ct);
+        if (checks.Length == 0) return;
+        var before = OperationsCommercialSnapshotReader.Costs(previous.SnapshotJson, false)
+            .ToLookup(x => x.Id, StringComparer.OrdinalIgnoreCase);
+        var after = OperationsCommercialSnapshotReader.Costs(input.CommercialSnapshotJson, false)
+            .ToLookup(x => x.Id, StringComparer.OrdinalIgnoreCase);
+        var existing = (await db.Set<OperationsCostCheck>().AsNoTracking()
+            .Where(x => x.CaseId == operation.Id && x.SnapshotId == previous.Id && x.CommercialRevision == input.CommercialRevision)
+            .Select(x => x.LineId).ToArrayAsync(ct)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var sameEquipment = OperationsCostRevisionReference.SameCostEquipment(previous.SnapshotJson, input.CommercialSnapshotJson);
+        foreach (var check in checks)
+        {
+            if (existing.Contains(check.LineId) ||
+                before[check.LineId].ToArray() is not [var original] || after[check.LineId].ToArray() is not [var accepted] ||
+                original.CostAmount != check.QuotedAmount || original.CostAmount != accepted.CostAmount ||
+                original.UnitCost != accepted.UnitCost || original.Quantity != accepted.Quantity ||
+                !string.Equals(original.CurrencyCode, accepted.CurrencyCode, StringComparison.OrdinalIgnoreCase) ||
+                !OperationsCostRevisionReference.SameCostIdentity(original, accepted) ||
+                (!sameEquipment && string.Equals(original.ChargeBasis, "PerContainer", StringComparison.OrdinalIgnoreCase))) continue;
+            check.Id = Guid.NewGuid();
+            check.CommercialRevision = input.CommercialRevision;
+            db.Set<OperationsCostCheck>().Add(check);
+        }
     }
 
     public async Task<CaseCreatedResult> CreateManualAsync(CreateManualCaseCommand input, CancellationToken ct)

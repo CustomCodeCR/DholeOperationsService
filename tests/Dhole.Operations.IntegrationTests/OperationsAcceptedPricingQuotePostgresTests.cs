@@ -10,6 +10,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using System.Text.Json;
@@ -31,13 +32,13 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
             Task.FromResult<OperationsAssignmentRecipient?>(new(null, canReview));
     }
 
-    private static OperationsDbContext Db()
+    private static OperationsDbContext Db(IConfiguration? configuration = null)
     {
         var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
         if (string.IsNullOrWhiteSpace(connection))
             Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
         return new OperationsDbContext(new DbContextOptionsBuilder<OperationsDbContext>()
-            .UseNpgsql(connection).Options);
+            .UseNpgsql(connection).Options, configuration);
     }
 
     private static CreateAcceptedQuoteCaseCommand Quote(Guid eventId,
@@ -395,7 +396,8 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
     [TestMethod]
     public async Task ExplicitMultipleIdtrasShareOneQuoteWithoutDuplicatingOnRetries()
     {
-        await using var db = Db();
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection().Build();
+        await using var db = Db(configuration);
         await db.Database.MigrateAsync();
         var ct = CancellationToken.None;
         var number = await OperationsCaseStore.ReadNextIdtraAsync(db, ct);
@@ -405,6 +407,9 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         CreateAcceptedQuoteCaseCommand WithId(string id, Guid eventId)
         {
             var payload = System.Text.Json.Nodes.JsonNode.Parse(input.CommercialSnapshotJson)!.AsObject();
+            var cost = payload["costLines"]![0]!.AsObject();
+            cost["costDetailType"] = "Freight";
+            cost["chargeBasis"] = "PerShipment";
             payload["historicalIdtra"] = id;
             payload["historicalIdtras"] = JsonSerializer.SerializeToNode(ids);
             return input with { SourceEventId = eventId, CommercialSnapshotJson = payload.ToJsonString() };
@@ -420,6 +425,44 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         Assert.IsTrue(retry.Existing);
         Assert.AreEqual(2, await db.Cases.CountAsync(c => c.SourceQuoteId == input.QuoteId, ct));
         Assert.AreEqual(2, await db.AcceptedQuoteSnapshots.CountAsync(c => c.QuoteId == input.QuoteId, ct));
+
+        var first = await db.Cases.SingleAsync(x => x.Id == one.Id, ct);
+        var second = await db.Cases.SingleAsync(x => x.Id == two.Id, ct);
+        var firstSnapshot = (await OperationsCostRevisionReference.LoadAsync(db, one.Id, ct))!;
+        var secondSnapshot = (await OperationsCostRevisionReference.LoadAsync(db, two.Id, ct))!;
+        var lines = OperationsCommercialSnapshotReader.Costs(firstSnapshot.SnapshotJson, false);
+        var prefix = $"Operations:CostOwnership:Idtra:{input.AcceptedOptionId:D}";
+        configuration[$"{prefix}:{lines[0].Id}"] = one.Idtra;
+        var partial = await OperationsCostRevisionReference.ResolveAllocationAsync(db, first, firstSnapshot, ct);
+        Assert.IsFalse(partial.WholeQuote);
+        Assert.IsTrue(partial.Includes(lines[0].Id));
+        Assert.IsFalse(partial.Includes(lines[1].Id));
+        Assert.IsTrue(partial.HasMissingAssignments);
+
+        configuration[$"{prefix}:{lines[1].Id}"] = $"IDTRA{number + 21}";
+        var firstAllocation = await OperationsCostRevisionReference.ResolveAllocationAsync(db, first, firstSnapshot, ct);
+        var secondAllocation = await OperationsCostRevisionReference.ResolveAllocationAsync(db, second, secondSnapshot, ct);
+        Assert.IsFalse(firstAllocation.HasMissingAssignments);
+        CollectionAssert.AreEqual(new[] { lines[0].Id }, firstAllocation.LineIds);
+        CollectionAssert.AreEqual(new[] { lines[1].Id }, secondAllocation.LineIds);
+
+        db.Set<Dhole.Operations.Domain.Models.OperationsCostCheck>().Add(new() {
+            CaseId = one.Id, SnapshotId = firstSnapshot.Id, CommercialRevision = 7, LineId = lines[0].Id,
+            Status = "MATCH", QuotedAmount = lines[0].CostAmount!.Value, ActualAmount = lines[0].CostAmount!.Value,
+            CurrencyCode = "USD", CheckedBy = input.ActorUserId, CheckedAtUtc = DateTimeOffset.UtcNow
+        });
+        await db.SaveChangesAsync(ct);
+        var revision = WithId(ids[0], Guid.NewGuid());
+        var payload = System.Text.Json.Nodes.JsonNode.Parse(revision.CommercialSnapshotJson)!.AsObject();
+        payload["commercialRevision"] = 8;
+        revision = revision with { CommercialRevision = 8, CommercialSnapshotJson = payload.ToJsonString() };
+        await store.CreateAcceptedQuoteAsync(revision, ct);
+
+        var current = (await OperationsCostRevisionReference.LoadAsync(db, one.Id, ct))!;
+        Assert.AreEqual(8, current.CommercialRevision);
+        var carried = await firstAllocation.Checks(db, current).SingleAsync(ct);
+        Assert.AreEqual("MATCH", carried.Status);
+        Assert.AreEqual(input.ActorUserId, carried.CheckedBy);
     }
 
     [TestMethod]

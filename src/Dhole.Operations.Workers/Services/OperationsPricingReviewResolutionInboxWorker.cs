@@ -546,12 +546,9 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                 line.Source == OperationsQuoteComparison.QuoteProposalSource).ToArrayAsync(ct);
             var incoterms = await incotermCatalog.ResolveAsync(ct, operation.OpeningDataJson, snapshot.SnapshotJson);
             var comparison = OperationsQuoteComparison.Compare(operation, snapshot, proposals, incoterms);
-            if (await OperationsCostRevisionReference.HasUnambiguousAllocationAsync(db, operation, snapshot, ct))
-            {
-                var checks = await db.Set<OperationsCostCheck>().AsNoTracking().Where(check => check.CaseId == operation.Id &&
-                    check.SnapshotId == snapshot.Id && check.CommercialRevision == snapshot.CommercialRevision).ToArrayAsync(ct);
-                comparison = OperationsQuoteComparison.WithCostChecks(comparison, snapshot, checks);
-            }
+            var allocation = await OperationsCostRevisionReference.ResolveAllocationAsync(db, operation, snapshot, ct);
+            var checks = await allocation.Checks(db, snapshot).AsNoTracking().ToArrayAsync(ct);
+            comparison = OperationsQuoteComparison.WithCostChecks(comparison, snapshot, checks);
             var authorized = await OperationsDiscrepancyDecisions.ExcludeAuthorizedAsync(db, snapshot, comparison, ct);
             var history = await db.CaseAuditEntries.AsNoTracking().Where(entry => entry.CaseId == operation.Id &&
                 entry.ActionCode == OperationsDiscrepancyDecisions.AuthorizationAction && entry.AfterJson != null)
@@ -617,12 +614,9 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                 x.Source == OperationsQuoteComparison.QuoteProposalSource).ToArrayAsync(ct);
             var incoterms = await incotermCatalog.ResolveAsync(ct, operation.OpeningDataJson, snapshot.SnapshotJson);
             var comparison = OperationsQuoteComparison.Compare(operation, snapshot, proposals, incoterms);
-            if (await OperationsCostRevisionReference.HasUnambiguousAllocationAsync(db, operation, snapshot, ct))
-            {
-                var checks = await db.Set<OperationsCostCheck>().AsNoTracking().Where(x => x.CaseId == operation.Id &&
-                    x.SnapshotId == snapshot.Id && x.CommercialRevision == snapshot.CommercialRevision).ToArrayAsync(ct);
-                comparison = OperationsQuoteComparison.WithCostChecks(comparison, snapshot, checks);
-            }
+            var allocation = await OperationsCostRevisionReference.ResolveAllocationAsync(db, operation, snapshot, ct);
+            var checks = await allocation.Checks(db, snapshot).AsNoTracking().ToArrayAsync(ct);
+            comparison = OperationsQuoteComparison.WithCostChecks(comparison, snapshot, checks);
             comparison = await OperationsDiscrepancyDecisions.ExcludeAuthorizedAsync(db, snapshot, comparison, ct);
             var requestedFields = rows.Select(row => row.Field).ToHashSet(StringComparer.Ordinal);
             var live = comparison.Differences.Where(row => requestedFields.Contains(row.Field)).ToArray();
@@ -745,11 +739,9 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
             if (baseline is not null) snapshot = baseline;
         }
         var replay = snapshot?.CommercialRevision == revision;
-        var canCarryCosts = snapshot is not null &&
-            await OperationsCostRevisionReference.HasUnambiguousAllocationAsync(db, operation, snapshot, ct);
-        var checks = !canCarryCosts || snapshot is null ? Array.Empty<OperationsCostCheck>() :
-            await db.Set<OperationsCostCheck>().Where(x => x.CaseId == operation.Id &&
-                x.SnapshotId == snapshot.Id && x.CommercialRevision == snapshot.CommercialRevision).ToArrayAsync(ct);
+        var allocation = snapshot is null ? new OperationsCostRevisionReference.Allocation(false, []) :
+            await OperationsCostRevisionReference.ResolveAllocationAsync(db, operation, snapshot, ct);
+        var checks = snapshot is null ? [] : await allocation.Checks(db, snapshot).ToArrayAsync(ct);
         var proposals = await db.CaseServiceLines.Where(x => x.CaseId == operation.Id &&
             x.Source == OperationsQuoteComparison.QuoteProposalSource).ToArrayAsync(ct);
         var incoterms = await incotermCatalog.ResolveAsync(ct, operation.OpeningDataJson, snapshot?.SnapshotJson, decision.SavedSnapshotJson);
@@ -806,8 +798,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                 .ToDictionary(x => x.Id, StringComparer.OrdinalIgnoreCase);
             var sameEquipment = OperationsCostRevisionReference.SameCostEquipment(snapshot.SnapshotJson, referenceJson!);
             var carried = replay ? new List<OperationsCostCheck>() :
-                await db.Set<OperationsCostCheck>().Where(x => x.CaseId == operation.Id && x.SnapshotId == snapshot.Id &&
-                    x.CommercialRevision == revision).ToListAsync(ct);
+                await allocation.Checks(db, snapshot, revision).ToListAsync(ct);
             foreach (var check in checks)
             {
                 var lineId = savedCosts.GetValueOrDefault(check.LineId, check.LineId);
@@ -847,12 +838,13 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                 carried.Add(next);
                 if (!replay) db.Set<OperationsCostCheck>().Add(next);
             }
-            if (canCarryCosts)
+            if (allocation.WholeQuote || allocation.LineIds.Length > 0)
             {
                 // A revision may have advanced the reference before the check was carried.
                 // Use the last actual check only when its original reference is still verifiable.
                 var missing = submitted.Where(row => row.CostValue is not null &&
-                    row.Field.StartsWith("cost:", StringComparison.Ordinal) && Guid.TryParse(row.Field[5..], out _))
+                    row.Field.StartsWith("cost:", StringComparison.Ordinal) && Guid.TryParse(row.Field[5..], out _) &&
+                    allocation.Includes(row.Field[5..]))
                     .ToDictionary(row => row.Field[5..], row => row.CostValue!, StringComparer.OrdinalIgnoreCase);
                 foreach (var check in carried.Concat(checks.Where(check => check.CommercialRevision == revision)))
                     missing.Remove(check.LineId);

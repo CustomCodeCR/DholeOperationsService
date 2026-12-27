@@ -130,6 +130,54 @@ public static class OperationsCostRevisionReference
             (l.QuoteOptionId == snapshot.AcceptedOptionId ||
                 (l.QuoteOptionId == null && l.QuoteId == snapshot.QuoteId)), ct);
 
+    public sealed record Allocation(bool WholeQuote, string[] LineIds, bool HasMissingAssignments = false)
+    {
+        public bool Includes(string id) => WholeQuote || LineIds.Contains(id, StringComparer.OrdinalIgnoreCase);
+
+        public IQueryable<OperationsCostCheck> Checks(OperationsDbContext db, OperationsAcceptedQuoteSnapshot snapshot, int? revision = null)
+        {
+            var referenceRevision = revision ?? snapshot.CommercialRevision;
+            var checks = db.Set<OperationsCostCheck>().Where(x => x.CaseId == snapshot.CaseId &&
+                x.SnapshotId == snapshot.Id && x.CommercialRevision == referenceRevision);
+            return WholeQuote ? checks : checks.Where(x => LineIds.Contains(x.LineId.ToLower()));
+        }
+    }
+
+    public static async Task<Allocation> ResolveAllocationAsync(OperationsDbContext db, OperationsCase operation,
+        OperationsAcceptedQuoteSnapshot snapshot, CancellationToken ct)
+    {
+        if (snapshot.CaseId != operation.Id || operation.SourceQuoteId != snapshot.QuoteId ||
+            operation.SourceQuoteOptionId != snapshot.AcceptedOptionId) return new(false, [], true);
+
+        var configured = db.ReadCostIdtraAssignments(snapshot.AcceptedOptionId);
+        if (configured.Count == 0)
+            return await HasUnambiguousAllocationAsync(db, operation, snapshot, ct) ? new(true, []) : new(false, [], true);
+        var linkedSequences = await db.Cases.AsNoTracking().Where(c =>
+            c.SourceQuoteOptionId == snapshot.AcceptedOptionId && c.SourceQuoteId == snapshot.QuoteId &&
+            c.CompanyId == operation.CompanyId && c.AccountId == operation.AccountId &&
+            db.CaseQuoteLinks.Any(link => link.CaseId == c.Id && link.QuoteId == snapshot.QuoteId &&
+                link.QuoteOptionId == snapshot.AcceptedOptionId && link.IsPrimary && link.Status == "ACCEPTED"))
+            .Select(c => c.SequenceNumber).ToArrayAsync(ct);
+        if (!linkedSequences.Contains(operation.SequenceNumber)) return new(false, [], true);
+
+        // A stable commercial line has a single owner. An unverified split must first be reflected as separate Pricing lines.
+        var lines = OperationsCommercialSnapshotReader.Costs(snapshot.SnapshotJson, false)
+            .GroupBy(row => row.Id, StringComparer.OrdinalIgnoreCase).ToArray();
+        var assigned = new List<string>();
+        var missing = false;
+        foreach (var line in lines)
+        {
+            if (line.Count() != 1 || !Guid.TryParse(line.Key, out var id) ||
+                !configured.TryGetValue(id, out var owner) || !linkedSequences.Contains(owner))
+            {
+                missing = true;
+                continue;
+            }
+            if (owner == operation.SequenceNumber) assigned.Add(line.Key.ToLowerInvariant());
+        }
+        return new(false, assigned.ToArray(), missing);
+    }
+
     public static bool TryBuild(OperationsCase operation, OperationsAcceptedQuoteSnapshot snapshot,
         OperationsQuoteDiscrepancyReview review, int savedRevision, IReadOnlyList<SavedCost> savedCosts,
         IReadOnlyList<OperationsCostCheck> checks, out string? referenceJson, out string reason)
