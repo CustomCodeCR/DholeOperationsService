@@ -9,6 +9,7 @@ public sealed record DynamicRoutingStage(Guid Id, int Sequence, string Kind, Gui
     string State, DateTimeOffset? PlannedStart, DateTimeOffset? PlannedEnd, DateTimeOffset? ActualStart,
     DateTimeOffset? ActualEnd, Guid? PreviousStageId, bool RequiresTeamTransfer, Guid? HubServiceLineId)
 {
+    public string? LocationRole { get; init; }
     public DateTimeOffset? EstimatedStart { get; init; }
     public DateTimeOffset? EstimatedEnd { get; init; }
     public short? EstimatedStartOffsetMinutes { get; init; }
@@ -176,7 +177,17 @@ public static class OperationsDynamicRoutingPlan
                 department,team?.Id,team?.Name,"PLANNED",dates ? leg?.PlannedDepartureAtUtc : null,
                 dates ? leg?.PlannedArrivalAtUtc : null,dates ? leg?.ActualDepartureAtUtc : null,
                 dates ? leg?.ActualArrivalAtUtc : null,previous?.Id,
-                previous?.TeamId is Guid previousTeam && team is not null && previousTeam != team.Id,hubService));
+                previous?.TeamId is Guid previousTeam && team is not null && previousTeam != team.Id,hubService)
+            {
+                LocationRole = kind switch
+                {
+                    "ORIGIN" => "POL",
+                    "HUB" => Same(point, poe) ? "POE" : "HUB",
+                    "DESTINATION" or "REGIONAL" when scope.Pod is not null && Same(point, pod) => "POD",
+                    "DESTINATION" or "REGIONAL" when Same(point, poe) => "POE",
+                    _ => null
+                }
+            });
         }
         string? Mode(OperationsItineraryLeg leg)
         {

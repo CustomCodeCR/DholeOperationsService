@@ -121,6 +121,9 @@ public sealed class OperationsDynamicRoutingPlanTests
         var plan = OperationsDynamicRoutingPlan.Build(s.Case, scope, s.Legs, s.Locations, s.Teams, [], s.Services, opening: true);
         Assert.IsFalse(plan.RequiresReview, string.Join(",", plan.ReviewReasons));
         CollectionAssert.AreEqual(expected.Split(','), plan.Stages.Select(stage => stage.Kind).ToArray());
+        if (points.Length == 4)
+            CollectionAssert.AreEqual(new[] { "POE", "HUB", "POD" }, plan.Stages
+                .Where(stage => stage.LocationRole is not null).Select(stage => stage.LocationRole).ToArray());
         if (transport == "AIR") Assert.AreEqual(OperationsOriginRouting.LclAirTeam, plan.Stages[0].TeamName);
         if (route[0] == "PA") Assert.AreEqual("Operaciones Panamá", plan.Stages[0].TeamName);
         if (route[0] == "CR" && shipment == "FCL") Assert.AreEqual(OperationsOriginRouting.CostaRicaOriginTeam, plan.Stages[0].TeamName);
