@@ -459,6 +459,8 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         builder.Configuration[$"{prefix}:{lines[0].Id}"] = one.Idtra;
         builder.Services.AddDbContext<OperationsDbContext>(options =>
             options.UseNpgsql(Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES")));
+        builder.Services.AddScoped<AssignStageHandler>();
+        builder.Services.AddScoped<IOperationsCaseStore, OperationsCaseStore>();
         builder.Services.AddScoped<OperationsCaseAccess>();
         builder.Services.AddSingleton<Dhole.Operations.Infrastructure.OperationsIncotermCatalog>();
         builder.Services.AddAuthentication("test").AddScheme<AuthenticationSchemeOptions, RecoveryTestAuth>("test", _ => {});
