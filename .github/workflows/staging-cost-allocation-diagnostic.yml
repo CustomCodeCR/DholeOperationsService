@@ -1,0 +1,70 @@
+name: Diagnose staging cost allocation
+on:
+  push:
+    branches: [diagnose/staging-cost-allocation]
+    paths: [.github/workflows/staging-cost-allocation-diagnostic.yml]
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: dhole-staging
+    timeout-minutes: 3
+    env:
+      CASE_ID: edb8ea1b-0833-45f0-9355-ff3bacca418b
+    steps:
+      - name: Read the affected staging binding and cost eligibility
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t containers < <(docker ps -q --filter 'label=com.docker.compose.project=dhole-staging-infra' --filter 'label=com.docker.compose.service=postgres')
+          [[ ${#containers[@]} == 1 ]]
+          query() {
+            docker exec -i -e 'PGOPTIONS=-c default_transaction_read_only=on -c statement_timeout=10000' "${containers[0]}" \
+              sh -ec 'case "$1" in
+                operations) db="${OPERATIONS_DB:-dhole_operations}";;
+                pricing) db="${PRICING_DB:-dhole_pricing}";;
+                *) exit 1;;
+              esac
+              exec psql -X -A -t -q -v ON_ERROR_STOP=1 -v "target=$2" -U "$POSTGRES_USER" -d "$db"' sh "$1" "$2"
+          }
+          option="$(query operations "$CASE_ID" <<'SQL'
+          SELECT source_quote_option_id FROM operations.operations_cases WHERE id = :'target'::uuid;
+          SQL
+          )"
+          query operations "$CASE_ID" <<'SQL'
+          WITH target AS (SELECT * FROM operations.operations_cases WHERE id = :'target'::uuid),
+          accepted AS (
+            SELECT s.* FROM operations.operations_accepted_quote_snapshots s JOIN target t ON t.id = s.case_id
+              AND s.quote_id = t.source_quote_id AND s.accepted_option_id = t.source_quote_option_id
+          ), candidate AS (
+            SELECT r.reconciled_revision AS revision, r.reconciled_snapshot_json AS snapshot
+              FROM operations.operations_quote_discrepancy_reviews r JOIN accepted a USING (case_id, quote_id, accepted_option_id)
+              WHERE r.reconciled_snapshot_json IS NOT NULL AND r.reconciled_revision >= a.commercial_revision
+              ORDER BY r.reconciled_revision DESC, r.requested_at_utc DESC LIMIT 1
+          ), snap AS (
+            SELECT revision, snapshot FROM candidate UNION ALL SELECT commercial_revision, snapshot_json FROM accepted WHERE NOT EXISTS (SELECT FROM candidate)
+          )
+          SELECT jsonb_build_object('idtra', t.idtra, 'status', t.status, 'version', t.version,
+            'revision', snap.revision, 'historicalIdtra', snap.snapshot->'historicalIdtra', 'historicalIdtras', snap.snapshot->'historicalIdtras',
+            'otherCases', (SELECT jsonb_agg(jsonb_build_object('idtra', c.idtra, 'status', c.status, 'sameOption', c.source_quote_option_id=t.source_quote_option_id))
+              FROM operations.operations_cases c WHERE c.id <> t.id AND (c.source_quote_option_id=t.source_quote_option_id
+                  OR (c.source_quote_option_id IS NULL AND c.source_quote_id=t.source_quote_id))),
+            'links', (SELECT jsonb_agg(jsonb_build_object('target',l.case_id=t.id,'primary',l.is_primary,'status',l.status,'sameOption',l.quote_option_id=t.source_quote_option_id))
+              FROM operations.operations_case_quote_links l WHERE l.quote_option_id=t.source_quote_option_id
+                 OR (l.quote_option_id IS NULL AND l.quote_id=t.source_quote_id)),
+            'costs', (SELECT jsonb_agg(jsonb_build_object('category',c->'commercialCategory','type',c->'costDetailType',
+              'basis',c->'chargeBasis','hasId',c->>'rateDetailId' IS NOT NULL,'quantity',coalesce(c->'commercialQuantity',c->'quantity'),
+              'hasCurrency',coalesce(c->>'currencyCode','') <> '','sameIdCount',
+                (SELECT count(*) FROM jsonb_array_elements(snap.snapshot->'costLines') d WHERE d->>'rateDetailId'=c->>'rateDetailId')))
+              FROM jsonb_array_elements(snap.snapshot->'costLines') c),
+            'routing', (SELECT jsonb_agg(jsonb_build_object('status', s->>'status','kind', s->>'kind','teamAssigned',s->>'team_id' IS NOT NULL,
+              'department',s->>'department_code')) FROM (SELECT to_jsonb(rs) AS s FROM operations.operations_case_stages rs WHERE rs.case_id=t.id) rows))
+          FROM target t LEFT JOIN snap ON true;
+          SQL
+          if [[ "$option" =~ ^[0-9a-f-]{36}$ ]]; then
+            query pricing "$option" <<'SQL'
+          SELECT jsonb_build_object('status',status,'revision',revision_number,'idtraNumber',idtra_number,
+            'confirmedIdtras',confirmed_operations_idtras,'operationalIdtra',operational_idtra_number)
+          FROM pricing."RateHeaders" WHERE id=:'target'::uuid;
+          SQL
+          fi
