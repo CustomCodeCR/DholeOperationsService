@@ -12,10 +12,14 @@ public sealed class RecoverAutomaticCommercialRequests20261227 : Migration
             SELECT r.id, r.case_id, r.quote_id, r.accepted_option_id, r.requested_by, r.id AS service_id
             FROM operations.operations_quote_discrepancy_reviews r
             WHERE r.status = 'PENDING_PRICING' AND r.amendment_version = 0 AND r.latest_pricing_version = 0
-              AND EXISTS (
-                  SELECT 1 FROM operations.operations_case_audit_entries a
-                  WHERE a.case_id = r.case_id AND a.after_json->>'reviewId' = r.id::text
-                    AND a.action_code IN ('operations.pricing-review.route-edit-requested', 'operations.pricing-review.exw-routed'))
+              AND (
+                  r.reason IN ('Cambios operativos verificados en el expediente.',
+                    'Recotización integral requerida: Cambios operativos verificados en el expediente.')
+                  OR r.reason LIKE 'Cambio de cliente/división: %'
+                  OR EXISTS (
+                      SELECT 1 FROM operations.operations_case_audit_entries a
+                      WHERE a.case_id = r.case_id AND a.after_json->>'reviewId' = r.id::text
+                        AND a.action_code IN ('operations.pricing-review.route-edit-requested', 'operations.pricing-review.exw-routed')))
               AND NOT EXISTS (
                   SELECT 1 FROM operations.operations_case_audit_entries a
                   WHERE a.case_id = r.case_id AND a.after_json->>'reviewId' = r.id::text
