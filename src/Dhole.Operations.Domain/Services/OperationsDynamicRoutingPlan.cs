@@ -67,7 +67,7 @@ public static class OperationsDynamicRoutingPlan
         var onward = (scope.Delivery && scope.Inland || trackedHub || verifiedOnward) && !Same(poe, pod);
         if (!Same(poe,pod) && !onward && poe.CountryCode != pod.CountryCode) review.Add("ONWARD_SCOPE_UNRESOLVED");
         var localFclArrival = commercialMode == "FCL" && scope.TransportType == "MARITIME" &&
-            scope.TracksTransit &&
+            scope.International && !Same(poe, pod) &&
             pol.CountryCode != "CR" && poe.CountryCode == "CR" && pod.CountryCode == "CR";
         var localDelivery = OperationsPanamaHandoffPolicy.LocalDelivery(legs);
         var persistedLocalDestination = poe.CountryCode == pod.CountryCode && (scope.Destination || scope.TracksTransit && localDelivery is not null) &&
