@@ -7,6 +7,20 @@ namespace Dhole.Operations.IntegrationTests;
 public sealed class OperationsQuoteComparisonTests
 {
     [TestMethod]
+    public void DraftKeepsTheCommercialReferenceAndOnlyUnsubmittedChanges()
+    {
+        var submitted = new OperationsQuoteComparison.Row("incoterm", "Incoterm", "FOB", "EXW", "CHANGED");
+        var confirmed = new OperationsQuoteComparison.Row("cost:test", "Flete", "USD 10", "USD 10", "MATCH");
+        var unchanged = new OperationsQuoteComparison.Result(true, "", [submitted, confirmed]);
+        Assert.IsEmpty(OperationsQuoteComparison.PendingDraft(unchanged, [submitted]));
+        var reversion = submitted with { Current = "FOB", Status = "MATCH" };
+        Assert.IsEmpty(OperationsQuoteComparison.PendingDraft(unchanged with { Rows = [reversion, confirmed] }, []));
+        Assert.AreEqual(reversion, OperationsQuoteComparison.PendingDraft(unchanged with { Rows = [reversion, confirmed] }, [submitted]).Single());
+        var newChange = submitted with { Current = "FCA" };
+        Assert.AreEqual(newChange, OperationsQuoteComparison.PendingDraft(unchanged with { Rows = [newChange, confirmed] }, [submitted]).Single());
+    }
+
+    [TestMethod]
     public void HistoricalFreightCheckRequiresSameOperationalAmountAndCommercialLine()
     {
         var lineId = Guid.NewGuid();

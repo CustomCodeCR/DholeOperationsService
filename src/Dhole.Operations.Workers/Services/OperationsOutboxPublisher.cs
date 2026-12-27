@@ -103,7 +103,7 @@ public sealed class OperationsOutboxPublisher(
                                     new("header:event_id", entry.EventId.ToString("D"))
                                 });
                         }
-                        else if (entry.EventName is "operations.pricing-review.requested.v1" or "operations.pricing-review.reconciled.v1" or "operations.quote-link.requested.v1" or "operations.quote-binding.confirmed.v1")
+                        else if (entry.EventName is "operations.pricing-review.requested.v1" or "operations.pricing-review.reconciled.v1" or "operations.pricing-review.recovery-candidate.v1" or "operations.quote-link.requested.v1" or "operations.quote-binding.confirmed.v1")
                         {
                             // The Pricing worker consumes framework-style stream
                             // envelopes, not Operations' realtime envelope.
