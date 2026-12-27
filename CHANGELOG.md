@@ -1,3 +1,7 @@
+## [1.43.22] - 2026-12-27
+
+- Desacopla los servicios de la asignación de costos, reconoce IDTRA históricos equivalentes y preserva las validaciones vigentes.
+
 ## [1.43.21] - 2026-12-27
 
 - Resuelve la responsabilidad de costos con la categoría comercial, conserva las validaciones vigentes y publica invalidaciones acotadas de costos.

@@ -123,9 +123,12 @@ public static class OperationsCostRevisionReference
         operation.SourceQuoteId == snapshot.QuoteId && operation.SourceQuoteOptionId == snapshot.AcceptedOptionId &&
         OperationsCommercialSnapshotReader.HasUnambiguousHistoricalIdtra(snapshot.SnapshotJson, operation.Idtra) &&
         !await db.Cases.AsNoTracking().AnyAsync(c => c.Id != operation.Id &&
-            (c.SourceQuoteId == snapshot.QuoteId || c.SourceQuoteOptionId == snapshot.AcceptedOptionId), ct) &&
+            (c.SourceQuoteOptionId == snapshot.AcceptedOptionId ||
+                (c.SourceQuoteOptionId == null && c.SourceQuoteId == snapshot.QuoteId)), ct) &&
         !await db.CaseQuoteLinks.AsNoTracking().AnyAsync(l => l.CaseId != operation.Id &&
-            (l.QuoteId == snapshot.QuoteId || l.QuoteOptionId == snapshot.AcceptedOptionId), ct);
+            l.Status != "REPLACED" &&
+            (l.QuoteOptionId == snapshot.AcceptedOptionId ||
+                (l.QuoteOptionId == null && l.QuoteId == snapshot.QuoteId)), ct);
 
     public static bool TryBuild(OperationsCase operation, OperationsAcceptedQuoteSnapshot snapshot,
         OperationsQuoteDiscrepancyReview review, int savedRevision, IReadOnlyList<SavedCost> savedCosts,

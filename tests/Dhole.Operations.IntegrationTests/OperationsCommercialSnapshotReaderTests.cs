@@ -134,6 +134,8 @@ public sealed class OperationsCommercialSnapshotReaderTests
         Assert.IsTrue(OperationsCommercialSnapshotReader.HasUnambiguousHistoricalIdtra("{}", idtra));
         Assert.IsTrue(OperationsCommercialSnapshotReader.HasUnambiguousHistoricalIdtra(
             """{"historicalIdtras":["IDTRA123"],"historicalIdtra":"IDTRA123"}""", idtra));
+        Assert.IsTrue(OperationsCommercialSnapshotReader.HasUnambiguousHistoricalIdtra(
+            """{"historicalIdtras":["IDTRA999.00123"],"historicalIdtra":"IDTRA999.123"}""", idtra));
         Assert.IsFalse(OperationsCommercialSnapshotReader.HasUnambiguousHistoricalIdtra(
             """{"historicalIdtras":["IDTRA123","IDTRA456"]}""", idtra));
         Assert.IsFalse(OperationsCommercialSnapshotReader.HasUnambiguousHistoricalIdtra(
