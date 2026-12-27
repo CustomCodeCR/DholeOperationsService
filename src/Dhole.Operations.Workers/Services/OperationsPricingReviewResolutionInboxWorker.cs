@@ -841,6 +841,44 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                 carried.Add(next);
                 if (!replay) db.Set<OperationsCostCheck>().Add(next);
             }
+            if (canCarryCosts)
+            {
+                // A revision may have advanced the reference before the check was carried.
+                // Use the last actual check only when its original reference is still verifiable.
+                var missing = submitted.Where(row => row.CostValue is not null &&
+                    row.Field.StartsWith("cost:", StringComparison.Ordinal) && Guid.TryParse(row.Field[5..], out _))
+                    .ToDictionary(row => row.Field[5..], row => row.CostValue!, StringComparer.OrdinalIgnoreCase);
+                foreach (var check in carried.Concat(checks.Where(check => check.CommercialRevision == revision)))
+                    missing.Remove(check.LineId);
+                if (missing.Count > 0)
+                {
+                    var lineIds = missing.Keys.ToArray();
+                    var historicalChecks = await db.Set<OperationsCostCheck>().AsNoTracking()
+                        .Where(x => x.CaseId == operation.Id && x.SnapshotId == snapshot.Id &&
+                            x.CommercialRevision < revision && lineIds.Contains(x.LineId))
+                        .OrderByDescending(x => x.CheckedAtUtc).ThenByDescending(x => x.CommercialRevision).ToArrayAsync(ct);
+                    foreach (var check in historicalChecks.DistinctBy(x => x.LineId))
+                    {
+                        if (!newCosts.TryGetValue(check.LineId, out var acceptedCost) || acceptedCost.CostAmount is not decimal amount ||
+                            await OperationsCostRevisionReference.LoadAsync(db, operation.Id, ct, check.CommercialRevision) is not { } historical ||
+                            !OperationsCostRevisionReference.MatchesHistoricalCostCheck(check, historical.SnapshotJson,
+                                referenceJson!, acceptedCost, missing[check.LineId])) continue;
+                        var next = (OperationsCostCheck)db.Entry(check).CurrentValues.ToObject();
+                        next.Id = Guid.NewGuid();
+                        next.CommercialRevision = revision;
+                        next.QuotedAmount = amount;
+                        next.Difference = 0;
+                        next.CurrencyCode = acceptedCost.CurrencyCode!;
+                        next.Status = "MATCH";
+                        carried.Add(next);
+                        db.Set<OperationsCostCheck>().Add(next);
+                        OperationsAuditWriter.Case(db, operation.Id, null, decision.DecidedBy,
+                            OperationsCostRevisionReference.UpdatedLineAction,
+                            new { check.LineId, check.CommercialRevision, check.QuotedAmount, check.ActualAmount },
+                            new OperationsCostRevisionReference.UpdatedLine(next.LineId, revision, amount, check.StageId));
+                    }
+                }
+            }
             var updated = new OperationsAcceptedQuoteSnapshot { Id = snapshot.Id, CaseId = snapshot.CaseId,
                 QuoteId = snapshot.QuoteId, AcceptedOptionId = snapshot.AcceptedOptionId,
                 CommercialRevision = revision, SnapshotJson = referenceJson! };

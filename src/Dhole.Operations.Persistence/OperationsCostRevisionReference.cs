@@ -203,6 +203,20 @@ public static class OperationsCostRevisionReference
         SameCode(original.CostDetailType, accepted.CostDetailType) &&
         string.Equals(original.SourceCostId, accepted.SourceCostId, StringComparison.OrdinalIgnoreCase);
 
+    public static bool MatchesHistoricalCostCheck(OperationsCostCheck check, string historicalSnapshot,
+        string acceptedSnapshot, OperationsCommercialSnapshotReader.SnapshotCost accepted, OperationsQuoteComparison.CostValue requested)
+    {
+        if (check.Status is not ("CHANGED" or "MATCH") || check.ActualAmount != requested.Actual ||
+            accepted.CostAmount != check.ActualAmount || !SameCode(check.CurrencyCode, requested.CurrencyCode) ||
+            !SameCode(check.CurrencyCode, accepted.CurrencyCode)) return false;
+        var previous = OperationsCommercialSnapshotReader.Costs(historicalSnapshot, false)
+            .Where(line => SameCode(line.Id, check.LineId)).ToArray();
+        return previous is [var original] && original.CostAmount == check.QuotedAmount &&
+            SameCode(original.CurrencyCode, check.CurrencyCode) && original.Quantity == accepted.Quantity &&
+            SameCostIdentity(original, accepted) &&
+            (!SameCode(original.ChargeBasis, "PerContainer") || SameCostEquipment(historicalSnapshot, acceptedSnapshot));
+    }
+
     public static bool TryBuildSavedSnapshot(OperationsCase operation, OperationsAcceptedQuoteSnapshot snapshot,
         OperationsQuoteDiscrepancyReview review, int savedRevision, IReadOnlyList<SavedCost> savedCosts,
         IReadOnlyList<OperationsCostCheck> checks, string savedSnapshotJson, out string? referenceJson, out string reason,

@@ -7,6 +7,26 @@ namespace Dhole.Operations.IntegrationTests;
 public sealed class OperationsQuoteComparisonTests
 {
     [TestMethod]
+    public void HistoricalFreightCheckRequiresSameOperationalAmountAndCommercialLine()
+    {
+        const string historical = """
+            {"equipment":[{"equipmentCode":"40NOR","quantity":1}],
+             "costLines":[{"rateDetailId":"freight","currencyCode":"USD","costDetailType":"Freight",
+              "chargeBasis":"PerContainer","quantity":1,"unitCost":9100}]}
+            """;
+        var accepted = historical.Replace("9100", "9250");
+        var row = OperationsCommercialSnapshotReader.Costs(accepted, false).Single();
+        var check = new OperationsCostCheck { LineId = "freight", CurrencyCode = "USD", Status = "CHANGED",
+            QuotedAmount = 9100m, ActualAmount = 9250m };
+        var expected = new OperationsQuoteComparison.CostValue("USD", 9100m, 9250m);
+        Assert.IsTrue(OperationsCostRevisionReference.MatchesHistoricalCostCheck(check, historical, accepted, row, expected));
+        Assert.IsFalse(OperationsCostRevisionReference.MatchesHistoricalCostCheck(check, historical,
+            accepted.Replace("40NOR", "40HC"), row, expected));
+        Assert.IsFalse(OperationsCostRevisionReference.MatchesHistoricalCostCheck(check, historical,
+            accepted, row, expected with { Actual = 9300m }));
+    }
+
+    [TestMethod]
     public void PricingAuthorizationMatchesExactCostDespiteDisplayAndAuditChanges()
     {
         var row = new OperationsQuoteComparison.Row("cost:example", "Flete", "USD 10", "USD 12 (diferencia +2; motivo: original)",
