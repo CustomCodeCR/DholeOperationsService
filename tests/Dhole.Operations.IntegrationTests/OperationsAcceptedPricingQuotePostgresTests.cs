@@ -479,6 +479,14 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         var path = $"/api/operations/cases/{two.Id}/commercial/cost-checks/{lines[1].Id}";
         var assignment = new OperationsCostCheckEndpoints.CheckInput(second.Version, secondSnapshot.Id, 7,
             "ASSIGN_IDTRA", null, "Distribución confirmada");
+        var unassigned = await client.GetFromJsonAsync<JsonElement>($"/api/operations/cases/{two.Id}/commercial/cost-checks", ct);
+        Assert.AreEqual("ALLOCATION_REVIEW_REQUIRED", unassigned.GetProperty("state").GetString());
+        var pending = unassigned.GetProperty("items").EnumerateArray().Single(x => x.GetProperty("lineId").GetString() == lines[1].Id);
+        Assert.IsTrue(pending.GetProperty("canAssign").GetBoolean());
+        Assert.IsFalse(pending.GetProperty("canValidate").GetBoolean());
+        using var prematureMatch = await client.PutAsJsonAsync(path, assignment with { Status = "MATCH", Reason = null }, ct);
+        Assert.AreEqual(HttpStatusCode.Conflict, prematureMatch.StatusCode);
+
         using var assign = await client.PutAsJsonAsync(path, assignment, ct);
         Assert.AreEqual(HttpStatusCode.OK, assign.StatusCode, await assign.Content.ReadAsStringAsync(ct));
         using var repeated = await client.PutAsJsonAsync(path, assignment, ct);
@@ -497,6 +505,8 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         Assert.AreEqual("MATCH", confirmed.GetProperty("status").GetString());
         Assert.AreEqual(input.ActorUserId, confirmed.GetProperty("checkedBy").GetGuid());
         var changed = match with { ExpectedVersion = afterMatch.GetProperty("version").GetInt64(), Status = "CHANGED", ActualAmount = 5m, Reason = "Recibo del proveedor" };
+        using var withoutReason = await client.PutAsJsonAsync(path, changed with { Reason = null }, ct);
+        Assert.AreEqual(HttpStatusCode.BadRequest, withoutReason.StatusCode);
         using var difference = await client.PutAsJsonAsync(path, changed, ct);
         Assert.AreEqual(HttpStatusCode.OK, difference.StatusCode, await difference.Content.ReadAsStringAsync(ct));
         var check = await db.Set<Dhole.Operations.Domain.Models.OperationsCostCheck>().AsNoTracking()

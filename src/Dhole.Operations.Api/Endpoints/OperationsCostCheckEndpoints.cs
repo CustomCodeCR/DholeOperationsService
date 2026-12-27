@@ -78,7 +78,7 @@ public static class OperationsCostCheckEndpoints
             var approved = await OperationsDiscrepancyDecisions.ExcludeAuthorizedAsync(db, snapshot, comparison, ct);
             var authorized = approved.Rows.Where(x => x.Status == "AUTHORIZED").Select(x => x.Field).ToHashSet();
             var evidence = reviews.Select(x => (Review: x, Rows: ReadEvidence(x))).ToArray();
-            var items = lines.GroupBy(x => x.Id).Where(g => g.Count() == 1).Select(g => g.Single())
+            var items = lines.GroupBy(x => x.Id, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() == 1).Select(g => g.Single())
                 .Where(row => selected == null || selected.Contains(row.Id)).Select(row =>
             {
                 checks.TryGetValue(row.Id, out var check);
@@ -239,7 +239,7 @@ public static class OperationsCostCheckEndpoints
                 operation.Version++;
                 operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
                 db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
-                    JsonSerializer.Serialize(new { caseId = id, version = operation.Version, costOnly = true })));
+                    JsonSerializer.Serialize(new { caseId = id, version = operation.Version, costOnly = true, costLineId = lineId })));
                 var relatedCases = await db.Cases.AsNoTracking().Where(c => c.Id != id &&
                     c.CompanyId == operation.CompanyId && c.AccountId == operation.AccountId &&
                     c.SourceQuoteId == snapshot.QuoteId && c.SourceQuoteOptionId == snapshot.AcceptedOptionId)
@@ -319,7 +319,7 @@ public static class OperationsCostCheckEndpoints
                 new { snapshotId = snapshot.Id, snapshot.CommercialRevision, area = assignment.Stage.Kind, stageId, actorName = OperationsDiscrepancyDecisions.ActorName(http.User), assignment.Stage.TeamId, assignment.Stage.Country, assignment.SegmentId, assignment.ServiceId, check.LineId, check.Status, check.CurrencyCode,
                     check.QuotedAmount, check.ActualAmount, check.Difference, check.Reason, SupplierName = supplier });
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
-                JsonSerializer.Serialize(new { caseId = id, version = operation.Version, costOnly = true })));
+                JsonSerializer.Serialize(new { caseId = id, version = operation.Version, costOnly = true, costLineId = lineId })));
             try
             {
                 await db.SaveChangesAsync(ct);

@@ -144,7 +144,7 @@ public sealed class OperationsInboxConsumer(
                     await OperationsChecklistSynchronizer.ReconcileAsync(db,caseId,ct);
                 publishPayload = JsonSerializer.Serialize(new { projectionVersion = 1, caseId = projection.CaseId, teamId = projection.TeamId,
                     version = projection.Version, scheduleId = projection.ScheduleId, inventoryId = projection.InventoryId,
-                    costOnly = projection.CostOnly, commercialOnly = projection.CommercialOnly, fingerprint = projection.Fingerprint, streamEntryId = entryId });
+                    costOnly = projection.CostOnly, commercialOnly = projection.CommercialOnly, costLineId = projection.CostLineId, fingerprint = projection.Fingerprint, streamEntryId = entryId });
                 var message = new InboxMessage {
                     ConsumerService = ConsumerService, SourceService = "DholeOperationsService",
                     EventId = eventId, EventType = type, EventName = type, Status = InboxMessageStatus.Processed,

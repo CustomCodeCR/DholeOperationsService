@@ -1,3 +1,7 @@
+## [1.44.2] - 2026-12-27
+
+- Identifica el rubro validado o asignado en la invalidación durable de costos. Verifica la asignación, la validación en cero y el borrador comercial por API.
+
 ## [1.44.1] - 2026-12-27
 
 - Registra la migración aditiva de recuperación comercial en la lista aprobada del preflight de staging.
