@@ -410,6 +410,10 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
             var cost = payload["costLines"]![0]!.AsObject();
             cost["costDetailType"] = "Freight";
             cost["chargeBasis"] = "PerShipment";
+            var destination = payload["costLines"]![1]!.AsObject();
+            destination["costDetailType"] = "DestinationCharge";
+            destination["chargeBasis"] = "PerShipment";
+            destination["unitCost"] = 0m;
             payload["historicalIdtra"] = id;
             payload["historicalIdtras"] = JsonSerializer.SerializeToNode(ids);
             return input with { SourceEventId = eventId, CommercialSnapshotJson = payload.ToJsonString() };
@@ -439,7 +443,65 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         Assert.IsFalse(partial.Includes(lines[1].Id));
         Assert.IsTrue(partial.HasMissingAssignments);
 
-        configuration[$"{prefix}:{lines[1].Id}"] = $"IDTRA{number + 21}";
+        second.DestinationCountryCode = "CR";
+        var team = new Dhole.Operations.Domain.Models.OperationsTeam {
+            CompanyId = input.CompanyId, DepartmentCode = "COSTA_RICA", Name = "Destino"
+        };
+        db.AddRange(team, new Dhole.Operations.Domain.Models.OperationsCaseStage {
+            CaseId = two.Id, TeamId = team.Id, DepartmentCode = team.DepartmentCode, Status = "SKIPPED"
+        }, new Dhole.Operations.Domain.Models.OperationsRoutingExecution {
+            CaseId = two.Id, State = "ACTIVE",
+            PlanJson = JsonSerializer.Serialize(new DynamicRoutingPlan(two.Id, second.Version, [], [], []))
+        });
+        await db.SaveChangesAsync(ct);
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Configuration[$"{prefix}:{lines[0].Id}"] = one.Idtra;
+        builder.Services.AddDbContext<OperationsDbContext>(options =>
+            options.UseNpgsql(Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES")));
+        builder.Services.AddScoped<OperationsCaseAccess>();
+        builder.Services.AddSingleton<Dhole.Operations.Infrastructure.OperationsIncotermCatalog>();
+        builder.Services.AddAuthentication("test").AddScheme<AuthenticationSchemeOptions, RecoveryTestAuth>("test", _ => {});
+        builder.Services.AddAuthorization();
+        await using var app = builder.Build();
+        app.UseAuthentication();
+        app.UseAuthorization();
+        OperationsCostCheckEndpoints.Map(app.MapGroup("/api/operations").RequireAuthorization());
+        await app.StartAsync(ct);
+        using var client = app.GetTestClient();
+        client.DefaultRequestHeaders.Authorization = new("Bearer", input.ActorUserId.ToString());
+
+        var path = $"/api/operations/cases/{two.Id}/commercial/cost-checks/{lines[1].Id}";
+        var assignment = new OperationsCostCheckEndpoints.CheckInput(second.Version, secondSnapshot.Id, 7,
+            "ASSIGN_IDTRA", null, "Distribución confirmada");
+        using var assign = await client.PutAsJsonAsync(path, assignment, ct);
+        Assert.AreEqual(HttpStatusCode.OK, assign.StatusCode, await assign.Content.ReadAsStringAsync(ct));
+        using var repeated = await client.PutAsJsonAsync(path, assignment, ct);
+        Assert.IsTrue((await repeated.Content.ReadFromJsonAsync<JsonElement>(ct)).GetProperty("duplicate").GetBoolean());
+
+        var projection = await client.GetFromJsonAsync<JsonElement>($"/api/operations/cases/{two.Id}/commercial/cost-checks", ct);
+        var item = projection.GetProperty("items").EnumerateArray().Single(x => x.GetProperty("lineId").GetString() == lines[1].Id);
+        Assert.IsTrue(item.GetProperty("canValidate").GetBoolean());
+        Assert.AreEqual("DESTINATION", item.GetProperty("stageKind").GetString());
+        var match = assignment with { ExpectedVersion = projection.GetProperty("version").GetInt64(), Status = "MATCH", Reason = null };
+        using var confirm = await client.PutAsJsonAsync(path, match, ct);
+        Assert.AreEqual(HttpStatusCode.OK, confirm.StatusCode, await confirm.Content.ReadAsStringAsync(ct));
+        var afterMatch = await client.GetFromJsonAsync<JsonElement>($"/api/operations/cases/{two.Id}/commercial/cost-checks", ct);
+        var confirmed = afterMatch.GetProperty("items").EnumerateArray().Single(x => x.GetProperty("lineId").GetString() == lines[1].Id);
+        Assert.AreEqual(0m, confirmed.GetProperty("confirmedAmount").GetDecimal());
+        Assert.AreEqual("MATCH", confirmed.GetProperty("status").GetString());
+        Assert.AreEqual(input.ActorUserId, confirmed.GetProperty("checkedBy").GetGuid());
+        var changed = match with { ExpectedVersion = afterMatch.GetProperty("version").GetInt64(), Status = "CHANGED", ActualAmount = 5m, Reason = "Recibo del proveedor" };
+        using var difference = await client.PutAsJsonAsync(path, changed, ct);
+        Assert.AreEqual(HttpStatusCode.OK, difference.StatusCode, await difference.Content.ReadAsStringAsync(ct));
+        var check = await db.Set<Dhole.Operations.Domain.Models.OperationsCostCheck>().AsNoTracking()
+            .SingleAsync(x => x.CaseId == two.Id && x.LineId == lines[1].Id, ct);
+        Assert.AreEqual(5m, check.Difference);
+        Assert.IsTrue(await db.QuoteDiscrepancyReviews.AnyAsync(x => x.CaseId == two.Id && x.Status == "PENDING_PRICING", ct));
+        var competing = assignment with { ExpectedVersion = first.Version, SnapshotId = firstSnapshot.Id };
+        using var conflict = await client.PutAsJsonAsync($"/api/operations/cases/{one.Id}/commercial/cost-checks/{lines[1].Id}", competing, ct);
+        Assert.AreEqual(HttpStatusCode.Conflict, conflict.StatusCode);
+
         var firstAllocation = await OperationsCostRevisionReference.ResolveAllocationAsync(db, first, firstSnapshot, ct);
         var secondAllocation = await OperationsCostRevisionReference.ResolveAllocationAsync(db, second, secondSnapshot, ct);
         Assert.IsFalse(firstAllocation.HasMissingAssignments);

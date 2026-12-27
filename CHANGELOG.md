@@ -1,3 +1,7 @@
+## [1.43.24] - 2026-12-27
+
+- Persiste asignaciones por rubro e IDTRA y reconoce al equipo de Destino cuando la ruta física termina en puerto.
+
 ## [1.43.23] - 2026-12-27
 
 - Valida y concilia líneas comerciales asignadas individualmente mediante Operations:CostOwnership:Idtra:{opción QUO}:{ID del rubro}. El valor es el IDTRA vinculado que asume la línea completa.
