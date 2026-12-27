@@ -758,7 +758,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
             return;
         }
         if (decision.Version <= discrepancy.LatestPricingVersion ||
-            decision.AmendmentVersion != discrepancy.AmendmentVersion) return;
+            decision.AmendmentVersion > discrepancy.AmendmentVersion) return;
         if (discrepancy.Status is "RESOLVED_MODIFIED" or "RESOLVED_NO_PRICE_CHANGE" or "REJECTED") return;
         var snapshot = await OperationsCostRevisionReference.LoadAsync(db, operation.Id, ct);
         if (snapshot?.CommercialRevision > revision) return;
@@ -948,7 +948,12 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                     reconciled.Add(new { row.Field, row.Label, row.Quoted, row.Current, row.Change,
                         outcome = "RESOLVED_MODIFIED", decision.DecidedBy, decision.DecidedAtUtc, savedRevision = revision });
                 else if (!currentByField[row.Field].Any(x => x.Status is "AUTHORIZED" or "INFORMATIONAL"))
-                    residual.Add(pendingByField.GetValueOrDefault(row.Field, row));
+                {
+                    var pending = pendingByField.GetValueOrDefault(row.Field, row);
+                    // An accepted revision cannot send edits that Operations has yet to submit.
+                    residual.Add(!immutable || OperationsDiscrepancyDecisions.SameValue(pending with { Quoted = row.Quoted }, row)
+                        ? pending : row);
+                }
             }
             var requiresPickup = OperationsCostRevisionReference.RequiresPickup(operation);
             var pickupVerified = !linkedPickup || !residual.Any(x => x.Field is "incoterm" or "pickupAddress" or "cost:pickup:unquoted") &&
@@ -957,7 +962,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
             closed = submitted.Length > 0 && residual.Count == 0 && pickupVerified;
             reason = closed ? $"Revisión {revision} conciliada con el IDTRA vigente."
                 : $"Revisión {revision} sincronizada. Quedan diferencias por resolver.";
-            if (!immutable && (closed || residual.Count > 0))
+            if (residual.Count > 0 || !immutable && closed)
             {
                 var remaining = OperationsQuoteComparison.BuildResult(updated, residual);
                 evidence = !closed && discrepancy.CommercialRevision == revision &&
