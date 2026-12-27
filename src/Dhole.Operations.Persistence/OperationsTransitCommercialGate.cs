@@ -53,13 +53,15 @@ public static class OperationsTransitCommercialGate
             candidates = candidates.Where(s => s.SegmentId == segment);
         var through = candidates.Select(s => s.Order).DefaultIfEmpty(0).Max();
         var due = route.Stages.Where(s => IsDue(s, through, boundary.AllCosts)).ToArray();
+        var allocation = await OperationsCostRevisionReference.ResolveAllocationAsync(db, operation, snapshot, ct);
+        if (boundary.AllCosts && allocation.HasMissingAssignments) return CostAssignmentRequired;
         var lines = OperationsCommercialSnapshotReader.Costs(snapshot.SnapshotJson, false)
-            .Where(OperationsCostResponsibility.ValidLine).ToLookup(x => x.Id, StringComparer.OrdinalIgnoreCase);
+            .Where(x => (allocation.HasMissingAssignments || allocation.Includes(x.Id)) && OperationsCostResponsibility.ValidLine(x))
+            .ToLookup(x => x.Id, StringComparer.OrdinalIgnoreCase);
         var assignments = lines.Where(x => x.Count() == 1)
             .ToDictionary(x => x.Key, x => OperationsCostResponsibility.Resolve(x.Single(), route.Stages, route.Segments),
                 StringComparer.OrdinalIgnoreCase);
-        var checks = await db.Set<OperationsCostCheck>().AsNoTracking().Where(x => x.CaseId == operation.Id &&
-            x.SnapshotId == snapshot.Id && x.CommercialRevision == snapshot.CommercialRevision).ToArrayAsync(ct);
+        var checks = await allocation.Checks(db, snapshot).AsNoTracking().ToArrayAsync(ct);
         var checksById = checks.ToLookup(x => x.LineId, StringComparer.OrdinalIgnoreCase);
         var proposals = checkCommercial ? await db.CaseServiceLines.AsNoTracking().Where(x => x.CaseId == operation.Id &&
             x.Source == OperationsQuoteComparison.QuoteProposalSource).ToArrayAsync(ct) : [];

@@ -1,4 +1,5 @@
 using Dhole.Operations.Domain.Models;
+using Dhole.Operations.Persistence.Cases;
 using CustomCodeFramework.Messaging.Outbox;
 using CustomCodeFramework.Messaging.Inbox;
 using CustomCodeFramework.Postgres.EntityFramework.DbContexts;
@@ -13,6 +14,18 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
     // Read on each evaluation so reloadable configuration can restore the gate. Missing/invalid configuration fails closed.
     public bool BlockOperationalTransferForCommercialReview =>
         !bool.TryParse(configuration?["Operations:CommercialReconciliation:BlockOperationalTransfer"], out var block) || block;
+    internal Dictionary<Guid, long> ReadCostIdtraAssignments(Guid quoteOptionId)
+    {
+        var entries = configuration?.GetSection($"Operations:CostOwnership:Idtra:{quoteOptionId:D}").GetChildren() ?? [];
+        return entries.Select(item => (
+                LineId: Guid.TryParse(item.Key, out var lineId) ? lineId : Guid.Empty,
+                Owner: OperationsCaseStore.TryHistoricalNumber(item.Value?.Trim() ?? "", out var sequence) ? sequence : 0))
+            .Where(item => item.LineId != Guid.Empty)
+            .GroupBy(item => item.LineId)
+            .Where(group => group.Count() == 1 && group.Single().Owner > 0)
+            .ToDictionary(group => group.Key, group => group.Single().Owner);
+    }
+
     public DbSet<OutboxMessage> OutboxMessages => Set<OutboxMessage>();
     public DbSet<InboxMessage> InboxMessages => Set<InboxMessage>();
     public DbSet<OperationsConsolidationTransport> ConsolidationTransport => Set<OperationsConsolidationTransport>();

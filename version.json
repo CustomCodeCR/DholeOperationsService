@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "1.43.22",
-  "ecosystemVersion": "7.45.23",
-  "releaseId": "DH-20261227-OPERATIONS-SERVICES-COSTS-74523",
+  "version": "1.43.23",
+  "ecosystemVersion": "7.45.24",
+  "releaseId": "DH-20261227-OPERATIONS-IDTRA-COST-ALLOCATION-74524",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261227-OPERATIONS-SERVICES-COSTS-74523"
+  "businessReleaseId": "DH-20261227-OPERATIONS-IDTRA-COST-ALLOCATION-74524"
 }

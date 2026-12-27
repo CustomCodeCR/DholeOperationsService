@@ -47,14 +47,13 @@ public static class OperationsCostCheckEndpoints
             if (operation is null) return Results.NotFound();
             var snapshot = await OperationsCostRevisionReference.LoadAsync(db, id, ct);
             if (snapshot is null) return Results.Ok(new { caseId = id, version = operation.Version, state = "NO_SNAPSHOT", items = Array.Empty<object>() });
-            var eligible = await OperationsCostRevisionReference.HasUnambiguousAllocationAsync(db, operation, snapshot, ct);
+            var allocation = await OperationsCostRevisionReference.ResolveAllocationAsync(db, operation, snapshot, ct);
             var route = await OperationsCostAccess.LoadAsync(db, operation, http, access, ct);
-            var areas = eligible ? AreasFor(route.Stages) : new Dictionary<string, Guid>();
+            var areas = allocation.WholeQuote ? AreasFor(route.Stages) : new Dictionary<string, Guid>();
             var selected = lineIds?.Split(',').ToHashSet(StringComparer.OrdinalIgnoreCase);
             if (selected is not null && (selected.Count > 100 || selected.Any(key => !Guid.TryParse(key, out _))))
                 return Results.BadRequest(new { code = "OPERATIONS_COST_LINE_INVALID" });
-            var checks = await db.Set<OperationsCostCheck>().AsNoTracking().Where(x => x.CaseId == id &&
-                x.SnapshotId == snapshot.Id && x.CommercialRevision == snapshot.CommercialRevision).ToDictionaryAsync(x => x.LineId, ct);
+            var checks = await allocation.Checks(db, snapshot).AsNoTracking().ToDictionaryAsync(x => x.LineId, ct);
             var lines = OperationsCommercialSnapshotReader.Costs(snapshot.SnapshotJson, false);
             var reviews = await db.QuoteDiscrepancyReviews.AsNoTracking().Where(x => x.CaseId == id &&
                 x.QuoteId == snapshot.QuoteId && x.AcceptedOptionId == snapshot.AcceptedOptionId &&
@@ -102,10 +101,11 @@ public static class OperationsCostCheckEndpoints
                 var history = checkedLines[row.Id];
                 var confirmed = check?.Status == "MATCH" || acceptedDifference ? check?.ActualAmount :
                     history.FirstOrDefault(x => x.Status == "MATCH")?.ActualAmount;
-                return new { lineId = row.Id, area = OperationsCostResponsibility.Area(row), ambiguous, stageKind = stage?.Kind, stageId = stage?.Id, country = stage?.Country,
+                var allocated = allocation.Includes(row.Id);
+                return new { lineId = row.Id, allocated, area = OperationsCostResponsibility.Area(row), ambiguous, stageKind = stage?.Kind, stageId = stage?.Id, country = stage?.Country,
                     teamId = stage?.TeamId, team = stage?.Team, segmentId = assignment?.SegmentId, segment = assignment?.Segment,
                     serviceId = assignment?.ServiceId, service = assignment?.Service ?? row.ServiceName ?? row.CostDetailType,
-                    canValidate = eligible && OperationsCostResponsibility.ValidLine(row) && stage?.CanValidate == true &&
+                    canValidate = allocated && OperationsCostResponsibility.ValidLine(row) && stage?.CanValidate == true &&
                         (state is not ("IN_REVIEW" or "SENT_TO_PRICING") ||
                          review is not null && OperationsReviewCorrections.CanCorrectCost(corrections.GetValueOrDefault(review.Id), row.Id)),
                     status = state, actualAmount = check?.ActualAmount,
@@ -118,10 +118,10 @@ public static class OperationsCostCheckEndpoints
                     actorName = history.FirstOrDefault()?.ActorName };
             }).ToArray();
             checks.TryGetValue(OperationsCostRevisionReference.UnquotedPickupLine, out var pickup);
-            var canAddPickup = eligible && HasWrite(http) && operation.Status is not ("CANCELLED" or "COMPLETED") &&
+            var canAddPickup = allocation.WholeQuote && HasWrite(http) && operation.Status is not ("CANCELLED" or "COMPLETED") &&
                 OperationsCostRevisionReference.RequiresPickup(operation) && !lines.Any(OperationsCostRevisionReference.IsPickup) &&
                 areas.ContainsKey("ORIGIN");
-            var additionalAreas = eligible && HasWrite(http) && operation.Status is not ("CANCELLED" or "COMPLETED")
+            var additionalAreas = allocation.WholeQuote && HasWrite(http) && operation.Status is not ("CANCELLED" or "COMPLETED")
                 ? areas.Keys.OrderBy(x => x).ToArray() : Array.Empty<string>();
             var additionalCosts = checks.Values.Where(x => x.Status == "ADDITIONAL" && x.ExtraDescription != null &&
                 (selected == null || selected.Contains(x.LineId)))
@@ -132,7 +132,7 @@ public static class OperationsCostCheckEndpoints
                     x.Reason, x.CheckedAtUtc, canEdit = x.ExtraArea != null && areas.TryGetValue(x.ExtraArea, out var owner) &&
                         (!x.StageId.HasValue || x.StageId == owner) }).ToArray();
             return Results.Ok(new { caseId = id, operation.Version, snapshotId = snapshot.Id, snapshot.CommercialRevision,
-                state = eligible ? "AVAILABLE" : "ALLOCATION_REVIEW_REQUIRED", items, canAddPickup, additionalAreas, additionalCosts,
+                state = !allocation.HasMissingAssignments || allocation.LineIds.Length > 0 ? "AVAILABLE" : "ALLOCATION_REVIEW_REQUIRED", items, canAddPickup, additionalAreas, additionalCosts,
                 pickup = pickup is null ? null : new { amount = pickup.ActualAmount, pickup.CurrencyCode, pickup.Reason } });
         });
 
@@ -148,7 +148,7 @@ public static class OperationsCostCheckEndpoints
             if (operation is null) return Results.NotFound();
             var snapshot = await OperationsCostRevisionReference.LoadAsync(db, id, ct);
             if (snapshot is null || snapshot.Id != input.SnapshotId || snapshot.CommercialRevision != input.CommercialRevision ||
-                !await OperationsCostRevisionReference.HasUnambiguousAllocationAsync(db, operation, snapshot, ct) || operation.Status is "CANCELLED" or "COMPLETED" ||
+                !(await OperationsCostRevisionReference.ResolveAllocationAsync(db, operation, snapshot, ct)).WholeQuote || operation.Status is "CANCELLED" or "COMPLETED" ||
                 !OperationsCostRevisionReference.RequiresPickup(operation) ||
                 OperationsCommercialSnapshotReader.Costs(snapshot.SnapshotJson, false).Any(OperationsCostRevisionReference.IsPickup))
                 return Results.Conflict(new { code = "OPERATIONS_PICKUP_COST_NOT_ELIGIBLE" });
@@ -201,11 +201,12 @@ public static class OperationsCostCheckEndpoints
             var operation = await db.Cases.SingleOrDefaultAsync(c => c.Id == id, ct);
             if (operation is null) return Results.NotFound();
             var snapshot = await OperationsCostRevisionReference.LoadAsync(db, id, ct);
-            if (snapshot is null || snapshot.Id != input.SnapshotId || snapshot.CommercialRevision != input.CommercialRevision ||
-                !await OperationsCostRevisionReference.HasUnambiguousAllocationAsync(db, operation, snapshot, ct))
+            if (snapshot is null || snapshot.Id != input.SnapshotId || snapshot.CommercialRevision != input.CommercialRevision)
                 return Results.Conflict(new { code = "OPERATIONS_COST_SNAPSHOT_OR_ALLOCATION_INVALID" });
+            var allocation = await OperationsCostRevisionReference.ResolveAllocationAsync(db, operation, snapshot, ct);
             if (input.Status == "ADDITIONAL")
             {
+                if (!allocation.WholeQuote) return Results.Conflict(new { code = "OPERATIONS_COST_SNAPSHOT_OR_ALLOCATION_INVALID" });
                 if (input.SupplierName is not null) return Results.BadRequest(new { code = "OPERATIONS_ADDITIONAL_COST_INVALID" });
                 var result = await SaveAdditional(id, lineId, input, operation, snapshot, actor.Value, http, access, db, ct);
                 if (result is IStatusCodeHttpResult { StatusCode: 200 }) await tx.CommitAsync(ct);
@@ -216,11 +217,23 @@ public static class OperationsCostCheckEndpoints
                 .Where(row => Guid.TryParse(row.Id, out var parsed) && parsed == lineId).ToArray();
             if (lines.Length != 1 || !OperationsCostResponsibility.ValidLine(lines[0])) return Results.BadRequest(new { code = "OPERATIONS_COST_LINE_INVALID" });
             var row = lines[0];
+            if (!allocation.Includes(row.Id)) return Results.Conflict(new { code = "OPERATIONS_COST_SNAPSHOT_OR_ALLOCATION_INVALID" });
             var route = await OperationsCostAccess.LoadAsync(db, operation, http, access, ct);
             var assignment = OperationsCostResponsibility.Resolve(row, route.Stages, route.Segments);
             if (assignment is null || !assignment.Stage.CanValidate) return Results.Forbid();
             var stageId = assignment.Stage.Id;
             if (input.Status is not ("MATCH" or "CHANGED")) return Results.BadRequest(new { code = "OPERATIONS_COST_STATUS_INVALID" });
+            if (!allocation.WholeQuote)
+            {
+                var ownershipKey = $"operations-cost:{snapshot.AcceptedOptionId:N}:{lineId:N}";
+                await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({ownershipKey}, 0));", ct);
+                var normalized = lineId.ToString("D");
+                if (await db.Set<OperationsCostCheck>().AsNoTracking().AnyAsync(check => check.CaseId != id &&
+                    check.CommercialRevision == snapshot.CommercialRevision && check.LineId.ToLower() == normalized &&
+                    db.AcceptedQuoteSnapshots.Any(source => source.Id == check.SnapshotId && source.QuoteId == snapshot.QuoteId &&
+                        source.AcceptedOptionId == snapshot.AcceptedOptionId), ct))
+                    return Results.Conflict(new { code = "OPERATIONS_COST_SNAPSHOT_OR_ALLOCATION_INVALID" });
+            }
             var amount = input.Status == "MATCH" ? row.CostAmount : input.ActualAmount;
             var baseline = new OperationsCostReconciliation.Baseline(row.CostAmount, row.CurrencyCode, row.ChargeBasis, row.Quantity);
             var currency = input.RequestedCurrency?.Trim().ToUpperInvariant() ?? row.CurrencyCode!;

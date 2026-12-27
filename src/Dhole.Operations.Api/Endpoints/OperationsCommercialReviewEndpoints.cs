@@ -466,9 +466,12 @@ public static class OperationsCommercialReviewEndpoints
                 if (input.CostOnly || !canReadCosts)
                     newRows = newRows.Concat(previousRows.Where(x => input.CostOnly ? !IsCostField(x.Field) : IsCostField(x.Field))).ToArray();
                 newRows = newRows.OrderBy(x => x.Field, StringComparer.Ordinal).ToArray();
-                if (newRows.Any(x => IsCostField(x.Field)) &&
-                    !await OperationsCostRevisionReference.HasUnambiguousAllocationAsync(db, operation, snapshot, ct))
-                    return Results.Conflict(new { code = "OPERATIONS_COST_SNAPSHOT_OR_ALLOCATION_INVALID" });
+                if (newRows.Any(x => IsCostField(x.Field)))
+                {
+                    var allocation = await OperationsCostRevisionReference.ResolveAllocationAsync(db, operation, snapshot, ct);
+                    if (newRows.Any(row => IsCostField(row.Field) && !allocation.Includes(row.Field[5..])))
+                        return Results.Conflict(new { code = "OPERATIONS_COST_SNAPSHOT_OR_ALLOCATION_INVALID" });
+                }
                 var merged = OperationsQuoteComparison.BuildResult(snapshot, newRows);
                 var previous = OperationsQuoteComparison.BuildResult(snapshot, previousRows.OrderBy(x => x.Field, StringComparer.Ordinal).ToArray());
                 if (correction is null && merged.Fingerprint == previous.Fingerprint && amended.Status is "PENDING_PRICING" or "REVIEWING")
@@ -1099,10 +1102,13 @@ public static class OperationsCommercialReviewEndpoints
                 return null;
             var previous = ReviewRows(active);
             var proposed = ReviewRows(candidate).AsEnumerable();
-            if (!OperationsCaseAccess.HasScope(principal, "operations.cost.read") ||
-                previous.Any(x => IsCostField(x.Field)) &&
-                !await OperationsCostRevisionReference.HasUnambiguousAllocationAsync(db, operation, snapshot, ct))
+            if (!OperationsCaseAccess.HasScope(principal, "operations.cost.read"))
                 proposed = proposed.Where(x => !IsCostField(x.Field)).Concat(previous.Where(x => IsCostField(x.Field)));
+            else if (previous.Any(x => IsCostField(x.Field)))
+            {
+                var allocation = await OperationsCostRevisionReference.ResolveAllocationAsync(db, operation, snapshot, ct);
+                proposed = proposed.Concat(previous.Where(x => IsCostField(x.Field) && !allocation.Includes(x.Field[5..])));
+            }
             var rows = proposed.OrderBy(x => x.Field, StringComparer.Ordinal).ToArray();
             var merged = OperationsQuoteComparison.BuildResult(snapshot, rows);
             if (merged.Fingerprint == OperationsQuoteComparison.BuildResult(snapshot,
@@ -1178,11 +1184,10 @@ public static class OperationsCommercialReviewEndpoints
         var incoterms = resolvedIncoterms ?? await http.RequestServices.GetRequiredService<Dhole.Operations.Infrastructure.OperationsIncotermCatalog>()
             .ResolveAsync(ct, operation.OpeningDataJson, snapshot?.SnapshotJson);
         var comparison = OperationsQuoteComparison.Compare(operation, snapshot, proposals, incoterms);
-        if (snapshot is not null && OperationsCaseAccess.HasScope(http.User, "operations.cost.read") &&
-            await OperationsCostRevisionReference.HasUnambiguousAllocationAsync(db, operation, snapshot, ct))
+        if (snapshot is not null && OperationsCaseAccess.HasScope(http.User, "operations.cost.read"))
         {
-            var checks = await db.Set<OperationsCostCheck>().AsNoTracking().Where(x => x.CaseId == operation.Id &&
-                x.SnapshotId == snapshot.Id && x.CommercialRevision == snapshot.CommercialRevision).ToArrayAsync(ct);
+            var allocation = await OperationsCostRevisionReference.ResolveAllocationAsync(db, operation, snapshot, ct);
+            var checks = await allocation.Checks(db, snapshot).AsNoTracking().ToArrayAsync(ct);
             comparison = OperationsQuoteComparison.WithCostChecks(comparison, snapshot, checks);
         }
         comparison = await OperationsDiscrepancyDecisions.ExcludeAuthorizedAsync(db, snapshot, comparison, ct);
