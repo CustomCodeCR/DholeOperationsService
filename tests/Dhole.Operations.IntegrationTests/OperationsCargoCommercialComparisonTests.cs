@@ -93,7 +93,7 @@ public sealed class OperationsCargoCommercialComparisonTests
         StringAssert.Contains(rows.Single(row => row.Field.EndsWith(first.ToString("D"))).Label, "FIRST · 40HC · 23000 kg");
         Assert.AreEqual(1, rows.Count(row => row.EquipmentWeightDraft is not null));
         var weights = comparison.Differences.Where(row => row.Field.StartsWith("equipment-unit:")).ToArray();
-        Assert.AreEqual(2, weights.Length);
+        Assert.HasCount(2, weights);
         Assert.AreEqual(20000m, weights.Single(row => row.EquipmentAfter?.Id == first).EquipmentBefore!.GrossKg);
         Assert.AreEqual(20000m, weights.Single(row => row.EquipmentAfter?.Id == second).EquipmentAfter!.GrossKg);
         Assert.IsFalse(OperationsQuoteComparison.PendingDraft(comparison, rows)
