@@ -55,6 +55,7 @@ public sealed class OperationsCostResponsibilityTests
 
         Assert.AreEqual(destination.Id, OperationsCostResponsibility.Resolve(line, [destination], [segment])!.Stage.Id);
         Assert.IsNull(OperationsCostResponsibility.Resolve(line with { LocationId = Guid.NewGuid() }, [destination], [segment]));
+        Assert.IsNull(OperationsCostResponsibility.Resolve(line with { CostDetailType = "OriginCharge" }, [destination], [segment]));
         var inland = line with { CostDetailType = "InlandTransport", PortRole = null, LocationId = null,
             FromLocationId = port, ToLocationId = pod };
         Assert.AreEqual(destination.Id, OperationsCostResponsibility.Resolve(inland, [destination], [segment])!.Stage.Id);

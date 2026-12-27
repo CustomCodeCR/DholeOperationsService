@@ -100,13 +100,14 @@ public static class OperationsCostResponsibility
             (!line.ToLocationId.HasValue || s.ToLocationId == line.ToLocationId)).ToArray();
         DynamicRoutingSegment? segment = legs.Length == 1 ? legs[0] : null;
         var destination = possible.Where(s => s.Kind == "DESTINATION").ToArray();
+        var portOfEntryCost = role == "POE" && kind is null && !freight;
         var localDestination = destination.Where(s => s.LocationId.HasValue &&
-            (s.LocationId == line.ToLocationId || (kind == "DESTINATION" && role is ("POE" or null or "ANY") || role == "POE" && !freight) &&
+            (s.LocationId == line.ToLocationId || (kind == "DESTINATION" && role is ("POE" or null or "ANY") || portOfEntryCost) &&
                 segments.Any(leg => leg.ToCountry == s.Country && leg.ToLocationId == line.LocationId &&
                     (leg.Id == s.SegmentId || leg.ToLocationId == s.LocationId ||
                         s.SegmentId is null && destination.Count(other => other.Country == s.Country) == 1)))).ToArray();
         var verifiedDestination = linked.Length == 0 && localDestination.Length == 1 &&
-            (kind == "DESTINATION" || role == "POE" && !freight ||
+            (kind == "DESTINATION" || portOfEntryCost ||
                 inland && line.FromLocationId.HasValue && (segment is null || segment.FromCountry == segment.ToCountry) &&
                 segments.Any(leg => leg.ToLocationId == line.FromLocationId && leg.ToCountry == localDestination[0].Country));
         if (!verifiedDestination && segments.Count > 0 && (line.FromLocationId.HasValue || line.ToLocationId.HasValue) && legs.Length == 0) return null;
