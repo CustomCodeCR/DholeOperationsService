@@ -57,7 +57,7 @@ public static class OperationsQuoteComparison
     private static bool SameSubmittedValue(Row row, Row previous) =>
         OperationsDiscrepancyDecisions.SameValue(row, previous) &&
         JsonSerializer.Serialize(row.CargoDraft) == JsonSerializer.Serialize(previous.CargoDraft) &&
-        (IsEquipmentOverweight(row.Field) ||
+        (row.Field is "equipment" or "weightValue" || IsEquipmentOverweight(row.Field) ||
             JsonSerializer.Serialize(row.EquipmentWeightDraft) == JsonSerializer.Serialize(previous.EquipmentWeightDraft));
 
     public static OperationsQuoteDiscrepancyReview? CreateExwPickupReview(
@@ -425,7 +425,8 @@ public static class OperationsQuoteComparison
         var overweightThreshold = Number(cargo, "overweightThresholdKg");
         var fullEquipment = fullLoad ? OperationsCargoDetail.EquipmentFor(operation.Id,
             OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson))) : [];
-        void AddEquipmentOverweight(OperationsCargoCommercialEvidence.EquipmentWeightGroup[]? measured)
+        void AddEquipmentOverweight(OperationsCargoCommercialEvidence.EquipmentWeightGroup[]? measured,
+            IReadOnlyDictionary<Guid, decimal?>? measuredWeights = null)
         {
             var quotedEquipment = Get(quote, "equipment");
             var quotedGroups = quotedEquipment.ValueKind == JsonValueKind.Array
@@ -452,7 +453,7 @@ public static class OperationsQuoteComparison
                     var evidence = measuredUnits?.GetValueOrDefault(unit.Id);
                     var beforeWeight = weights.Length == units.Length && weights[i].ValueKind == JsonValueKind.Number &&
                         weights[i].TryGetDecimal(out var kg) && kg > 0 ? (decimal?)kg : null;
-                    var afterWeight = evidence?.GrossKg ?? (unit.Historical is null ? null :
+                    var afterWeight = evidence?.GrossKg ?? measuredWeights?.GetValueOrDefault(unit.Id) ?? (unit.Historical is null ? null :
                         CurrentQuantity(JsonSerializer.SerializeToElement(unit.Historical), "weightValue", "weightUnit", "weightKg", "KG", "LB", 0.45359237m));
                     var quotedFlag = conditions.Where(item => (CatalogId(item, "id") ?? CatalogId(item, "Id")) == unit.Id)
                         .Select(item => Flag(item, "overweight") ?? Flag(item, "Overweight")).OfType<string>().Distinct().ToArray();
@@ -477,6 +478,7 @@ public static class OperationsQuoteComparison
             OperationsCargoCommercialEvidence.Profile? actual = null;
             OperationsCargoCommercialEvidence.DraftLine[]? draft = null;
             var cargoStart = rows.Count;
+            Dictionary<Guid, decimal?>? individualWeights = null;
             try {
                 var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
                 var equipment = OperationsCargoDetail.EquipmentFor(operation.Id,opening);
@@ -484,6 +486,10 @@ public static class OperationsQuoteComparison
                 actual = OperationsCargoCommercialEvidence.Actual(detail,ids,Number(cargo,"overweightThresholdKg"),overrides,Number(cargo,"kgPerCbm"));
                 draft = OperationsCargoCommercialEvidence.ConsolidatedDraft(detail,ids);
                 weightDraft = OperationsCargoCommercialEvidence.FullEquipmentDraft(detail,equipment);
+                if (fullLoad && weightDraft is null)
+                    individualWeights = OperationsCargoDetail.Validate(detail, ids).Where(row => row.Line.EquipmentId.HasValue)
+                        .GroupBy(row => row.Line.EquipmentId!.Value).ToDictionary(group => group.Key,
+                            group => OperationsCargoDetail.Sum(group, detail.Modality, detail.AirFactor).GrossKg);
             }
             catch (ArgumentException) { /* incompatible legacy equipment: show unconfirmed, never fabricate */ }
             Add("packageCount", "Bultos", Quantity(quoted.Packages,"bultos"),Quantity(actual?.Packages,"bultos"));
@@ -501,7 +507,7 @@ public static class OperationsQuoteComparison
                 AddChargeable(actual?.ChargeableVolumeCbm,actual?.ChargeableKg);
             }
             var individualStart = rows.Count;
-            AddEquipmentOverweight(weightDraft);
+            AddEquipmentOverweight(weightDraft, individualWeights);
             if (fullLoad && overweightThreshold is > 0 && rows.Count == individualStart)
                 Add("cargoOverweightUnits", "Equipos sobre límite cotizado",Quantity(quoted.OverweightUnits,"equipos"),
                     Quantity(actual?.OverweightUnits,"equipos"));
