@@ -1,3 +1,7 @@
+## [1.43.18] - 2026-12-27
+
+- Proyecta las actividades operativas de Destino y de cada HUB desde sus evidencias. Resuelve costos locales con la ruta y la ubicación verificadas.
+
 ## [1.43.17] - 2026-12-27
 
 - Identifica POL, POE, HUB y POD en el plan de instancias operativas.

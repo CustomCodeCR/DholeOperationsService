@@ -50,9 +50,9 @@ public static class OperationsDestinationCommonEndpoints
                 Permitted(http,country,true,stage.DepartmentCode) &&
                 await access.CanEditAssignedStageAsync(stage.Id,http.User,ct));
 
-    private sealed record CaseData(OperationsCaseStage[] Stages,OperationsItineraryLeg[] Legs,OperationsCaseServiceLine[] Services,
+    internal sealed record CaseData(OperationsCaseStage[] Stages,OperationsItineraryLeg[] Legs,OperationsCaseServiceLine[] Services,
         OperationsDocument[] Documents,OperationsCaseTask[] Tasks);
-    private static async Task<CaseData> ReadData(OperationsDbContext db,Guid id,CancellationToken ct)=>new(
+    internal static async Task<CaseData> ReadData(OperationsDbContext db,Guid id,CancellationToken ct)=>new(
         await db.StageInstances.AsNoTracking().Where(s=>s.CaseId==id).ToArrayAsync(ct),
         await db.ItineraryLegs.AsNoTracking().Where(l=>l.CaseId==id && l.Status!="CANCELLED").ToArrayAsync(ct),
         await db.CaseServiceLines.AsNoTracking().Where(s=>s.CaseId==id).ToArrayAsync(ct),

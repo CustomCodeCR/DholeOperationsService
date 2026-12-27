@@ -8,7 +8,9 @@ namespace Dhole.Operations.Domain.Services;
 
 public sealed record RoutingExecutionCheck(string Code, string Title, bool Blocking, bool TransitionOnly,
     bool RequiresActual, string? Evidence = null, Guid? CompletedBy = null, DateTimeOffset? CompletedAt = null,
-    DateTimeOffset? ActualAt = null);
+    DateTimeOffset? ActualAt = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    bool Automatic = false);
 
 public sealed record OpeningRoutingPlan(DynamicRoutingPlan Plan, QuotedRoutingScope? Commercial,
     OperationsChecklistPolicy.Service[] Services, Guid SnapshotId);
