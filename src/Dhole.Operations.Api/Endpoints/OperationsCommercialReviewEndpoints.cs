@@ -382,10 +382,10 @@ public static class OperationsCommercialReviewEndpoints
                 if (receipt is not null)
                 {
                     using var sent = JsonDocument.Parse(receipt);
-                    var reviewId = sent.RootElement.GetProperty("reviewId").GetGuid();
-                    var status = await db.QuoteDiscrepancyReviews.AsNoTracking().Where(x => x.Id == reviewId)
+                    var submittedReviewId = sent.RootElement.GetProperty("reviewId").GetGuid();
+                    var status = await db.QuoteDiscrepancyReviews.AsNoTracking().Where(x => x.Id == submittedReviewId)
                         .Select(x => x.Status).SingleAsync(ct);
-                    return Results.Ok(new { reviewId, status, duplicate = true });
+                    return Results.Ok(new { reviewId = submittedReviewId, status, duplicate = true });
                 }
             }
             var comparison = await CompareAuthorizedAsync(operation, snapshot, http, db, ct);
