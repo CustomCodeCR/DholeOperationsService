@@ -26,6 +26,6 @@ internal static class OperationsCostAccess
                 await access.CanReadStageInstanceAsync(operation.Id, row.Id, http.User, ct) &&
                 (leadership || OperationsCaseAccess.HasScope(http.User, $"operations.{kind.ToLowerInvariant()}.update") &&
                     await members.AnyAsync(m => m.TeamId == row.TeamId, ct) &&
-                    (row.Status == "COMPLETED" || await access.CanEditAssignedStageAsync(row.Id, http.User, ct))), ct);
+                    (row.Status == "COMPLETED" || await access.CanEditAssignedStageAsync(row.Id, http.User, ct))));
     }
 }
