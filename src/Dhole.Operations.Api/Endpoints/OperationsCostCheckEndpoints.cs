@@ -48,6 +48,8 @@ public static class OperationsCostCheckEndpoints
             var snapshot = await OperationsCostRevisionReference.LoadAsync(db, id, ct);
             if (snapshot is null) return Results.Ok(new { caseId = id, version = operation.Version, state = "NO_SNAPSHOT", items = Array.Empty<object>() });
             var allocation = await OperationsCostRevisionReference.ResolveAllocationAsync(db, operation, snapshot, ct);
+            var canAssign = allocation.UnassignedLineIds is { Length: > 0 } &&
+                await access.CanValidateAllCostsAsync(id, http.User, ct);
             var route = await OperationsCostAccess.LoadAsync(db, operation, http, access, ct);
             var areas = allocation.WholeQuote ? AreasFor(route.Stages) : new Dictionary<string, Guid>();
             var selected = lineIds?.Split(',').ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -102,7 +104,8 @@ public static class OperationsCostCheckEndpoints
                 var confirmed = check?.Status == "MATCH" || acceptedDifference ? check?.ActualAmount :
                     history.FirstOrDefault(x => x.Status == "MATCH")?.ActualAmount;
                 var allocated = allocation.Includes(row.Id);
-                return new { lineId = row.Id, allocated, area = OperationsCostResponsibility.Area(row), ambiguous, stageKind = stage?.Kind, stageId = stage?.Id, country = stage?.Country,
+                return new { lineId = row.Id, allocated, canAssign = canAssign && allocation.CanAssign(row.Id) &&
+                    OperationsCostResponsibility.ValidLine(row), area = OperationsCostResponsibility.Area(row), ambiguous, stageKind = stage?.Kind, stageId = stage?.Id, country = stage?.Country,
                     teamId = stage?.TeamId, team = stage?.Team, segmentId = assignment?.SegmentId, segment = assignment?.Segment,
                     serviceId = assignment?.ServiceId, service = assignment?.Service ?? row.ServiceName ?? row.CostDetailType,
                     canValidate = allocated && OperationsCostResponsibility.ValidLine(row) && stage?.CanValidate == true &&
@@ -217,6 +220,43 @@ public static class OperationsCostCheckEndpoints
                 .Where(row => Guid.TryParse(row.Id, out var parsed) && parsed == lineId).ToArray();
             if (lines.Length != 1 || !OperationsCostResponsibility.ValidLine(lines[0])) return Results.BadRequest(new { code = "OPERATIONS_COST_LINE_INVALID" });
             var row = lines[0];
+            if (input.Status == "ASSIGN_IDTRA")
+            {
+                if (!await access.CanValidateAllCostsAsync(id, http.User, ct)) return Results.Forbid();
+                var assignmentReason = input.Reason?.Trim();
+                if (string.IsNullOrWhiteSpace(assignmentReason) || assignmentReason.Length > 2000 ||
+                    input.ActualAmount is not null || input.RequestedCurrency is not null || input.SupplierName is not null)
+                    return Results.BadRequest(new { code = "OPERATIONS_COST_ASSIGNMENT_REASON_REQUIRED" });
+                var ownershipKey = $"operations-cost:{snapshot.AcceptedOptionId:N}:{lineId:N}";
+                await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({ownershipKey}, 0));", ct);
+                allocation = await OperationsCostRevisionReference.ResolveAllocationAsync(db, operation, snapshot, ct);
+                if (allocation.Includes(row.Id)) return Results.Ok(new { operation.Version, duplicate = true });
+                if (!allocation.CanAssign(row.Id)) return Results.Conflict(new { code = "OPERATIONS_COST_ALREADY_ASSIGNED" });
+                if (operation.Version != input.ExpectedVersion)
+                    return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" });
+                var normalized = lineId.ToString("D");
+                if (await db.Set<OperationsCostCheck>().AnyAsync(check => check.CaseId != id &&
+                    check.LineId.ToLower() == normalized && db.AcceptedQuoteSnapshots.Any(source => source.Id == check.SnapshotId &&
+                        source.QuoteId == snapshot.QuoteId && source.AcceptedOptionId == snapshot.AcceptedOptionId), ct))
+                    return Results.Conflict(new { code = "OPERATIONS_COST_ALREADY_ASSIGNED" });
+                OperationsAuditWriter.Case(db, id, null, actor.Value, OperationsCostRevisionReference.AllocationAction, null,
+                    new OperationsCostRevisionReference.AssignedLine(snapshot.QuoteId, snapshot.AcceptedOptionId, lineId, assignmentReason));
+                operation.Version++;
+                operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
+                db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
+                    JsonSerializer.Serialize(new { caseId = id, version = operation.Version, costOnly = true })));
+                var relatedCases = await db.Cases.AsNoTracking().Where(c => c.Id != id &&
+                    c.CompanyId == operation.CompanyId && c.AccountId == operation.AccountId &&
+                    c.SourceQuoteId == snapshot.QuoteId && c.SourceQuoteOptionId == snapshot.AcceptedOptionId)
+                    .Select(c => c.Id).ToArrayAsync(ct);
+                foreach (var relatedCase in relatedCases)
+                    db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
+                        JsonSerializer.Serialize(new { caseId = relatedCase, costOnly = true })));
+                try { await db.SaveChangesAsync(ct); }
+                catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" }); }
+                await tx.CommitAsync(ct);
+                return Results.Ok(new { operation.Version, duplicate = false });
+            }
             if (!allocation.Includes(row.Id)) return Results.Conflict(new { code = "OPERATIONS_COST_SNAPSHOT_OR_ALLOCATION_INVALID" });
             var route = await OperationsCostAccess.LoadAsync(db, operation, http, access, ct);
             var assignment = OperationsCostResponsibility.Resolve(row, route.Stages, route.Segments);

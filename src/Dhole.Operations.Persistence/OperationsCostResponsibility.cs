@@ -14,7 +14,8 @@ public static class OperationsCostResponsibility
     public static async Task<(Stage[] Stages, DynamicRoutingSegment[] Segments)> LoadAsync(
         OperationsDbContext db, OperationsCase operation, CancellationToken ct,
         Func<OperationsRoutingExecutionStage, Task<bool>>? canValidateRouting = null,
-        Func<OperationsCaseStage, string, Task<bool>>? canValidateLegacy = null)
+        Func<OperationsCaseStage, string, Task<bool>>? canValidateLegacy = null,
+        Func<OperationsCaseStage, string, Task<bool>>? canValidateDestinationCosts = null)
     {
         var execution = await db.RoutingExecutions.AsNoTracking().SingleOrDefaultAsync(x => x.CaseId == operation.Id, ct);
         var plan = execution is null ? null : JsonSerializer.Deserialize<DynamicRoutingPlan>(execution.PlanJson);
@@ -36,6 +37,17 @@ public static class OperationsCostResponsibility
                     stage.HubServiceLineId is Guid service ? services.GetValueOrDefault(service) : null,
                     CanValidate: row.TeamId.HasValue && canValidateRouting is not null && await canValidateRouting(row),
                     Order: row.Sequence, Active: row.Status is "READY" or "IN_PROGRESS"));
+            }
+            // A route can end at the port while the assigned destination team still owns local costs.
+            if (!plan.Stages.Any(x => x.Kind == "DESTINATION") && operation.DestinationCountryCode is { Length: > 0 } country)
+            {
+                var legacy = await db.CaseStages.AsNoTracking().Where(x => x.CaseId == operation.Id &&
+                    x.Status == "SKIPPED" && x.TeamId.HasValue).ToArrayAsync(ct);
+                var destination = legacy.Where(x => OperationsItineraryPolicy.DestinationCountry(x.DepartmentCode) == country).ToArray();
+                if (destination is [var stage])
+                    stages.Add(new(stage.Id, stage.TeamId, "DESTINATION", country, null, null, null,
+                        CanValidate: canValidateDestinationCosts is not null && await canValidateDestinationCosts(stage, country),
+                        Order: long.MaxValue, Active: false));
             }
         }
         else

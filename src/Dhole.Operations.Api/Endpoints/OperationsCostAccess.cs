@@ -19,13 +19,19 @@ internal static class OperationsCostAccess
             m.Team.CompanyId == operation.CompanyId && m.Team.IsActive);
         return await OperationsCostResponsibility.LoadAsync(db, operation, ct,
             async row => canWrite && row.Status is ("READY" or "IN_PROGRESS" or "COMPLETED") &&
-                await access.CanAccessRoutingStageAsync(row, http.User, false, ct) &&
-                (leadership || await members.AnyAsync(m => m.TeamId == row.TeamId &&
-                    (row.AssigneeId == actor || m.IsSupervisor && m.IsAvailable), ct)),
+                (leadership || await access.CanAccessRoutingStageAsync(row, http.User, false, ct) &&
+                    await members.AnyAsync(m => m.TeamId == row.TeamId &&
+                        (row.AssigneeId == actor || m.IsSupervisor && m.IsAvailable), ct)),
             async (row, kind) => canWrite && row.Status is ("READY" or "IN_PROGRESS" or "COMPLETED") &&
-                await access.CanReadStageInstanceAsync(operation.Id, row.Id, http.User, ct) &&
-                (leadership || OperationsCaseAccess.HasScope(http.User, $"operations.{kind.ToLowerInvariant()}.update") &&
+                (leadership || await access.CanReadStageInstanceAsync(operation.Id, row.Id, http.User, ct) &&
+                    OperationsCaseAccess.HasScope(http.User, $"operations.{kind.ToLowerInvariant()}.update") &&
                     await members.AnyAsync(m => m.TeamId == row.TeamId, ct) &&
-                    (row.Status == "COMPLETED" || await access.CanEditAssignedStageAsync(row.Id, http.User, ct))));
+                    (row.Status == "COMPLETED" || await access.CanEditAssignedStageAsync(row.Id, http.User, ct))),
+            async (row, country) => canWrite && (leadership ||
+                OperationsCaseAccess.HasScope(http.User, "operations.destination.read") &&
+                OperationsCaseAccess.HasScope(http.User, "operations.destination.update") &&
+                (OperationsCaseAccess.HasScope(http.User, "operations.destination.all") ||
+                    OperationsCaseAccess.HasScope(http.User, $"operations.destination.{country.ToLowerInvariant()}")) &&
+                await members.AnyAsync(m => m.TeamId == row.TeamId && m.IsAvailable, ct)));
     }
 }
