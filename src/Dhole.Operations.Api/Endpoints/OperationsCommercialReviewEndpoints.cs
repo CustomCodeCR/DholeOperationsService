@@ -510,7 +510,8 @@ public static class OperationsCommercialReviewEndpoints
                 operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
                 db.OutboxMessages.Add(OperationsOutboxFactory.CreateQuoteDiscrepancyReview(operation, amended, snapshot));
                 db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.discrepancy.detected.v1",
-                    JsonSerializer.Serialize(new { caseId, reviewRequestId = reviewId, severity = fullReview ? "RED" : "YELLOW", version = operation.Version })));
+                    JsonSerializer.Serialize(new { caseId, reviewRequestId = reviewId, severity = fullReview ? "RED" : "YELLOW", version = operation.Version,
+                        costOnly = OperationsQuoteComparison.IsCostOnlyDifferences(amended.DifferencesJson) })));
                 try { await db.SaveChangesAsync(ct); }
                 catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" }); }
                 await tx.CommitAsync(ct);
@@ -554,7 +555,7 @@ public static class OperationsCommercialReviewEndpoints
             // For QUOTE_DISCREPANCY use the review ID, never create a fictional service.
             db.OutboxMessages.Add(OperationsOutboxFactory.CreateQuoteDiscrepancyReview(operation, review, snapshot));
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.discrepancy.detected.v1",
-                JsonSerializer.Serialize(new { caseId, reviewRequestId = review.Id, severity = full ? "RED" : "YELLOW", version = operation.Version })));
+                JsonSerializer.Serialize(new { caseId, reviewRequestId = review.Id, severity = full ? "RED" : "YELLOW", version = operation.Version, costOnly = input.CostOnly })));
             try { await db.SaveChangesAsync(ct); }
             catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" }); }
             await tx.CommitAsync(ct);
@@ -1072,7 +1073,8 @@ public static class OperationsCommercialReviewEndpoints
         var updated = await QueueOperationalChangeAsync(db, operation, snapshot, candidate, http.User, ct);
         if (updated is not null)
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.discrepancy.detected.v1",
-                JsonSerializer.Serialize(new { caseId = operation.Id, reviewRequestId = updated.Id, version = operation.Version })));
+                JsonSerializer.Serialize(new { caseId = operation.Id, reviewRequestId = updated.Id, version = operation.Version,
+                    costOnly = costOnly || OperationsQuoteComparison.IsCostOnlyDifferences(updated.DifferencesJson) })));
     }
 
     // The existing unique index includes history. A recurring difference gets its own request identity.

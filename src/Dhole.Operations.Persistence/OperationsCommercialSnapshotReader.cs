@@ -11,6 +11,8 @@ public static class OperationsCommercialSnapshotReader
         e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) ? v : default;
     private static string? Text(JsonElement e, string name) =>
         Get(e, name) is { ValueKind: JsonValueKind.String } v ? v.GetString() : null;
+    private static string? CategoryCode(JsonElement e, string name) =>
+        Get(e, name) is { ValueKind: JsonValueKind.Number } code ? code.GetRawText() : Text(e, name);
     private static decimal? Number(JsonElement e, string name) =>
         Get(e, name) is { ValueKind: JsonValueKind.Number } v && v.TryGetDecimal(out var n) ? n : null;
     private static decimal? Multiply(decimal? a, decimal? b)
@@ -132,7 +134,7 @@ public static class OperationsCommercialSnapshotReader
                 Text(line, "currencyCode"), Text(line, "currencyName"), quantity, cost,
                 Number(line, "commercialCostSubtotal") ?? Multiply(quantity, cost),
                 canSeeSale ? Number(line, "commercialSaleSubtotal") ?? Multiply(quantity, sale) : null,
-                Text(line, "costDetailType"), Text(line, "chargeBasis"),
+                CategoryCode(line, "costDetailType"), Text(line, "chargeBasis"),
                 Text(line, "sourceCostId"), Text(line, "supplierId"),
                 canSeeSale ? Number(line, "commercialTaxAmount") : null,
                 canSeeSale ? Number(line, "commercialSaleTotal") : null,
@@ -140,7 +142,7 @@ public static class OperationsCommercialSnapshotReader
                 Text(line, "serviceName"), Text(line, "portRole"),
                 Guid.TryParse(Text(line, "locationId"), out var location) ? location : null,
                 Guid.TryParse(Text(line, "fromLocationId"), out var from) ? from : null,
-                Guid.TryParse(Text(line, "toLocationId"), out var to) ? to : null, Text(line, "notes"));
+                Guid.TryParse(Text(line, "toLocationId"), out var to) ? to : null, Text(line, "notes"), CategoryCode(line, "commercialCategory"));
         }).ToArray();
     }
     // The HBL displays the commercial sale subtotal of international freight,
@@ -219,7 +221,7 @@ public static class OperationsCommercialSnapshotReader
         string? SourceCostId, string? SupplierId, decimal? TaxAmount, decimal? SaleTotal,
         Guid? ServiceId = null, string? ServiceName = null, string? PortRole = null,
         Guid? LocationId = null, Guid? FromLocationId = null, Guid? ToLocationId = null,
-        [property: System.Text.Json.Serialization.JsonIgnore] string? Notes = null)
+        [property: System.Text.Json.Serialization.JsonIgnore] string? Notes = null, string? CommercialCategory = null)
     {
         public decimal? Utility => SaleAmount - CostAmount;
         public decimal? Margin => SaleAmount > 0 ? Utility / SaleAmount * 100 : null;

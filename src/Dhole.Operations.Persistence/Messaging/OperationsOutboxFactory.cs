@@ -173,6 +173,7 @@ public static class OperationsOutboxFactory
             requestedBy = review.RequestedBy, requestedAtUtc = review.RequestedAtUtc,
             quoteId = review.QuoteId, acceptedOptionId = review.AcceptedOptionId,
             preferredPricingStep = PreferredPricingStep(review.DifferencesJson),
+            version = operation.Version, costOnly = PreferredPricingStep(review.DifferencesJson) == 7,
             evidenceJson = QuoteReviewEvidence(review, snapshot), supersededPickupRequestId
         }), review.Id.ToString("D"));
     }

@@ -1,3 +1,7 @@
+## [1.43.21] - 2026-12-27
+
+- Resuelve la responsabilidad de costos con la categoría comercial, conserva las validaciones vigentes y publica invalidaciones acotadas de costos.
+
 ## [1.43.20] - 2026-12-27
 
 - Desacopla el registro de equipo de la replanificación y restaura la validación comercial por asignación vigente.
