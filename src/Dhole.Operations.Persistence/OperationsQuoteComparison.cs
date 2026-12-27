@@ -429,6 +429,13 @@ public static class OperationsQuoteComparison
         var overweightThreshold = Number(cargo, "overweightThresholdKg");
         var fullEquipment = fullLoad ? OperationsCargoDetail.EquipmentFor(operation.Id,
             OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson))) : [];
+        OperationsCargoCommercialEvidence.DraftEquipment[] units = [];
+        if (fullLoad)
+        {
+            try { units = OperationsCargoCommercialEvidence.FullEquipmentUnits(detail?.Modality == mode ? detail : null, fullEquipment, operation.Id); }
+            catch (ArgumentException) { units = OperationsCargoCommercialEvidence.FullEquipmentUnits(null, fullEquipment, operation.Id); }
+        }
+        var actualUnits = units.ToDictionary(unit => unit.Id);
         var quotedLines = Parse(Text(cargo, "cargoLinesJson"));
         var quotedUnits = fullLoad && quotedLines.ValueKind == JsonValueKind.Array
             ? quotedLines.EnumerateArray().Select(line => Get(line, "operationsCargo").ValueKind == JsonValueKind.Object
@@ -436,16 +443,10 @@ public static class OperationsQuoteComparison
                 .Where(unit => (CatalogId(unit, "id") ?? CatalogId(unit, "Id")) is not null)
                 .Select(unit => JsonSerializer.Deserialize<OperationsCargoCommercialEvidence.DraftEquipment>(
                     unit, new JsonSerializerOptions(JsonSerializerDefaults.Web)))
-                .OfType<OperationsCargoCommercialEvidence.DraftEquipment>().Where(unit => unit.Id != Guid.Empty)
+                .OfType<OperationsCargoCommercialEvidence.DraftEquipment>()
+                .Where(unit => unit.OperationsCaseId == operation.Id || unit.OperationsCaseId is null && actualUnits.ContainsKey(unit.Id))
                 .DistinctBy(unit => unit.Id).ToDictionary(unit => unit.Id) : [];
-        OperationsCargoCommercialEvidence.DraftEquipment[] units = [];
-        if (fullLoad)
-        {
-            try { units = OperationsCargoCommercialEvidence.FullEquipmentUnits(detail?.Modality == mode ? detail : null, fullEquipment); }
-            catch (ArgumentException) { units = OperationsCargoCommercialEvidence.FullEquipmentUnits(null, fullEquipment); }
-        }
         var weightDraft = OperationsCargoCommercialEvidence.GroupEquipmentWeights(units);
-        var actualUnits = units.ToDictionary(unit => unit.Id);
         foreach (var id in actualUnits.Keys.Concat(quotedUnits.Keys).Distinct().Order())
         {
             if (!fullLoad) break;

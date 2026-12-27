@@ -254,10 +254,11 @@ jobs:
           SELECT json_build_object(
             'applied', coalesce(evidence_json::jsonb->'pricingApplications', '{}'::jsonb),
             'decided', coalesce(evidence_json::jsonb->'pricingDecisions', '[]'::jsonb),
-            'units', (SELECT count(DISTINCT row->'EquipmentAfter'->>'Id')
+            'amendment', coalesce((evidence_json::jsonb->>'amendmentVersion')::int, 0),
+            'weights', coalesce((SELECT jsonb_object_agg(row->'EquipmentAfter'->>'Id', row->'EquipmentAfter'->'GrossKg')
               FROM jsonb_array_elements(coalesce(evidence_json::jsonb->'rows', '[]'::jsonb)) row
               WHERE row->>'Field' LIKE 'equipment-unit:%'
-                AND (row->'EquipmentAfter'->>'GrossKg')::numeric > 0)
+                AND (row->'EquipmentAfter'->>'GrossKg')::numeric > 0), '{}'::jsonb)
           )
           FROM pricing.pricing_operations_review_requests
           WHERE id = '7d472092-5843-4a14-865a-134667645d8f'
@@ -266,14 +267,16 @@ jobs:
           }
           before="$(review_snapshot)"
           [[ -n "$before" ]]
-          docker exec -e DHOLE_EQUIPMENT_REVIEW_RECOVERY_STAGING=1 "${workers[0]}" dotnet /app/Dhole.Operations.Workers.dll \
-            --recover-equipment-review-staging edb8ea1b-0833-45f0-9355-ff3bacca418b 7d472092-5843-4a14-865a-134667645d8f
+          expected="$(docker exec -e DHOLE_EQUIPMENT_REVIEW_RECOVERY_STAGING=1 "${workers[0]}" dotnet /app/Dhole.Operations.Workers.dll \
+            --recover-equipment-review-staging edb8ea1b-0833-45f0-9355-ff3bacca418b 7d472092-5843-4a14-865a-134667645d8f)"
+          jq -e '.weights | length > 0' <<< "$expected" >/dev/null
           for attempt in $(seq 1 18); do
             after="$(review_snapshot)"
-            if jq -e --argjson before "$before" '
-              .units > 0 and (.applied | contains($before.applied)) and (.decided | contains($before.decided))
+            if jq -e --argjson before "$before" --argjson expected "$expected" '
+              .amendment >= $expected.amendment and (.weights | contains($expected.weights)) and
+              (.applied | contains($before.applied)) and (.decided | contains($before.decided))
             ' <<< "$after" >/dev/null; then
-              jq -r '"Pricing confirmó \(.units) pesos individuales y conservó las decisiones previas."' <<< "$after"
+              jq -r --argjson expected "$expected" '"Pricing confirmó \($expected.weights | length) pesos individuales y conservó las decisiones previas."' <<< "$after"
               exit 0
             fi
             sleep 5

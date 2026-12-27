@@ -34,7 +34,9 @@ internal static class OperationsEquipmentReviewRecovery
         if (await db.CaseAuditEntries.AnyAsync(row => row.CaseId == caseId && row.ActionCode == action &&
             row.AfterJson != null && EF.Functions.JsonContains(row.AfterJson, JsonSerializer.Serialize(new { reviewId })), ct))
         {
-            Console.WriteLine($"Equipment review already recovered. Amendment {review.AmendmentVersion}.");
+            var recorded = JsonSerializer.Deserialize<OperationsQuoteComparison.Row[]>(review.DifferencesJson,
+                new JsonSerializerOptions(JsonSerializerDefaults.Web)) ?? [];
+            WriteReceipt(review.AmendmentVersion, recorded);
             return;
         }
         var catalog = scope.ServiceProvider.GetRequiredService<OperationsIncotermCatalog>();
@@ -72,6 +74,13 @@ internal static class OperationsEquipmentReviewRecovery
             JsonSerializer.Serialize(new { caseId, version = operation.Version, commercialOnly = true })));
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
-        Console.WriteLine($"Equipment review amended to {review.AmendmentVersion}. Individual changes: {weights.Length}. Previous rows: {previous.Length}.");
+        WriteReceipt(review.AmendmentVersion, rows);
     }
+
+    private static void WriteReceipt(long amendment, OperationsQuoteComparison.Row[] rows) =>
+        Console.WriteLine(JsonSerializer.Serialize(new {
+            amendment,
+            weights = rows.Where(row => row.Field.StartsWith("equipment-unit:", StringComparison.Ordinal) && row.EquipmentAfter?.GrossKg > 0)
+                .ToDictionary(row => row.EquipmentAfter!.Id, row => row.EquipmentAfter!.GrossKg)
+        }));
 }

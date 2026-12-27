@@ -89,11 +89,11 @@ public static class OperationsCargoCommercialEvidence
             row.Line.Size, row.Line.Stackable);
     public record DraftEquipment(Guid Id, string? Type, string? Number, string? Seal, bool? Imo, bool? Overweight,
         decimal? GrossKg, decimal? VolumeCbm, DraftGoods[] Goods, Guid? EquipmentTypeId = null, string? Size = null,
-        string WeightUnit = "KG");
+        string WeightUnit = "KG", Guid? OperationsCaseId = null);
     public record EquipmentWeightGroup(Guid EquipmentTypeId, decimal[] UnitWeightsKg, DraftEquipment[]? Units = null);
 
     public static DraftEquipment[] FullEquipmentUnits(OperationsCargoDetail.Detail? detail,
-        OperationsCargoDetail.Equipment[] equipment)
+        OperationsCargoDetail.Equipment[] equipment, Guid caseId)
     {
         var lines = detail is null ? [] : OperationsCargoDetail.Validate(detail, equipment.Select(unit => unit.Id).ToHashSet());
         var byEquipment = lines.ToLookup(row => row.Line.EquipmentId);
@@ -115,7 +115,7 @@ public static class OperationsCargoCommercialEvidence
             return new DraftEquipment(unit.Id, unit.Type, unit.Number, unit.Seal, unit.Imo, unit.Overweight,
                 totals?.GrossKg ?? LegacyKg(), totals?.VolumeCbm,
                 goods.All(row => row.GrossKg is > 0) ? goods.Select(ToDraftGoods).ToArray() : [],
-                unit.CatalogId, unit.Size);
+                unit.CatalogId, unit.Size, OperationsCaseId: caseId);
         }).ToArray();
     }
 
