@@ -1,3 +1,7 @@
+## [1.44.1] - 2026-12-27
+
+- Registra la migración aditiva de recuperación comercial en la lista aprobada del preflight de staging.
+
 ## [1.44.0] - 2026-12-27
 
 - Acumula las diferencias desde los registros operativos y publica una revisión comercial únicamente por envío explícito. Concilia revisiones con cambios posteriores pendientes.
