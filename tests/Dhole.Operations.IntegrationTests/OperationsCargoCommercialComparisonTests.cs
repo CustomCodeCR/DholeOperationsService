@@ -60,6 +60,39 @@ public sealed class OperationsCargoCommercialComparisonTests
         Assert.AreEqual("MATCH",result.Rows.Single(x=>x.Field=="equipment").Status);
     }
     [TestMethod]
+    public void OverweightChangesInBothDirectionsWithTheSameShipmentWeight()
+    {
+        var first = Guid.NewGuid();
+        var second = Guid.NewGuid();
+        var type = Guid.NewGuid();
+        var operation = new OperationsCase { Id = Guid.NewGuid(), ModalityCode = "FCL",
+            OpeningDataJson = JsonSerializer.Serialize(new {
+                equipment = new[] { new { equipmentType = "40HC", equipmentCatalogId = type, quantity = 2 } },
+                equipmentUnits = new[] {
+                    new { equipmentId = first, containerNumber = "FIRST", overweight = true },
+                    new { equipmentId = second, containerNumber = "SECOND", overweight = false }
+                }
+            }),
+            CargoDetailJson = JsonSerializer.Serialize(new Detail("FCL", 6000, [
+                Cargo(first) with { Gross = new(23000, "KG", true) },
+                Cargo(second) with { Gross = new(20000, "KG", true) }
+            ])) };
+        var snapshot = new OperationsAcceptedQuoteSnapshot { SnapshotJson = JsonSerializer.Serialize(new {
+            shipmentMode = "FCL",
+            equipment = new[] { new { equipmentId = type, equipmentCode = "40HC", quantity = 2, unitWeightsKg = new[] { 20000, 23000 } } },
+            cargo = new { weightKg = 43000, overweightThresholdKg = 21500, overweightUnits = 1 }
+        }) };
+        var comparison = OperationsQuoteComparison.Compare(operation, snapshot);
+        var rows = comparison.Differences.Where(row => OperationsQuoteComparison.IsEquipmentOverweight(row.Field)).ToArray();
+        CollectionAssert.AreEquivalent(new[] { (first, "No", "Sí"), (second, "Sí", "No") },
+            rows.Select(row => (Guid.Parse(row.Field[11..]), row.Quoted, row.Current)).ToArray());
+        StringAssert.Contains(rows.Single(row => row.Field.EndsWith(first.ToString("D"))).Label, "FIRST · 40HC · 23000 kg");
+        Assert.AreEqual(1, rows.Count(row => row.EquipmentWeightDraft is not null));
+        Assert.IsFalse(OperationsQuoteComparison.PendingDraft(comparison, rows)
+            .Any(row => OperationsQuoteComparison.IsEquipmentOverweight(row.Field)));
+    }
+
+    [TestMethod]
     [DataRow("LCL")]
     [DataRow("LTL")]
     [DataRow("AIR")]

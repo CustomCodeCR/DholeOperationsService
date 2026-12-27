@@ -163,7 +163,7 @@ public static class OperationsOutboxFactory
     }
 
     public static OutboxMessage CreateQuoteDiscrepancyReview(OperationsCase operation, OperationsQuoteDiscrepancyReview review,
-        OperationsAcceptedQuoteSnapshot? snapshot = null, Guid? supersededPickupRequestId = null, bool manualSubmission = false)
+        OperationsAcceptedQuoteSnapshot? snapshot = null, Guid? supersededPickupRequestId = null, bool manualSubmission = false, bool respondsToCorrection = false)
     {
         if (operation.Id != review.CaseId) throw new ArgumentException("Review belongs to another case.");
         return Create("operations.pricing-review.requested.v1", JsonSerializer.Serialize(new
@@ -174,7 +174,7 @@ public static class OperationsOutboxFactory
             quoteId = review.QuoteId, acceptedOptionId = review.AcceptedOptionId,
             preferredPricingStep = PreferredPricingStep(review.DifferencesJson),
             version = operation.Version, costOnly = PreferredPricingStep(review.DifferencesJson) == 7,
-            evidenceJson = QuoteReviewEvidence(review, snapshot), supersededPickupRequestId, manualSubmission
+            evidenceJson = QuoteReviewEvidence(review, snapshot), supersededPickupRequestId, manualSubmission, respondsToCorrection
         }), review.Id.ToString("D"));
     }
 

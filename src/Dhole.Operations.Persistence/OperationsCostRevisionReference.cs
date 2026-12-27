@@ -399,6 +399,12 @@ public static class OperationsCostRevisionReference
                     }
                     continue;
                 }
+                if (OperationsQuoteComparison.IsEquipmentOverweight(field.Field))
+                {
+                    CopyNested("cargo", "overweightUnits", "overweightThresholdKg", "overweight", "cargoLinesJson");
+                    Copy("equipment");
+                    continue;
+                }
                 switch (field.Field)
                 {
                     case "shipmentType": Copy("shipmentMode"); break;

@@ -1,3 +1,7 @@
+## [1.44.4] - 2026-12-27
+
+- Compara el sobrepeso por contenedor y agrega el borrador comercial a la solicitud activa mediante revisiones.
+
 ## [1.44.3] - 2026-12-27
 
 - Alinea el bloqueo del borrador con las solicitudes activas de la QUO y sincroniza el envío explícito mediante la proyección comercial.
