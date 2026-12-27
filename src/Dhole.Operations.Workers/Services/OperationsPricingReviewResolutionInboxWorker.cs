@@ -944,6 +944,12 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                                 ? actual.CatalogChange?.OriginalId == requested.RequestedId ||
                                     actual.Status == "MATCH" && string.Equals(actual.Quoted, row.Current, StringComparison.OrdinalIgnoreCase)
                                 : !string.IsNullOrWhiteSpace(row.Current) && string.Equals(actual.Quoted, row.Current, StringComparison.OrdinalIgnoreCase));
+                if (row.Field.StartsWith("equipment-unit:", StringComparison.Ordinal))
+                    verified = row.EquipmentAfter is { } expectedUnit
+                        ? currentByField[row.Field].Any(actual => actual.EquipmentBefore is { } accepted &&
+                            accepted.Id == expectedUnit.Id && accepted.EquipmentTypeId == expectedUnit.EquipmentTypeId &&
+                            accepted.GrossKg == expectedUnit.GrossKg && accepted.Size == expectedUnit.Size)
+                        : row.EquipmentBefore is not null && !currentByField[row.Field].Any(actual => actual.EquipmentBefore is not null);
                 if (verified)
                     reconciled.Add(new { row.Field, row.Label, row.Quoted, row.Current, row.Change,
                         outcome = "RESOLVED_MODIFIED", decision.DecidedBy, decision.DecidedAtUtc, savedRevision = revision });

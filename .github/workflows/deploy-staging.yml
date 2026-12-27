@@ -235,6 +235,55 @@ jobs:
           echo "Operations Pricing acceptance CRM endpoint and service key configured (values hidden)."
           # Keep failures observable without echoing credentials or the env file.
           docker logs --since 3m "$WORKER_ID" 2>&1 | grep -E 'Pricing acceptance|Accepted quotation|Definitive quote acceptance|CRM account|Inbox poll failed|CRM acceptance' | tail -n 20 || true
+      - name: Recover persisted equipment weights for the existing Pricing review
+        run: |
+          set -euo pipefail
+          [[ "$(jq -r .releaseId version.json)" == DH-20261227-OPERATIONS-EQUIPMENT-WEIGHTS-7464 ]] || exit 0
+          [[ "$GITHUB_REF" == refs/heads/develop && "$COMPOSE_PROJECT" == dhole-staging && "$DHOLE_NETWORK" == dhole-staging ]]
+          [[ "${DHOLE_ENV_FILE##*/}" == .env.staging && -f "${DHOLE_DEPLOY_LEASE_READY:?}" ]]
+          kill -0 "${DHOLE_DEPLOY_LEASE_PID:?}"
+          mapfile -t workers < <(docker ps -q --filter 'label=com.docker.compose.project=dhole-staging' --filter 'label=com.docker.compose.service=operations-workers')
+          [[ "${#workers[@]}" == 1 ]]
+          test "$(docker inspect -f '{{.Image}}' "${workers[0]}")" = "$(docker image inspect -f '{{.Id}}' "dhole/operations-workers:staging-${GITHUB_SHA::12}")"
+          mapfile -t db < <(docker ps -q --filter 'label=com.docker.compose.project=dhole-staging-infra' --filter 'label=com.docker.compose.service=postgres')
+          [[ "${#db[@]}" == 1 ]]
+          review_snapshot() {
+            docker exec -i -e 'PGOPTIONS=-c default_transaction_read_only=on -c statement_timeout=5000' "${db[0]}" sh -ec '
+              exec psql -X -qAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "${PRICING_DB:-dhole_pricing}"
+            ' <<'SQL'
+          SELECT json_build_object(
+            'applied', coalesce(evidence_json::jsonb->'pricingApplications', '{}'::jsonb),
+            'decided', coalesce(evidence_json::jsonb->'pricingDecisions', '[]'::jsonb),
+            'amendment', coalesce((evidence_json::jsonb->>'amendmentVersion')::int, 0),
+            'weights', coalesce((SELECT jsonb_object_agg(unit.value->'EquipmentAfter'->>'Id', unit.value->'EquipmentAfter'->'GrossKg')
+              FROM jsonb_array_elements(coalesce(evidence_json::jsonb->'rows', '[]'::jsonb)) AS unit(value)
+              WHERE unit.value->>'Field' LIKE 'equipment-unit:%'
+                AND (unit.value->'EquipmentAfter'->>'GrossKg')::numeric > 0), '{}'::jsonb)
+          )
+          FROM pricing.pricing_operations_review_requests
+          WHERE id = '7d472092-5843-4a14-865a-134667645d8f'
+            AND case_id = 'edb8ea1b-0833-45f0-9355-ff3bacca418b';
+          SQL
+          }
+          before="$(review_snapshot)"
+          [[ -n "$before" ]]
+          expected="$(docker exec -e DHOLE_EQUIPMENT_REVIEW_RECOVERY_STAGING=1 "${workers[0]}" dotnet /app/Dhole.Operations.Workers.dll \
+            --recover-equipment-review-staging edb8ea1b-0833-45f0-9355-ff3bacca418b 7d472092-5843-4a14-865a-134667645d8f)"
+          jq -e '.weights | length > 0' <<< "$expected" >/dev/null
+          for attempt in $(seq 1 18); do
+            after="$(review_snapshot)"
+            if jq -e --argjson before "$before" --argjson expected "$expected" '
+              .amendment >= $expected.amendment and (.weights | contains($expected.weights)) and
+              (.applied | contains($before.applied)) and (.decided | contains($before.decided))
+            ' <<< "$after" >/dev/null; then
+              jq -r --argjson expected "$expected" '"Pricing confirmó \($expected.weights | length) pesos individuales y conservó las decisiones previas."' <<< "$after"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::Pricing did not confirm the equipment weights and preserved decisions"
+          exit 1
+
       - name: Diagnose all cases in staging (read only)
         run: |
           [[ -n "${DHOLE_DEPLOY_LEASE_PID:-}" && -f "${DHOLE_DEPLOY_LEASE_READY:-/nonexistent}" ]] && kill -0 "$DHOLE_DEPLOY_LEASE_PID" 2>/dev/null && [[ "$(awk '{print $22}' "/proc/$DHOLE_DEPLOY_LEASE_PID/stat" 2>/dev/null)" == "$DHOLE_DEPLOY_LEASE_START" ]] || { echo "::error::Deployment lease lost; refusing host changes"; exit 1; }

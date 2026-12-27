@@ -42,7 +42,11 @@ public static class OperationsQuoteComparison
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         bool? MeasurementManual = null,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-        decimal? MeasurementValue = null);
+        decimal? MeasurementValue = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        OperationsCargoCommercialEvidence.DraftEquipment? EquipmentBefore = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        OperationsCargoCommercialEvidence.DraftEquipment? EquipmentAfter = null);
     public sealed record Result(bool HasSnapshot, string Fingerprint, IReadOnlyList<Row> Rows)
     {
         public IEnumerable<Row> Differences => Rows.Where(x => x.Status == "CHANGED");
@@ -57,7 +61,7 @@ public static class OperationsQuoteComparison
     private static bool SameSubmittedValue(Row row, Row previous) =>
         OperationsDiscrepancyDecisions.SameValue(row, previous) &&
         JsonSerializer.Serialize(row.CargoDraft) == JsonSerializer.Serialize(previous.CargoDraft) &&
-        (row.Field is "equipment" or "weightValue" || IsEquipmentOverweight(row.Field) ||
+        (row.Field is "equipment" or "weightValue" || IsIndividualEquipment(row.Field) ||
             JsonSerializer.Serialize(row.EquipmentWeightDraft) == JsonSerializer.Serialize(previous.EquipmentWeightDraft));
 
     public static OperationsQuoteDiscrepancyReview? CreateExwPickupReview(
@@ -425,41 +429,78 @@ public static class OperationsQuoteComparison
         var overweightThreshold = Number(cargo, "overweightThresholdKg");
         var fullEquipment = fullLoad ? OperationsCargoDetail.EquipmentFor(operation.Id,
             OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson))) : [];
-        void AddEquipmentOverweight(OperationsCargoCommercialEvidence.EquipmentWeightGroup[]? measured,
-            IReadOnlyDictionary<Guid, decimal?>? measuredWeights = null)
+        OperationsCargoCommercialEvidence.DraftEquipment[] units = [];
+        if (fullLoad)
+        {
+            try { units = OperationsCargoCommercialEvidence.FullEquipmentUnits(detail?.Modality == mode ? detail : null, fullEquipment, operation.Id); }
+            catch (ArgumentException) { units = OperationsCargoCommercialEvidence.FullEquipmentUnits(null, fullEquipment, operation.Id); }
+        }
+        var actualUnits = units.ToDictionary(unit => unit.Id);
+        var quotedLines = Parse(Text(cargo, "cargoLinesJson"));
+        var quotedUnits = fullLoad && quotedLines.ValueKind == JsonValueKind.Array
+            ? quotedLines.EnumerateArray().Select(line => Get(line, "operationsCargo").ValueKind == JsonValueKind.Object
+                ? Get(line, "operationsCargo") : Get(line, "OperationsCargo"))
+                .Where(unit => (CatalogId(unit, "id") ?? CatalogId(unit, "Id")) is not null)
+                .Select(unit => JsonSerializer.Deserialize<OperationsCargoCommercialEvidence.DraftEquipment>(
+                    unit, new JsonSerializerOptions(JsonSerializerDefaults.Web)))
+                .OfType<OperationsCargoCommercialEvidence.DraftEquipment>()
+                .Where(unit => unit.OperationsCaseId == operation.Id || unit.OperationsCaseId is null && actualUnits.ContainsKey(unit.Id))
+                .DistinctBy(unit => unit.Id).ToDictionary(unit => unit.Id) : [];
+        var weightDraft = OperationsCargoCommercialEvidence.GroupEquipmentWeights(units);
+        foreach (var id in actualUnits.Keys.Concat(quotedUnits.Keys).Distinct().Order())
+        {
+            if (!fullLoad) break;
+            var before = quotedUnits.GetValueOrDefault(id);
+            var after = actualUnits.GetValueOrDefault(id);
+            var identifier = after?.Number ?? before?.Number;
+            if (string.IsNullOrWhiteSpace(identifier))
+                identifier = fullEquipment.FirstOrDefault(unit => unit.Id == id) is { } equipment
+                    ? $"Equipo {equipment.Position + 1}" : $"Equipo {id.ToString("N")[..8]}";
+            string? Describe(OperationsCargoCommercialEvidence.DraftEquipment? unit) => unit is null ? null :
+                string.Join(" · ", new[] { unit.Type, unit.Size, Quantity(unit.GrossKg, "kg") ?? "Peso sin registrar" }
+                    .Where(value => !string.IsNullOrWhiteSpace(value)).Distinct());
+            var field = "equipment-unit:" + id.ToString("D");
+            var oldValue = Describe(before);
+            var newValue = Describe(after);
+            var status = before is not null && after is not null && before.EquipmentTypeId == after.EquipmentTypeId &&
+                before.GrossKg == after.GrossKg && (before.Size == after.Size || before.Size is null || after.Size is null) ? "MATCH" : "CHANGED";
+            if (status == "MATCH" && before?.EquipmentTypeId is null && oldValue != newValue) status = "CHANGED";
+            // A legacy plan may list slots without any recorded weight or quote-side identity.
+            if (before is null && after?.GrossKg is null && quotedUnits.Count == 0) status = "UNCONFIRMED";
+            var fingerprint = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new {
+                before = before is null ? null : new { before.EquipmentTypeId, before.GrossKg, before.Size },
+                after = after is null ? null : new { after.EquipmentTypeId, after.GrossKg, after.Size }
+            }))));
+            rows.Add(new(field, $"Peso individual · {identifier}", oldValue, newValue, status, fingerprint,
+                EquipmentBefore: before is null ? null : before with { Goods = [] },
+                EquipmentAfter: after is null ? null : after with { Goods = [] }));
+        }
+        void AddEquipmentOverweight()
         {
             var quotedEquipment = Get(quote, "equipment");
             var quotedGroups = quotedEquipment.ValueKind == JsonValueKind.Array
                 ? quotedEquipment.EnumerateArray().ToArray() : [];
-            var quotedLines = Parse(Text(cargo, "cargoLinesJson"));
-            var conditions = quotedLines.ValueKind == JsonValueKind.Array
-                ? quotedLines.EnumerateArray().Select(line =>
-                    Get(line, "operationsCargo").ValueKind == JsonValueKind.Object
-                        ? Get(line, "operationsCargo") : Get(line, "OperationsCargo")).ToArray() : [];
-            var measuredUnits = measured?.SelectMany(group => group.Units ?? []).ToDictionary(unit => unit.Id);
-            foreach (var group in fullEquipment.GroupBy(unit => unit.CatalogId))
+            string? AtLimit(decimal? weight) => overweightThreshold is > 0 && weight is > 0
+                ? weight > overweightThreshold ? "Sí" : "No" : null;
+            foreach (var group in fullEquipment.GroupBy(unit => (unit.CatalogId, Type: unit.CatalogId.HasValue ? null : unit.Type)))
             {
                 var units = group.ToArray();
-                var matching = quotedGroups.Where(item => group.Key.HasValue && CatalogId(item, "equipmentId") == group.Key ||
-                    !group.Key.HasValue && (string.Equals(Text(item, "equipmentCode"), units[0].Type, StringComparison.OrdinalIgnoreCase) ||
+                var matching = quotedGroups.Where(item => group.Key.CatalogId.HasValue && CatalogId(item, "equipmentId") == group.Key.CatalogId ||
+                    !group.Key.CatalogId.HasValue && (string.Equals(Text(item, "equipmentCode"), units[0].Type, StringComparison.OrdinalIgnoreCase) ||
                         string.Equals(Text(item, "equipmentName"), units[0].Type, StringComparison.OrdinalIgnoreCase))).ToArray();
-                if (matching is not [var quoteGroup] || Number(quoteGroup, "quantity") != units.Length) continue;
-                var quoteWeights = Get(quoteGroup, "unitWeightsKg");
+                var quoteWeights = matching is [var quoteGroup] && Number(quoteGroup, "quantity") == units.Length
+                    ? Get(quoteGroup, "unitWeightsKg") : default;
                 var weights = quoteWeights.ValueKind == JsonValueKind.Array && quoteWeights.GetArrayLength() == units.Length
                     ? quoteWeights.EnumerateArray().ToArray() : [];
-                for (var i = 0; i < units.Length; i++)
+                var groupFlags = weights.Select(weight => weight.ValueKind == JsonValueKind.Number &&
+                    weight.TryGetDecimal(out var kg) ? AtLimit(kg) : null).Distinct().ToArray();
+                foreach (var unit in units)
                 {
-                    var unit = units[i];
-                    var evidence = measuredUnits?.GetValueOrDefault(unit.Id);
-                    var beforeWeight = weights.Length == units.Length && weights[i].ValueKind == JsonValueKind.Number &&
-                        weights[i].TryGetDecimal(out var kg) && kg > 0 ? (decimal?)kg : null;
-                    var afterWeight = evidence?.GrossKg ?? measuredWeights?.GetValueOrDefault(unit.Id) ?? (unit.Historical is null ? null :
-                        CurrentQuantity(JsonSerializer.SerializeToElement(unit.Historical), "weightValue", "weightUnit", "weightKg", "KG", "LB", 0.45359237m));
-                    var quotedFlag = conditions.Where(item => (CatalogId(item, "id") ?? CatalogId(item, "Id")) == unit.Id)
-                        .Select(item => Flag(item, "overweight") ?? Flag(item, "Overweight")).OfType<string>().Distinct().ToArray();
-                    string? AtLimit(decimal? weight) => overweightThreshold is > 0 && weight is > 0
-                        ? weight > overweightThreshold ? "Sí" : "No" : null;
-                    var before = quotedFlag is [var flag] ? flag : AtLimit(beforeWeight) ??
+                    var evidence = actualUnits.GetValueOrDefault(unit.Id);
+                    var afterWeight = evidence?.GrossKg;
+                    quotedUnits.TryGetValue(unit.Id, out var quotedUnit);
+                    var before = quotedUnit?.Overweight is bool declared ? declared ? "Sí" : "No" :
+                        AtLimit(quotedUnit?.GrossKg) ?? (groupFlags is [var common] ? common : null) ??
                         (quoted.OverweightUnits == 0 || Flag(cargo, "overweight") == "No" ? "No" :
                             quoted.OverweightUnits == fullEquipment.Length ? "Sí" : null);
                     var after = unit.Overweight.HasValue ? unit.Overweight.Value ? "Sí" : "No" : AtLimit(afterWeight);
@@ -471,25 +512,18 @@ public static class OperationsQuoteComparison
                 }
             }
         }
-        OperationsCargoCommercialEvidence.EquipmentWeightGroup[]? weightDraft = null;
         if (detail is { Lines.Length: > 0 } && detail.Modality == mode)
         {
             // Partial line evidence is never filled by legacy aggregate or quote estimates.
             OperationsCargoCommercialEvidence.Profile? actual = null;
             OperationsCargoCommercialEvidence.DraftLine[]? draft = null;
             var cargoStart = rows.Count;
-            Dictionary<Guid, decimal?>? individualWeights = null;
             try {
                 var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
                 var equipment = OperationsCargoDetail.EquipmentFor(operation.Id,opening);
                 var ids = equipment.Select(x=>x.Id).ToHashSet();
                 actual = OperationsCargoCommercialEvidence.Actual(detail,ids,Number(cargo,"overweightThresholdKg"),overrides,Number(cargo,"kgPerCbm"));
                 draft = OperationsCargoCommercialEvidence.ConsolidatedDraft(detail,ids);
-                weightDraft = OperationsCargoCommercialEvidence.FullEquipmentDraft(detail,equipment);
-                if (fullLoad && weightDraft is null)
-                    individualWeights = OperationsCargoDetail.Validate(detail, ids).Where(row => row.Line.EquipmentId.HasValue)
-                        .GroupBy(row => row.Line.EquipmentId!.Value).ToDictionary(group => group.Key,
-                            group => OperationsCargoDetail.Sum(group, detail.Modality, detail.AirFactor).GrossKg);
             }
             catch (ArgumentException) { /* incompatible legacy equipment: show unconfirmed, never fabricate */ }
             Add("packageCount", "Bultos", Quantity(quoted.Packages,"bultos"),Quantity(actual?.Packages,"bultos"));
@@ -507,7 +541,7 @@ public static class OperationsQuoteComparison
                 AddChargeable(actual?.ChargeableVolumeCbm,actual?.ChargeableKg);
             }
             var individualStart = rows.Count;
-            AddEquipmentOverweight(weightDraft, individualWeights);
+            AddEquipmentOverweight();
             if (fullLoad && overweightThreshold is > 0 && rows.Count == individualStart)
                 Add("cargoOverweightUnits", "Equipos sobre límite cotizado",Quantity(quoted.OverweightUnits,"equipos"),
                     Quantity(actual?.OverweightUnits,"equipos"));
@@ -517,13 +551,11 @@ public static class OperationsQuoteComparison
             var firstCargoChange = rows.FindIndex(cargoStart,r=>r.Status=="CHANGED");
             if (firstCargoChange >= 0 && draft is { Length: > 0 and <= 500 })
                 rows[firstCargoChange] = rows[firstCargoChange] with { CargoDraft=draft };
-            var firstWeightChange = rows.FindIndex(cargoStart,r=>r.Status=="CHANGED" && ((r.Field is "weightValue" or "cargoOverweightUnits" || IsEquipmentOverweight(r.Field))));
-            if (firstWeightChange >= 0 && weightDraft is { Length: > 0 })
-                rows[firstWeightChange] = rows[firstWeightChange] with { EquipmentWeightDraft=weightDraft };
+
         }
         else if (detail is not { Lines.Length: > 0 })
         {
-            AddEquipmentOverweight(null);
+            AddEquipmentOverweight();
             // Backward compatible legacy evidence for cases without detailed lines.
             Add("packageCount", "Bultos", Quantity(Number(cargo, "packages"), "bultos"),
                 Quantity(Get(current, "packageCount").ValueKind != JsonValueKind.Undefined ? Number(current, "packageCount") : Number(current, "packages"), "bultos"));
@@ -564,12 +596,15 @@ public static class OperationsQuoteComparison
         Add("equipment", "Equipos y cantidades", Equipment(Get(quote, "equipment"), "equipmentName", "equipmentCode"),
             Equipment(Get(current, "equipment"), "equipmentName", "equipmentType"));
         MarkInformational("equipment", fullLoad);
-        if (rows[^1].Status == "CHANGED" && weightDraft is { Length: > 0 })
-        {
-            var previousWeight = rows.FindIndex(row => row.EquipmentWeightDraft is not null);
-            if (previousWeight >= 0) rows[previousWeight] = rows[previousWeight] with { EquipmentWeightDraft = null };
-            rows[^1] = rows[^1] with { EquipmentWeightDraft = weightDraft };
-        }
+        var equipmentProjectionRow = rows.FindIndex(row => row.Status == "CHANGED" && row.Field == "equipment");
+        if (equipmentProjectionRow < 0)
+            equipmentProjectionRow = rows.FindIndex(row => row.Status == "CHANGED" && IsEquipmentOverweight(row.Field));
+        if (equipmentProjectionRow < 0)
+            equipmentProjectionRow = rows.FindIndex(row => row.Status == "CHANGED" && IsIndividualEquipment(row.Field));
+        if (equipmentProjectionRow < 0)
+            equipmentProjectionRow = rows.FindIndex(row => row.Status == "CHANGED" && row.Field is "weightValue" or "cargoOverweightUnits");
+        if (equipmentProjectionRow >= 0 && weightDraft.Length > 0)
+            rows[equipmentProjectionRow] = rows[equipmentProjectionRow] with { EquipmentWeightDraft = weightDraft };
         var currentConsolidationType = Text(current, "consolidationType");
         if (string.IsNullOrWhiteSpace(currentConsolidationType) &&
             (!string.IsNullOrWhiteSpace(Text(current, "consolidationId")) || Number(current, "consolidationNumber") > 0))
@@ -744,6 +779,9 @@ public static class OperationsQuoteComparison
     }
 
     public static bool IsEquipmentOverweight(string field) => field.StartsWith("overweight:", StringComparison.Ordinal);
+
+    public static bool IsIndividualEquipment(string field) => IsEquipmentOverweight(field) ||
+        field.StartsWith("equipment-unit:", StringComparison.Ordinal);
 
     public static bool RequiresFullRequotation(Result comparison, int changedCostThreshold = 6) =>
         comparison.Differences.Any(x => IsEquipmentOverweight(x.Field) || x.Field is "crmAccountId" or "crmDivisionId" or "shipmentType" or "transportType" or "incoterm" or "pol" or "poe" or "pod" or "pickupAddress" or "destinationAddress" or "equipment" or "warehouseId" or "cargoLengthCm" or "cargoWidthCm" or "cargoHeightCm" or "cargoDimensions" or "cargoStackability" or "cargoChargeableKg" or "cargoChargeableCbm" or "cargoOverweightUnits" or "volumeValue") ||

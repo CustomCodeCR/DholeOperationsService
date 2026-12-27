@@ -4,7 +4,8 @@ using Dhole.Operations.Persistence.DependencyInjection;
 using Dhole.Operations.Workers.Services;
 
 var reconcileRouting = args is ["--reconcile-routing-staging", "diagnose" or "apply"];
-var builder = Host.CreateApplicationBuilder(reconcileRouting ? [] : args);
+var recoverWeights = args is ["--recover-equipment-review-staging", _, _];
+var builder = Host.CreateApplicationBuilder(reconcileRouting || recoverWeights ? [] : args);
 builder.Services.AddOperationsApplication();
 builder.Services.AddHttpClient<Dhole.Operations.Application.Cases.IOperationsAssignmentEligibility, Dhole.Operations.Infrastructure.OperationsAssignmentEligibility>(client => client.Timeout = TimeSpan.FromSeconds(8));
 builder.Services.AddOperationsPersistence(builder.Configuration);
@@ -21,6 +22,17 @@ if (reconcileRouting)
     using var host = builder.Build();
     using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(12));
     await OperationsRoutingReconciliationJob.RunAsync(host.Services, args[1] == "apply", timeout.Token);
+    return;
+}
+if (recoverWeights)
+{
+    if (Environment.GetEnvironmentVariable("DHOLE_EQUIPMENT_REVIEW_RECOVERY_STAGING") != "1" ||
+        !Guid.TryParse(args[1], out var caseId) || !Guid.TryParse(args[2], out var reviewId))
+        throw new InvalidOperationException("The staging equipment recovery invocation is invalid.");
+    builder.Logging.ClearProviders();
+    using var host = builder.Build();
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+    await OperationsEquipmentReviewRecovery.RunAsync(host.Services, caseId, reviewId, timeout.Token);
     return;
 }
 builder.Services.AddHostedService<DatabaseMigrationService>();
