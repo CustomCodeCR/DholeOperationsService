@@ -8,7 +8,7 @@ namespace Dhole.Operations.Domain.Services;
 /// source stream. This is not a business event parser or an authorization policy.</summary>
 public static class OperationsRealtimeEnvelope
 {
-    public sealed record Projection(Guid? CaseId, Guid? TeamId, long? Version, string Fingerprint, Guid? ScheduleId = null, Guid? InventoryId = null, bool CostOnly = false);
+    public sealed record Projection(Guid? CaseId, Guid? TeamId, long? Version, string Fingerprint, Guid? ScheduleId = null, Guid? InventoryId = null, bool CostOnly = false, bool CommercialOnly = false);
     public static string Fingerprint(string payload) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payload)));
 
@@ -57,7 +57,8 @@ public static class OperationsRealtimeEnvelope
             long? version = (root.TryGetProperty("version", out var revision) || root.TryGetProperty("Version", out revision)) &&
                 revision.ValueKind == JsonValueKind.Number && revision.TryGetInt64(out var v) && v > 0 ? v : null;
             var costOnly = root.TryGetProperty("costOnly", out var cost) && cost.ValueKind == JsonValueKind.True;
-            return new(caseId, teamId, version, Fingerprint(payload), scheduleId, inventoryId, costOnly);
+            var commercialOnly = root.TryGetProperty("commercialOnly", out var commercial) && commercial.ValueKind == JsonValueKind.True;
+            return new(caseId, teamId, version, Fingerprint(payload), scheduleId, inventoryId, costOnly, commercialOnly);
         }
         catch (JsonException) { return null; }
     }

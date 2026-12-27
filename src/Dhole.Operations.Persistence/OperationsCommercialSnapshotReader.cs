@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Dhole.Operations.Domain.Services;
+using Dhole.Operations.Persistence.Cases;
 
 namespace Dhole.Operations.Persistence;
 
@@ -197,18 +198,21 @@ public static class OperationsCommercialSnapshotReader
     {
         var root = Read(json);
         if (root.ValueKind != JsonValueKind.Object || string.IsNullOrWhiteSpace(idtra)) return false;
+        bool Matches(JsonElement value) => value.ValueKind == JsonValueKind.String &&
+            (string.Equals(value.GetString(), idtra, StringComparison.Ordinal) ||
+                OperationsCaseStore.TryHistoricalNumber(idtra, out var localNumber) &&
+                OperationsCaseStore.TryHistoricalNumber(value.GetString()!, out var historicalNumber) &&
+                localNumber == historicalNumber);
+
         var multiple = Get(root, "historicalIdtras");
         if (multiple.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null))
         {
             if (multiple.ValueKind != JsonValueKind.Array) return false;
             var ids = multiple.EnumerateArray().ToArray();
-            if (ids.Length != 1 || ids[0].ValueKind != JsonValueKind.String ||
-                !string.Equals(ids[0].GetString(), idtra, StringComparison.Ordinal)) return false;
+            if (ids.Length != 1 || !Matches(ids[0])) return false;
         }
         var single = Get(root, "historicalIdtra");
-        return single.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null ||
-            single.ValueKind == JsonValueKind.String &&
-            string.Equals(single.GetString(), idtra, StringComparison.Ordinal);
+        return single.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null || Matches(single);
     }
 
     public sealed record OperationalCost(Guid Id, string? Description, string? SupplierName,

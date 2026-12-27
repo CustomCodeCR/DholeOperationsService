@@ -940,6 +940,38 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
     }
 
     [TestMethod]
+    public async Task CostAllocationDistinguishesOtherOptionsAndRetiredLinksFromSharedAcceptedOption()
+    {
+        await using var db = Db();
+        await db.Database.MigrateAsync();
+        var ct = CancellationToken.None;
+        var actor = Guid.NewGuid();
+        var store = new OperationsCaseStore(db);
+        var input = Quote(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+            actor, Guid.NewGuid(), Guid.NewGuid(), [Guid.NewGuid()]);
+        var created = await store.CreateAcceptedQuoteAsync(input, ct);
+        var other = await store.CreateAcceptedQuoteAsync(Quote(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+            input.AccountId, actor, input.CompanyId, Guid.NewGuid(), [Guid.NewGuid()]), ct);
+        var operation = await db.Cases.SingleAsync(x => x.Id == created.Id, ct);
+        var snapshot = await db.AcceptedQuoteSnapshots.SingleAsync(x => x.CaseId == created.Id, ct);
+        var otherCase = await db.Cases.SingleAsync(x => x.Id == other.Id, ct);
+        var otherLink = await db.CaseQuoteLinks.SingleAsync(x => x.CaseId == other.Id, ct);
+        otherCase.SourceQuoteId = input.QuoteId;
+        otherLink.QuoteId = input.QuoteId;
+        var retired = new Dhole.Operations.Domain.Models.OperationsCaseQuoteLink {
+            CaseId = other.Id, QuoteId = input.QuoteId, QuoteOptionId = input.AcceptedOptionId,
+            Status = "REPLACED", LinkedBy = actor
+        };
+        db.CaseQuoteLinks.Add(retired);
+        await db.SaveChangesAsync(ct);
+
+        Assert.IsTrue(await OperationsCostRevisionReference.HasUnambiguousAllocationAsync(db, operation, snapshot, ct));
+        retired.Status = "ACCEPTED";
+        await db.SaveChangesAsync(ct);
+        Assert.IsFalse(await OperationsCostRevisionReference.HasUnambiguousAllocationAsync(db, operation, snapshot, ct));
+    }
+
+    [TestMethod]
     public async Task QuoteServiceProposalPersistsOnMigratedPostgresAndRejectsDuplicateRetry()
     {
         await using var db = Db();

@@ -22,7 +22,7 @@ public static class OperationsCommercialReviewEndpoints
     public sealed record AddServiceRequest(
         Guid IdempotencyKey, string ServiceCode, string ServiceName, string Reason,
         Guid? CatalogServiceId = null, long? ExpectedVersion = null, bool QuoteProposal = false,
-        QuoteProposalItem?[]? QuoteProposalItems = null, Guid? StageId = null);
+        QuoteProposalItem?[]? QuoteProposalItems = null, Guid? StageId = null, Guid? ExpectedQuoteOptionId = null);
 
     public sealed record QuoteProposalItem(Guid CatalogServiceId, Guid IdempotencyKey, bool Remove = false);
 
@@ -838,6 +838,8 @@ public static class OperationsCommercialReviewEndpoints
         var operation = await db.Cases.SingleOrDefaultAsync(x => x.Id == caseId, ct);
         if (operation is null) return Results.NotFound();
         if (!await CanRequestDiscrepancyAsync(operation, http, access, db, ct)) return Results.Forbid();
+        if (input.ExpectedQuoteOptionId is Guid expected && operation.SourceQuoteOptionId != expected)
+            return Results.Conflict(new { code = "OPERATIONS_REVIEW_QUOTE_MISMATCH" });
         var keys = items.Select(x => (Guid?)x.IdempotencyKey).ToArray();
         var duplicates = await db.CaseServiceLines.AsNoTracking().Where(x => x.CaseId == caseId &&
             x.Source == OperationsQuoteComparison.QuoteProposalSource &&
@@ -854,8 +856,7 @@ public static class OperationsCommercialReviewEndpoints
         if (operation.Version != input.ExpectedVersion)
             return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT", currentVersion = operation.Version });
         var snapshot = await OperationsCostRevisionReference.LoadAsync(db, caseId, ct);
-        if (snapshot is null || !await OperationsCostRevisionReference.HasUnambiguousAllocationAsync(db, operation, snapshot, ct) ||
-            !OperationsQuoteComparison.TryReadQuotedServiceIds(snapshot.SnapshotJson, out var quotedIds))
+        if (snapshot is null || !OperationsQuoteComparison.TryReadQuotedServiceIds(snapshot.SnapshotJson, out var quotedIds))
             return Results.Conflict(new { code = "OPERATIONS_SERVICE_REFERENCE_UNVERIFIED" });
         var catalogIds = items.Select(x => (Guid?)x.CatalogServiceId).ToArray();
         if (items.Any(x => quotedIds.Contains(x.CatalogServiceId) != x.Remove) ||
@@ -889,7 +890,7 @@ public static class OperationsCommercialReviewEndpoints
         foreach (var proposal in proposals)
             await OperationsDiscrepancyDecisions.RecordServiceProposalAsync(db, proposal, stage, http.User, input.Reason.Trim(), ct);
         db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
-            JsonSerializer.Serialize(new { caseId, version = operation.Version })));
+            JsonSerializer.Serialize(new { caseId, version = operation.Version, commercialOnly = true })));
         try
         {
             await db.SaveChangesAsync(ct);
@@ -1074,7 +1075,7 @@ public static class OperationsCommercialReviewEndpoints
         if (updated is not null)
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.discrepancy.detected.v1",
                 JsonSerializer.Serialize(new { caseId = operation.Id, reviewRequestId = updated.Id, version = operation.Version,
-                    costOnly = costOnly || OperationsQuoteComparison.IsCostOnlyDifferences(updated.DifferencesJson) })));
+                    costOnly = costOnly || OperationsQuoteComparison.IsCostOnlyDifferences(updated.DifferencesJson), commercialOnly = true })));
     }
 
     // The existing unique index includes history. A recurring difference gets its own request identity.
@@ -1098,8 +1099,10 @@ public static class OperationsCommercialReviewEndpoints
                 return null;
             var previous = ReviewRows(active);
             var proposed = ReviewRows(candidate).AsEnumerable();
-            if (!OperationsCaseAccess.HasScope(principal, "operations.cost.read"))
-                proposed = proposed.Concat(previous.Where(x => IsCostField(x.Field)));
+            if (!OperationsCaseAccess.HasScope(principal, "operations.cost.read") ||
+                previous.Any(x => IsCostField(x.Field)) &&
+                !await OperationsCostRevisionReference.HasUnambiguousAllocationAsync(db, operation, snapshot, ct))
+                proposed = proposed.Where(x => !IsCostField(x.Field)).Concat(previous.Where(x => IsCostField(x.Field)));
             var rows = proposed.OrderBy(x => x.Field, StringComparer.Ordinal).ToArray();
             var merged = OperationsQuoteComparison.BuildResult(snapshot, rows);
             if (merged.Fingerprint == OperationsQuoteComparison.BuildResult(snapshot,
@@ -1120,8 +1123,6 @@ public static class OperationsCommercialReviewEndpoints
         }
         else
         {
-            if (ContainsCostChanges(candidate.DifferencesJson) &&
-                !await OperationsCostRevisionReference.HasUnambiguousAllocationAsync(db, operation, snapshot, ct)) return null;
             OperationsAuditWriter.Case(db, operation.Id, null, candidate.RequestedBy, "operations.pricing-review.amended",
                 new { active.Id, active.AmendmentVersion, active.Fingerprint, active.DifferencesJson, active.Reason, active.Status },
                 new { active.Id, amendmentVersion = active.AmendmentVersion + 1, candidate.Fingerprint, candidate.DifferencesJson });

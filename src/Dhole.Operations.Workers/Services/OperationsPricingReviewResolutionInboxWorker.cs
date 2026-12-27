@@ -828,6 +828,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                     (savedCosts.ContainsKey(previousLineId) ||
                      (oldCosts.TryGetValue(check.LineId, out var oldCost) && check.Status is "MATCH" or "CHANGED" &&
                       check.QuotedAmount == oldCost.CostAmount && oldCost.Quantity == newCost.Quantity &&
+                      (check.Status == "CHANGED" || oldCost.CostAmount == amount) &&
                       OperationsCostRevisionReference.SameCostIdentity(oldCost, newCost) &&
                       (sameEquipment || oldCost.ChargeBasis != "PerContainer") &&
                       string.Equals(check.CurrencyCode, newCost.CurrencyCode, StringComparison.OrdinalIgnoreCase))))
@@ -945,10 +946,10 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
         db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.pricing-review.resolved.v1",
             JsonSerializer.Serialize(new { caseId = operation.Id, reviewId = discrepancy.Id,
                 discrepancy.Status, version = operation.Version,
-                costOnly = OperationsQuoteComparison.IsCostOnlyDifferences(discrepancy.DifferencesJson) })));
+                costOnly = OperationsQuoteComparison.IsCostOnlyDifferences(discrepancy.DifferencesJson), commercialOnly = true })));
         db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
             JsonSerializer.Serialize(new { caseId = operation.Id, version = operation.Version,
-                costOnly = OperationsQuoteComparison.IsCostOnlyDifferences(discrepancy.DifferencesJson) })));
+                costOnly = OperationsQuoteComparison.IsCostOnlyDifferences(discrepancy.DifferencesJson), commercialOnly = true })));
         EnqueueResult(db, discrepancy, decision, closed, reason, "RESOLVED_MODIFIED", evidence, reconciled);
     }
 
