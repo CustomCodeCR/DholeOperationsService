@@ -536,7 +536,9 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
             var previous = history.Select(json => JsonSerializer.Deserialize<OperationsDiscrepancyDecisions.Authorization>(json)!)
                 .Where(item => item.QuoteId == review.QuoteId && item.AcceptedOptionId == review.AcceptedOptionId);
             var sourcedComparison = await OperationsDiscrepancyDecisions.WithSourcesAsync(db, operation.Id, comparison, ct);
+            var captured = (decision.FieldEvidence ?? []).ToLookup(row => row.Field, StringComparer.Ordinal);
             var restored = sourcedComparison.Differences.Where(row => decision.Fields?.Contains(row.Field) == true &&
+                (!captured.Contains(row.Field) || captured[row.Field].Any(item => OperationsDiscrepancyDecisions.SameValue(row, item))) &&
                 authorized.Rows.Any(item => item.Field == row.Field && item.Status == "AUTHORIZED") &&
                 previous.Any(item => OperationsDiscrepancyDecisions.SameValue(row, item.Row))).ToArray();
             foreach (var row in restored)
