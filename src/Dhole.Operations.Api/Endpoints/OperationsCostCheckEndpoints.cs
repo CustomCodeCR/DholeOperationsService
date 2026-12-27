@@ -18,7 +18,7 @@ public static class OperationsCostCheckEndpoints
     public sealed record AdditionalCostInput(string Description, string SupplierName, string Area,
         string ChargeBasis, decimal Quantity, decimal UnitCost, string CurrencyCode, Guid? SourceCostId = null, string? CostDetailType = null);
     public sealed record CheckInput(long ExpectedVersion, Guid SnapshotId, int CommercialRevision,
-        string Status, decimal? ActualAmount, string? Reason, AdditionalCostInput? Additional = null);
+        string Status, decimal? ActualAmount, string? Reason, AdditionalCostInput? Additional = null, string? SupplierName = null);
 
     public sealed record PickupCostInput(long ExpectedVersion, Guid SnapshotId, int CommercialRevision,
         decimal Amount, string CurrencyCode, string Reason);
@@ -106,7 +106,7 @@ public static class OperationsCostCheckEndpoints
                     status = state, actualAmount = check?.ActualAmount,
                     confirmedAmount = confirmed,
                     requestedAmount = check?.Status == "CHANGED" ? check.ActualAmount : (decimal?)null,
-                    difference = check?.Difference, reason = check?.Reason,
+                    difference = check?.Difference, reason = check?.Reason, supplierName = check?.ExtraSupplierName,
                     checkedBy = check?.CheckedBy, checkedAtUtc = check?.CheckedAtUtc,
                     actorName = history.FirstOrDefault()?.ActorName };
             }).ToArray();
@@ -198,6 +198,7 @@ public static class OperationsCostCheckEndpoints
                 return Results.Conflict(new { code = "OPERATIONS_COST_SNAPSHOT_OR_ALLOCATION_INVALID" });
             if (input.Status == "ADDITIONAL")
             {
+                if (input.SupplierName is not null) return Results.BadRequest(new { code = "OPERATIONS_ADDITIONAL_COST_INVALID" });
                 var result = await SaveAdditional(id, lineId, input, operation, snapshot, actor.Value, http, access, db, ct);
                 if (result is IStatusCodeHttpResult { StatusCode: 200 }) await tx.CommitAsync(ct);
                 return result;
@@ -220,7 +221,12 @@ public static class OperationsCostCheckEndpoints
             var reason = input.Status == "CHANGED" ? input.Reason?.Trim() : null;
             var check = await db.Set<OperationsCostCheck>().SingleOrDefaultAsync(x => x.SnapshotId == snapshot.Id &&
                 x.CommercialRevision == snapshot.CommercialRevision && x.LineId == row.Id, ct);
-            if (check is not null && check.Status == evaluated.Status && check.ActualAmount == evaluated.ActualAmount && check.Reason == reason)
+            // Keep the existing supplier column and preserve values from clients that omit the field.
+            var supplier = input.SupplierName?.Trim() ?? check?.ExtraSupplierName;
+            if (supplier?.Length > 200) return Results.BadRequest(new { code = "OPERATIONS_COST_SUPPLIER_INVALID" });
+            if (supplier == "") supplier = null;
+            if (check is not null && check.Status == evaluated.Status && check.ActualAmount == evaluated.ActualAmount &&
+                check.Reason == reason && check.ExtraSupplierName == supplier)
                 return Results.Ok(new { operation.Version, duplicate = true });
             if (operation.Version != input.ExpectedVersion) return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" });
             var activeEvidence = await db.QuoteDiscrepancyReviews.AsNoTracking().Where(x => x.CaseId == id &&
@@ -230,8 +236,8 @@ public static class OperationsCostCheckEndpoints
                 if (!OperationsReviewCorrections.CanCorrectCost(await OperationsReviewCorrections.PendingAsync(db, review, ct), row.Id))
                     return Results.Conflict(new { code = "OPERATIONS_PRICING_REVIEW_ALREADY_OPEN" });
             var before = check is null
-                ? new { Status = "PENDING", ActualAmount = row.CostAmount, Difference = (decimal?)null, Reason = (string?)null }
-                : new { check.Status, ActualAmount = (decimal?)check.ActualAmount, Difference = (decimal?)check.Difference, check.Reason };
+                ? new { Status = "PENDING", ActualAmount = row.CostAmount, Difference = (decimal?)null, Reason = (string?)null, SupplierName = (string?)null }
+                : new { check.Status, ActualAmount = (decimal?)check.ActualAmount, Difference = (decimal?)check.Difference, check.Reason, SupplierName = check.ExtraSupplierName };
             if (check is null)
             {
                 check = new OperationsCostCheck { CaseId = id, SnapshotId = snapshot.Id,
@@ -240,7 +246,7 @@ public static class OperationsCostCheckEndpoints
             }
             check.StageId = stageId; check.Status = evaluated.Status; check.CurrencyCode = row.CurrencyCode!;
             check.QuotedAmount = row.CostAmount!.Value; check.ActualAmount = evaluated.ActualAmount!.Value;
-            check.Difference = evaluated.Difference!.Value; check.Reason = reason;
+            check.Difference = evaluated.Difference!.Value; check.Reason = reason; check.ExtraSupplierName = supplier;
             check.CheckedBy = actor.Value; check.CheckedAtUtc = DateTimeOffset.UtcNow;
             OperationsDiscrepancyDecisions.RecordCostChange(db, check, http.User, assignment.Stage.TeamId, assignment.Stage.Kind,
                 assignment.Stage.Country, assignment.Segment, assignment.Service, assignment.Stage.Team);
@@ -249,7 +255,7 @@ public static class OperationsCostCheckEndpoints
                 ? stageId : (Guid?)null;
             OperationsAuditWriter.Case(db, id, auditStage, actor.Value, CheckedAction, before,
                 new { snapshotId = snapshot.Id, snapshot.CommercialRevision, area = assignment.Stage.Kind, stageId, actorName = OperationsDiscrepancyDecisions.ActorName(http.User), assignment.Stage.TeamId, assignment.Stage.Country, assignment.SegmentId, assignment.ServiceId, check.LineId, check.Status, check.CurrencyCode,
-                    check.QuotedAmount, check.ActualAmount, check.Difference, check.Reason });
+                    check.QuotedAmount, check.ActualAmount, check.Difference, check.Reason, SupplierName = supplier });
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
                 JsonSerializer.Serialize(new { caseId = id, version = operation.Version })));
             try
