@@ -21,6 +21,9 @@ for migration in "${expected[@]}"; do
       202612220020_OperationsItineraryHubConsolidation|202612230100_OperationsConsolidationTransport|202612242300_OperationsCaseUrgency|202612242310_OperationsFinancialStatus|202612242320_OperationsManagementValidation|202612249901_OperationsRoutingExecution|202612250100_OperationsRoutingStageIdentity)
         echo "Approved additive schema pending: $migration."
         ;;
+      202612271900_OperationsRecoverAutomaticCommercialRequests)
+        echo "Approved commercial recovery outbox migration pending: $migration."
+        ;;
       *)
         echo "::error::Unexpected pending Operations migration: $migration; refusing deployment."
         exit 1
