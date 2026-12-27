@@ -814,7 +814,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
             var link = await db.CaseQuoteLinks.SingleOrDefaultAsync(x => x.CaseId == operation.Id && x.IsPrimary &&
                 x.Status == "ACCEPTED" && x.QuoteId == discrepancy.QuoteId && x.QuoteOptionId == discrepancy.AcceptedOptionId, ct);
             if (link is not null && link.SnapshotVersion < revision) link.SnapshotVersion = revision;
-            var submitted = JsonSerializer.Deserialize<OperationsQuoteComparison.Row[]>(discrepancy.DifferencesJson) ?? [];
+            var submitted = ReadSubmittedRows(discrepancy);
             var requestedServices = submitted.Where(row => row.Field.StartsWith("service:", StringComparison.Ordinal))
                 .Select(row => row.Field[8..]).ToHashSet(StringComparer.OrdinalIgnoreCase);
             if (OperationsQuoteComparison.TryReadQuotedServiceIds(referenceJson!, out var acceptedServices))
@@ -880,6 +880,22 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                 carried.Add(next);
                 if (!replay) db.Set<OperationsCostCheck>().Add(next);
             }
+            foreach (var row in submitted.Where(row => row.Field.StartsWith("cost:", StringComparison.Ordinal) && row.CostValue is not null))
+            {
+                var priorLine = row.Field[5..];
+                if (!savedCosts.TryGetValue(priorLine, out var lineId) || carried.Any(check => check.LineId == lineId) ||
+                    !allocation.Includes(priorLine) || !newCosts.TryGetValue(lineId, out var cost) ||
+                    cost.CostAmount != row.CostValue!.Actual || string.IsNullOrWhiteSpace(cost.CurrencyCode)) continue;
+                var check = new OperationsCostCheck { CaseId = operation.Id, SnapshotId = snapshot.Id,
+                    CommercialRevision = revision, LineId = lineId, Status = "MATCH",
+                    CurrencyCode = cost.CurrencyCode, QuotedAmount = row.CostValue.Actual, ActualAmount = row.CostValue.Actual,
+                    CheckedBy = decision.DecidedBy!.Value, CheckedAtUtc = decision.DecidedAtUtc!.Value };
+                db.Set<OperationsCostCheck>().Add(check);
+                carried.Add(check);
+                OperationsAuditWriter.Case(db, operation.Id, null, decision.DecidedBy.Value,
+                    OperationsCostRevisionReference.UpdatedLineAction, null,
+                    new OperationsCostRevisionReference.UpdatedLine(lineId, revision, row.CostValue.Actual, null));
+            }
             if (allocation.WholeQuote || allocation.LineIds.Length > 0)
             {
                 // A revision may have advanced the reference before the check was carried.
@@ -928,9 +944,11 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                 OperationsQuoteComparison.Compare(operation, updated, proposals, incoterms), updated, carried);
             current = await OperationsDiscrepancyDecisions.ExcludeAuthorizedAsync(db, updated, current, ct);
             var currentByField = current.Rows.ToLookup(row => row.Field, StringComparer.Ordinal);
-            var pendingByField = current.Differences.ToDictionary(x => x.Field, StringComparer.Ordinal);
+            var pendingByField = current.Differences.GroupBy(x => x.Field, StringComparer.Ordinal)
+                .ToDictionary(group => group.Key, group => group.Last(), StringComparer.Ordinal);
             var residual = new List<OperationsQuoteComparison.Row>();
-            foreach (var row in submitted.DistinctBy(x => x.Field))
+            var publishedByLine = decision.Costs!.ToDictionary(cost => cost.LineId.ToString("D"), StringComparer.OrdinalIgnoreCase);
+            foreach (var row in submitted)
             {
                 var isCost = row.Field.StartsWith("cost:", StringComparison.Ordinal);
                 var lineId = isCost ? savedCosts.GetValueOrDefault(row.Field[5..], row.Field[5..]) : null;
@@ -948,7 +966,8 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                     verified = isCost
                         ? lineId is not null && row.CostValue is { } expected &&
                             newCosts.TryGetValue(lineId, out var acceptedCost) && acceptedCost.CostAmount == expected.Actual &&
-                            string.Equals(acceptedCost.CurrencyCode, expected.CurrencyCode, StringComparison.OrdinalIgnoreCase)
+                            publishedByLine.TryGetValue(lineId, out var publishedCost) &&
+                            OperationsCostRevisionReference.SameCurrency(expected.CurrencyCode, publishedCost)
                         : row.Field.StartsWith("service:", StringComparison.Ordinal)
                             ? Guid.TryParse(row.Field[8..], out var acceptedServiceId) && acceptedServices.Contains(acceptedServiceId) == (row.Current is not null)
                             : currentByField[row.Field].Any(actual => row.CatalogChange is { } requested

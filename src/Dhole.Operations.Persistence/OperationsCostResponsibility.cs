@@ -98,6 +98,7 @@ public static class OperationsCostResponsibility
             "AGENTCHARGE" or "7" or "ORIGINCHARGE" or "2" or "FREIGHT" or "1" or
                 "PICKUP" or "PICKUPCHARGE" or "PICKUP_ORIGIN" => "ORIGIN",
             "DESTINATIONCHARGE" or "3" or "DELIVERY" or "DELIVERYCHARGE" or "DELIVERY_DESTINATION" => "DESTINATION",
+            "INLANDTRANSPORT" when OperationsCostRevisionReference.IsPickup(line) => "ORIGIN",
             _ => null
         };
 

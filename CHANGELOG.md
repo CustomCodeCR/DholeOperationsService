@@ -1,3 +1,7 @@
+## [1.44.7] - 2026-12-27
+
+- Recupera Destino Costa Rica y concilia costos de la revisión aceptada usando la evidencia del expediente.
+
 ## [1.44.6] - 2026-12-27
 
 - Concilia decisiones por campo vigente y conserva la evidencia de los envíos comerciales.

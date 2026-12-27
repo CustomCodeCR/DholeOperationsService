@@ -53,7 +53,7 @@ public static class OperationsCostRevisionReference
             SameCode(saved.CurrencyCode, saved.CurrencyCatalogId?.ToString("D")))
             ? iso : null;
 
-    private static bool SameCurrency(string? historical, SavedCost saved) =>
+    public static bool SameCurrency(string? historical, SavedCost saved) =>
         SameCode(historical, saved.CurrencyCode) ||
         (VerifiedIso(saved) is { } iso && (SameCode(historical, iso) ||
             SameCode(historical, saved.CurrencyCatalogCode) ||
@@ -175,6 +175,16 @@ public static class OperationsCostRevisionReference
             .Where(x => x.Claim is not null && x.Claim.QuoteId == snapshot.QuoteId && x.Claim.QuoteOptionId == snapshot.AcceptedOptionId)
             .ToLookup(x => x.Claim!.LineId, x => x.SequenceNumber);
 
+        // An existing revision check is bound to the original snapshot, IDTRA and line ID.
+        // Use it as ownership evidence alongside the explicit commercial allocation.
+        var checkedLines = await (from check in db.Set<OperationsCostCheck>().AsNoTracking()
+            join owner in related on check.CaseId equals owner.Id
+            join reference in db.AcceptedQuoteSnapshots.AsNoTracking() on check.SnapshotId equals reference.Id
+            where reference.CaseId == owner.Id && reference.AcceptedOptionId == snapshot.AcceptedOptionId &&
+                reference.QuoteId == snapshot.QuoteId && check.CommercialRevision <= snapshot.CommercialRevision
+            select new { check.LineId, owner.SequenceNumber }).Distinct().ToArrayAsync(ct);
+        var verified = checkedLines.Where(x => Guid.TryParse(x.LineId, out _))
+            .ToLookup(x => Guid.Parse(x.LineId), x => x.SequenceNumber);
         var lines = OperationsCommercialSnapshotReader.Costs(snapshot.SnapshotJson, false)
             .GroupBy(row => row.Id, StringComparer.OrdinalIgnoreCase);
         var assigned = new List<string>();
@@ -188,7 +198,7 @@ public static class OperationsCostRevisionReference
                 continue;
             }
             var configuredOwner = configured.GetValueOrDefault(id);
-            var owners = persisted[id].Append(configuredOwner).Where(owner => owner > 0).Distinct().ToArray();
+            var owners = persisted[id].Concat(verified[id]).Append(configuredOwner).Where(owner => owner > 0).Distinct().ToArray();
             if (owners is not [var owner] || !linkedSequences.Contains(owner))
             {
                 if (owners.Length == 0) available.Add(line.Key);
@@ -471,16 +481,17 @@ public static class OperationsCostRevisionReference
             bool ApplyCost(OperationsQuoteComparison.Row change)
             {
                 var id = change.Field[5..];
-                if (!validChecks.TryGetValue(id, out var check)) return false;
+                validChecks.TryGetValue(id, out var check);
                 if (change.CostValue is { } expected)
                 {
                     if (useAcceptedReference)
                         check = new OperationsCostCheck {
                             Status = change.AdditionalCost is not null || id == UnquotedPickupLine ? "ADDITIONAL" : "CHANGED",
                             ActualAmount = expected.Actual, QuotedAmount = expected.Quoted, CurrencyCode = expected.CurrencyCode };
-                    else if (expected.Actual != check.ActualAmount || !SameCode(expected.CurrencyCode, check.CurrencyCode))
+                    else if (check is null || expected.Actual != check.ActualAmount || !SameCode(expected.CurrencyCode, check.CurrencyCode))
                         return false;
                 }
+                if (check is null) return false;
                 if (id == UnquotedPickupLine)
                 {
                     if (check.Status != "ADDITIONAL" || check.ActualAmount <= 0 || (!replayAcceptedReference && originalCosts.Any(IsPickup))) return false;
@@ -526,7 +537,8 @@ public static class OperationsCostRevisionReference
                 var original = originalCosts.SingleOrDefault(x => SameCode(x.Id, id));
                 var acceptedLine = savedRows.SingleOrDefault(row => SameCode(row.Id, id));
                 if (original is null || acceptedLine is null || !proposed.TryGetValue(id, out var saved) || !ValidSaved(saved) ||
-                    check.Status != "CHANGED" || check.QuotedAmount != original.CostAmount ||
+                    check.Status != "CHANGED" || (check.QuotedAmount != original.CostAmount &&
+                        !(replayAcceptedReference && original.CostAmount == saved.CostAmount)) ||
                     check.ActualAmount != saved.CostAmount || !SameCurrency(check.CurrencyCode, saved) ||
                     (!SameCurrency(original.CurrencyCode, saved) &&
                         (!useAcceptedReference || !SameCode(original.CurrencyCode, change.CostValue?.QuotedCurrencyCode))) ||

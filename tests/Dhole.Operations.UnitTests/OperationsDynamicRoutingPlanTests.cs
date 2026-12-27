@@ -49,6 +49,27 @@ public sealed class OperationsDynamicRoutingPlanTests
     }
 
     [TestMethod]
+    public void MaritimeFclArrivalMaterializesLocalDestinationWithoutAddingAnInlandLeg()
+    {
+        var route = new Scenario();
+        route.Pools();
+        var pol = route.Point("CN");
+        var poe = route.Point("CR");
+        var pod = route.Point("CR", "SD");
+        route.Leg(pol, poe, "MARITIME");
+        var scope = new QuotedRoutingScope(1, "EXW", null, "IMPORT", "FCL", "MARITIME", pol, poe, pod,
+            null, null, null, null, ["INT_TRANSPORT"], ["Freight"], true, true, true, false, false, false, false, []);
+
+        var plan = OperationsDynamicRoutingPlan.Build(route.Case, OperationsCommercialRoutingScope.Resolve(scope),
+            route.Legs, route.Locations, route.Teams, [], route.Services, opening: true);
+
+        Assert.IsFalse(plan.RequiresReview, string.Join(",", plan.ReviewReasons));
+        CollectionAssert.AreEqual(new[] { "ORIGIN", "TRANSIT", "DESTINATION" }, plan.Stages.Select(stage => stage.Kind).ToArray());
+        Assert.AreEqual(pod.Id, plan.Stages[^1].LocationId);
+        Assert.AreEqual(poe.Id, plan.Segments.Single().ToLocationId);
+    }
+
+    [TestMethod]
     public void ExistingExwPickupDoesNotReplanAuthorizedRoute()
     {
         var serviceId = Guid.NewGuid();

@@ -307,9 +307,9 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
             return false;
         if (!await CanReadAsync(stage.CaseId, user, ct)) return false;
         if (await IsCaseLeadershipAsync(stage.CaseId, user, ct)) return true;
-        return stage.Status != "PENDING" && await db.TeamMembers.AnyAsync(m => m.TeamId == stage.TeamId &&
+        return await db.TeamMembers.AnyAsync(m => m.TeamId == stage.TeamId &&
             m.UserId == actor && m.Team.IsActive && db.Cases.Any(c => c.Id == stage.CaseId && c.CompanyId == m.Team.CompanyId) &&
-            (m.IsSupervisor && (!write || m.IsAvailable) || stage.AssigneeId == actor), ct);
+            (m.IsSupervisor && (!write || m.IsAvailable) || stage.Status != "PENDING" && stage.AssigneeId == actor), ct);
     }
 
     internal IQueryable<OperationsCaseStage> FilterReadableStageInstances(ClaimsPrincipal user, Guid? company)

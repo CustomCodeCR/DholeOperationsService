@@ -34,7 +34,7 @@ public static class OperationsRoutingReconciliation
 
     public static async Task<Row?> ReconcileAsync(OperationsDbContext db, Guid id, Guid? actor, bool apply,
         Func<OperationsCase, CancellationToken, Task<OpeningRoutingPlan>> resolve,
-        IOperationsAssignmentEligibility eligibility, CancellationToken ct, long? expectedVersion = null)
+        IOperationsAssignmentEligibility eligibility, CancellationToken ct, long? expectedVersion = null, bool destinationOnly = false)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(
             apply ? IsolationLevel.ReadCommitted : IsolationLevel.RepeatableRead, ct);
@@ -81,6 +81,41 @@ public static class OperationsRoutingReconciliation
                 planned.Plan.ReviewReasons.Length > 0 ? planned.Plan.ReviewReasons : ["ROUTING_NO_OPERATIONAL_STAGE"]);
 
         var savedPlan = route is null ? null : JsonSerializer.Deserialize<DynamicRoutingPlan>(route.PlanJson);
+        var missingDestination = route?.State is "ACTIVE" or "PREPARED" && legacy.Length == 0 &&
+            savedPlan is not null && saved.Length > 0 && saved.Length + 1 == proposed.Length &&
+            proposed[^1] is { Kind: "DESTINATION", TeamId: not null } &&
+            savedPlan.Stages.Length == saved.Length && savedPlan.Segments.SequenceEqual(planned.Plan.Segments) &&
+            saved.Select((row, index) => row.PlanStageId == proposed[index].Id && row.Kind == proposed[index].Kind &&
+                row.Sequence == proposed[index].Sequence).All(matches => matches) &&
+            !saved.Any(row => row.Kind is "DESTINATION" or "HUB") &&
+            (route.State == "PREPARED" ? saved.All(row => row.Status == "PENDING") : executing is [_]);
+        if (missingDestination)
+        {
+            const string suffixFinding = "RUTA_INCOMPLETA";
+            if (!apply) return Result(suffixFinding, suffixFinding, ["MISSING_DESTINATION_SUFFIX"]);
+            if (!await OperationsRoutingExecutionStore.TeamsValidAsync(db, operation.CompanyId, [proposed[^1].TeamId!.Value], ct))
+                return Result(suffixFinding, "REVISION_POR_PROGRESO", ["ROUTING_TEAM_REVIEW_REQUIRED"]);
+            OperationsRoutingExecutionStore.AddStages(db, operation, [proposed[^1]], planned.Commercial!, planned.Services);
+            operation.Version++;
+            operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
+            var existing = savedPlan!;
+            route!.Version++;
+            route.SnapshotId = planned.SnapshotId;
+            route.Fingerprint = OperationsRoutingExecutionPolicy.Fingerprint(operation, planned.SnapshotId);
+            // Keep the executed routing and its original checklist and itinerary references.
+            route.PlanJson = JsonSerializer.Serialize(existing with { CaseVersion = operation.Version,
+                Stages = [.. existing.Stages, proposed[^1]],
+                ParticipatingTeamIds = existing.ParticipatingTeamIds.Append(proposed[^1].TeamId!.Value).Distinct().ToArray() });
+            OperationsAuditWriter.Case(db, id, stage?.Id, actor, AuditAction, null,
+                new { finding = suffixFinding, destination = proposed[^1].Id, operation.Version });
+            db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
+                JsonSerializer.Serialize(new { caseId = id, version = operation.Version, companyId = operation.CompanyId })));
+            await db.SaveChangesAsync(ct);
+            await transaction.CommitAsync(ct);
+            return Result(suffixFinding, "CORRECTO", [], true);
+        }
+        if (destinationOnly) return saved.Any(row => row.Kind == "DESTINATION")
+            ? Result("CORRECTO", "CORRECTO", []) : Result("FUERA_DE_ALCANCE", "FUERA_DE_ALCANCE", []);
         var structureMatches = saved.Length == proposed.Length && saved.Zip(proposed).All(pair =>
             pair.First.PlanStageId == pair.Second.Id && pair.First.Sequence == pair.Second.Sequence &&
             pair.First.Kind == pair.Second.Kind && (pair.First.Status == "COMPLETED" ||

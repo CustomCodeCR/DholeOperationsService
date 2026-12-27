@@ -66,6 +66,9 @@ public static class OperationsDynamicRoutingPlan
                 l.DestinationServiceLineId is Guid service && approvedServices.Contains(service)));
         var onward = (scope.Delivery && scope.Inland || trackedHub || verifiedOnward) && !Same(poe, pod);
         if (!Same(poe,pod) && !onward && poe.CountryCode != pod.CountryCode) review.Add("ONWARD_SCOPE_UNRESOLVED");
+        var localFclArrival = commercialMode == "FCL" && scope.TransportType == "MARITIME" &&
+            scope.International && !Same(poe, pod) &&
+            pol.CountryCode != "CR" && poe.CountryCode == "CR" && pod.CountryCode == "CR";
         var localDelivery = OperationsPanamaHandoffPolicy.LocalDelivery(legs);
         var persistedLocalDestination = poe.CountryCode == pod.CountryCode && (scope.Destination || scope.TracksTransit && localDelivery is not null) &&
             legs.LastOrDefault() is { DestinationKind: "FINAL" } storedFinal &&
@@ -233,7 +236,7 @@ public static class OperationsDynamicRoutingPlan
                 (i+1 == entryIndex && !entryHubServiceLineId.HasValue || i+1 < legs.Length && to.CountryCode == "CR"))
                 Add("HUB",to,leg.TransportCode,Mode(leg),from.CountryCode,to.CountryCode,leg,false);
         }
-        if (onward && legs.Length > 0 && !stages.Any(s => s.Kind == "HUB" && s.LocationId == Canonical(poe)))
+        if (onward && poe.CountryCode != pod.CountryCode && legs.Length > 0 && !stages.Any(s => s.Kind == "HUB" && s.LocationId == Canonical(poe)))
             review.Add("ENTRY_HUB_SERVICE_REQUIRED");
         if (onward && legs.Length > 0 && legs.Any(l => l.TransportCode == "ROAD" &&
                 locations[l.FromLocationId].CountryCode == "PA") && final.CountryCode is not ("PA" or "CR") &&
@@ -242,14 +245,14 @@ public static class OperationsDynamicRoutingPlan
             regionalStage.LocationId == Canonical(final);
         var persistedHubDestination = verifiedStandardHub && onward &&
             legs.LastOrDefault() is { DestinationKind: "FINAL", DestinationStageId: not null };
-        if ((scope.Destination || trackedHub || persistedLocalDestination || persistedHubDestination || panamaDirect && scope.TracksTransit) &&
+        if ((scope.Destination || localFclArrival || trackedHub || persistedLocalDestination || persistedHubDestination || panamaDirect && scope.TracksTransit) &&
             !regionalOwnsFinal && (!onward || legs.Length > 0))
         {
             var last = legs.LastOrDefault();
             var transport = last?.TransportCode ?? scope.TransportType;
             var from = last is null ? pol.CountryCode : locations[last.FromLocationId].CountryCode;
             if (trackedHub) from = final.CountryCode;
-            Add("DESTINATION",final,transport,last is null ? commercialMode : Mode(last),from,final.CountryCode,last,false);
+            Add("DESTINATION",localFclArrival ? pod : final,transport,last is null ? commercialMode : Mode(last),from,final.CountryCode,last,false);
         }
         if (synthetic) review.Add("PHYSICAL_LEG_PROVISIONAL");
         if (stages.Count == 0) review.Add("NO_LOCATED_OPERATIONAL_SERVICE");
