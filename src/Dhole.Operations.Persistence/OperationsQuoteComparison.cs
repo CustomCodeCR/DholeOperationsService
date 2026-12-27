@@ -47,6 +47,18 @@ public static class OperationsQuoteComparison
     {
         public IEnumerable<Row> Differences => Rows.Where(x => x.Status == "CHANGED");
     }
+    public static Row[] PendingDraft(Result current, IReadOnlyCollection<Row> submitted) =>
+        current.Rows.Where(row =>
+            (row.Status == "CHANGED" && !submitted.Any(previous => SameSubmittedValue(row, previous))) ||
+            (row.Status is "MATCH" or "AUTHORIZED" && submitted.Any(previous =>
+                previous.Field == row.Field && !SameSubmittedValue(row, previous))))
+            .ToArray();
+
+    private static bool SameSubmittedValue(Row row, Row previous) =>
+        OperationsDiscrepancyDecisions.SameValue(row, previous) &&
+        JsonSerializer.Serialize(row.CargoDraft) == JsonSerializer.Serialize(previous.CargoDraft) &&
+        JsonSerializer.Serialize(row.EquipmentWeightDraft) == JsonSerializer.Serialize(previous.EquipmentWeightDraft);
+
     public static OperationsQuoteDiscrepancyReview? CreateExwPickupReview(
         OperationsCase operation, OperationsAcceptedQuoteSnapshot snapshot, Result comparison,
         Guid reviewId, Guid actor, DateTimeOffset requestedAtUtc, int costThreshold)
@@ -486,9 +498,10 @@ public static class OperationsQuoteComparison
             }
         }
         var deliveryBefore = SingleInlandAddress(quote, "deliveries", "delivery");
-        var deliveryAfter = Text(current, "destinationAddress");
-        if (deliveryBefore is not null && deliveryAfter is not null)
-            Add("destinationAddress", "Dirección de entrega", deliveryBefore, deliveryAfter);
+        var deliveryAfter = Text(current, "destinationAddress") ?? SingleInlandAddress(current, "deliveries", "delivery");
+        if (deliveryAfter is not null)
+            Add("destinationAddress", "Dirección de entrega", deliveryBefore, deliveryAfter,
+                confirmedAddition: Get(current, "requiresDelivery").ValueKind == JsonValueKind.True);
         Add("equipment", "Equipos y cantidades", Equipment(Get(quote, "equipment"), "equipmentName", "equipmentCode"),
             Equipment(Get(current, "equipment"), "equipmentName", "equipmentType"));
         MarkInformational("equipment", fullLoad);
@@ -538,7 +551,7 @@ public static class OperationsQuoteComparison
         if (serviceProposals is not null && TryReadQuotedServiceIds(snapshot.SnapshotJson, out var quotedServiceIds))
             foreach (var proposal in serviceProposals.Where(x => x.CaseId == operation.Id &&
                 x.Source == QuoteProposalSource && x.PricingServiceId.HasValue)
-                .GroupBy(x => x.PricingServiceId).Select(x => x.OrderByDescending(y => y.CreatedAtUtc).First())
+                .GroupBy(x => x.PricingServiceId).Select(x => x.OrderByDescending(y => y.CreatedAtUtc).ThenByDescending(y => y.Id).First())
                 .OrderBy(x => x.PricingServiceId))
             {
                 var id = proposal.PricingServiceId!.Value;

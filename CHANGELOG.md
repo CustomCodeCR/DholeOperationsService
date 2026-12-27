@@ -1,3 +1,7 @@
+## [1.44.0] - 2026-12-27
+
+- Acumula las diferencias desde los registros operativos y publica una revisión comercial únicamente por envío explícito. Concilia revisiones con cambios posteriores pendientes.
+
 ## [1.43.24] - 2026-12-27
 
 - Persiste asignaciones por rubro e IDTRA y reconoce al equipo de Destino cuando la ruta física termina en puerto.

@@ -61,7 +61,6 @@ public static class OperationsCargoDetailEndpoints
                 JsonSerializer.Serialize(new { caseId=id,version=operation.Version })));
             try
             {
-                await OperationsCommercialReviewEndpoints.QueueCommercialChangesAsync(db, operation, actor.Value, http, ct);
                 await db.SaveChangesAsync(ct);
                 await OperationsChecklistSynchronizer.ReconcileAsync(db,id,ct);
                 await db.SaveChangesAsync(ct);

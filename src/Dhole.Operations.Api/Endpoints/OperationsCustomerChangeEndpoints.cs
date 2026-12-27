@@ -22,7 +22,7 @@ internal static class OperationsCustomerChangeEndpoints
 
     private static async Task<IResult> ChangeAsync(Guid id, ChangeRequest input, HttpContext http,
         OperationsCaseAccess access, OperationsDbContext db, OperationsCrmAccountResolver crm,
-        IConfiguration configuration, CancellationToken ct)
+        CancellationToken ct)
     {
         var actor = OperationsCaseAccess.UserId(http.User);
         var accountScope = OperationsCaseAccess.HasScope(http.User, OperationsCustomerChangePolicy.AccountScope);
@@ -61,8 +61,8 @@ internal static class OperationsCustomerChangeEndpoints
             new { operation.Idtra, operation.AccountId, identity.AccountName, identity.DivisionId, identity.DivisionName,
                 contacts = updated["contactIds"], operation.Version, reason = command.Reason.Trim(),
                 occurredAtUtc = operation.UpdatedAtUtc, correlationId = correlation });
-        await OperationsCommercialReviewEndpoints.QueueCustomerChangeReviewAsync(operation, actor.Value,
-            command.Reason.Trim(), http, db, configuration, ct);
+        await OperationsDiscrepancyDecisions.RecordChangesAsync(db, operation, actor.Value, "APERTURAS", null, null,
+            http.User, ct, reason: command.Reason.Trim());
         db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.customer.changed.v1",
             JsonSerializer.Serialize(new { caseId = id, version = operation.Version }), correlation));
         try { await db.SaveChangesAsync(ct); await tx.CommitAsync(ct); }

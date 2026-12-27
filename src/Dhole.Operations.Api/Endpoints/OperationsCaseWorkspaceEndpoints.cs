@@ -785,8 +785,6 @@ public static class OperationsCaseWorkspaceEndpoints
                     operation.DestinationCountryCode, operation.OpeningDataJson, operation.CargoDetailJson, operation.Version });
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
                 JsonSerializer.Serialize(new { caseId = id, version = operation.Version })));
-            if (cargoChanged || before.OpeningDataJson != operation.OpeningDataJson)
-                await OperationsCommercialReviewEndpoints.QueueCommercialChangesAsync(db, operation, actor.Value, http, ct);
             if (cargoChanged)
                 db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.cargo.changed.v1",
                     JsonSerializer.Serialize(new { caseId = id, version = operation.Version })));
@@ -1023,7 +1021,6 @@ public static class OperationsCaseWorkspaceEndpoints
                     http.Request.Headers.Authorization.ToString(), ct);
                 if (verified.ErrorCode is not null) return Results.Json(new { code = verified.ErrorCode }, statusCode: verified.StatusCode);
                 if (verified.CountryCode is null) return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_ROUTE_COUNTRY_UNVERIFIED" });
-                var previousOpening = operation.OpeningDataJson;
                 var correctionVersion = operation.Version;
                 var error = await OperationsPolCorrection.ApplyAsync(db, operation, stage, actor.Value,
                     correctedPol.Id, correctedPol.Code, correctedPol.Label, verified.CountryCode, correctionTransport,
@@ -1031,8 +1028,6 @@ public static class OperationsCaseWorkspaceEndpoints
                 if (error is not null) return Results.Conflict(new { code = error });
                 if (operation.Version == correctionVersion) return Results.Ok(new { operation.Id, operation.Version });
                 await OperationsDiscrepancyDecisions.RecordChangesAsync(db, operation, actor.Value, stage.DepartmentCode, stage.Id, stage.TeamId, http.User, ct);
-                await OperationsCommercialReviewEndpoints.TryQueueRouteCommercialReviewAsync(operation, previousOpening,
-                    operation.ModalityCode, actor.Value, http, access, db, configuration, ct, operation.Version);
                 try
                 {
                     await db.SaveChangesAsync(ct);
@@ -1276,8 +1271,6 @@ public static class OperationsCaseWorkspaceEndpoints
             }
             // EXW must include a physical collection point and a real catalog
             // service. Preserve an existing explicit pickup if the term changes away.
-            OperationsPricingReviewRequest? newPickupReview = null;
-            OperationsCaseServiceLine? newPickupService = null;
             Guid? authorizedPickupServiceId = null;
             var exw = OperationsQuoteComparison.Term(JsonSerializer.SerializeToElement(data), null) == "EXW";
             if (!exw && operationalPickupEdit)
@@ -1322,32 +1315,14 @@ public static class OperationsCaseWorkspaceEndpoints
                     {
                         CaseId = id, IdempotencyKey = Guid.NewGuid(), PricingServiceId = pickupId,
                         ServiceCode = verified.Code.Trim().ToUpperInvariant(), ServiceName = verified.Label.Trim(),
-                        CreatedBy = actor.Value, Source = "OPERATIONS_ADDED", RequiresPricingReview = true, ReviewStatus = "PENDING_PRICING"
-                    };
-                    var alert = new OperationsCommercialAlert
-                    {
-                        CaseId = id, ServiceLineId = service.Id, Code = "UNQUOTED_SERVICE", Severity = "YELLOW",
-                        Status = "PENDING_PRICING", CreatedBy = actor.Value
-                    };
-                    var review = new OperationsPricingReviewRequest
-                    {
-                        CaseId = id, ServiceLineId = service.Id, QuoteId = operation.SourceQuoteId,
-                        AcceptedOptionId = operation.SourceQuoteOptionId,
-                        Reason = "Servicio de recolección requerido por cambio operativo a EXW.", RequestedBy = actor.Value
+                        CreatedBy = actor.Value, Source = OperationsQuoteComparison.QuoteProposalSource,
+                        RequiresPricingReview = true, ReviewStatus = "PENDING_QUOTE"
                     };
                     db.CaseServiceLines.Add(service);
-                    db.CommercialAlerts.Add(alert);
-                    db.PricingReviewRequests.Add(review);
+                    await OperationsDiscrepancyDecisions.RecordServiceProposalAsync(db, service, stage, http.User,
+                        "Servicio de recolección requerido por cambio operativo a EXW.", ct);
                     OperationsCommercialReviewEndpoints.AppendOpeningService(data, pickupId, service.ServiceCode, service.ServiceName);
                     authorizedPickupServiceId = pickupId;
-                    await OperationsDiscrepancyDecisions.RecordChangesAsync(db, operation, actor.Value, stage.DepartmentCode, stage.Id, stage.TeamId, http.User, ct, data.ToJsonString());
-                    OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.pricing-review.requested", null,
-                        new { serviceId = service.Id, alertId = alert.Id, reviewId = review.Id, service.ServiceCode });
-                    // Route the request after all confirmed operational data has been persisted in the draft.
-                    newPickupReview = review;
-                    newPickupService = service;
-                    db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.discrepancy.detected.v1",
-                        JsonSerializer.Serialize(new { caseId = id, alertId = alert.Id, reviewRequestId = review.Id, severity = "YELLOW", version = operation.Version + 1 })));
                 }
                 else if (pickupService.PricingServiceId is Guid existingPickupId)
                 {
@@ -1596,11 +1571,6 @@ public static class OperationsCaseWorkspaceEndpoints
             }
             await OperationsDiscrepancyDecisions.RecordChangesAsync(db, operation, actor.Value, stage.DepartmentCode, stage.Id, stage.TeamId, http.User, ct,
                 reason: input.RouteCorrectionReason);
-            if (newPickupReview is null && (classificationChanged || input.Route is { Count: > 0 } || input.Incoterm is not null || input.OperationType is not null ||
-                input.CarrierId.HasValue || input.AgentId.HasValue || input.Airline is not null || input.Equipment is not null || input.Cargo?.Equipment is not null || input.PickupLocations.HasValue ||
-                input.OriginDetails?.Keys.Any(k => k is "carrier" or "roadCarrier" or "airlineId") == true))
-                await OperationsCommercialReviewEndpoints.TryQueueRouteCommercialReviewAsync(operation, previousData.ToJsonString(),
-                    previousModality, actor.Value, http, access, db, configuration, ct);
             var coverageChanged = previousModality != operation.ModalityCode || currentShipment != shipment ||
                 currentTransport != transportType || previousOrigin != operation.OriginCountryCode ||
                 previousDestination != operation.DestinationCountryCode ||
@@ -1644,16 +1614,6 @@ public static class OperationsCaseWorkspaceEndpoints
                 var itineraryError = await OperationsItineraryRouteEdit.ApplyAsync(db, operation, previousData,
                     currentTransport, transportType, actor.Value, itineraryCatalog, http.Request.Headers.Authorization.ToString(), ct, dynamicStage);
                 if (itineraryError is not null) return Results.Conflict(new { code = itineraryError });
-            }
-            if (newPickupReview is not null && newPickupService is not null &&
-                !await OperationsCommercialReviewEndpoints.TryQueueExwCommercialReviewAsync(
-                    operation, newPickupReview, http, access, db, configuration, ct))
-            {
-                // Preserve the legacy service decision when there is no safely attributable commercial comparison.
-                db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.pricing-review.requested.v1",
-                    JsonSerializer.Serialize(new { caseId = id, operation.Idtra, operation.CompanyId, reviewRequestId = newPickupReview.Id,
-                        serviceId = newPickupService.Id, newPickupService.ServiceCode, newPickupReview.Reason, requestedBy = actor.Value,
-                        requestedAtUtc = newPickupReview.RequestedAtUtc, quoteId = operation.SourceQuoteId, acceptedOptionId = operation.SourceQuoteOptionId })));
             }
             // Synchronize only the Origin POL/POE boundaries in the same transaction.
             // Each later HUB leg retains its own estimates and actual timestamps.

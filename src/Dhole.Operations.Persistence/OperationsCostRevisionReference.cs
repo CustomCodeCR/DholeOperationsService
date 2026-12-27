@@ -465,9 +465,15 @@ public static class OperationsCostRevisionReference
             bool ApplyCost(OperationsQuoteComparison.Row change)
             {
                 var id = change.Field[5..];
-                if (!validChecks.TryGetValue(id, out var check) ||
-                    change.CostValue is { } expected &&
-                    (expected.Actual != check.ActualAmount || !SameCode(expected.CurrencyCode, check.CurrencyCode))) return false;
+                if (!validChecks.TryGetValue(id, out var check)) return false;
+                if (change.CostValue is { } expected)
+                {
+                    if (useAcceptedReference)
+                        check = new OperationsCostCheck { Status = Guid.TryParse(id, out _) ? "CHANGED" : "ADDITIONAL",
+                            ActualAmount = expected.Actual, QuotedAmount = expected.Quoted, CurrencyCode = expected.CurrencyCode };
+                    else if (expected.Actual != check.ActualAmount || !SameCode(expected.CurrencyCode, check.CurrencyCode))
+                        return false;
+                }
                 if (id == UnquotedPickupLine)
                 {
                     if (check.Status != "ADDITIONAL" || check.ActualAmount <= 0 || (!replayAcceptedReference && originalCosts.Any(IsPickup))) return false;

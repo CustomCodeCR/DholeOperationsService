@@ -122,6 +122,6 @@ public static class OperationsTransitCommercialGate
 
     public static async Task<bool> HasLegacyReviewAsync(OperationsDbContext db, Guid caseId, CancellationToken ct) =>
         await db.PricingReviewRequests.AsNoTracking().AnyAsync(x => x.CaseId == caseId &&
-            x.Status != "RESOLVED_NO_PRICE_CHANGE" && x.Status != "RESOLVED_MODIFIED", ct) ||
+            x.Status != "RESOLVED_NO_PRICE_CHANGE" && x.Status != "RESOLVED_MODIFIED" && x.Status != "SUPERSEDED", ct) ||
         await db.CommercialAlerts.AsNoTracking().AnyAsync(x => x.CaseId == caseId && x.Status != "RESOLVED", ct);
 }
