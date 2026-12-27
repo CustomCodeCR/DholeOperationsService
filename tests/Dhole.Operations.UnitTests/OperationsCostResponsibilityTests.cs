@@ -65,4 +65,22 @@ public sealed class OperationsCostResponsibilityTests
         Assert.AreEqual(hub.Id, OperationsCostResponsibility.Resolve(line, [destination, hub], [segment])!.Stage.Id);
     }
 
+    [TestMethod]
+    public void AgentBelongsToOriginOnAMultiLegQuoteAndTransitCannotClaimUnassignedFreight()
+    {
+        var pol = Guid.NewGuid();
+        var connection = Guid.NewGuid();
+        var first = new DynamicRoutingSegment(Guid.NewGuid(), 1, pol, connection, "CN", "PA", "MARITIME", "FCL", false);
+        var second = new DynamicRoutingSegment(Guid.NewGuid(), 2, connection, Guid.NewGuid(), "PA", "CR", "ROAD", "FTL", false);
+        var origin = new OperationsCostResponsibility.Stage(Guid.NewGuid(), Guid.NewGuid(), "ORIGIN", "CN", pol, null, null);
+        var transit = new OperationsCostResponsibility.Stage(Guid.NewGuid(), Guid.NewGuid(), "TRANSIT", "CR", second.ToLocationId, second.Id, null);
+        var agent = new OperationsCommercialSnapshotReader.SnapshotCost(Guid.NewGuid().ToString(), "Agente", null,
+            null, "USD", null, 1, 30, 30, null, "AgentCharge", "PerShipment", null, null, null, null);
+
+        Assert.AreEqual(origin.Id, OperationsCostResponsibility.Resolve(agent, [origin, transit], [first, second])!.Stage.Id);
+        Assert.IsNull(OperationsCostResponsibility.Resolve(agent with
+        {
+            CostDetailType = "Freight", FromLocationId = connection, ToLocationId = second.ToLocationId
+        }, [origin, transit], [first, second]));
+    }
 }

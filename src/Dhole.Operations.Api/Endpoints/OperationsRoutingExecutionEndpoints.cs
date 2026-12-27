@@ -14,7 +14,7 @@ namespace Dhole.Operations.Api.Endpoints;
 public static class OperationsRoutingExecutionEndpoints
 {
     public sealed record StageCommand(long ExpectedCaseVersion, long ExpectedStageVersion, Guid RequestId,
-        string Action, string? RuleCode = null, string? Evidence = null, DateTimeOffset? ActualAt = null, Guid? UserId = null);
+        string Action, string? RuleCode = null, string? Evidence = null, DateTimeOffset? ActualAt = null, Guid? UserId = null, bool Completed = true);
     private static bool Has(HttpContext http,string scope) => OperationsCaseAccess.HasScope(http.User,scope);
     internal static async Task<bool> CanPlanAsync(HttpContext http, OperationsDbContext db, OperationsCase operation,
         OperationsCaseAccess access,CancellationToken ct)
@@ -151,12 +151,13 @@ public static class OperationsRoutingExecutionEndpoints
     {
         var checks = ReadChecks(stage);
         if (stage.Status is not ("READY" or "IN_PROGRESS")) return checks;
-        var pending = checks.Where(c => !c.TransitionOnly && !c.RequiresActual && !c.CompletedBy.HasValue)
+        var pending = checks.Where(c => !c.TransitionOnly && !c.CompletedBy.HasValue)
             .Select(c => c.Code).ToArray();
-        var tasks = await db.CaseTasks.AsNoTracking().Where(t => t.CaseId == stage.CaseId &&
+        var completedTasks = await db.CaseTasks.AsNoTracking().Where(t => t.CaseId == stage.CaseId &&
             t.CaseStageId == stage.Id && (t.OwnerTeamId == null || t.OwnerTeamId == stage.TeamId) &&
             t.RuleCode != null && pending.Contains(t.RuleCode) && t.Status == "COMPLETED" && t.CompletedAtUtc.HasValue)
-            .ToDictionaryAsync(t => t.RuleCode!, ct);
+            .OrderByDescending(t => t.CompletedAtUtc).ThenBy(t => t.Id).ToArrayAsync(ct);
+        var tasks = completedTasks.DistinctBy(t => t.RuleCode).ToDictionary(t => t.RuleCode!);
         var plan = JsonSerializer.Deserialize<DynamicRoutingStage>(stage.PlanJson);
         var now = DateTimeOffset.UtcNow;
         var arrival = plan?.LegId is Guid legId && stage.Kind is ("TRANSIT" or "REGIONAL")
@@ -191,14 +192,15 @@ public static class OperationsRoutingExecutionEndpoints
         {
             if (originFacts.TryGetValue(check.Code, out var complete))
                 return check with { Automatic = true, Evidence = null,
-                    CompletedBy = complete ? check.CompletedBy ?? Guid.Empty : null,
-                    CompletedAt = complete ? check.CompletedAt : null };
+                    CompletedBy = complete ? check.CompletedBy ?? tasks.GetValueOrDefault(check.Code)?.CompletedBy ?? Guid.Empty : null,
+                    CompletedAt = complete ? check.CompletedAt ?? tasks.GetValueOrDefault(check.Code)?.CompletedAtUtc : null };
             if (check.CompletedBy.HasValue) return check;
             if (check.Code is ("ROUTE_ARRIVAL" or "TRANSIT_TRACKING") && arrival.HasValue)
-                return check with { CompletedBy = Guid.Empty, CompletedAt = arrival,
+                return check with { Automatic = true, CompletedBy = Guid.Empty, CompletedAt = arrival,
                     ActualAt = check.RequiresActual ? arrival : null, Evidence = "ITINERARY_ACTUAL_ARRIVAL" };
+            if (check.Code == "ROUTE_ARRIVAL") return check with { Automatic = true };
             return tasks.TryGetValue(check.Code, out var task)
-                ? check with { CompletedBy = task.CompletedBy ?? Guid.Empty, CompletedAt = task.CompletedAtUtc,
+                ? check with { Automatic = task.CompletionSource == "AUTOMATIC", CompletedBy = task.CompletedBy ?? Guid.Empty, CompletedAt = task.CompletedAtUtc,
                     Evidence = "OPERATIONAL_CHECKLIST:" + task.Id.ToString("D") }
                 : check;
         }).ToArray();
@@ -268,7 +270,7 @@ public static class OperationsRoutingExecutionEndpoints
                 input.Action=="ADVANCE" && !CanTransfer(http,stage)) return Results.Forbid();
             if(input.Action=="ADVANCE" && stage.TransferRequestId==input.RequestId)
                 return Results.Ok(new {caseId=id,caseVersion=operation.Version,stageVersion=stage.Version,duplicate=true});
-            if(input.Action=="CHECK" && ReadChecks(stage).Any(c=>c.Code==input.RuleCode && c.CompletedBy==actor &&
+            if(input.Action=="CHECK" && input.Completed && ReadChecks(stage).Any(c=>c.Code==input.RuleCode && c.CompletedBy==actor &&
                 c.Evidence==input.Evidence?.Trim() && c.ActualAt==input.ActualAt))
                 return Results.Ok(new {caseId=id,caseVersion=operation.Version,stageVersion=stage.Version,duplicate=true});
             if(operation.Status is "CANCELLED" or "COMPLETED" || route.State!="ACTIVE" || stage.Status is not ("READY" or "IN_PROGRESS"))
@@ -280,6 +282,7 @@ public static class OperationsRoutingExecutionEndpoints
                 (stage.TeamId is not Guid stageTeam || !await OperationsRoutingExecutionStore.TeamsValidAsync(db,operation.CompanyId,[stageTeam],ct)))
                 return Results.Conflict(new {code="ROUTING_PLAN_REVIEW_REQUIRED"});
             var checks=ReadChecks(stage);
+            RoutingExecutionCheck? previousCheck = null;
             var now=DateTimeOffset.UtcNow;
             if(input.Action=="ASSIGN")
             {
@@ -299,11 +302,17 @@ public static class OperationsRoutingExecutionEndpoints
                 var index=Array.FindIndex(checks,c=>c.Code==input.RuleCode);
                 if(index<0 || effective[index].Automatic || checks[index].TransitionOnly || checks[index].Code == OperationsRoutingExecutionPolicy.LocalExecution ||
                     stage.Kind is ("HUB" or "DESTINATION") && checks[index].Code is ("DELIVERY" or "DESTINATION_FTL_TER_12") ||
-                    string.IsNullOrWhiteSpace(input.Evidence) ||
-                    checks[index].RequiresActual && (input.ActualAt is null || input.ActualAt>now))
+                    input.Completed && (string.IsNullOrWhiteSpace(input.Evidence) ||
+                    checks[index].RequiresActual && (input.ActualAt is null || input.ActualAt>now)))
                     return Results.BadRequest(new {code="ROUTING_CHECKLIST_EVIDENCE_REQUIRED"});
-                if(checks[index].CompletedBy is not null) return Results.Conflict(new {code="ROUTING_CHECK_ALREADY_COMPLETED"});
-                checks[index]=checks[index] with { Evidence=input.Evidence.Trim(),CompletedBy=actor,CompletedAt=now,ActualAt=input.ActualAt };
+                if (input.Completed && effective[index].CompletedBy is not null)
+                    return Results.Conflict(new {code="ROUTING_CHECK_ALREADY_COMPLETED"});
+                if (!input.Completed && (checks[index].CompletedBy is null || checks[index].CompletedBy == Guid.Empty))
+                    return Results.Conflict(new {code="ROUTING_CHECK_NOT_MANUALLY_COMPLETED"});
+                previousCheck = checks[index];
+                checks[index] = input.Completed
+                    ? checks[index] with { Evidence=input.Evidence!.Trim(),CompletedBy=actor,CompletedAt=now,ActualAt=input.ActualAt }
+                    : checks[index] with { Evidence=null,CompletedBy=null,CompletedAt=null,ActualAt=null };
                 stage.ChecklistJson=JsonSerializer.Serialize(checks);
                 stage.Status = "IN_PROGRESS";
             }
@@ -343,8 +352,9 @@ public static class OperationsRoutingExecutionEndpoints
                     await http.RequestServices.GetRequiredService<AssignStageHandler>().HandleAsync(new(id, finance, actor.Value), ct);
             }
             stage.Version++; route.Version++;
-            OperationsAuditWriter.Case(db,id,stage.Id,actor.Value,"operations.routing.stage."+input.Action.ToLowerInvariant(),null,
-                new {routingStageId=stage.Id,stage.PlanStageId,stage.TeamId,stage.AssigneeId,stage.Status,input.RequestId,input.RuleCode,stage.Version});
+            OperationsAuditWriter.Case(db,id,stage.Id,actor.Value,"operations.routing.stage."+input.Action.ToLowerInvariant(),previousCheck,
+                new {routingStageId=stage.Id,stage.PlanStageId,stage.TeamId,stage.AssigneeId,stage.Status,input.RequestId,input.RuleCode,stage.Version,
+                    check = input.Action == "CHECK" ? checks.FirstOrDefault(check => check.Code == input.RuleCode) : null });
             await OperationsWorkflow2027Endpoints.Changed(db,operation,ct);
             await tx.CommitAsync(ct);
             return Results.Ok(new {caseId=id,caseVersion=operation.Version,stageVersion=stage.Version,state=stage.Status,routeState=route.State});
