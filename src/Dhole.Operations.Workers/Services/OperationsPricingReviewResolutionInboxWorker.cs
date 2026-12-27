@@ -853,6 +853,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                 if (missing.Count > 0)
                 {
                     var lineIds = missing.Keys.ToArray();
+                    var publishedCosts = decision.Costs!.ToDictionary(cost => cost.LineId.ToString("D"), StringComparer.OrdinalIgnoreCase);
                     var historicalChecks = await db.Set<OperationsCostCheck>().AsNoTracking()
                         .Where(x => x.CaseId == operation.Id && x.SnapshotId == snapshot.Id &&
                             x.CommercialRevision < revision && lineIds.Contains(x.LineId))
@@ -860,9 +861,10 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                     foreach (var check in historicalChecks.DistinctBy(x => x.LineId))
                     {
                         if (!newCosts.TryGetValue(check.LineId, out var acceptedCost) || acceptedCost.CostAmount is not decimal amount ||
+                            !publishedCosts.TryGetValue(check.LineId, out var published) ||
                             await OperationsCostRevisionReference.LoadAsync(db, operation.Id, ct, check.CommercialRevision) is not { } historical ||
                             !OperationsCostRevisionReference.MatchesHistoricalCostCheck(check, historical.SnapshotJson,
-                                referenceJson!, acceptedCost, missing[check.LineId])) continue;
+                                referenceJson!, acceptedCost, published, missing[check.LineId])) continue;
                         var next = (OperationsCostCheck)db.Entry(check).CurrentValues.ToObject();
                         next.Id = Guid.NewGuid();
                         next.CommercialRevision = revision;

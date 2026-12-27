@@ -204,16 +204,18 @@ public static class OperationsCostRevisionReference
         string.Equals(original.SourceCostId, accepted.SourceCostId, StringComparison.OrdinalIgnoreCase);
 
     public static bool MatchesHistoricalCostCheck(OperationsCostCheck check, string historicalSnapshot,
-        string acceptedSnapshot, OperationsCommercialSnapshotReader.SnapshotCost accepted, OperationsQuoteComparison.CostValue requested)
+        string acceptedSnapshot, OperationsCommercialSnapshotReader.SnapshotCost accepted, SavedCost published,
+        OperationsQuoteComparison.CostValue requested)
     {
-        if (check.Status is not ("CHANGED" or "MATCH") || check.ActualAmount != requested.Actual ||
-            accepted.CostAmount != check.ActualAmount || !SameCode(check.CurrencyCode, requested.CurrencyCode) ||
-            !SameCode(check.CurrencyCode, accepted.CurrencyCode)) return false;
+        if (!SameCode(published.LineId.ToString("D"), check.LineId) ||
+            check.Status is not ("CHANGED" or "MATCH") || check.ActualAmount != requested.Actual ||
+            accepted.CostAmount != check.ActualAmount || !SameCurrency(check.CurrencyCode, published) ||
+            !SameCurrency(requested.CurrencyCode, published) || !SameCurrency(accepted.CurrencyCode, published)) return false;
         var previous = OperationsCommercialSnapshotReader.Costs(historicalSnapshot, false)
             .Where(line => SameCode(line.Id, check.LineId)).ToArray();
         return previous is [var original] && original.CostAmount == check.QuotedAmount &&
             SameCode(original.CurrencyCode, check.CurrencyCode) && original.Quantity == accepted.Quantity &&
-            SameCostIdentity(original, accepted) &&
+            SameCostIdentity(original with { ServiceId = original.ServiceId ?? accepted.ServiceId }, accepted) &&
             (!SameCode(original.ChargeBasis, "PerContainer") || SameCostEquipment(historicalSnapshot, acceptedSnapshot));
     }
 
