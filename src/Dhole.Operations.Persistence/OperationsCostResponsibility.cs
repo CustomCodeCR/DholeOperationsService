@@ -80,73 +80,53 @@ public static class OperationsCostResponsibility
         row.Quantity is > 0m && !string.IsNullOrWhiteSpace(row.CurrencyCode) &&
         !string.IsNullOrWhiteSpace(row.ChargeBasis);
 
-    public static Assignment? Resolve(OperationsCommercialSnapshotReader.SnapshotCost line,
-        IReadOnlyList<Stage> stages, IReadOnlyList<DynamicRoutingSegment> segments)
-    {
-        var category = line.CostDetailType?.ToUpperInvariant();
-        var freight = category is "FREIGHT" or "FLETE";
-        var inland = category == "INLANDTRANSPORT";
-        var role = line.PortRole?.ToUpperInvariant();
-        var kind = OperationsCostRevisionReference.IsPickup(line) ? "ORIGIN" : category switch
+    public static string? Area(OperationsCommercialSnapshotReader.SnapshotCost line) =>
+        (line.CommercialCategory ?? line.CostDetailType)?.Trim().ToUpperInvariant() switch
         {
-            "ORIGINCHARGE" or "AGENTCHARGE" or "PICKUP" or "PICKUPCHARGE" => "ORIGIN",
-            "DESTINATIONCHARGE" or "DELIVERY" or "DELIVERYCHARGE" => "DESTINATION",
-            _ => role switch { "POL" => "ORIGIN", "POD" => "DESTINATION", _ => null }
+            "AGENTCHARGE" or "7" or "ORIGINCHARGE" or "2" or "FREIGHT" or "1" or
+                "PICKUP" or "PICKUPCHARGE" or "PICKUP_ORIGIN" => "ORIGIN",
+            "DESTINATIONCHARGE" or "3" or "DELIVERY" or "DELIVERYCHARGE" or "DELIVERY_DESTINATION" => "DESTINATION",
+            _ => null
         };
-        var possible = stages.ToArray();
-        var linked = possible.Where(s => s.Kind == "HUB" &&
-            (line.ServiceId.HasValue && s.ServiceId == line.ServiceId || line.LocationId.HasValue && s.LocationId == line.LocationId)).ToArray();
-        var legs = segments.Where(s => (!line.FromLocationId.HasValue || s.FromLocationId == line.FromLocationId) &&
-            (!line.ToLocationId.HasValue || s.ToLocationId == line.ToLocationId)).ToArray();
-        DynamicRoutingSegment? segment = legs.Length == 1 ? legs[0] : null;
-        var destination = possible.Where(s => s.Kind == "DESTINATION").ToArray();
-        var portOfEntryCost = role == "POE" && kind is null && !freight;
-        var localDestination = destination.Where(s => s.LocationId.HasValue &&
-            (s.LocationId == line.ToLocationId || (kind == "DESTINATION" && role is ("POE" or null or "ANY") || portOfEntryCost) &&
-                segments.Any(leg => s.Country is not null && leg.ToCountry == s.Country && leg.ToLocationId == line.LocationId &&
-                    (leg.Id == s.SegmentId || leg.ToLocationId == s.LocationId ||
-                        s.SegmentId is null && destination.Count(other => other.Country == s.Country) == 1)))).ToArray();
-        var verifiedDestination = linked.Length == 0 && localDestination.Length == 1 &&
-            (kind == "DESTINATION" || portOfEntryCost ||
-                inland && line.FromLocationId.HasValue && (segment is null || segment.FromCountry == segment.ToCountry) &&
-                segments.Any(leg => leg.ToLocationId == line.FromLocationId && leg.ToCountry == localDestination[0].Country));
-        if (!verifiedDestination && segments.Count > 0 && (line.FromLocationId.HasValue || line.ToLocationId.HasValue) && legs.Length == 0) return null;
-        var locationMatches = possible.Where(s => line.LocationId.HasValue && s.LocationId == line.LocationId).ToArray();
-        if (linked.Length > 0)
+
+    public static Assignment? Resolve(OperationsCommercialSnapshotReader.SnapshotCost line,
+        IReadOnlyList<Stage> stages, IReadOnlyList<DynamicRoutingSegment> segments) =>
+        Resolve(line, stages, segments, out _);
+
+    public static Assignment? Resolve(OperationsCommercialSnapshotReader.SnapshotCost line,
+        IReadOnlyList<Stage> stages, IReadOnlyList<DynamicRoutingSegment> segments, out bool ambiguous)
+    {
+        ambiguous = false;
+        var area = Area(line);
+        if (area is null) return null;
+        var possible = stages.Where(s => s.Kind == area).ToArray();
+        var hasEndpoints = line.FromLocationId.HasValue || line.ToLocationId.HasValue;
+        var legs = hasEndpoints ? segments.Where(s =>
+            (!line.FromLocationId.HasValue || s.FromLocationId == line.FromLocationId) &&
+            (!line.ToLocationId.HasValue || s.ToLocationId == line.ToLocationId)).ToArray() : [];
+        var endpoint = area == "ORIGIN" ? line.FromLocationId : line.ToLocationId;
+        var hubs = stages.Where(s => s.Kind == "HUB").ToArray();
+        var locations = possible.Concat(hubs).ToArray();
+        var locationMatches = locations.Where(s => line.LocationId.HasValue && s.LocationId == line.LocationId).ToArray();
+        var endpointMatches = locations.Where(s => endpoint.HasValue && s.LocationId == endpoint).ToArray();
+        var routeMatches = locationMatches.Length > 0 ? locationMatches : endpointMatches;
+        if (routeMatches.Length == 0 && legs.Length == 1)
+            routeMatches = locations.Where(s => s.SegmentId == legs[0].Id).ToArray();
+
+        var serviceMatches = hubs.Where(s => line.ServiceId.HasValue && s.ServiceId == line.ServiceId).ToArray();
+        if (serviceMatches.Length > 0)
         {
-            possible = line.LocationId.HasValue ? linked.Where(s => s.LocationId == line.LocationId).ToArray() : linked;
-            if (segment is not null && line.FromLocationId.HasValue && line.ToLocationId.HasValue)
-                possible = possible.Where(s => s.SegmentId == segment.Id || s.LocationId == segment.FromLocationId).ToArray();
+            possible = routeMatches.Length > 0 ? serviceMatches.Intersect(routeMatches).ToArray() : serviceMatches;
+            ambiguous = possible.Length == 0;
         }
-        else if (verifiedDestination) possible = localDestination;
-        else if (kind is not null) possible = possible.Where(s => s.Kind == kind &&
-            (line.LocationId is null || s.LocationId is null || s.LocationId == line.LocationId)).ToArray();
-        else if (locationMatches.Length > 0 && !freight && !inland) possible = locationMatches.Where(s => s.Kind is "ORIGIN" or "HUB" or "DESTINATION").ToArray();
-        else if ((freight && (segment is not null || segments.Count <= 1)) ||
-            (inland && segment is not null && line.FromLocationId.HasValue && line.ToLocationId.HasValue))
-        {
-            var departures = possible.Where(s => segment is not null && s.Kind == "ORIGIN" && s.LocationId == segment.FromLocationId).ToArray();
-            if (departures.Length > 0) possible = departures;
-            else if (segment is not null && possible.Where(s => s.Kind == "HUB" &&
-                s.LocationId == segment.FromLocationId).ToArray() is { Length: > 0 } hubs)
-                possible = hubs;
-            else if (possible.Where(s => s.Kind == "ORIGIN" &&
-                (s.LocationId is null || segment is null)).ToArray() is [var legacy] &&
-                (segment is null || segment.Sequence == 1)) possible = [legacy];
-            else possible = possible.Where(s => s.SegmentId == segment?.Id && inland &&
-                s.Kind == "DESTINATION" && segment?.FromCountry == segment?.ToCountry).ToArray();
-        }
-        else return null;
+        else if (routeMatches.Length > 0) possible = routeMatches;
+        else if (possible.Length > 1) { ambiguous = true; return null; }
+
+        possible = possible.DistinctBy(s => (s.Id, s.SegmentId)).ToArray();
+        if (possible.Length > 1) ambiguous = true;
         if (possible is not [var stage]) return null;
-        segment ??= segments.SingleOrDefault(x => x.Id == stage.SegmentId);
-        if (segment is null)
-        {
-            var adjacent = segments.Where(x => stage.Kind == "ORIGIN" ? x.FromLocationId == stage.LocationId || stage.LocationId is null && x.Sequence == 1 :
-                x.ToLocationId == stage.LocationId).ToArray();
-            if (adjacent is [var only]) segment = only;
-        }
-        var label = segment is null ? (freight ? "Tramo principal" : "Tramo local") :
-            $"{segment.FromCountry} → {segment.ToCountry} · Tramo {segment.Sequence}";
+        var segment = legs.Length == 1 ? legs[0] : segments.FirstOrDefault(s => s.Id == stage.SegmentId);
+        var label = segment is null ? "Tramo local" : $"{segment.FromCountry} → {segment.ToCountry} · Tramo {segment.Sequence}";
         return new(stage, segment?.Id, label, line.ServiceName ?? line.CostDetailType ?? "Servicio por identificar", line.ServiceId);
     }
 }

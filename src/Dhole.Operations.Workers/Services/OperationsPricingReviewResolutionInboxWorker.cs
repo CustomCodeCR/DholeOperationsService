@@ -366,7 +366,8 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                         "operations.pricing-review.started", new { status = "PENDING_PRICING" },
                         new { reviewId = discrepancy.Id, discrepancy.Status, discrepancy.AmendmentVersion });
                     db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
-                        JsonSerializer.Serialize(new { caseId = operation.Id, version = operation.Version })));
+                        JsonSerializer.Serialize(new { caseId = operation.Id, version = operation.Version,
+                            costOnly = OperationsQuoteComparison.IsCostOnlyDifferences(discrepancy.DifferencesJson) })));
                 }
             }
             else if (decision.RequestAction && decision.Status == "CORRECTION_REQUESTED")
@@ -401,7 +402,8 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                     "operations.pricing-review.resolved", null, new { reviewId = discrepancy.Id, decision.Status, decision.Version, decision.DecisionReason });
                 db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.pricing-review.resolved.v1",
                     JsonSerializer.Serialize(new { caseId = operation.Id, reviewId = discrepancy.Id,
-                        discrepancy.Status, version = operation.Version })));
+                        discrepancy.Status, version = operation.Version,
+                        costOnly = OperationsQuoteComparison.IsCostOnlyDifferences(discrepancy.DifferencesJson) })));
             }
         }
         else if (eventType is RevisionSavedEvent or StartedEvent)
@@ -525,7 +527,8 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                     payload = new { caseId = operation.Id, route = $"/operations/cases/{operation.Id:D}" }
                 })));
         db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
-            JsonSerializer.Serialize(new { caseId = operation.Id, version = operation.Version })));
+            JsonSerializer.Serialize(new { caseId = operation.Id, version = operation.Version,
+                costOnly = OperationsQuoteComparison.IsCostOnlyDifferences(review.DifferencesJson) })));
     }
 
     private async Task ReopenFieldsAsync(OperationsDbContext db, OperationsCase operation,
@@ -580,7 +583,8 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
         operation.Version++;
         operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
         db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
-            JsonSerializer.Serialize(new { caseId = operation.Id, version = operation.Version })));
+            JsonSerializer.Serialize(new { caseId = operation.Id, version = operation.Version,
+                costOnly = OperationsQuoteComparison.IsCostOnlyDifferences(review.DifferencesJson) })));
         EnqueueResult(db, review, decision, false, reason, "APPLY", evidence, reopened);
     }
 
@@ -691,7 +695,8 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
             new { reviewId = review.Id, decision.Status, decision.Version, fields, resolutions, reason,
                 decision.DecidedBy, decision.DecidedAtUtc });
         db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.pricing-review.resolved.v1",
-            JsonSerializer.Serialize(new { caseId = operation.Id, reviewId = review.Id, review.Status, version = operation.Version })));
+            JsonSerializer.Serialize(new { caseId = operation.Id, reviewId = review.Id, review.Status, version = operation.Version,
+                costOnly = OperationsQuoteComparison.IsCostOnlyDifferences(review.DifferencesJson) })));
         EnqueueResult(db, review, decision, closed, reason, decision.Status, evidence, resolutions);
     }
 
@@ -939,9 +944,11 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
             new { reviewId = discrepancy.Id, savedRevision = revision, matched, closed, decision.Version, reconciled });
         db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.pricing-review.resolved.v1",
             JsonSerializer.Serialize(new { caseId = operation.Id, reviewId = discrepancy.Id,
-                discrepancy.Status, version = operation.Version })));
+                discrepancy.Status, version = operation.Version,
+                costOnly = OperationsQuoteComparison.IsCostOnlyDifferences(discrepancy.DifferencesJson) })));
         db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
-            JsonSerializer.Serialize(new { caseId = operation.Id, version = operation.Version })));
+            JsonSerializer.Serialize(new { caseId = operation.Id, version = operation.Version,
+                costOnly = OperationsQuoteComparison.IsCostOnlyDifferences(discrepancy.DifferencesJson) })));
         EnqueueResult(db, discrepancy, decision, closed, reason, "RESOLVED_MODIFIED", evidence, reconciled);
     }
 

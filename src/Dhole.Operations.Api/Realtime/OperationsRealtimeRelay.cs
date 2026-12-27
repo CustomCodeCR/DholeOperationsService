@@ -42,7 +42,7 @@ public sealed class OperationsRealtimeRelay(
                     company = await db.Cases.AsNoTracking().Where(c => c.Id == caseId)
                         .Select(c => (Guid?)c.CompanyId).SingleOrDefaultAsync(stoppingToken);
                     foreach (var subscription in subscriptions.ForCase(caseId))
-                        await DeliverAsync(subscription, eventId, true, stoppingToken, projection.Version, type.GetString());
+                        await DeliverAsync(subscription, eventId, true, stoppingToken, projection.Version, type.GetString(), projection.CostOnly);
                 }
                 else if (projection.TeamId is Guid teamId)
                 {
@@ -107,7 +107,7 @@ public sealed class OperationsRealtimeRelay(
     }
 
     private async Task DeliverAsync(OperationsRealtimeSubscriptions.Subscription subscription, Guid eventId,
-        bool notifyChange, CancellationToken ct, long? version = null, string? eventName = null)
+        bool notifyChange, CancellationToken ct, long? version = null, string? eventName = null, bool costOnly = false)
     {
         try
         {
@@ -123,7 +123,7 @@ public sealed class OperationsRealtimeRelay(
             }
             if (notifyChange && subscriptions.IsCurrent(subscription))
                 await hub.Clients.Client(subscription.ConnectionId)
-                    .SendAsync("operationsChanged", new { eventId, eventName = "operations.changed", sourceEventName = eventName, caseId = subscription.CaseId, version }, ct);
+                    .SendAsync("operationsChanged", new { eventId, eventName = "operations.changed", sourceEventName = eventName, caseId = subscription.CaseId, version, costOnly }, ct);
         }
         catch (Exception error) when (!ct.IsCancellationRequested)
         {

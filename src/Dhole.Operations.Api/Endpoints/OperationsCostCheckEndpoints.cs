@@ -39,17 +39,20 @@ public static class OperationsCostCheckEndpoints
 
     public static void Map(RouteGroupBuilder api)
     {
-        api.MapGet("/cases/{id:guid}/commercial/cost-checks", async (Guid id, HttpContext http,
+        api.MapGet("/cases/{id:guid}/commercial/cost-checks", async (Guid id, string? lineIds, HttpContext http,
             OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
         {
             if (!HasRead(http) || !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
             var operation = await db.Cases.AsNoTracking().SingleOrDefaultAsync(c => c.Id == id, ct);
             if (operation is null) return Results.NotFound();
             var snapshot = await OperationsCostRevisionReference.LoadAsync(db, id, ct);
-            if (snapshot is null) return Results.Ok(new { caseId = id, state = "NO_SNAPSHOT", items = Array.Empty<object>() });
+            if (snapshot is null) return Results.Ok(new { caseId = id, version = operation.Version, state = "NO_SNAPSHOT", items = Array.Empty<object>() });
             var eligible = await OperationsCostRevisionReference.HasUnambiguousAllocationAsync(db, operation, snapshot, ct);
             var route = await OperationsCostAccess.LoadAsync(db, operation, http, access, ct);
             var areas = eligible ? AreasFor(route.Stages) : new Dictionary<string, Guid>();
+            var selected = lineIds?.Split(',').ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (selected is not null && (selected.Count > 100 || selected.Any(key => !Guid.TryParse(key, out _))))
+                return Results.BadRequest(new { code = "OPERATIONS_COST_LINE_INVALID" });
             var checks = await db.Set<OperationsCostCheck>().AsNoTracking().Where(x => x.CaseId == id &&
                 x.SnapshotId == snapshot.Id && x.CommercialRevision == snapshot.CommercialRevision).ToDictionaryAsync(x => x.LineId, ct);
             var lines = OperationsCommercialSnapshotReader.Costs(snapshot.SnapshotJson, false);
@@ -77,10 +80,11 @@ public static class OperationsCostCheckEndpoints
             foreach (var review in reviews.Where(x => x.Status == "REVIEWING"))
                 corrections[review.Id] = await OperationsReviewCorrections.PendingAsync(db, review, ct);
             var evidence = reviews.Select(x => (Review: x, Rows: ReadEvidence(x))).ToArray();
-            var items = lines.GroupBy(x => x.Id).Where(g => g.Count() == 1).Select(g => g.Single()).Select(row =>
+            var items = lines.GroupBy(x => x.Id).Where(g => g.Count() == 1).Select(g => g.Single())
+                .Where(row => selected == null || selected.Contains(row.Id)).Select(row =>
             {
                 checks.TryGetValue(row.Id, out var check);
-                var assignment = OperationsCostResponsibility.Resolve(row, route.Stages, route.Segments);
+                var assignment = OperationsCostResponsibility.Resolve(row, route.Stages, route.Segments, out var ambiguous);
                 var stage = assignment?.Stage;
                 var review = check is null ? null : evidence.FirstOrDefault(x => x.Rows.Any(r =>
                     r.Field == "cost:" + row.Id && r.CostValue is { } value &&
@@ -98,7 +102,7 @@ public static class OperationsCostCheckEndpoints
                 var history = checkedLines[row.Id];
                 var confirmed = check?.Status == "MATCH" || acceptedDifference ? check?.ActualAmount :
                     history.FirstOrDefault(x => x.Status == "MATCH")?.ActualAmount;
-                return new { lineId = row.Id, area = stage?.Kind, stageId = stage?.Id, country = stage?.Country,
+                return new { lineId = row.Id, area = OperationsCostResponsibility.Area(row), ambiguous, stageKind = stage?.Kind, stageId = stage?.Id, country = stage?.Country,
                     teamId = stage?.TeamId, team = stage?.Team, segmentId = assignment?.SegmentId, segment = assignment?.Segment,
                     serviceId = assignment?.ServiceId, service = assignment?.Service ?? row.ServiceName ?? row.CostDetailType,
                     canValidate = eligible && OperationsCostResponsibility.ValidLine(row) && stage?.CanValidate == true &&
@@ -119,14 +123,15 @@ public static class OperationsCostCheckEndpoints
                 areas.ContainsKey("ORIGIN");
             var additionalAreas = eligible && HasWrite(http) && operation.Status is not ("CANCELLED" or "COMPLETED")
                 ? areas.Keys.OrderBy(x => x).ToArray() : Array.Empty<string>();
-            var additionalCosts = checks.Values.Where(x => x.Status == "ADDITIONAL" && x.ExtraDescription != null)
+            var additionalCosts = checks.Values.Where(x => x.Status == "ADDITIONAL" && x.ExtraDescription != null &&
+                (selected == null || selected.Contains(x.LineId)))
                 .OrderBy(x => x.CheckedAtUtc).Select(x => new { lineId = x.LineId, description = x.ExtraDescription,
                     supplierName = x.ExtraSupplierName, area = x.ExtraArea, chargeBasis = x.ExtraChargeBasis,
                     quantity = x.ExtraQuantity, unitCost = x.ExtraUnitCost, amount = x.ActualAmount, x.CurrencyCode,
                     sourceCostId = x.ExtraSourceCostId, costDetailType = x.ExtraCostDetailType,
                     x.Reason, x.CheckedAtUtc, canEdit = x.ExtraArea != null && areas.TryGetValue(x.ExtraArea, out var owner) &&
                         (!x.StageId.HasValue || x.StageId == owner) }).ToArray();
-            return Results.Ok(new { caseId = id, snapshotId = snapshot.Id, snapshot.CommercialRevision,
+            return Results.Ok(new { caseId = id, operation.Version, snapshotId = snapshot.Id, snapshot.CommercialRevision,
                 state = eligible ? "AVAILABLE" : "ALLOCATION_REVIEW_REQUIRED", items, canAddPickup, additionalAreas, additionalCosts,
                 pickup = pickup is null ? null : new { amount = pickup.ActualAmount, pickup.CurrencyCode, pickup.Reason } });
         });
@@ -177,7 +182,7 @@ public static class OperationsCostCheckEndpoints
             OperationsAuditWriter.Case(db, id, auditStage, actor.Value, "operations.pickup-cost.recorded", null,
                 new { snapshotId = snapshot.Id, snapshot.CommercialRevision, check.ActualAmount, check.CurrencyCode, check.Reason });
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
-                JsonSerializer.Serialize(new { caseId = id, version = operation.Version })));
+                JsonSerializer.Serialize(new { caseId = id, version = operation.Version, costOnly = true })));
             try { await db.SaveChangesAsync(ct); }
             catch (DbUpdateException) { return Results.Conflict(new { code = "OPERATIONS_COST_CONCURRENT_UPDATE" }); }
             await tx.CommitAsync(ct);
@@ -272,7 +277,7 @@ public static class OperationsCostCheckEndpoints
                 new { snapshotId = snapshot.Id, snapshot.CommercialRevision, area = assignment.Stage.Kind, stageId, actorName = OperationsDiscrepancyDecisions.ActorName(http.User), assignment.Stage.TeamId, assignment.Stage.Country, assignment.SegmentId, assignment.ServiceId, check.LineId, check.Status, check.CurrencyCode,
                     check.QuotedAmount, check.ActualAmount, check.Difference, check.Reason, SupplierName = supplier });
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
-                JsonSerializer.Serialize(new { caseId = id, version = operation.Version })));
+                JsonSerializer.Serialize(new { caseId = id, version = operation.Version, costOnly = true })));
             try
             {
                 await db.SaveChangesAsync(ct);
@@ -375,7 +380,7 @@ public static class OperationsCostCheckEndpoints
                 check.ExtraSourceCostId, check.ExtraCostDetailType,
                 check.ActualAmount, check.Reason });
         db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
-            JsonSerializer.Serialize(new { caseId, version = operation.Version })));
+            JsonSerializer.Serialize(new { caseId, version = operation.Version, costOnly = true })));
         try
         {
             await db.SaveChangesAsync(ct);
