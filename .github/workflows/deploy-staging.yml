@@ -255,10 +255,10 @@ jobs:
             'applied', coalesce(evidence_json::jsonb->'pricingApplications', '{}'::jsonb),
             'decided', coalesce(evidence_json::jsonb->'pricingDecisions', '[]'::jsonb),
             'amendment', coalesce((evidence_json::jsonb->>'amendmentVersion')::int, 0),
-            'weights', coalesce((SELECT jsonb_object_agg(row->'EquipmentAfter'->>'Id', row->'EquipmentAfter'->'GrossKg')
-              FROM jsonb_array_elements(coalesce(evidence_json::jsonb->'rows', '[]'::jsonb)) row
-              WHERE row->>'Field' LIKE 'equipment-unit:%'
-                AND (row->'EquipmentAfter'->>'GrossKg')::numeric > 0), '{}'::jsonb)
+            'weights', coalesce((SELECT jsonb_object_agg(unit.value->'EquipmentAfter'->>'Id', unit.value->'EquipmentAfter'->'GrossKg')
+              FROM jsonb_array_elements(coalesce(evidence_json::jsonb->'rows', '[]'::jsonb)) AS unit(value)
+              WHERE unit.value->>'Field' LIKE 'equipment-unit:%'
+                AND (unit.value->'EquipmentAfter'->>'GrossKg')::numeric > 0), '{}'::jsonb)
           )
           FROM pricing.pricing_operations_review_requests
           WHERE id = '7d472092-5843-4a14-865a-134667645d8f'
