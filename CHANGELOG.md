@@ -1,3 +1,7 @@
+## [1.43.17] - 2026-12-27
+
+- Identifica POL, POE, HUB y POD en el plan de instancias operativas.
+
 ## [1.43.16] - 2026-12-27
 
 - Guarda y recupera el proveedor informado al registrar diferencias de costo.
