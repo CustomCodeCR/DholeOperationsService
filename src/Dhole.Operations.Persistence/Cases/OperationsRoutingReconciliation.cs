@@ -91,10 +91,10 @@ public static class OperationsRoutingReconciliation
             (route.State == "PREPARED" ? saved.All(row => row.Status == "PENDING") : executing is [_]);
         if (missingDestination)
         {
-            const string finding = "RUTA_INCOMPLETA";
-            if (!apply) return Result(finding, finding, ["MISSING_DESTINATION_SUFFIX"]);
+            const string suffixFinding = "RUTA_INCOMPLETA";
+            if (!apply) return Result(suffixFinding, suffixFinding, ["MISSING_DESTINATION_SUFFIX"]);
             if (!await OperationsRoutingExecutionStore.TeamsValidAsync(db, operation.CompanyId, [proposed[^1].TeamId!.Value], ct))
-                return Result(finding, "REVISION_POR_PROGRESO", ["ROUTING_TEAM_REVIEW_REQUIRED"]);
+                return Result(suffixFinding, "REVISION_POR_PROGRESO", ["ROUTING_TEAM_REVIEW_REQUIRED"]);
             OperationsRoutingExecutionStore.AddStages(db, operation, [proposed[^1]], planned.Commercial!, planned.Services);
             operation.Version++;
             operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
@@ -107,12 +107,12 @@ public static class OperationsRoutingReconciliation
                 Stages = [.. existing.Stages, proposed[^1]],
                 ParticipatingTeamIds = existing.ParticipatingTeamIds.Append(proposed[^1].TeamId!.Value).Distinct().ToArray() });
             OperationsAuditWriter.Case(db, id, stage?.Id, actor, AuditAction, null,
-                new { finding, destination = proposed[^1].Id, operation.Version });
+                new { finding = suffixFinding, destination = proposed[^1].Id, operation.Version });
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
                 JsonSerializer.Serialize(new { caseId = id, version = operation.Version, companyId = operation.CompanyId })));
             await db.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
-            return Result(finding, "CORRECTO", [], true);
+            return Result(suffixFinding, "CORRECTO", [], true);
         }
         if (destinationOnly) return saved.Any(row => row.Kind == "DESTINATION")
             ? Result("CORRECTO", "CORRECTO", []) : Result("FUERA_DE_ALCANCE", "FUERA_DE_ALCANCE", []);
