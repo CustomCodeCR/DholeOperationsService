@@ -465,6 +465,8 @@ public static class OperationsQuoteComparison
             var status = before is not null && after is not null && before.EquipmentTypeId == after.EquipmentTypeId &&
                 before.GrossKg == after.GrossKg && (before.Size == after.Size || before.Size is null || after.Size is null) ? "MATCH" : "CHANGED";
             if (status == "MATCH" && before?.EquipmentTypeId is null && oldValue != newValue) status = "CHANGED";
+            // A legacy plan may list slots without any recorded weight or quote-side identity.
+            if (before is null && after?.GrossKg is null && quotedUnits.Count == 0) status = "UNCONFIRMED";
             var fingerprint = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new {
                 before = before is null ? null : new { before.EquipmentTypeId, before.GrossKg, before.Size },
                 after = after is null ? null : new { after.EquipmentTypeId, after.GrossKg, after.Size }
