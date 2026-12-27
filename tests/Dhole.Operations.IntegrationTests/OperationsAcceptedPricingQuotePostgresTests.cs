@@ -532,7 +532,7 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         db.CaseServiceLines.AddRange(proposals);
         var historicService = new Dhole.Operations.Domain.Models.OperationsPricingReviewRequest {
             CaseId = two.Id, QuoteId = input.QuoteId, AcceptedOptionId = input.AcceptedOptionId,
-            ServiceLineId = proposals[0].Id, Status = "SUPERSEDED", RequestedBy = input.ActorUserId
+            ServiceLineId = proposals[0].Id, Status = "SUPERSEDED", RequestedBy = input.ActorUserId, Reason = "Solicitud de servicio anterior."
         };
         db.PricingReviewRequests.Add(historicService);
         db.CommercialAlerts.Add(new() { CaseId = two.Id, ServiceLineId = proposals[0].Id, CreatedBy = input.ActorUserId });
@@ -555,7 +555,8 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
             ExpectedRateId: input.AcceptedOptionId);
         var historicalReview = new Dhole.Operations.Domain.Models.OperationsQuoteDiscrepancyReview {
             CaseId = two.Id, QuoteId = input.QuoteId, AcceptedOptionId = input.AcceptedOptionId,
-            CommercialRevision = 7, Fingerprint = send.Fingerprint, Status = "SUPERSEDED", RequestedBy = input.ActorUserId
+            CommercialRevision = 7, Fingerprint = send.Fingerprint, Status = "SUPERSEDED", RequestedBy = input.ActorUserId,
+            Reason = "Solicitud comercial anterior."
         };
         db.QuoteDiscrepancyReviews.Add(historicalReview);
         historicService.Status = "PENDING_PRICING";
@@ -577,9 +578,9 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         Assert.AreNotEqual(historicalReview.Id, sentId);
         var outbound = await db.OutboxMessages.AsNoTracking().SingleAsync(x =>
             x.EventName == "operations.pricing-review.requested.v1" && x.CorrelationId == sentId.ToString("D"), ct);
-        using var payload = JsonDocument.Parse(outbound.PayloadJson);
-        Assert.IsTrue(payload.RootElement.GetProperty("manualSubmission").GetBoolean());
-        using var evidence = JsonDocument.Parse(payload.RootElement.GetProperty("evidenceJson").GetString()!);
+        using var commandPayload = JsonDocument.Parse(outbound.PayloadJson);
+        Assert.IsTrue(commandPayload.RootElement.GetProperty("manualSubmission").GetBoolean());
+        using var evidence = JsonDocument.Parse(commandPayload.RootElement.GetProperty("evidenceJson").GetString()!);
         CollectionAssert.AreEquivalent(expectedFields, evidence.RootElement.GetProperty("rows").EnumerateArray()
             .Select(row => row.GetProperty("Field").GetString()).ToArray());
         var persistedReview = await client.GetFromJsonAsync<JsonElement>(reviewPath, ct);
