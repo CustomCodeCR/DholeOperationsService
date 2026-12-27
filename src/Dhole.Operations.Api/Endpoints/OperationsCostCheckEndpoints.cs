@@ -185,7 +185,7 @@ public static class OperationsCostCheckEndpoints
         });
 
         api.MapPut("/cases/{id:guid}/commercial/cost-checks/{lineId:guid}", async (Guid id, Guid lineId,
-            CheckInput input, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, OperationsDestinationCatalog catalog, CancellationToken ct) =>
+            CheckInput input, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
         {
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null || !HasRead(http) || !HasWrite(http) || !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
@@ -223,7 +223,9 @@ public static class OperationsCostCheckEndpoints
             {
                 if (input.Status != "CHANGED" || currency is not { Length: 3 } || !currency.All(c => c is >= 'A' and <= 'Z'))
                     return Results.BadRequest(new { code = "OPERATIONS_COST_CURRENCY_INVALID" });
-                var options = await catalog.OptionsAsync("currency", "", http.Request.Headers.Authorization.ToString(), ct);
+                var catalog = http.RequestServices.GetService<OperationsDestinationCatalog>();
+                var options = catalog is null ? null :
+                    await catalog.OptionsAsync("currency", "", http.Request.Headers.Authorization.ToString(), ct);
                 if (options is null) return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
                 if (!options.Any(option => SameCurrency(option.Label, currency)))
                     return Results.BadRequest(new { code = "OPERATIONS_COST_CURRENCY_INVALID" });
