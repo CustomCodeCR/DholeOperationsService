@@ -1,3 +1,7 @@
+## [1.44.10] - 2026-12-28
+
+- Entrega la consulta de verificación de esquema al contenedor PostgreSQL.
+
 ## [1.44.9] - 2026-12-27
 
 - Concilia la aceptación comercial aunque Redis entregue primero una decisión posterior de Pricing.

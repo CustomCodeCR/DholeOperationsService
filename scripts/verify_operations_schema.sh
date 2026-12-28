@@ -264,7 +264,7 @@ test "$management_validation_schema" = "t" || { echo "Management validation migr
 echo "Independent financial status schema verified ($COMPOSE_PROJECT)"
 
 if [[ "$COMPOSE_PROJECT" == "dhole" ]]; then
-  routing_schema="$(docker exec -e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=10000' "$container" psql -X -A -t -v ON_ERROR_STOP=1 -U "$user" -d "$db" <<'SQL'
+  routing_schema="$(docker exec -i -e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=10000' "$container" psql -X -A -t -v ON_ERROR_STOP=1 -U "$user" -d "$db" <<'SQL'
 SELECT EXISTS (SELECT 1 FROM "__EFMigrationsHistory" WHERE "MigrationId"='202612249901_OperationsRoutingExecution')
    AND EXISTS (SELECT 1 FROM "__EFMigrationsHistory" WHERE "MigrationId"='202612250100_OperationsRoutingStageIdentity')
    AND to_regclass('operations.operations_routing_executions') IS NOT NULL
