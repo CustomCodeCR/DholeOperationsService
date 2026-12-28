@@ -14,6 +14,7 @@ public static class OperationsQuoteComparison
     public sealed record AdditionalCostEvidence(string Description, string SupplierName, string Area, string CurrencyCode,
         string CostDetailType, string ChargeBasis, decimal Quantity, decimal UnitCost);
     public sealed record CatalogChangeEvidence(Guid OriginalId, Guid RequestedId);
+    public sealed record CargoVolumeEvidence(decimal PhysicalCbm, decimal ChargeableCbm);
     public sealed record CostValue(string CurrencyCode, decimal Quoted, decimal Actual, string? QuotedCurrencyCode = null);
     public sealed record ChangeSource(Guid ActorId, Guid? TeamId, string? Team, string? Stage,
         DateTimeOffset AtUtc, string? Previous, Guid? StageId = null, string? ActorName = null,
@@ -46,7 +47,9 @@ public static class OperationsQuoteComparison
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         OperationsCargoCommercialEvidence.DraftEquipment? EquipmentBefore = null,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-        OperationsCargoCommercialEvidence.DraftEquipment? EquipmentAfter = null);
+        OperationsCargoCommercialEvidence.DraftEquipment? EquipmentAfter = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        CargoVolumeEvidence? CargoVolumes = null);
     public sealed record Result(bool HasSnapshot, string Fingerprint, IReadOnlyList<Row> Rows)
     {
         public IEnumerable<Row> Differences => Rows.Where(x => x.Status == "CHANGED");
@@ -414,16 +417,22 @@ public static class OperationsQuoteComparison
             if (!commercial && rows[^1].Field == field && rows[^1].Status != "MATCH")
                 rows[^1] = rows[^1] with { Status = "INFORMATIONAL" };
         }
-        void AddChargeable(decimal? volume, decimal? weight)
+        void AddChargeable(decimal? physicalVolume, decimal? volume, decimal? weight)
         {
             if (!OperationsCargoOverrides.Applies(mode)) return;
-            var quotedVolume = quoted.ChargeableVolumeCbm ?? (overrides.ChargeableVolumeCbm.HasValue
-                ? mode == "AIR" ? quoted.VolumeCbm : Number(cargo, "chargeableQuantity") : null);
+            var quotedVolume = quoted.ChargeableVolumeCbm ?? (mode == "AIR" ? quoted.VolumeCbm : Number(cargo, "chargeableQuantity"));
             var quotedWeight = quoted.ChargeableKg ?? (overrides.ChargeableWeightKg.HasValue && mode != "AIR" ? quoted.GrossKg : null);
-            if (quotedVolume.HasValue)
+            if (quotedVolume.HasValue || volume.HasValue)
                 AddMeasurement("cargoChargeableCbm", "Volumen cobrable (CBM)", quotedVolume, volume, "CBM", overrides.ChargeableVolumeCbm);
             if (quotedWeight.HasValue || mode == "AIR")
                 AddMeasurement("cargoChargeableKg", "Peso cobrable (kg)", quotedWeight, weight, "kg", overrides.ChargeableWeightKg);
+            if (physicalVolume is decimal physical && volume is decimal chargeable)
+            {
+                var index = rows.FindLastIndex(row => row.Status == "CHANGED" &&
+                    row.Field is "volumeValue" or "cargoChargeableCbm" or "weightValue" or "cargoChargeableKg" or
+                        "cargoDimensions" or "cargoStackability" or "packageCount");
+                if (index >= 0) rows[index] = rows[index] with { CargoVolumes = new(physical, chargeable) };
+            }
         }
         var overweightStart = rows.Count;
         var overweightThreshold = Number(cargo, "overweightThresholdKg");
@@ -538,7 +547,7 @@ public static class OperationsQuoteComparison
                 MarkInformational("cargoDimensions", quoted.Dimensions is not null && actual?.Dimensions is not null);
                 Add("cargoStackability", "Estibabilidad por tamaño",quoted.Stackability,actual?.Stackability);
                 MarkInformational("cargoStackability", quoted.Stackability is not null && actual?.Stackability is not null);
-                AddChargeable(actual?.ChargeableVolumeCbm,actual?.ChargeableKg);
+                AddChargeable(actual?.VolumeCbm,actual?.ChargeableVolumeCbm,actual?.ChargeableKg);
             }
             var individualStart = rows.Count;
             AddEquipmentOverweight();
@@ -573,7 +582,7 @@ public static class OperationsQuoteComparison
             MarkInformational("weightValue", compareWeight);
             AddMeasurement("volumeValue", "Volumen (CBM)", quoted.VolumeCbm, legacy.VolumeCbm, "CBM", overrides.PhysicalVolumeCbm);
             MarkInformational("volumeValue", compareVolume);
-            AddChargeable(legacy.ChargeableVolumeCbm,legacy.ChargeableKg);
+            AddChargeable(legacy.VolumeCbm,legacy.ChargeableVolumeCbm,legacy.ChargeableKg);
             if (mode is "LCL" or "LTL" or "AIR")
             {
                 foreach (var (key, persisted, label) in new[] {

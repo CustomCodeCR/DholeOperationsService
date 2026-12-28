@@ -1,3 +1,7 @@
+## [1.44.11] - 2026-12-28
+
+- Recalcula medidas cobrables y publica etapas y tramos planificados en el resumen operativo.
+
 ## [1.44.9] - 2026-12-27
 
 - Concilia la aceptación comercial aunque Redis entregue primero una decisión posterior de Pricing.

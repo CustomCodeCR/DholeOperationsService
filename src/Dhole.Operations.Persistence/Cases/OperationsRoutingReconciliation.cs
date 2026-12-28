@@ -89,30 +89,41 @@ public static class OperationsRoutingReconciliation
                 row.Sequence == proposed[index].Sequence).All(matches => matches) &&
             !saved.Any(row => row.Kind is "DESTINATION" or "HUB") &&
             (route.State == "PREPARED" ? saved.All(row => row.Status == "PENDING") : executing is [_]);
-        if (missingDestination)
+        // Only materialize missing future stages from an unchanged, independently verified plan.
+        var missing = proposed.Where(p => !saved.Any(s => s.PlanStageId == p.Id)).ToArray();
+        var lastStarted = saved.Where(s => s.Status != "PENDING").Select(s => s.Sequence).DefaultIfEmpty(0).Max();
+        var missingInstances = !destinationOnly && route?.State is "ACTIVE" or "PREPARED" && legacy.Length == 0 &&
+            (route.State == "PREPARED" ? lastStarted == 0 : executing.Length > 0) &&
+            missing.Length > 0 && missing.All(p => p.Sequence > lastStarted && p.TeamId.HasValue) &&
+            savedPlan is not null && savedPlan.Segments.SequenceEqual(planned.Plan.Segments) &&
+            savedPlan.Stages.Length == proposed.Length && savedPlan.Stages.Zip(proposed).All(pair =>
+                (pair.First.Id, pair.First.Sequence, pair.First.Kind, pair.First.TeamId) ==
+                (pair.Second.Id, pair.Second.Sequence, pair.Second.Kind, pair.Second.TeamId)) &&
+            saved.All(s => proposed.Any(p => p.Id == s.PlanStageId && p.Sequence == s.Sequence && p.Kind == s.Kind));
+        if (missingDestination || missingInstances)
         {
-            const string suffixFinding = "RUTA_INCOMPLETA";
-            if (!apply) return Result(suffixFinding, suffixFinding, ["MISSING_DESTINATION_SUFFIX"]);
-            if (!await OperationsRoutingExecutionStore.TeamsValidAsync(db, operation.CompanyId, [proposed[^1].TeamId!.Value], ct))
-                return Result(suffixFinding, "REVISION_POR_PROGRESO", ["ROUTING_TEAM_REVIEW_REQUIRED"]);
-            OperationsRoutingExecutionStore.AddStages(db, operation, [proposed[^1]], planned.Commercial!, planned.Services);
+            const string recoveryFinding = "RUTA_INCOMPLETA";
+            var additions = missingDestination ? [proposed[^1]] : missing;
+            if (!apply) return Result(recoveryFinding, recoveryFinding, [missingDestination ? "MISSING_DESTINATION_SUFFIX" : "MISSING_PLANNED_INSTANCES"]);
+            if (!await OperationsRoutingExecutionStore.TeamsValidAsync(db, operation.CompanyId, additions.Select(p => p.TeamId!.Value), ct))
+                return Result(recoveryFinding, "REVISION_POR_PROGRESO", ["ROUTING_TEAM_REVIEW_REQUIRED"]);
+            OperationsRoutingExecutionStore.AddStages(db, operation, additions, planned.Commercial, planned.Services);
             operation.Version++;
             operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
             var existing = savedPlan!;
             route!.Version++;
             route.SnapshotId = planned.SnapshotId;
             route.Fingerprint = OperationsRoutingExecutionPolicy.Fingerprint(operation, planned.SnapshotId);
-            // Keep the executed routing and its original checklist and itinerary references.
             route.PlanJson = JsonSerializer.Serialize(existing with { CaseVersion = operation.Version,
-                Stages = [.. existing.Stages, proposed[^1]],
-                ParticipatingTeamIds = existing.ParticipatingTeamIds.Append(proposed[^1].TeamId!.Value).Distinct().ToArray() });
+                Stages = missingDestination ? [.. existing.Stages, proposed[^1]] : existing.Stages,
+                ParticipatingTeamIds = existing.ParticipatingTeamIds.Concat(additions.Select(p => p.TeamId!.Value)).Distinct().ToArray() });
             OperationsAuditWriter.Case(db, id, stage?.Id, actor, AuditAction, null,
-                new { finding = suffixFinding, destination = proposed[^1].Id, operation.Version });
+                new { finding = recoveryFinding, addedStages = additions.Select(p => p.Id), operation.Version });
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
                 JsonSerializer.Serialize(new { caseId = id, version = operation.Version, companyId = operation.CompanyId })));
             await db.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
-            return Result(suffixFinding, "CORRECTO", [], true);
+            return Result(recoveryFinding, "CORRECTO", [], true);
         }
         if (destinationOnly) return saved.Any(row => row.Kind == "DESTINATION")
             ? Result("CORRECTO", "CORRECTO", []) : Result("FUERA_DE_ALCANCE", "FUERA_DE_ALCANCE", []);
