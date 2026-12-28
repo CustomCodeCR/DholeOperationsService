@@ -49,13 +49,13 @@ public static class OperationsAirChecklistPolicy
         "ORIGIN_2027_CUTOFF" or "ORIGIN_2027_AER_08" or "ORIGIN_DEPARTURE" or "ORIGIN_2027_PREALERT" or "ORIGIN_2027_HANDOVER";
     public static bool FactAutomatic(string? code) => AutomaticOnly(code) && code is not ("ORIGIN_DEPARTURE" or "ORIGIN_2027_PREALERT" or "ORIGIN_2027_HANDOVER");
     public static bool NeedsEvidence(string? code) => code is "ORIGIN_2027_AER_10" or "ORIGIN_2027_AER_11";
-    public static bool CurrentFacts(string? code, JsonObject data, IReadOnlyCollection<OperationsDocument> docs, IEnumerable<OperationsChecklistPolicy.Service> services) => code switch
+    public static bool CurrentFacts(string? code, JsonObject data, IReadOnlyCollection<OperationsDocument> docs, IEnumerable<OperationsChecklistPolicy.Service>? services = null) => code switch
     {
         "ORIGIN_2027_AER_01" => (PastDate(data["airCargoReceivedDate"]) || PastDate(data["warehouseEntryDate"])) &&
-            (!PickupApplies(data, services) || PastDate(data["actualPickupDate"])) &&
+            (!PickupApplies(data, services ?? []) || PastDate(data["actualPickupDate"])) &&
             (!(Id(data["warehouseId"]) || Present(data["warehouseAddress"]) ||
                 OperationsOpeningDraftPolicy.RequiresManualWarehouse("AIR", Text(data["incoterm"]), 9) ||
-                services.Any(s => s.Code.Trim().ToUpperInvariant() is "STORAGE" or "WAREHOUSE" or "BONDED_WAREHOUSE")) ||
+                services?.Any(s => s.Code.Trim().ToUpperInvariant() is "STORAGE" or "WAREHOUSE" or "BONDED_WAREHOUSE") == true) ||
                 PastDate(data["warehouseEntryDate"])),
         "ORIGIN_2027_FLIGHT" => Id(data["airlineId"]) && Present(data["bookingNumber"]) &&
             PastDate(data["bookingConfirmedDate"]) && True(data["spaceConfirmed"]),
