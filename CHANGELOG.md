@@ -1,3 +1,7 @@
+## [1.44.12] - 2026-12-28
+
+- Alinea la versión de ensamblado y archivo con la versión publicada de Operations.
+
 ## [1.44.11] - 2026-12-28
 
 - Recalcula medidas cobrables y publica etapas y tramos planificados en el resumen operativo.

@@ -16,7 +16,7 @@ mapfile -t api < <(docker ps -q --filter 'label=com.docker.compose.project=dhole
 [[ "${#api[@]}" == 1 ]]
 # Only one explicit switch is inspected, not environment secrets.
 docker inspect --format '{{json .Config.Env}}' "${api[0]}" | python3 -c 'import json,sys; env=dict(x.split("=",1) for x in json.load(sys.stdin) if "=" in x); assert env.get("OperationsRoutingExecution__Enabled","").lower()=="true", "Staging dynamic routing opt-in not enabled"'
-if [[ "$(jq -r .releaseId version.json)" == DH-20261228-CARGO-ROUTE-74611 ]]; then
+if [[ "$(jq -r .releaseId version.json)" == DH-20261228-OPERATIONS-ASSEMBLY-74612 ]]; then
   "${psql[@]}" <<'SQL'
 WITH target AS (
   SELECT id FROM operations.operations_cases WHERE id='fad295ca-7903-407a-84e2-9216406bd611'
