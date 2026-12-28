@@ -241,7 +241,7 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         {
             var actor=Request.Headers.Authorization.ToString().Replace("Bearer ","");
             if (!Guid.TryParse(actor,out _)) return Task.FromResult(AuthenticateResult.Fail("Missing actor"));
-            var claims=new List<Claim>{new("sub",actor),new("name","QA")};
+            var claims=new List<Claim>{new("sub",actor),new("name","QA"),new("full_name","Ana Mora")};
             if(!Request.Headers.ContainsKey("X-QA-No-Role"))claims.Add(new("role","SuperAdmin"));
             return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(new ClaimsIdentity(claims,Scheme.Name)),Scheme.Name)));
         }
@@ -447,7 +447,10 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         var team = new Dhole.Operations.Domain.Models.OperationsTeam {
             CompanyId = input.CompanyId, DepartmentCode = "COSTA_RICA", Name = "Destino"
         };
-        db.AddRange(team, new Dhole.Operations.Domain.Models.OperationsCaseStage {
+        var sender = Guid.NewGuid();
+        db.AddRange(team, new Dhole.Operations.Domain.Models.OperationsTeamMember {
+            Team = team, UserId = sender
+        }, new Dhole.Operations.Domain.Models.OperationsCaseStage {
             CaseId = two.Id, TeamId = team.Id, DepartmentCode = team.DepartmentCode, Status = "SKIPPED"
         }, new Dhole.Operations.Domain.Models.OperationsRoutingExecution {
             CaseId = two.Id, State = "ACTIVE",
@@ -463,6 +466,7 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         builder.Services.AddScoped<IOperationsCaseStore, OperationsCaseStore>();
         builder.Services.AddScoped<OperationsCaseAccess>();
         builder.Services.AddHttpClient();
+        builder.Services.AddScoped<OperationsAssignedUserLabels>();
         builder.Services.AddScoped<OperationsOpeningCatalogValidator>();
         builder.Services.AddSingleton<Dhole.Operations.Infrastructure.OperationsIncotermCatalog>();
         builder.Services.AddAuthentication("test").AddScheme<AuthenticationSchemeOptions, RecoveryTestAuth>("test", _ => {});
@@ -567,6 +571,7 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         Assert.AreEqual(HttpStatusCode.Conflict, blockedSend.StatusCode);
         historicService.Status = "SUPERSEDED";
         await db.SaveChangesAsync(ct);
+        client.DefaultRequestHeaders.Authorization = new("Bearer", sender.ToString());
         using var sent = await client.PostAsJsonAsync(reviewPath + "/review", send, ct);
         Assert.AreEqual(HttpStatusCode.OK, sent.StatusCode, await sent.Content.ReadAsStringAsync(ct));
         var sentId = (await sent.Content.ReadFromJsonAsync<JsonElement>(ct)).GetProperty("reviewId").GetGuid();
@@ -580,6 +585,16 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
             x.EventName == "operations.pricing-review.requested.v1" && x.CorrelationId == sentId.ToString("D"), ct);
         using var commandPayload = JsonDocument.Parse(outbound.PayloadJson);
         Assert.IsTrue(commandPayload.RootElement.GetProperty("manualSubmission").GetBoolean());
+        var submitted = await db.QuoteDiscrepancyReviews.AsNoTracking().SingleAsync(x => x.Id == sentId, ct);
+        Assert.AreEqual(sender, submitted.SubmittedBy);
+        Assert.AreEqual("Ana Mora", submitted.SubmittedByName);
+        Assert.AreEqual("Destino", submitted.SubmittedByTeam);
+        Assert.AreEqual(submitted.RequestedAtUtc, submitted.SubmittedAtUtc);
+        Assert.AreEqual(sender, commandPayload.RootElement.GetProperty("SubmittedBy").GetGuid());
+        Assert.AreEqual("Ana Mora", commandPayload.RootElement.GetProperty("SubmittedByName").GetString());
+        Assert.AreEqual("Destino", commandPayload.RootElement.GetProperty("SubmittedByTeam").GetString());
+        var eventDate = commandPayload.RootElement.GetProperty("SubmittedAtUtc").GetDateTimeOffset();
+        Assert.AreEqual(submitted.SubmittedAtUtc!.Value.ToUnixTimeMilliseconds(), eventDate.ToUnixTimeMilliseconds());
         using var evidence = JsonDocument.Parse(commandPayload.RootElement.GetProperty("evidenceJson").GetString()!);
         CollectionAssert.AreEquivalent(expectedFields, evidence.RootElement.GetProperty("rows").EnumerateArray()
             .Select(row => row.GetProperty("Field").GetString()).ToArray());
@@ -589,6 +604,7 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         Assert.IsTrue(await db.QuoteDiscrepancyReviews.AsNoTracking().AnyAsync(x => x.Id == historicalReview.Id && x.Status == "SUPERSEDED", ct));
         Assert.AreEqual(secondSnapshot.SnapshotJson, await db.AcceptedQuoteSnapshots.AsNoTracking()
             .Where(x => x.Id == secondSnapshot.Id).Select(x => x.SnapshotJson).SingleAsync(ct));
+        client.DefaultRequestHeaders.Authorization = new("Bearer", input.ActorUserId.ToString());
         var competing = assignment with { ExpectedVersion = first.Version, SnapshotId = firstSnapshot.Id };
         using var conflict = await client.PutAsJsonAsync($"/api/operations/cases/{one.Id}/commercial/cost-checks/{lines[1].Id}", competing, ct);
         Assert.AreEqual(HttpStatusCode.Conflict, conflict.StatusCode);
