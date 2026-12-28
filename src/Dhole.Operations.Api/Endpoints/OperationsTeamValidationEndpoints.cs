@@ -44,6 +44,34 @@ public static class OperationsTeamValidationEndpoints
             !db.ApertureValidations.Any(previous => previous.CaseStageId == v.CaseStageId && previous.Status == "PENDING" && previous.Slot < v.Slot));
     }
 
+    private sealed record OpeningApproval(OpeningRoutingPlan? Routing, string[] MissingFields,
+        string[] PendingCodes, string? Blocker, int StatusCode = 409);
+
+    private static async Task<OpeningApproval> EvaluateApprovalAsync(OperationsDbContext db,
+        OperationsCase operation, OperationsCaseStage stage, OperationsItineraryCatalog itineraryCatalog,
+        OperationsOpeningCatalogValidator catalog, string authorization, CancellationToken ct)
+    {
+        var missing = OperationsOpeningDraftValidator.EvaluateCase(operation.ModalityCode,
+            operation.OpeningDataJson, operation.AccountId, operation.ApertureType == "MANUAL")
+            .Where(field => field.CompletionStatus == "PENDIENTE_BLOQUEANTE")
+            .Select(field => field.FieldCode).ToArray();
+        if (operation.ExecutiveUserId == Guid.Empty) missing = [.. missing, "executiveUserId"];
+        var pending = await OperationsStageChecklistGate.PendingAsync(db, operation, stage, "OPENING_REVIEW", ct);
+        var routing = await OperationsOpeningRouting.ResolveAsync(db, itineraryCatalog, operation, authorization, ct);
+        if (missing.Length > 0) return new(routing, missing, pending, "APERTURE_MISSING_REQUIRED_FIELDS");
+        if (routing.Plan.RequiresReview || routing.Commercial is null || routing.Plan.Stages.FirstOrDefault()?.TeamId is null)
+            return new(routing, [], pending, "ROUTING_PLAN_REVIEW_REQUIRED");
+        if (operation.ApertureType == "MANUAL")
+        {
+            var result = await catalog.ValidateAsync(operation.OpeningDataJson, authorization, ct,
+                verifiedLegacyRoute: routing.Commercial);
+            if (result.ErrorCode is not null) return new(routing, result.Fields, pending, result.ErrorCode, result.StatusCode);
+        }
+        var routingBlocker = await OperationsRoutingExecutionStore.OpeningBlockerAsync(db, operation, routing, ct);
+        return new(routing, [], pending, routingBlocker ??
+            (pending.Length > 0 ? "OPERATIONS_STAGE_CHECKLIST_INCOMPLETE" : null));
+    }
+
     public static IEndpointRouteBuilder MapOperationsTeamValidationEndpoints(this IEndpointRouteBuilder app)
     {
         var api = app.MapGroup("/api/operations").RequireAuthorization();
@@ -94,12 +122,13 @@ public static class OperationsTeamValidationEndpoints
 
         api.MapGet("/cases/{caseId:guid}/aperture-validations", async (
             Guid caseId, HttpContext http, OperationsCaseAccess access,
-            OperationsDbContext db, CancellationToken ct) =>
+            OperationsDbContext db, OperationsItineraryCatalog itineraryCatalog, OperationsOpeningCatalogValidator catalog,
+            CancellationToken ct) =>
         {
             if (!await access.CanReadAsync(caseId, http.User, ct)) return Results.Forbid();
             var stage = await db.CaseStages.AsNoTracking()
                 .Where(s => s.CaseId == caseId && s.DepartmentCode == "APERTURAS")
-                .Select(s => new { s.Id, s.Status, s.TeamId, s.Case.CompanyId, CaseStatus = s.Case.Status, CaseVersion = s.Case.Version }).SingleOrDefaultAsync(ct);
+                .Select(s => new { s.Id, s.Status, s.TeamId, s.Case.CompanyId, CaseStatus = s.Case.Status, CaseVersion = s.Case.Version, Operation = s.Case }).SingleOrDefaultAsync(ct);
             if (stage is null) return Results.NotFound();
             var actor = OperationsCaseAccess.UserId(http.User);
             var mayReview = actor.HasValue && stage.Status == "PENDING_VALIDATION" && stage.CaseStatus == "PENDING_VALIDATION" &&
@@ -118,7 +147,18 @@ public static class OperationsTeamValidationEndpoints
                     v.AssignedAtUtc, v.ReviewedAtUtc, v.Comment,
                     CanReview = reviewable.Any(candidate => candidate.Id == v.Id),
                     SupervisoryReview = supervisoryReview && v.UserId != actor && (admin || global || v.TeamId == stage.TeamId) }).ToArrayAsync(ct);
+            var approval = !validators.Any(v => v.CanReview) ? null : await EvaluateApprovalAsync(db, stage.Operation,
+                new OperationsCaseStage { Id = stage.Id, TeamId = stage.TeamId, DepartmentCode = "APERTURAS" },
+                itineraryCatalog, catalog, http.Request.Headers.Authorization.ToString(), ct);
+            var receiver = approval?.Routing?.Plan.Stages.FirstOrDefault();
+            http.Response.Headers.CacheControl = "private, no-store";
             return Results.Ok(new { stage = new { stage.Id, stage.Status, stage.TeamId }, stage.CaseVersion, requiredReviewers = 1, validators, canAssign,
+                approval = approval is null ? null : new {
+                    canApprove = approval.Blocker is null, canTransfer = approval.Blocker is null,
+                    receiver = receiver is null ? null : new { receiver.Id, receiver.Kind, receiver.Department, receiver.TeamId, receiver.TeamName },
+                    approval.MissingFields, approval.PendingCodes, approval.Blocker,
+                    reviewReasons = approval.Routing?.Plan.ReviewReasons
+                },
                 reviewBlockedReason = validators.Any(v => v.CanReview) ? null :
                     !OperationsCaseAccess.HasScope(http.User, "operations.aperture.validation.review") ? "REVIEW_SCOPE_REQUIRED" :
                     stage.Status != "PENDING_VALIDATION" || stage.CaseStatus != "PENDING_VALIDATION" ? "REVIEW_NOT_OPEN" :
@@ -311,26 +351,16 @@ public static class OperationsTeamValidationEndpoints
             OpeningRoutingPlan? routing = null;
             if (approved)
             {
-                var missing = OperationsOpeningDraftValidator.EvaluateCase(operation.ModalityCode,
-                    operation.OpeningDataJson, operation.AccountId, operation.ApertureType == "MANUAL")
-                    .Where(field => field.CompletionStatus == "PENDIENTE_BLOQUEANTE")
-                    .Select(field => field.FieldCode).ToArray();
-                if (operation.ExecutiveUserId == Guid.Empty) missing = missing.Append("executiveUserId").Distinct().ToArray();
-                if (missing.Length > 0)
-                    return Results.Conflict(new { code = "APERTURE_MISSING_REQUIRED_FIELDS", missingFields = missing });
-                if (operation.ApertureType == "MANUAL")
-                {
-                    var validationResult = await catalog.ValidateAsync(operation.OpeningDataJson,
-                        http.Request.Headers.Authorization.ToString(), ct);
-                    if (validationResult.ErrorCode is not null)
-                        return Results.Json(new { code = validationResult.ErrorCode, missingFields = validationResult.Fields },
-                            statusCode: validationResult.StatusCode);
-                }
-                routing = await OperationsOpeningRouting.ResolveAsync(db, itineraryCatalog, operation,
+                await OperationsChecklistSynchronizer.ReconcileAsync(db, caseId, ct, allowHandoff: false);
+                await db.SaveChangesAsync(ct);
+                var approval = await EvaluateApprovalAsync(db, operation, stage, itineraryCatalog, catalog,
                     http.Request.Headers.Authorization.ToString(), ct);
-                if (routing.Plan.RequiresReview)
-                    return Results.Conflict(new { code = "ROUTING_PLAN_REVIEW_REQUIRED", routing.Plan.ReviewReasons });
-                var checklistBlocked = await OperationsStageChecklistGate.CheckAsync(db, operation, stage, actor.Value, "OPENING_REVIEW", ct, allowAutomaticHandoff: false);
+                if (approval.Blocker is not null)
+                    return Results.Json(new { code = approval.Blocker, stageId = stage.Id, approval.MissingFields,
+                        approval.PendingCodes, pendingCount = approval.PendingCodes.Length,
+                        reviewReasons = approval.Routing?.Plan.ReviewReasons }, statusCode: approval.StatusCode);
+                routing = approval.Routing;
+                var checklistBlocked = await OperationsStageChecklistGate.CheckAsync(db, operation, stage, actor.Value, "OPENING_REVIEW", ct, allowAutomaticHandoff: false, reconcile: false);
                 if (checklistBlocked is not null) return checklistBlocked;
             }
             validation.Status = decision!;

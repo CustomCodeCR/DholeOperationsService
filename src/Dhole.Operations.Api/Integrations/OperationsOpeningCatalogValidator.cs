@@ -44,7 +44,8 @@ public sealed class OperationsOpeningCatalogValidator(IHttpClientFactory factory
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return new("CONFIG_TIMEOUT", 503, []); }
     }
 
-    public async Task<Resolution> ValidateAsync(string openingData, string authorization, CancellationToken ct)
+    public async Task<Resolution> ValidateAsync(string openingData, string authorization, CancellationToken ct,
+        QuotedRoutingScope? verifiedLegacyRoute = null)
     {
         if (!Uri.TryCreate(configuration["Config:ApiBaseUrl"], UriKind.Absolute, out var baseUrl) ||
             (baseUrl.Scheme != Uri.UriSchemeHttp && baseUrl.Scheme != Uri.UriSchemeHttps) ||
@@ -125,6 +126,12 @@ public sealed class OperationsOpeningCatalogValidator(IHttpClientFactory factory
                 Guid.TryParse(selection.Id, out var selectedAgent) &&
                 Guid.TryParse(Text(data, "agentId"), out var submittedAgent) && selectedAgent == submittedAgent))
                 return new("APERTURE_CATALOG_INVALID", 409, ["agentReference"]);
+
+            // The routing catalog can uniquely verify historical labels without stored IDs.
+            if (!pricingParity && verifiedLegacyRoute is not null)
+                selections.RemoveAll(selection => selection.Id.Length == 0 &&
+                    (selection.Field is "pol" or "poe" ||
+                     selection.Field == "pod" && (verifiedLegacyRoute.Pod is not null || selection.Label.Length == 0)));
 
             var invalidIdentity = selections.Where(x => !Guid.TryParse(x.Id, out var id) || id == Guid.Empty || string.IsNullOrWhiteSpace(x.Code) || x.Code.Length > 200)
                 .Select(x => x.Field).Distinct().ToArray();
