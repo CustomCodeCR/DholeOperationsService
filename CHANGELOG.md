@@ -1,3 +1,7 @@
+## [1.45.0] - 2026-12-28
+
+- Registra al usuario autenticado, su equipo y la fecha de envío en cada solicitud comercial. Recupera la identidad histórica verificable.
+
 ## [1.44.12] - 2026-12-28
 
 - Alinea la versión de ensamblado y archivo con la versión publicada de Operations.

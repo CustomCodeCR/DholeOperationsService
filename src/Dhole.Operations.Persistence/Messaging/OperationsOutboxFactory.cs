@@ -171,6 +171,7 @@ public static class OperationsOutboxFactory
             caseId = operation.Id, operation.Idtra, operation.CompanyId, reviewRequestId = review.Id,
             serviceId = review.Id, serviceCode = "QUOTE_DISCREPANCY", review.Reason,
             requestedBy = review.RequestedBy, requestedAtUtc = review.RequestedAtUtc,
+            review.SubmittedBy, review.SubmittedByName, review.SubmittedByTeam, review.SubmittedAtUtc,
             quoteId = review.QuoteId, acceptedOptionId = review.AcceptedOptionId,
             preferredPricingStep = PreferredPricingStep(review.DifferencesJson),
             version = operation.Version, costOnly = PreferredPricingStep(review.DifferencesJson) == 7,
@@ -244,9 +245,16 @@ public static class OperationsOutboxFactory
         var payload = JsonNode.Parse(originalPayload)?.AsObject() ?? throw new InvalidOperationException("Invalid original review event.");
         // Old events may not contain evidence. Preserve original business fields and
         // existing evidence exactly. Enrich only from the immutable stored request.
-        if (payload["evidenceJson"] is not null)
+        if (payload["evidenceJson"] is not null && !review.SubmittedBy.HasValue)
             return Create("operations.pricing-review.requested.v1", originalPayload, review.Id.ToString("D"));
-        payload["evidenceJson"] = QuoteReviewEvidence(review, snapshot);
+        payload["evidenceJson"] ??= QuoteReviewEvidence(review, snapshot);
+        if (review.SubmittedBy.HasValue)
+        {
+            payload["SubmittedBy"] = JsonValue.Create(review.SubmittedBy);
+            payload["SubmittedByName"] = review.SubmittedByName;
+            payload["SubmittedByTeam"] = review.SubmittedByTeam;
+            payload["SubmittedAtUtc"] = JsonValue.Create(review.SubmittedAtUtc);
+        }
         return Create("operations.pricing-review.requested.v1", payload.ToJsonString(), review.Id.ToString("D"));
     }
 
