@@ -62,6 +62,9 @@ public static class OperationsCargoDetail
         { "AEREO" or "AÉREO" or "AIR" or "AIRCONSOL" => "AIR",
           "LCL" when OperationsOriginTransport.Normalize(opening["transportType"]?.ToString(), "LCL") == "AIR" => "AIR",
           var m => m };
+    public static bool IsConsolidated(string modality, JsonObject opening) =>
+        (opening["shipmentType"]?.ToString() ?? modality).Trim().ToUpperInvariant() is "LCL" or "LTL" or "AIRCONSOL";
+
     public static bool IsFull(string modality) => modality is "FCL" or "FTL";
 
     // LCL and AIR use the same loose cargo line contract. Preserve every identifier,
@@ -134,7 +137,7 @@ public static class OperationsCargoDetail
         if (detail is not {Lines.Length:>0,ConfirmedAtUtc:not null}) return opening;
         var equipment=EquipmentFor(caseId,opening);
         CalculatedLine[] rows;
-        try { rows=Validate(detail,equipment.Select(e=>e.Id).ToHashSet()); }
+        try { rows=Validate(detail,equipment.Select(e=>e.Id).ToHashSet(),IsConsolidated(detail.Modality, opening)); }
         catch (ArgumentException) { return opening; } // legacy incompatibility remains visible in cargo validation
         var totals=OperationsCargoOverrides.Read(opening).Apply(Sum(rows,detail.Modality,detail.AirFactor),detail.Modality,detail.AirFactor);
         opening["packageCount"]=totals.Packages;opening["actualWeightKg"]=totals.GrossKg;
@@ -170,7 +173,7 @@ public static class OperationsCargoDetail
         return m.IsTotal ? (normalized / quantity,normalized) : (normalized,normalized * quantity);
     }
 
-    public static CalculatedLine[] Validate(Detail detail, IReadOnlySet<Guid> equipmentIds)
+    public static CalculatedLine[] Validate(Detail detail, IReadOnlySet<Guid> equipmentIds, bool consolidated = false)
     {
         if (detail.Modality is not ("FCL" or "FTL" or "LCL" or "LTL" or "AIR") ||
             detail.AirFactor <= 0 || detail.AirFactor > 1_000_000m || detail.Lines is null ||
@@ -197,7 +200,7 @@ public static class OperationsCargoDetail
                 decimal? factor = s.Unit switch { null or "" => null, "M" => 1m, "CM" => .01m, "MM" => .001m, "IN" => .0254m, "FT" => .3048m,
                     _ => throw new ArgumentException("Invalid dimension unit.") };
                 // Calculate only with complete dimensions; retain the explicit measurement otherwise.
-                if (s.Length is decimal length && s.Width is decimal width && s.Height is decimal height && factor is decimal f)
+                if ((!consolidated || line.Volume is null) && s.Length is decimal length && s.Width is decimal width && s.Height is decimal height && factor is decimal f)
                 {
                     var cbm = length * f * (width * f) * (height * f);
                     if (cbm * line.Quantity > 1_000_000_000_000m) throw new ArgumentException("Cargo volume exceeds allowed precision.");
@@ -255,9 +258,9 @@ public static class OperationsCargoDetail
     }
 
     // Confirmation concerns operational facts, never the presence of dimensional measurements.
-    public static string[] ConfirmationIssues(Detail detail, IReadOnlySet<Guid> equipmentIds)
+    public static string[] ConfirmationIssues(Detail detail, IReadOnlySet<Guid> equipmentIds, bool consolidated = false)
     {
-        var calculated = Validate(detail,equipmentIds);
+        var calculated = Validate(detail,equipmentIds,consolidated);
         var issues = new List<string>();
         if (calculated.Length == 0) issues.Add("CARGO_LINES_REQUIRED");
         if (IsFull(detail.Modality) && equipmentIds.Any(id => !calculated.Any(row => row.Line.EquipmentId == id)))
