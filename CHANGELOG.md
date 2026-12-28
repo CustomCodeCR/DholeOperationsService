@@ -1,3 +1,7 @@
+## [1.45.3] - 2026-12-28
+
+- Reevalúa recepción, reserva y cutoffs aéreos con hechos operativos. Simplifica la verificación documental y retira el peso cobrable del checklist.
+
 ## [1.45.2] - 2026-12-28
 
 - Reconcilia el volumen LCL de solicitudes comerciales activas con la carga confirmada y publica la evidencia de la misma solicitud.

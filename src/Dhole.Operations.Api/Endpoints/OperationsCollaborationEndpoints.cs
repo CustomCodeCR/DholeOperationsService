@@ -258,6 +258,29 @@ public static class OperationsCollaborationEndpoints
             var serviceEntities=await db.CaseServiceLines.AsNoTracking().Where(s=>s.CaseId==id).ToArrayAsync(ct);
             var services=serviceEntities.Select(s=>new OperationsChecklistPolicy.Service(s.ServiceCode,s.ServiceName)).ToArray();
             var itineraryLegs=await db.ItineraryLegs.AsNoTracking().Where(l=>l.CaseId==id && l.Status!="CANCELLED").OrderBy(l=>l.Sequence).ToArrayAsync(ct);
+            var airFacts = new Dictionary<string, bool>(StringComparer.Ordinal);
+            var airStages = departmentStages.Where(s => s.DepartmentCode == "COORDINACION_ORIGEN" && OperationsStageChecklistPolicy.IsActive(s.Status))
+                .ToDictionary(s => s.Id, s => s.TeamId);
+            if (openCase && airStages.Count > 0)
+            {
+                var opening = OperationsCargoDetail.OperationalFacts(operation.Id, operation.OpeningDataJson, operation.CargoDetailJson);
+                if (OperationsAirChecklistPolicy.Applies(operation.ModalityCode, opening))
+                {
+                    OperationsAirChecklistPolicy.FillItineraryDates(opening, itineraryLegs);
+                    foreach (var code in new[] { "ORIGIN_2027_AER_01", "ORIGIN_2027_FLIGHT", "ORIGIN_2027_CUTOFF" })
+                        airFacts[code] = OperationsAirChecklistPolicy.CurrentFacts(code, opening, [], services);
+                }
+            }
+            bool? CurrentAirFact(Guid? stageId, Guid? teamId, string? code) =>
+                code is not null && stageId is Guid stage && airStages.TryGetValue(stage, out var owner) &&
+                (teamId is null || teamId == owner) && airFacts.TryGetValue(code, out var complete) ? complete : null;
+            tasks = tasks.Select(t => CurrentAirFact(t.CaseStageId, t.OwnerTeamId, t.RuleCode) switch
+            {
+                true when t.Status is "PENDING" or "IN_PROGRESS" => t with { Status = "COMPLETED", CompletionSource = "AUTOMATIC" },
+                false when t.Status == "COMPLETED" && t.CompletionSource == "AUTOMATIC" => t with
+                    { Status = "PENDING", CompletedAtUtc = null, CompletedBy = null, CompletionSource = null },
+                _ => t
+            }).ToArray();
             var transports = itineraryLegs.Select(l => l.TransportCode).ToArray();
             var originTeamNames = await db.Teams.AsNoTracking().Where(t => t.CompanyId == operation.CompanyId && t.DepartmentCode == "COORDINACION_ORIGEN").ToDictionaryAsync(t => t.Id, t => t.Name, ct);
             string? OriginTeam(Guid? id) => id is Guid key && originTeamNames.TryGetValue(key, out var name) ? name : null;
@@ -295,12 +318,19 @@ public static class OperationsCollaborationEndpoints
             var teamDepartments = await db.Teams.AsNoTracking().Where(t => t.CompanyId == operation.CompanyId)
                 .ToDictionaryAsync(t => t.Id,t => t.DepartmentCode,ct);
             var taskFacts = await db.CaseTasks.AsNoTracking().Where(t => t.CaseId == id && (t.RuleCode == null || !retired.Contains(t.RuleCode)) && (!documentOnly || db.CaseStages.Any(ds => ds.Id == t.CaseStageId && ds.DepartmentCode == "DOCUMENTACION")))
-                .Select(t => new { t.Id,t.CaseStageId,t.OwnerTeamId,t.RuleCode,t.Status,t.CompletedAtUtc }).ToArrayAsync(ct);
+                .Select(t => new { t.Id,t.CaseStageId,t.OwnerTeamId,t.RuleCode,t.Status,t.CompletedAtUtc,t.CompletionSource }).ToArrayAsync(ct);
             var summaryTasks = taskFacts.Select(t => new OperationsSummaryChecklist.Task(t.Id,t.CaseStageId,t.OwnerTeamId,
                 t.OwnerTeamId.HasValue && teamDepartments.TryGetValue(t.OwnerTeamId.Value,out var ownerDepartment) ? ownerDepartment :
                 t.CaseStageId.HasValue && stageDepartments.TryGetValue(t.CaseStageId.Value,out var stageDepartment) ? stageDepartment : "OTROS",
-                t.RuleCode,CurrentReview(t.CaseStageId,t.OwnerTeamId,t.RuleCode) is not null ? "COMPLETED" : t.Status,
-                CurrentReview(t.CaseStageId,t.OwnerTeamId,t.RuleCode)?.ReviewedAt ?? t.CompletedAtUtc)).ToArray();
+                t.RuleCode, CurrentReview(t.CaseStageId,t.OwnerTeamId,t.RuleCode) is not null ? "COMPLETED" :
+                    CurrentAirFact(t.CaseStageId,t.OwnerTeamId,t.RuleCode) switch
+                    {
+                        true when t.Status is "PENDING" or "IN_PROGRESS" => "COMPLETED",
+                        false when t.Status == "COMPLETED" && t.CompletionSource == "AUTOMATIC" => "PENDING",
+                        _ => t.Status
+                    },
+                CurrentReview(t.CaseStageId,t.OwnerTeamId,t.RuleCode)?.ReviewedAt ??
+                    (CurrentAirFact(t.CaseStageId,t.OwnerTeamId,t.RuleCode) == false && t.CompletionSource == "AUTOMATIC" ? null : t.CompletedAtUtc))).ToArray();
             var finalCountry = OperationsOriginRouting.Country(operation.DestinationCountryCode,null);
             var finalDepartment = finalCountry is null ? null : OperationsItineraryPolicy.DestinationDepartment(finalCountry);
             var summaryPlans = new List<OperationsSummaryChecklist.Planned>();
@@ -638,12 +668,12 @@ public static class OperationsCollaborationEndpoints
                 return Results.Conflict(new { code = "OPERATIONS_CHECKLIST_AUTOMATIC_EVIDENCE_REQUIRED" });
             if (input.Completed && task.RuleCode != null)
             {
-                if (OperationsAirChecklistPolicy.Applies(operation.ModalityCode, opening))
+                if (OperationsAirChecklistPolicy.Applies(operation.ModalityCode, opening) && task.RuleCode != OperationsAirChecklistPolicy.DocumentReview)
                 {
                     if (OperationsAirChecklistPolicy.AutomaticOnly(task.RuleCode))
                         return Results.Conflict(new { code = "OPERATIONS_CHECKLIST_AUTOMATIC_EVIDENCE_REQUIRED" });
                     var airDocuments = await db.Documents.AsNoTracking().Where(d => d.Status != "REMOVED" && d.CaseId == id && d.AccessClass == OperationsDocumentPolicy.Operational).ToArrayAsync(ct);
-                    if (!OperationsAirChecklistPolicy.CurrentFacts(task.RuleCode, opening, airDocuments) ||
+                    if (!OperationsAirChecklistPolicy.CurrentFacts(task.RuleCode, opening, airDocuments, []) ||
                         (OperationsAirChecklistPolicy.NeedsEvidence(task.RuleCode) && (string.IsNullOrWhiteSpace(input.Evidence) || input.Evidence.Length > 4000)))
                         return Results.Conflict(new { code = "OPERATIONS_AIR_CHECKLIST_EVIDENCE_REQUIRED" });
                     if (OperationsAirChecklistPolicy.NeedsEvidence(task.RuleCode)) task.Details = input.Evidence!.Trim();
@@ -673,7 +703,9 @@ public static class OperationsCollaborationEndpoints
                 await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);
                 await db.SaveChangesAsync(ct);
             }
-            await OperationsPreparationEndpoints.AssignQueuedReceiversAsync(id, http, db, ct);
+            if (task.RuleCode != OperationsAirChecklistPolicy.DocumentReview ||
+                !OperationsAirChecklistPolicy.Applies(operation.ModalityCode, opening))
+                await OperationsPreparationEndpoints.AssignQueuedReceiversAsync(id, http, db, ct);
             await tx.CommitAsync(ct);
             return Results.Ok(new { task.Version });
         });

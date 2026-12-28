@@ -115,7 +115,8 @@ public static class OperationsCargoDetailEndpoints
             var before = Read(operation.CargoDetailJson);
             var factor = before?.AirFactor ?? AirFactor(config);
             var next = new Detail(modality,factor,input.Lines);
-            try { Validate(next,equipment.Select(x => x.Id).ToHashSet()); }
+            var consolidated = IsConsolidated(operation.ModalityCode, opening);
+            try { Validate(next,equipment.Select(x => x.Id).ToHashSet(), consolidated); }
             catch (ArgumentException e) { return (false,Results.BadRequest(new { code = "CARGO_INVALID", message = e.Message })); }
             var validation = await VerifyLinesAsync(input.Lines,before,catalog,clients,http.Request.Headers.Authorization.ToString(),ct);
             if (validation.Error is not null) return (false,validation.Error);
@@ -129,7 +130,7 @@ public static class OperationsCargoDetailEndpoints
                 next = next with { ConfirmedAtUtc = before.ConfirmedAtUtc, ConfirmedBy = before.ConfirmedBy };
             if (input.Confirm)
             {
-                var issues = ConfirmationIssues(next,equipment.Select(x => x.Id).ToHashSet());
+                var issues = ConfirmationIssues(next,equipment.Select(x => x.Id).ToHashSet(), consolidated);
                 if (issues.Length > 0)
                     return (false,Results.BadRequest(new { code = "OPERATIONS_CARGO_INCOMPLETE", issues }));
                 if (!next.ConfirmedAtUtc.HasValue)
@@ -148,10 +149,10 @@ public static class OperationsCargoDetailEndpoints
             else if (linesChanged) operation.CargoDetailJson=json;
             if (measurementsChanged)
             {
-                var previousTotals = ProjectMeasurements(opening, before ?? new Detail(modality,factor,[]), equipment);
+                var previousTotals = ProjectMeasurements(opening, before ?? new Detail(modality,factor,[]), equipment, consolidated);
                 openingData[OperationsCargoOverrides.Key] = JsonSerializer.SerializeToNode(measurements);
                 operation.OpeningDataJson = openingData.ToJsonString();
-                var currentTotals = ProjectMeasurements(openingData, next, equipment);
+                var currentTotals = ProjectMeasurements(openingData, next, equipment, consolidated);
                 OperationsAuditWriter.Case(db,operation.Id,null,actor,"operations.cargo.measurements.updated",
                     new { teamId, mode = modality, overrides = previousMeasurements, totals = previousTotals },
                     new { teamId, mode = modality, overrides = measurements, totals = currentTotals });
@@ -384,9 +385,9 @@ public static class OperationsCargoDetailEndpoints
         return new(edit,confirm,teams);
     }
 
-    private static Totals ProjectMeasurements(JsonObject opening, Detail detail, Equipment[] equipment)
+    private static Totals ProjectMeasurements(JsonObject opening, Detail detail, Equipment[] equipment, bool consolidated)
     {
-        var rows = Validate(detail,equipment.Select(e=>e.Id).ToHashSet());
+        var rows = Validate(detail,equipment.Select(e=>e.Id).ToHashSet(), consolidated);
         var totals = Sum(rows,detail.Modality,detail.AirFactor);
         if (rows.Length == 0)
             totals = totals with { GrossKg = OperationsCargoMeasurements.Positive(opening["actualWeightKg"]) ?? OperationsCargoMeasurements.Positive(opening["weightKg"]),
@@ -402,7 +403,7 @@ public static class OperationsCargoDetailEndpoints
         if (detail.Modality != Modality(operation.ModalityCode, opening)) return null;
         try
         {
-            var totals = ProjectMeasurements(opening, detail, EquipmentFor(operation.Id, opening));
+            var totals = ProjectMeasurements(opening, detail, EquipmentFor(operation.Id, opening), IsConsolidated(operation.ModalityCode, opening));
             return new { totals.GrossKg, totals.VolumeCbm, totals.Packages };
         }
         catch (ArgumentException) { return null; }
@@ -415,11 +416,12 @@ public static class OperationsCargoDetailEndpoints
         var equipment=EquipmentFor(operation.Id,opening);
         var detail=Read(operation.CargoDetailJson) ?? new Detail(modality,AirFactor(config),[]);
         if (detail.Lines.Length==0) detail=detail with { Modality=modality };
+        var consolidated = IsConsolidated(operation.ModalityCode, opening);
         var rows=detail.Lines.Length==0 ? Array.Empty<CalculatedLine>() : Validate(detail,equipment.Select(x=>x.Id).ToHashSet());
         return new { operation.Version, detail.Modality, detail.AirFactor, detail.ConfirmedAtUtc, detail.ConfirmedBy, permissions.CanEdit, permissions.CanConfirm, permissions.Teams, lines=rows,
             equipment=equipment.Select(e=>new { equipment=e, totals=Sum(rows.Where(r=>r.Line.EquipmentId==e.Id),detail.Modality,detail.AirFactor) }),
             measurements = OperationsCargoOverrides.Applies(modality) ? OperationsCargoOverrides.Read(opening) : null,
-            totals=rows.Length==0 && !OperationsCargoOverrides.Applies(modality) ? null : ProjectMeasurements(opening,detail,equipment),
+            totals=rows.Length==0 && !OperationsCargoOverrides.Applies(modality) ? null : ProjectMeasurements(opening,detail,equipment,consolidated),
             legacyTotals=new { packageCount=opening["packageCount"], grossKg=opening["actualWeightKg"] ?? opening["weightKg"],
                 estimatedKg=opening["estimatedWeightKg"] ?? opening["quotedWeightKg"], volumeCbm=opening["volumeCbm"],
                 volumeValue=opening["volumeValue"], volumeUnit=opening["volumeUnit"], weightValue=opening["weightValue"], weightUnit=opening["weightUnit"] },

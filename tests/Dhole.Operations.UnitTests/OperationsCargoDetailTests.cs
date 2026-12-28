@@ -53,6 +53,7 @@ public sealed class OperationsCargoDetailTests
         }
         var complete = detail with { Lines = [line with { Size = new(120,100,150,"CM") }] };
         Assert.AreEqual(3.6m,Validate(complete,ids)[0].VolumeCbm);
+        if (!full) Assert.AreEqual(10.35m,Validate(complete,ids,consolidated: true)[0].VolumeCbm);
         Assert.AreEqual(10.35m,complete.Lines[0].Volume!.Value);
         Assert.ThrowsExactly<ArgumentException>(()=>Validate(detail with { Lines = [line with { Size = new(-1,null,null,null) }] },ids));
         Assert.ThrowsExactly<ArgumentException>(()=>Validate(detail with { Lines = [line with { Size = new(null,null,null,"bad") }] },ids));

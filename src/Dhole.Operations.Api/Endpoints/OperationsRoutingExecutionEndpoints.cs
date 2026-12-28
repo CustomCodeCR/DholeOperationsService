@@ -132,7 +132,12 @@ public static class OperationsRoutingExecutionEndpoints
         api.MapPost("/cases/{id:guid}/routing-execution/stages/{stageId:guid}/command",CommandAsync);
     }
     internal static RoutingExecutionCheck[] ReadChecks(OperationsRoutingExecutionStage stage) =>
+        StoredChecks(stage).Where(check => !OperationsChecklistPolicy.IsRetiredRule(check.Code)).ToArray();
+    private static RoutingExecutionCheck[] StoredChecks(OperationsRoutingExecutionStage stage) =>
         JsonSerializer.Deserialize<RoutingExecutionCheck[]>(stage.ChecklistJson) ?? [];
+    private static void SaveChecks(OperationsRoutingExecutionStage stage, RoutingExecutionCheck[] checks) =>
+        stage.ChecklistJson = JsonSerializer.Serialize(checks.Concat(StoredChecks(stage)
+            .Where(check => OperationsChecklistPolicy.IsRetiredRule(check.Code))));
     private static bool CanTransfer(HttpContext http, OperationsRoutingExecutionStage stage) =>
         Has(http, "operations.workflow.transfer") &&
         (stage.Kind != "ORIGIN" || Has(http, "dhole.operations.origin.transfer"));
@@ -180,11 +185,19 @@ public static class OperationsRoutingExecutionEndpoints
             {
                 var documents = await db.Documents.AsNoTracking().Where(document => document.CaseId == stage.CaseId &&
                     document.Status != "REMOVED" && document.AccessClass == OperationsDocumentPolicy.Operational).ToArrayAsync(ct);
+                OperationsChecklistPolicy.Service[] services = [];
+                if (air)
+                {
+                    services = await db.CaseServiceLines.AsNoTracking().Where(line => line.CaseId == stage.CaseId)
+                        .Select(line => new OperationsChecklistPolicy.Service(line.ServiceCode, line.ServiceName)).ToArrayAsync(ct);
+                    var legs = await db.ItineraryLegs.AsNoTracking().Where(leg => leg.CaseId == stage.CaseId && leg.Status != "CANCELLED").ToArrayAsync(ct);
+                    OperationsAirChecklistPolicy.FillItineraryDates(opening, legs);
+                }
                 var shippingOrder = OperationsFclChecklistPolicy.HasShippingOrder(documents, stage.Id);
                 foreach (var check in automatic)
                     originFacts[check.Code] = maritime
                         ? OperationsMaritimeChecklistPolicy.CurrentFacts(check.Code, modality, opening, now, shippingOrder)
-                        : air ? OperationsAirChecklistPolicy.CurrentFacts(check.Code, opening, documents)
+                        : air ? OperationsAirChecklistPolicy.CurrentFacts(check.Code, opening, documents, services)
                         : OperationsFtlChecklistPolicy.CurrentFacts(check.Code, opening, documents);
             }
         }
@@ -300,9 +313,12 @@ public static class OperationsRoutingExecutionEndpoints
             {
                 var effective = await ChecksWithOperationalEvidenceAsync(db, operation, stage, ct);
                 var index=Array.FindIndex(checks,c=>c.Code==input.RuleCode);
+                var airDocuments = input.RuleCode == OperationsAirChecklistPolicy.DocumentReview &&
+                    stage.DepartmentCode == "COORDINACION_ORIGEN" &&
+                    OperationsAirChecklistPolicy.Applies(operation.ModalityCode, OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson)));
                 if(index<0 || effective[index].Automatic || checks[index].TransitionOnly || checks[index].Code == OperationsRoutingExecutionPolicy.LocalExecution ||
                     stage.Kind is ("HUB" or "DESTINATION") && checks[index].Code is ("DELIVERY" or "DESTINATION_FTL_TER_12") ||
-                    input.Completed && (string.IsNullOrWhiteSpace(input.Evidence) ||
+                    input.Completed && !airDocuments && (string.IsNullOrWhiteSpace(input.Evidence) ||
                     checks[index].RequiresActual && (input.ActualAt is null || input.ActualAt>now)))
                     return Results.BadRequest(new {code="ROUTING_CHECKLIST_EVIDENCE_REQUIRED"});
                 if (input.Completed && effective[index].CompletedBy is not null)
@@ -311,10 +327,10 @@ public static class OperationsRoutingExecutionEndpoints
                     return Results.Conflict(new {code="ROUTING_CHECK_NOT_MANUALLY_COMPLETED"});
                 previousCheck = checks[index];
                 checks[index] = input.Completed
-                    ? checks[index] with { Evidence=input.Evidence!.Trim(),CompletedBy=actor,CompletedAt=now,ActualAt=input.ActualAt }
+                    ? checks[index] with { Evidence=airDocuments ? null : input.Evidence!.Trim(),CompletedBy=actor,CompletedAt=now,ActualAt=airDocuments ? null : input.ActualAt }
                     : checks[index] with { Evidence=null,CompletedBy=null,CompletedAt=null,ActualAt=null };
-                stage.ChecklistJson=JsonSerializer.Serialize(checks);
-                stage.Status = "IN_PROGRESS";
+                SaveChecks(stage, checks);
+                if (!airDocuments) stage.Status = "IN_PROGRESS";
             }
             else
             {
@@ -335,7 +351,7 @@ public static class OperationsRoutingExecutionEndpoints
                     !await OperationsRoutingExecutionStore.TeamsValidAsync(db,operation.CompanyId,[nextTeam],ct)))
                     return Results.Conflict(new {code="ROUTING_TEAM_REVIEW_REQUIRED"});
                 checks=checks.Select(c=>c.TransitionOnly ? c with {CompletedBy=actor,CompletedAt=now,Evidence="TRANSFER_COMMITTED"} : c).ToArray();
-                stage.ChecklistJson=JsonSerializer.Serialize(checks);
+                SaveChecks(stage, checks);
                 stage.TransferRequestId=input.RequestId; stage.Status="COMPLETED"; stage.CompletedAtUtc=now;
                 operation.Status="ACTIVE";
                 if(next is not null)

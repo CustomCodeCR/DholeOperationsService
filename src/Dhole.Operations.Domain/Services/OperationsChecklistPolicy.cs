@@ -22,6 +22,7 @@ public static class OperationsChecklistPolicy
         "ORIGIN_DEPARTURE",
         "CONSOLIDATION",
         "PICKUP",
+        "ORIGIN_2027_CHARGEABLE_WEIGHT",
         "ORIGIN_2027_NOMINATION",
         "ORIGIN_2027_CONTACT",
         "ORIGIN_2027_INSTRUCTIONS",
@@ -127,9 +128,8 @@ public static class OperationsChecklistPolicy
             }
             if (air)
             {
-                Add("AER_01", pickup ? "AER-01 · Confirmar recolección y recepción" : "AER-01 · Confirmar recepción de carga");
+                Add("AER_01", OperationsAirChecklistPolicy.PickupApplies(data, serviceRows) ? "AER-01 · Confirmar recolección y recepción" : "AER-01 · Confirmar recepción de carga");
                 Add("FLIGHT", "AER-02 · Confirmar reserva aérea");
-                Add("CHARGEABLE_WEIGHT", "AER-04 · Validar peso cobrable");
                 Add("AER_05", "AER-05 · Validar mercancía peligrosa");
                 Add("CUTOFF", "AER-06 · Actualizar itinerario y cutoffs");
                 Add("AER_08", "AER-08 · Confirmar entrega a terminal");
