@@ -344,7 +344,8 @@ public static class OperationsCommercialReviewEndpoints
                 commercialReady = await OperationsTransitCommercialGate.IsReadyAsync(db, operation, ct),
                 costOnlyFingerprint = costComparison.Fingerprint,
                 severity = activeAlerts.Contains("RED") ? "RED" : pricingPending && severity is ("GREEN" or "UNKNOWN") ? "YELLOW" : severity,
-                requiresFullRequotation = OperationsQuoteComparison.RequiresFullRequotation(comparison, CostThreshold(configuration)),
+                requiresFullRequotation = OperationsQuoteComparison.RequiresFullRequotation(
+                    comparison with { Rows = draftRows }, CostThreshold(configuration)),
                 currentReview = current, openReview, history, canRequest,
                 costReferenceRevision = snapshot?.CommercialRevision,
                 lastReconciledReview = history.FirstOrDefault(x => x.Status == "RESOLVED_MODIFIED" &&
@@ -487,7 +488,7 @@ public static class OperationsCommercialReviewEndpoints
                     return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" });
                 var previousRows = ReviewRows(amended);
                 var correction = await OperationsReviewCorrections.PendingAsync(db, amended, ct);
-                var pending = OperationsQuoteComparison.PendingDraft(comparison, previousRows)
+                var pending = OperationsQuoteComparison.PendingDraft(comparison, previousRows, input.RespondToCorrection)
                     .Where(row => input.CostOnly ? IsCostField(row.Field) : canReadCosts || !IsCostField(row.Field))
                     .Where(row => correction is null || input.RespondToCorrection == correction.Fields.Contains(row.Field))
                     .ToArray();

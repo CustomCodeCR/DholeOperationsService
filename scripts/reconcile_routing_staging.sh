@@ -9,6 +9,9 @@ release="$(jq -r .releaseId version.json)"
 case "$release" in
   DH-20261225-OPERATIONS-P0-RECOVERY-VERIFICATION-73816) destination_only=0 ;;
   DH-20261227-DESTINATION-COMMERCIAL-7467) destination_only=1 ;;
+  DH-20261227-OPERATIONS-RECONCILIATION-7468)
+    destination_only=1
+    target_case=edb8ea1b-0833-45f0-9355-ff3bacca418b ;;
   *) exit 0 ;;
 esac
 mapfile -t workers < <(docker ps -q --filter 'label=com.docker.compose.project=dhole-staging' --filter 'label=com.docker.compose.service=operations-workers')
@@ -27,7 +30,13 @@ if [[ "$mode" == diagnose ]]; then
   "${command[@]}" </dev/null > "$output/diagnose.json"
 else
   test -s "$output/diagnose.json"
-  "${command[@]}" < "$output/diagnose.json" > "$output/apply.json"
+  baseline="$output/diagnose.json"
+  if [[ -n "${target_case:-}" ]]; then
+    jq -e --arg case "$target_case" '[.[] | select(.caseId == $case)] | select(length == 1)' \
+      "$baseline" > "$output/target.json"
+    baseline="$output/target.json"
+  fi
+  "${command[@]}" < "$baseline" > "$output/apply.json"
 fi
 
 # Only aggregate data is sent to the workflow log. Per-case evidence stays on the host.
@@ -38,7 +47,7 @@ if [[ "$mode" == apply ]]; then files+=(apply.json); fi
 tar -C "$output" -czf "$bundle" "${files[@]}"
 mv -- "$bundle" "$report_directory/$GITHUB_SHA.tar.gz"
 
-DHOLE_DESTINATION_RELEASE="$destination_only" python3 - "$output/$mode.json" "$mode" <<'PY'
+DHOLE_DESTINATION_RELEASE="$destination_only" DHOLE_DESTINATION_TARGET="${target_case:-}" python3 - "$output/$mode.json" "$mode" <<'PY'
 import json
 import os
 import sys
@@ -75,6 +84,9 @@ if mode == "apply":
         target = next((row for row in rows if row["idtra"] == "IDTRA12971"), None)
         assert target is not None, "El expediente informado no existe en staging"
         lines.append("IDTRA12971: " + target["result"] + " " + ", ".join(target["reasons"]))
+    if target_case := os.environ["DHOLE_DESTINATION_TARGET"]:
+        target = by_case[target_case]
+        assert target["result"] == "CORRECTO", f"Destino pendiente: {target['reasons']}"
     by_idtra = {row["idtra"].replace("-", "").upper(): row for row in rows}
     for idtra in ("IDTRA12978", "IDTRA12982", "IDTRA12983"):
         row = by_idtra.get(idtra)

@@ -49,16 +49,18 @@ public sealed class OperationsDynamicRoutingPlanTests
     }
 
     [TestMethod]
-    public void MaritimeFclArrivalMaterializesLocalDestinationWithoutAddingAnInlandLeg()
+    [DataRow(false)]
+    [DataRow(true)]
+    public void MaritimeFclArrivalMaterializesLocalDestinationWithoutAddingAnInlandLeg(bool hasOceanLeg)
     {
         var route = new Scenario();
         route.Pools();
         var pol = route.Point("CN");
         var poe = route.Point("CR");
         var pod = route.Point("CR", "SD");
-        route.Leg(pol, poe, "MARITIME");
+        if (hasOceanLeg) route.Leg(pol, poe, "MARITIME");
         var scope = new QuotedRoutingScope(1, "EXW", null, "IMPORT", "FCL", "MARITIME", pol, poe, pod,
-            null, null, null, null, ["INT_TRANSPORT"], ["Freight"], true, true, true, false, false, false, false, []);
+            null, null, null, null, ["INT_TRANSPORT"], ["Freight"], true, true, true, true, true, true, false, []);
 
         var plan = OperationsDynamicRoutingPlan.Build(route.Case, OperationsCommercialRoutingScope.Resolve(scope),
             route.Legs, route.Locations, route.Teams, [], route.Services, opening: true);
