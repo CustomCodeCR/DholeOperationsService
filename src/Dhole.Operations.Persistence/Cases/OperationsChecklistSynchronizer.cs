@@ -17,7 +17,7 @@ public static class OperationsChecklistSynchronizer
 
     /// <summary>Call in a transaction. Audit actor and timestamp are authoritative.
     /// The same case lock is used by manual checklist commands.</summary>
-    public static async Task ReconcileAsync(OperationsDbContext db, Guid caseId, CancellationToken ct, bool documentationOnly = false, bool allowHandoff = true)
+    public static async Task ReconcileAsync(OperationsDbContext db, Guid caseId, CancellationToken ct, bool documentationOnly = false, bool allowHandoff = true, bool allowAirHandoff = false)
     {
         await LockAsync(db, caseId, ct);
         var operation = await db.Cases.AsNoTracking().SingleOrDefaultAsync(c => c.Id == caseId && c.Status != "CANCELLED" && c.Status != "COMPLETED",ct);
@@ -59,6 +59,8 @@ public static class OperationsChecklistSynchronizer
         }
         var itinerary = await db.ItineraryLegs.AsNoTracking().Where(l => l.CaseId == caseId && l.Status != "CANCELLED")
             .OrderBy(l => l.Sequence).ToArrayAsync(ct);
+        var airCase = OperationsAirChecklistPolicy.Applies(operation.ModalityCode, opening);
+        if (airCase) OperationsAirChecklistPolicy.FillItineraryDates(opening, itinerary);
         var panamaRoute = OperationsPanamaHandoffPolicy.Route(itinerary);
         var shipment = OperationsOriginDetails.ReadShared(opening)["shipmentType"]?.ToString()?.Trim().ToUpperInvariant() ?? operation.ModalityCode;
         var regionalRoute = OperationsRegionalHubPolicy.IsRoute(itinerary, shipment);
@@ -217,7 +219,7 @@ public static class OperationsChecklistSynchronizer
             {
                 foreach (var task in tasks.Where(t => t.CaseStageId == stage.Id && (t.OwnerTeamId == null || t.OwnerTeamId == stage.TeamId) && rules.Any(r => r.Code == t.RuleCode)))
                 {
-                    var valid = OperationsAirChecklistPolicy.CurrentFacts(task.RuleCode, opening, documents);
+                    var valid = OperationsAirChecklistPolicy.CurrentFacts(task.RuleCode, opening, documents, serviceRows);
                     if (!valid && task.Status == "COMPLETED")
                     {
                         task.Status = "PENDING"; task.CompletedBy = null; task.CompletedAtUtc = null; task.CompletionSource = null;
@@ -374,10 +376,10 @@ public static class OperationsChecklistSynchronizer
                 }
                 // FCL handoff is explicitly authorized by the workflow: actual departure, prealert and every other checklist item.
                 var originTasks = tasks.Where(t => t.CaseStageId == stage.Id && (t.OwnerTeamId == null || t.OwnerTeamId == stage.TeamId) || t.CaseStageId == null && t.OwnerTeamId == stage.TeamId).ToArray();
-                if (allowHandoff && departed && prealertRegistered && !transferred && stage.Status is ("READY" or "IN_PROGRESS") && departureActor is Guid actor && actor != Guid.Empty &&
+                if (allowHandoff && (!airOrigin || allowAirHandoff) && departed && prealertRegistered && !transferred && stage.Status is ("READY" or "IN_PROGRESS") && departureActor is Guid actor && actor != Guid.Empty &&
                     OperationsFclChecklistPolicy.HandoffReady(rules, originTasks) &&
                     (!roadOrigin || rules.All(r => OperationsFtlChecklistPolicy.CurrentFacts(r.Code, opening, stageDocuments))) &&
-                    (!airOrigin || rules.All(r => OperationsAirChecklistPolicy.CurrentFacts(r.Code, opening, documents))))
+                    (!airOrigin || rules.All(r => OperationsAirChecklistPolicy.CurrentFacts(r.Code, opening, documents, serviceRows))))
                 {
                     if (await OperationsTransitCommercialGate.BlockerAsync(db, operation,
                         new(stage.Id, LegacyDirect: directNonMaritime), ct) is not null) continue;

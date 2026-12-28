@@ -568,10 +568,10 @@ public sealed class OperationsOriginTransferPostgresTests
         foreach (var type in types)
             db.Documents.Add(new OperationsDocument { CaseId = created.Id, OwnerStageId = origin.Id, DocumentDepartmentCode = "COORDINACION_ORIGEN", DocumentTypeCode = type, AccessClass = Dhole.Operations.Domain.Services.OperationsDocumentPolicy.Operational, Status = "APPROVED" });
         await db.SaveChangesAsync();
-        async Task Reconcile()
+        async Task Reconcile(bool explicitDeparture = false)
         {
             await using var repair = Db(); await using var tx = await repair.Database.BeginTransactionAsync();
-            await OperationsChecklistSynchronizer.ReconcileAsync(repair, created.Id, CancellationToken.None);
+            await OperationsChecklistSynchronizer.ReconcileAsync(repair, created.Id, CancellationToken.None, allowAirHandoff: explicitDeparture);
             await repair.SaveChangesAsync(); await tx.CommitAsync();
         }
         await Reconcile();
@@ -583,7 +583,7 @@ public sealed class OperationsOriginTransferPostgresTests
             if (mode == "AIR")
             {
                 var task = await verify.CaseTasks.SingleAsync(x => x.CaseStageId == origin.Id && x.RuleCode == blockedCode);
-                task.Status = "COMPLETED"; task.CompletedAtUtc = DateTimeOffset.UtcNow; task.Details = "Documentos verificados";
+                task.Status = "COMPLETED"; task.CompletedAtUtc = DateTimeOffset.UtcNow;
             }
             // Road document-sending checklist requirement is retired; leave its date unset.
             await verify.SaveChangesAsync();
@@ -599,6 +599,12 @@ public sealed class OperationsOriginTransferPostgresTests
             await verify.SaveChangesAsync();
         }
         await Reconcile(); await Reconcile();
+        if (mode == "AIR")
+        {
+            await using var verify = Db();
+            Assert.AreEqual("IN_PROGRESS", await verify.CaseStages.Where(x => x.Id == origin.Id).Select(x => x.Status).SingleAsync());
+            await Reconcile(explicitDeparture: true);
+        }
         await using var final = Db();
         Assert.AreEqual("COMPLETED", await final.CaseStages.Where(x => x.Id == origin.Id).Select(x => x.Status).SingleAsync());
         Assert.IsFalse(await final.CaseStages.AnyAsync(x => x.CaseId == created.Id && x.DepartmentCode == "TRANSITO"));

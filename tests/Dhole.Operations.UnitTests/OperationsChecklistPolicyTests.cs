@@ -4,6 +4,34 @@ namespace Dhole.Operations.UnitTests;
 public sealed class OperationsChecklistPolicyTests
 {
     [TestMethod]
+    public void AirReceiptOnlyRequiresPickupAndWarehouseWhenApplicable()
+    {
+        var data = OperationsCargoMeasurements.Parse("""{"airCargoReceivedDate":"2020-01-03","incoterm":"DAP"}""");
+        const string receipt = "ORIGIN_2027_AER_01";
+        Assert.IsTrue(OperationsAirChecklistPolicy.CurrentFacts(receipt, data, [], []));
+        OperationsChecklistPolicy.Service[] services = [new("PICKUP", "Recolección"), new("WAREHOUSE", "WHS")];
+        Assert.IsFalse(OperationsAirChecklistPolicy.CurrentFacts(receipt, data, [], services));
+        data["actualPickupDate"] = "2020-01-02";
+        Assert.IsFalse(OperationsAirChecklistPolicy.CurrentFacts(receipt, data, [], services));
+        data["warehouseEntryDate"] = "2020-01-03";
+        Assert.IsTrue(OperationsAirChecklistPolicy.CurrentFacts(receipt, data, [], services));
+    }
+
+    [TestMethod]
+    public void AirCutoffsAcceptStoredCalendarDatesAndSharedOffsetTimestamps()
+    {
+        var data = OperationsCargoMeasurements.Parse("""
+            {"etm":"2020-01-03","eta":"2020-01-04","sharedScheduleDocumentCutoffAt":"2020-01-01T14:30-06:00",
+             "sharedScheduleCargoCutoffAt":"2020-01-02T21:30:00Z","terminalDeliveredAt":"2020-01-03T00:00:00Z"}
+            """);
+        const string cutoff = "ORIGIN_2027_CUTOFF";
+        Assert.IsTrue(OperationsAirChecklistPolicy.CurrentFacts(cutoff, data, [], []));
+        data["sharedScheduleCargoCutoffAt"] = "2020-01-02T21:30:00";
+        Assert.IsFalse(OperationsAirChecklistPolicy.CurrentFacts(cutoff, data, [], []));
+        Assert.IsFalse(OperationsAirChecklistPolicy.NeedsEvidence(OperationsAirChecklistPolicy.DocumentReview));
+    }
+
+    [TestMethod]
     [DataRow("FCL","MARITIME")]
     [DataRow("LCL","MARITIME")]
     [DataRow("FTL","ROAD")]
@@ -14,7 +42,7 @@ public sealed class OperationsChecklistPolicyTests
     {
         var json = System.Text.Json.JsonSerializer.Serialize(new { shipmentType = shipment, transportType = transport, incoterm = "EXW" });
         var rules = OperationsChecklistPolicy.Rules("COORDINACION_ORIGEN",shipment,"CR",json,[new("PICKUP","Recolecta")],"GT");
-        Assert.AreEqual(20, OperationsChecklistPolicy.RetiredRuleCodes.Distinct().Count());
+        Assert.AreEqual(21, OperationsChecklistPolicy.RetiredRuleCodes.Distinct().Count());
         Assert.IsFalse(rules.Any(r => OperationsChecklistPolicy.IsRetiredRule(r.Code)));
         Assert.IsTrue(OperationsChecklistPolicy.RetiredRuleCodes.All(code => !OperationsChecklistPolicy.IsBlockingRule(code)));
         var oldRules = OperationsChecklistPolicy.RetiredRuleCodes.Select(code => new OperationsChecklistPolicy.Rule(code,code)).ToArray();
