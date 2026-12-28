@@ -10,14 +10,14 @@ namespace Dhole.Operations.Domain.Services;
 public static class OperationsGeneratedChecklistEvidence
 {
     public static readonly string[] Actions = [
-        "operations.aperture.validation.reviewed", "operations.aperture.validation.policy-reconciled", "operations.origin.details.updated",
+        "operations.origin.details.updated",
         "operations.origin.route.updated", "operations.origin.status.changed",
         "operations.itinerary.estimates.updated", "operations.origin.planning.updated", "operations.document.registered",
         "operations.document.reviewed", "operations.checklist.completion.changed", "operations.transit.tracking.recorded", "operations.tracking-number.updated"
     ];
 
     public static bool Supports(string? code) => code is
-        "ORIGIN_2027_USA_PRO" or "OPENING_REVIEW" or "ORIGIN_2027_CRD" or "ORIGIN_2027_ROUTE" or
+        "ORIGIN_2027_USA_PRO" or "ORIGIN_2027_CRD" or "ORIGIN_2027_ROUTE" or
         "ORIGIN_2027_TER_01" or "ORIGIN_2027_TER_03" or "ORIGIN_2027_ROAD_CARRIER" or "ORIGIN_2027_WAREHOUSE" or "ORIGIN_2027_STACKABILITY" or "ORIGIN_2027_SPACE" or "EQUIPMENT" or "CONSOLIDATION" or
         "TRANSIT_2027_ESTIMATES" or "TRANSIT_2027_ARRIVAL_NOTICE" or "TRANSIT_2027_HANDOVER" or
         "TRANSIT_TRACKING" or "TRANSIT_2027_ITINERARY" or "DOC_2027_SEA_DRAFT";
@@ -77,8 +77,6 @@ public static class OperationsGeneratedChecklistEvidence
         {
             "ORIGIN_2027_USA_PRO" => new[] { "proNumber", "roadWaybillNumber", "tracking" }
                 .Any(key => (Details(key) || key == "tracking" && action == "operations.tracking-number.updated" && Changed(key)) && Present(opening[key]) && Same(key)),
-            "OPENING_REVIEW" => stageStatus == "COMPLETED" &&
-                (action is "operations.aperture.validation.reviewed" or "operations.aperture.validation.policy-reconciled") && True(after["approved"]),
             "EQUIPMENT" => FtlEquipmentRecorded(),
             "CONSOLIDATION" => Road() && OperationsFtlChecklistPolicy.ConsolidationReady(opening) &&
                 ((Details("whs", "warehouseEntryNumber", "warehouseEntryDate", "warehouseReceivedPackageCount", "warehouseReceptionNotes", "consolidationType", "externalConsolidationReference", "actualConsolidationDate") &&
