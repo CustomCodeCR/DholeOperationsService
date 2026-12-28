@@ -58,6 +58,9 @@ def main():
         xml = ET.parse("Directory.Build.targets")
         values = [n.text for n in xml.iter() if n.tag == "Version"]
         assert values and all(v == version for v in values), "MSBuild version mismatch"
+        for tag in ("AssemblyVersion", "FileVersion"):
+            values = [n.text for n in xml.iter() if n.tag == tag]
+            assert values and all(v in {version, version + ".0"} for v in values), f"{tag} mismatch"
         for proj in root.rglob("*.csproj"):
             if any(seg in {"bin", "obj", "node_modules"} for seg in proj.parts):
                 continue

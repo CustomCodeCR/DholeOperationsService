@@ -6,6 +6,21 @@ namespace Dhole.Operations.UnitTests;
 public sealed class OperationsCargoMeasurementsTests
 {
     [TestMethod]
+    public void PhysicalVolumeChangeRecalculatesChargeableVolume()
+    {
+        var previous = new OperationsCargoOverrides(PhysicalVolumeCbm: 1.280m, ChargeableVolumeCbm: 1.280m);
+        var changed = (previous with { PhysicalVolumeCbm = 1.350m }).RecalculateOnPhysicalChange(previous, false);
+        var cargo = OperationsCargoDetail.Sum([], "LCL", 6000m) with
+        {
+            VolumeCbm = 1.280m, ChargeableVolumeCbm = 1.480m, GrossKg = 600m
+        };
+        Assert.IsNull(changed.ChargeableVolumeCbm);
+        Assert.AreEqual(1.550m, changed.Apply(cargo, "LCL", 6000m).ChargeableVolumeCbm);
+        var explicitlyChanged = previous with { PhysicalVolumeCbm = 1.350m, ChargeableVolumeCbm = 2m };
+        Assert.AreEqual(explicitlyChanged, explicitlyChanged.RecalculateOnPhysicalChange(previous, true));
+    }
+
+    [TestMethod]
     public void OptionalOpeningDimensionUnitDoesNotAssumeCentimetres()
     {
         var data = OperationsCargoMeasurements.Parse("""{"lengthValue":"120","lengthUnit":"","lengthCm":120,"widthValue":"","heightValue":null,"volumeValue":"10.35","volumeUnit":"CBM"}""");

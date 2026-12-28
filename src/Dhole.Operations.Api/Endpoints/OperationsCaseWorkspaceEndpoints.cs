@@ -421,16 +421,13 @@ public static class OperationsCaseWorkspaceEndpoints
                         !OperationsOriginRouting.IsLegacyTransitTeam(t.DepartmentCode, t.Name)).ToArray();
                 }
             }
-            var summaryLegs = await db.ItineraryLegs.AsNoTracking().Where(l => l.CaseId == id && l.Status != "CANCELLED" && !documentOnly)
-                .OrderBy(l => l.Sequence).Select(l => new { l.Id, l.Sequence, l.TransitStageId, l.DestinationStageId,
-                    l.DestinationKind, l.FromLabel, l.ToLabel, l.Status, l.TransportCode, l.EstimatedDepartureAtUtc,
-                    l.EstimatedArrivalAtUtc, l.EstimatedDepartureOffsetMinutes, l.EstimatedArrivalOffsetMinutes,
-                    l.ActualDepartureAtUtc, l.ActualArrivalAtUtc }).ToArrayAsync(ct);
+            var routeSummary = cargoOperation is null ? null :
+                await OperationsRouteSummary.ReadAsync(db, cargoOperation, http.RequestServices, ct);
             await snapshot.CommitAsync(ct);
             var people = await labels.ReadAsync(validators.Select(v => v.UserId)
                 .Concat(stages.Where(s => s.AssignedUserId.HasValue).Select(s => s.AssignedUserId!.Value))
                 .Concat(stages.SelectMany(s => s.SupervisorUserIds)), ct);
-            return Results.Ok(new { caseId = id, caseVersion = currentCase.Version, currentStageId, stages, assignmentTeams, summaryLegs, validators, quotes, milestones, tasks, commercialData, cargoTotals, quoteDocumentStorageIds, people, relatedCases });
+            return Results.Ok(new { caseId = id, caseVersion = currentCase.Version, currentStageId, stages, assignmentTeams, summaryStages = routeSummary?.Stages, summaryLegs = routeSummary?.Legs ?? [], validators, quotes, milestones, tasks, commercialData, cargoTotals, quoteDocumentStorageIds, people, relatedCases });
         });
 
         // Provisional read-only Origin cost contract. The legacy contract remains
@@ -754,6 +751,7 @@ public static class OperationsCaseWorkspaceEndpoints
                         return Results.Conflict(new { code = "OPERATIONS_CARGO_DETAIL_EQUIPMENT_REVIEW_REQUIRED" });
                     OperationsConsolidationTransportProjection.PreserveInheritedOrigin(incoming,
                         OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(before.OpeningDataJson)));
+                    OperationsCargoOverrides.RecalculateLegacyOpening(previous, incoming, modality, operation.CargoDetailJson);
                     operation.OpeningDataJson = incoming.ToJsonString();
                 }
                 catch (ArgumentException) { return Results.BadRequest(new { code = "OPERATIONS_OPENING_MEASUREMENT_INVALID" }); }
@@ -861,6 +859,8 @@ public static class OperationsCaseWorkspaceEndpoints
             try { OperationsCargoMeasurements.ConfirmWeight(data, input.Value, input.Unit); }
             catch (ArgumentException) { return Results.BadRequest(new { code = "OPERATIONS_WEIGHT_INVALID" }); }
             var after = new { value = data["actualWeightValue"], unit = data["actualWeightUnit"], kg = data["actualWeightKg"] };
+            OperationsCargoOverrides.RecalculateLegacyOpening(OperationsCargoMeasurements.Parse(operation.OpeningDataJson),
+                data, operation.ModalityCode, operation.CargoDetailJson);
             operation.OpeningDataJson = data.ToJsonString();
             await OperationsDiscrepancyDecisions.RecordChangesAsync(db, operation, actor.Value, stage.DepartmentCode, stage.Id, stage.TeamId, http.User, ct);
             operation.Version++;
@@ -1562,6 +1562,7 @@ public static class OperationsCaseWorkspaceEndpoints
                 data = pickupData;
             }
             OperationsConsolidationTransportProjection.PreserveInheritedOrigin(data, previousData);
+            OperationsCargoOverrides.RecalculateLegacyOpening(previousData, data, operation.ModalityCode, operation.CargoDetailJson);
             operation.OpeningDataJson = data.ToJsonString();
             if (input.Status is not null)
             {

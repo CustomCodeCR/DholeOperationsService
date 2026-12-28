@@ -110,7 +110,6 @@ public static class OperationsCargoDetailEndpoints
             var equipment = EquipmentFor(operation.Id,opening);
             var previousMeasurements = OperationsCargoOverrides.Read(openingData);
             var measurements = input.Measurements ?? previousMeasurements;
-            var measurementsChanged = measurements != previousMeasurements;
             if (input.Measurements is not null && (!OperationsCargoOverrides.Applies(modality) || !measurements.IsValid()))
                 return (false,Results.BadRequest(new { code = "OPERATIONS_CARGO_MEASUREMENTS_INVALID" }));
             var before = Read(operation.CargoDetailJson);
@@ -123,6 +122,9 @@ public static class OperationsCargoDetailEndpoints
             next = next with { Lines = validation.Lines! };
             var unchanged = before != null && before.Modality == next.Modality &&
                 before.AirFactor == next.AirFactor && before.Lines.SequenceEqual(next.Lines);
+            var physicalLinesChanged = !(before?.Lines ?? []).Select(BillingInputs).SequenceEqual(next.Lines.Select(BillingInputs));
+            measurements = measurements.RecalculateOnPhysicalChange(previousMeasurements, physicalLinesChanged);
+            var measurementsChanged = measurements != previousMeasurements;
             if (unchanged && before != null && input.Equipment is null)
                 next = next with { ConfirmedAtUtc = before.ConfirmedAtUtc, ConfirmedBy = before.ConfirmedBy };
             if (input.Confirm)
@@ -160,6 +162,9 @@ public static class OperationsCargoDetailEndpoints
                 new { detail=before,teamId },new { detail=next,teamId });
             return (true,null);
     }
+
+    private static object BillingInputs(Line line) =>
+        new { line.Quantity, line.Gross, line.Volume, line.Size, line.Stackable };
 
     internal static async Task<IResult?> ApplyEquipmentAsync(OperationsCase operation, Edit input, JsonObject opening,
         OperationsOpeningCatalogValidator catalog, string authorization, CancellationToken ct)

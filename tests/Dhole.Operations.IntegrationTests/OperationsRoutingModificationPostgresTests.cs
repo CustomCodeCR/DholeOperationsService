@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Dhole.Operations.Api.Endpoints;
 using Dhole.Operations.Application.Cases;
 using Dhole.Operations.Domain.Models;
 using Dhole.Operations.Domain.Services;
@@ -14,6 +15,36 @@ public sealed class OperationsRoutingModificationPostgresTests
     private sealed class EligibleOperators : IOperationsAssignmentEligibility
     {
         public Task<bool> IsEligibleAsync(Guid userId, CancellationToken ct) => Task.FromResult(true);
+    }
+
+    [TestMethod]
+    [DataRow(0)]
+    [DataRow(1)]
+    [DataRow(2)]
+    public async Task RouteSummaryIncludesEveryPlannedStageAndLegBeforeMaterialization(int hubs)
+    {
+        await using var db = new OperationsDbContext(new DbContextOptionsBuilder<OperationsDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        var operation = new OperationsCase { CompanyId = Guid.NewGuid(), OpeningDataJson = "{}" };
+        var kinds = new[] { "ORIGIN", "TRANSIT" }.Concat(Enumerable.Repeat("HUB", hubs)).Append("DESTINATION").ToArray();
+        var stages = kinds.Select((kind, index) => new DynamicRoutingStage(Guid.NewGuid(), index + 1, kind,
+            Guid.NewGuid(), kind + index, "CR", null, "ROAD", "LTL", kind, null, kind, "PLANNED",
+            null, null, null, null, null, false, null)).ToArray();
+        var legs = stages.Skip(1).Zip(stages).Select((pair, index) => new DynamicRoutingSegment(
+            Guid.NewGuid(), index + 1, pair.Second.LocationId, pair.First.LocationId, "CR", "CR", "ROAD", "LTL", false)).ToArray();
+        var plan = new DynamicRoutingPlan(operation.Id, operation.Version, stages, [], []) { Segments = legs };
+        db.Add(new OperationsRoutingExecution { CaseId = operation.Id, State = "ACTIVE", PlanJson = JsonSerializer.Serialize(plan) });
+        db.Add(new OperationsRoutingExecutionStage { CaseId = operation.Id, PlanStageId = stages[0].Id,
+            Sequence = 1, Kind = "ORIGIN", DepartmentCode = "ORIGIN", Status = "COMPLETED", PlanJson = "{}" });
+        await db.SaveChangesAsync();
+
+        var actual = await OperationsRouteSummary.ReadAsync(db, operation, null!, CancellationToken.None);
+
+        CollectionAssert.AreEqual(kinds, actual.Stages!.Select(s => s.Kind).ToArray());
+        CollectionAssert.AreEqual(legs.Select(leg => leg.Id).ToArray(), actual.Legs.Select(leg => leg.Id).ToArray());
+        Assert.AreEqual("COMPLETED", actual.Stages![0].Status);
+        Assert.IsTrue(actual.Stages.Skip(1).All(s => s.Status == "PENDING"));
+        Assert.AreEqual(1, await db.RoutingExecutionStages.CountAsync());
     }
 
     [TestMethod]
