@@ -51,10 +51,10 @@ public static class OperationsQuoteComparison
     {
         public IEnumerable<Row> Differences => Rows.Where(x => x.Status == "CHANGED");
     }
-    public static Row[] PendingDraft(Result current, IReadOnlyCollection<Row> submitted) =>
+    public static Row[] PendingDraft(Result current, IReadOnlyCollection<Row> submitted, bool respondingToCorrection = false) =>
         current.Rows.Where(row =>
             (row.Status == "CHANGED" && !submitted.Any(previous => SameSubmittedValue(row, previous))) ||
-            (row.Status is "MATCH" or "AUTHORIZED" && submitted.Any(previous =>
+            (respondingToCorrection && row.Status is ("MATCH" or "AUTHORIZED") && submitted.Any(previous =>
                 previous.Field == row.Field && !SameSubmittedValue(row, previous))))
             .ToArray();
 

@@ -1,3 +1,7 @@
+## [1.44.8] - 2026-12-27
+
+- Planifica el destino local desde la llegada marítima y excluye del borrador los conceptos ya conciliados.
+
 ## [1.44.7] - 2026-12-27
 
 - Recupera Destino Costa Rica y concilia costos de la revisión aceptada usando la evidencia del expediente.

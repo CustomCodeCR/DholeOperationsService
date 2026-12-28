@@ -15,9 +15,25 @@ public sealed class OperationsQuoteComparisonTests
         Assert.IsEmpty(OperationsQuoteComparison.PendingDraft(unchanged, [submitted]));
         var reversion = submitted with { Current = "FOB", Status = "MATCH" };
         Assert.IsEmpty(OperationsQuoteComparison.PendingDraft(unchanged with { Rows = [reversion, confirmed] }, []));
-        Assert.AreEqual(reversion, OperationsQuoteComparison.PendingDraft(unchanged with { Rows = [reversion, confirmed] }, [submitted]).Single());
+        Assert.IsEmpty(OperationsQuoteComparison.PendingDraft(unchanged with { Rows = [reversion, confirmed] }, [submitted]));
+        Assert.AreEqual(reversion, OperationsQuoteComparison.PendingDraft(unchanged with { Rows = [reversion, confirmed] },
+            [submitted], respondingToCorrection: true).Single());
         var newChange = submitted with { Current = "FCA" };
         Assert.AreEqual(newChange, OperationsQuoteComparison.PendingDraft(unchanged with { Rows = [newChange, confirmed] }, [submitted]).Single());
+    }
+
+    [TestMethod]
+    public void ReconciledFreightIsNotAnAmendmentOfTheOpenRequest()
+    {
+        var field = "cost:" + Guid.NewGuid();
+        var request = new OperationsQuoteComparison.Row(field, "Flete 40HC", "USD 5550", "USD 6000", "CHANGED",
+            CostValue: new("USD", 5550m, 6000m));
+        var real = new OperationsQuoteComparison.Result(true, "", [request]);
+        Assert.AreEqual(request, OperationsQuoteComparison.PendingDraft(real, []).Single());
+
+        var reconciled = request with { Quoted = "USD 6000", Status = "MATCH", CostValue = new("USD", 6000m, 6000.00m) };
+        Assert.IsEmpty(OperationsQuoteComparison.PendingDraft(real with { Rows = [reconciled] }, [request]));
+        Assert.IsEmpty(OperationsQuoteComparison.PendingDraft(real with { Rows = [reconciled] }, []));
     }
 
     [TestMethod]
