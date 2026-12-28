@@ -355,7 +355,7 @@ public static class OperationsCommercialReviewEndpoints
 
         api.MapPost("/cases/{caseId:guid}/commercial/comparison/review", async (
             Guid caseId, RequestDiscrepancyReview input, HttpContext http, OperationsCaseAccess access,
-            OperationsDbContext db, IConfiguration configuration, CancellationToken ct) =>
+            OperationsDbContext db, IConfiguration configuration, OperationsAssignedUserLabels labels, CancellationToken ct) =>
         {
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null || !await access.CanReadAsync(caseId, http.User, ct)) return Results.Forbid();
@@ -543,9 +543,13 @@ public static class OperationsCommercialReviewEndpoints
                     new { reviewId, amended.AmendmentVersion, amended.Fingerprint, amended.DifferencesJson, amended.Reason, amended.Status },
                     new { reviewId, amendmentVersion = amended.AmendmentVersion + 1, comparison.Fingerprint, rows, reason = updatedReason });
                 if (!input.RespondToCorrection)
+                {
+                    await CaptureRequesterAsync(amended, operation.CompanyId, actor.Value, http, db, labels, DateTimeOffset.UtcNow, ct);
                     OperationsAuditWriter.Case(db, caseId, null, actor.Value, "operations.pricing-review.submitted", null,
                         new { reviewId, expectedVersion = input.ExpectedVersion, fingerprint = input.Fingerprint,
-                            requestedBy = actor.Value, costOnly = input.CostOnly, acceptedOptionId = snapshot.AcceptedOptionId });
+                            requestedBy = actor.Value, costOnly = input.CostOnly, acceptedOptionId = snapshot.AcceptedOptionId,
+                            amended.SubmittedBy, amended.SubmittedByName, amended.SubmittedByTeam, amended.SubmittedAtUtc });
+                }
                 amended.CommercialRevision = snapshot.CommercialRevision;
                 amended.AmendmentVersion++;
                 amended.AmendedAtUtc = DateTimeOffset.UtcNow;
@@ -599,13 +603,15 @@ public static class OperationsCommercialReviewEndpoints
             if (await HasActiveServiceReviewAsync(db, snapshot, ct))
                 return Results.Conflict(new { code = "OPERATIONS_PRICING_REVIEW_ALREADY_OPEN" });
             if (existing is not null) AssignRecurringFingerprint(review);
+            await CaptureRequesterAsync(review, operation.CompanyId, actor.Value, http, db, labels, review.RequestedAtUtc, ct);
             db.QuoteDiscrepancyReviews.Add(review);
             operation.Version++;
             operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
             OperationsAuditWriter.Case(db, caseId, null, actor.Value, "operations.pricing-review.submitted", null,
                 new { reviewId = review.Id, review.CommercialRevision, changes, expectedVersion = input.ExpectedVersion,
                     fingerprint = input.Fingerprint, requestedBy = actor.Value, costOnly = input.CostOnly,
-                    acceptedOptionId = snapshot.AcceptedOptionId });
+                    acceptedOptionId = snapshot.AcceptedOptionId,
+                    review.SubmittedBy, review.SubmittedByName, review.SubmittedByTeam, review.SubmittedAtUtc });
             // ServiceId is a legacy transport correlation field in Pricing's v1 contract.
             // For QUOTE_DISCREPANCY use the review ID, never create a fictional service.
             db.OutboxMessages.Add(OperationsOutboxFactory.CreateQuoteDiscrepancyReview(operation, review, snapshot, manualSubmission: true));
@@ -997,6 +1003,31 @@ public static class OperationsCommercialReviewEndpoints
         OperationsAcceptedQuoteSnapshot snapshot, CancellationToken ct) =>
         db.PricingReviewRequests.AsNoTracking().AnyAsync(x => x.CaseId == snapshot.CaseId && x.QuoteId == snapshot.QuoteId &&
             x.AcceptedOptionId == snapshot.AcceptedOptionId && (x.Status == "PENDING_PRICING" || x.Status == "REVIEWING"), ct);
+
+    private static async Task CaptureRequesterAsync(OperationsQuoteDiscrepancyReview review, Guid companyId,
+        Guid actor, HttpContext http, OperationsDbContext db, OperationsAssignedUserLabels labels,
+        DateTimeOffset submittedAtUtc, CancellationToken ct)
+    {
+        if (review.SubmittedBy.HasValue) return;
+
+        var name = http.User.FindFirst("full_name")?.Value.Trim();
+        if (string.IsNullOrWhiteSpace(name))
+            name = (await labels.ReadDocumentActorsAsync([actor], ct)).GetValueOrDefault(actor)?.Trim();
+
+        var memberships = db.TeamMembers.AsNoTracking().Where(m =>
+            m.UserId == actor && m.Team.CompanyId == companyId && m.Team.IsActive);
+        var caseTeams = db.CaseStages.Where(s => s.CaseId == review.CaseId &&
+            s.Status != "COMPLETED" && s.Status != "SKIPPED").Select(s => s.TeamId);
+        var teams = await memberships.Where(m => caseTeams.Contains(m.TeamId))
+            .Select(m => m.Team.Name).Distinct().OrderBy(x => x).ToArrayAsync(ct);
+        if (teams.Length == 0)
+            teams = await memberships.Select(m => m.Team.Name).Distinct().OrderBy(x => x).ToArrayAsync(ct);
+
+        review.SubmittedBy = actor;
+        review.SubmittedByName = string.IsNullOrWhiteSpace(name) ? null : name;
+        review.SubmittedByTeam = teams.Length == 0 ? null : string.Join(" / ", teams);
+        review.SubmittedAtUtc = submittedAtUtc;
+    }
 
     private static async Task<bool> CanRequestDiscrepancyAsync(OperationsCase operation, HttpContext http,
         OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct)

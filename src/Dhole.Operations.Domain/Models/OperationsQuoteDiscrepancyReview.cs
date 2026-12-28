@@ -14,6 +14,10 @@ public sealed class OperationsQuoteDiscrepancyReview
     public string Reason { get; set; } = string.Empty;
     public string Status { get; set; } = "PENDING_PRICING";
     public Guid RequestedBy { get; set; }
+    public Guid? SubmittedBy { get; set; }
+    public string? SubmittedByName { get; set; }
+    public string? SubmittedByTeam { get; set; }
+    public DateTimeOffset? SubmittedAtUtc { get; set; }
     public DateTimeOffset RequestedAtUtc { get; set; } = DateTimeOffset.UtcNow;
     public Guid? PricingRequestId { get; set; }
     public long LatestPricingVersion { get; set; }
