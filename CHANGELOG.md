@@ -1,3 +1,7 @@
+## [1.45.6] - 2026-12-28
+
+- Unifica la disponibilidad y la aprobación de Aperturas, resuelve su equipo receptor desde la ruta y recupera planes pendientes verificables sin aprobar expedientes.
+
 ## [1.45.5] - 2026-12-28
 
 - Resuelve el corredor operativo FOB FCL vía Panamá y recupera planes bloqueados antes de la aprobación.
