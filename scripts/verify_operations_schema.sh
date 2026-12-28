@@ -262,3 +262,25 @@ management_validation_schema="$(docker exec -e PGOPTIONS='-c default_transaction
           AND column_name='management_validation_pending' AND data_type='boolean' AND is_nullable='NO');" | tr -d '\r')"
 test "$management_validation_schema" = "t" || { echo "Management validation migration or column missing" >&2; exit 1; }
 echo "Independent financial status schema verified ($COMPOSE_PROJECT)"
+
+if [[ "$COMPOSE_PROJECT" == "dhole" ]]; then
+  routing_schema="$(docker exec -e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=10000' "$container" psql -X -A -t -v ON_ERROR_STOP=1 -U "$user" -d "$db" <<'SQL'
+SELECT EXISTS (SELECT 1 FROM "__EFMigrationsHistory" WHERE "MigrationId"='202612249901_OperationsRoutingExecution')
+   AND EXISTS (SELECT 1 FROM "__EFMigrationsHistory" WHERE "MigrationId"='202612250100_OperationsRoutingStageIdentity')
+   AND to_regclass('operations.operations_routing_executions') IS NOT NULL
+   AND (SELECT count(*) FROM pg_indexes
+        WHERE schemaname='operations' AND tablename='operations_case_stages'
+          AND indexname IN ('ux_routing_stage_sequence_live','ux_routing_transfer_request','ix_routing_stage_owner'))=3
+   AND (SELECT count(*) FROM pg_indexes
+        WHERE schemaname='operations' AND tablename='operations_routing_execution_stages'
+          AND indexname IN ('ux_legacy_routing_stage_sequence_live','ux_legacy_routing_transfer_request','ix_legacy_routing_stage_owner'))=3
+   AND NOT EXISTS (
+        SELECT 1 FROM operations.operations_routing_execution_stages legacy
+        LEFT JOIN operations.operations_case_stages stage
+          ON stage.id=legacy.id AND stage.case_id=legacy.case_id AND stage.is_routing_stage
+        WHERE stage.id IS NULL);
+SQL
+)"
+  test "$routing_schema" = "t" || { echo "Routing stage schema or preserved history missing" >&2; exit 1; }
+  echo "Routing stage migration and retained legacy history verified ($COMPOSE_PROJECT)"
+fi
