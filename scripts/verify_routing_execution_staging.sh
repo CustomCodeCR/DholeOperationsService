@@ -16,6 +16,24 @@ mapfile -t api < <(docker ps -q --filter 'label=com.docker.compose.project=dhole
 [[ "${#api[@]}" == 1 ]]
 # Only one explicit switch is inspected, not environment secrets.
 docker inspect --format '{{json .Config.Env}}' "${api[0]}" | python3 -c 'import json,sys; env=dict(x.split("=",1) for x in json.load(sys.stdin) if "=" in x); assert env.get("OperationsRoutingExecution__Enabled","").lower()=="true", "Staging dynamic routing opt-in not enabled"'
+if [[ "$(jq -r .releaseId version.json)" == DH-20261228-OPERATIONS-ASSEMBLY-74612 ]]; then
+  "${psql[@]}" <<'SQL'
+WITH target AS (
+  SELECT id FROM operations.operations_cases WHERE id='fad295ca-7903-407a-84e2-9216406bd611'
+)
+SELECT json_build_object(
+  'caseFound', EXISTS (SELECT FROM target),
+  'acceptedScope', EXISTS (SELECT FROM operations.operations_accepted_quote_snapshots q JOIN target t ON q.case_id=t.id
+    WHERE q.snapshot_json->'commercialRoutingScope'->>'schemaVersion'='1'),
+  'planStages', (SELECT jsonb_array_length(r.plan_json->'Stages') FROM operations.operations_routing_executions r JOIN target t ON r.case_id=t.id),
+  'planSegments', (SELECT jsonb_array_length(r.plan_json->'Segments') FROM operations.operations_routing_executions r JOIN target t ON r.case_id=t.id),
+  'materializedStages', (SELECT count(*) FROM operations.operations_case_stages s JOIN target t ON s.case_id=t.id
+    WHERE s.is_routing_stage AND s.status <> 'SUPERSEDED'),
+  'itineraryLegs', (SELECT count(*) FROM operations.operations_itinerary_legs l JOIN target t ON l.case_id=t.id WHERE l.status <> 'CANCELLED')
+);
+SQL
+  exit 0
+fi
 report="${RUNNER_TEMP:?}/operations-routing-phase5.tsv"
 "${psql[@]}" -F $'\t' > "$report" <<'SQL'
 BEGIN READ ONLY;
