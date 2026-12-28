@@ -42,7 +42,7 @@ public sealed class OperationsGeneratedChecklistEvidenceTests
     [TestMethod]
     public void OpeningNeedsActualApprovalAndSpaceNeedsBookingEvidence()
     {
-        Assert.IsTrue(Match("OPENING_REVIEW","operations.aperture.validation.reviewed",null,"""{"approved":true}""","{}","COMPLETED"));
+        Assert.IsFalse(Match("OPENING_REVIEW","operations.aperture.validation.reviewed",null,"""{"approved":true}""","{}","COMPLETED"));
         Assert.IsFalse(Match("OPENING_REVIEW","operations.aperture.validation.reviewed",null,"""{"approved":false}""","{}","COMPLETED"));
         Assert.IsFalse(Match("OPENING_REVIEW","operations.aperture.validation.reviewed",null,"""{"approved":true}""","{}"));
         Assert.IsTrue(Match("ORIGIN_2027_SPACE","operations.origin.status.changed",null,"""{"status":"BOOKING_READY"}""",

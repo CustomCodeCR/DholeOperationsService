@@ -23,6 +23,16 @@ public sealed class OperationsStageChecklistPolicyTests
         Assert.HasCount(1, OperationsStageChecklistPolicy.Pending(rules,[tasks[1]],"OPENING_REVIEW"));
     }
     [TestMethod]
+    public void OpeningReviewMustBeCompletedBeforeApproval()
+    {
+        OperationsChecklistPolicy.Rule[] rules = [new("OPENING_REVIEW", "Review")];
+        var review = new OperationsCaseTask { RuleCode = "OPENING_REVIEW" };
+        CollectionAssert.AreEqual(new[] { "OPENING_REVIEW" }, OperationsStageChecklistPolicy.Pending(rules, [review]));
+        review.Status = "COMPLETED";
+        Assert.IsEmpty(OperationsStageChecklistPolicy.Pending(rules, [review]));
+    }
+
+    [TestMethod]
     public void CustomPendingTasksBlockAndInactiveStagesAreNotEditable()
     {
         var task = new OperationsCaseTask();

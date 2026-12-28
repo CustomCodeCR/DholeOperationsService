@@ -38,9 +38,6 @@ internal static class OperationsStageChecklistGate
             (t.CaseStageId == stage.Id && (t.OwnerTeamId == null || t.OwnerTeamId == stage.TeamId) ||
              t.CaseStageId == null && t.OwnerTeamId == stage.TeamId)).ToArrayAsync(ct);
         var pending = OperationsStageChecklistPolicy.Pending(rules, tasks, transitionRule);
-        if (stage.DepartmentCode == "APERTURAS" && transitionRule == "OPENING_REVIEW" &&
-            !tasks.Any(t => t.RuleCode == transitionRule))
-            pending = pending.Where(code => code != transitionRule).ToArray();
         if (stage.DepartmentCode == "TRANSITO" && rules.Any(r => r.Code == "TRANSIT_2027_ORIGIN_REVIEW"))
         {
             // Gate and tracking read the same persisted confirmation; a stale derived row cannot override it.
@@ -81,16 +78,13 @@ internal static class OperationsStageChecklistGate
     // generated completions and the handoff together; rejection rolls everything back.
     internal static async Task<IResult?> CheckAsync(OperationsDbContext db, OperationsCase operation,
         OperationsCaseStage stage, Guid actor, string? transitionRule, CancellationToken ct, bool allowAutomaticHandoff = true,
-        Guid? currentSegment = null, bool reconcile = true)
+        Guid? currentSegment = null)
     {
         if (stage.DepartmentCode is not ("APERTURAS" or "DOCUMENTACION" or "FINANZAS") &&
             await OperationsRoutingExecutionStore.HasPlanAsync(db,operation.Id,ct))
             return Results.Conflict(new {code="ROUTING_USE_DYNAMIC_EXECUTION"});
-        if (reconcile)
-        {
-            await OperationsChecklistSynchronizer.ReconcileAsync(db, operation.Id, ct, allowHandoff: allowAutomaticHandoff);
-            await db.SaveChangesAsync(ct);
-        }
+        await OperationsChecklistSynchronizer.ReconcileAsync(db, operation.Id, ct, allowHandoff: allowAutomaticHandoff);
+        await db.SaveChangesAsync(ct);
         var pending = await PendingAsync(db, operation, stage, transitionRule, ct);
         if (pending.Length != 0)
             return Results.Conflict(new { code = "OPERATIONS_STAGE_CHECKLIST_INCOMPLETE", stageId = stage.Id, pendingCount = pending.Length, pendingCodes = pending });

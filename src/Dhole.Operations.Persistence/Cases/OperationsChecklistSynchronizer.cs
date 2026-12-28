@@ -45,6 +45,30 @@ public static class OperationsChecklistSynchronizer
         try { opening = OperationsCargoDetail.OperationalFacts(operation.Id,operation.OpeningDataJson,operation.CargoDetailJson); }
         catch (Exception ex) when (ex is JsonException or ArgumentException) { return; }
         var changed = false;
+        // Keep generated opening work attached to its real instance when the review pool changes.
+        if (!documentationOnly && stages.Where(s => s.DepartmentCode == "APERTURAS" &&
+            OperationsStageChecklistPolicy.IsActive(s.Status)).ToArray() is [var aperture])
+        {
+            var codes = OperationsChecklistPolicy.Rules("APERTURAS", operation.ModalityCode,
+                operation.DestinationCountryCode, operation.OpeningDataJson, serviceRows).Select(r => r.Code).ToHashSet();
+            foreach (var task in tasks.Where(t => t.CreatedBy == Guid.Empty && t.RuleCode is not null &&
+                codes.Contains(t.RuleCode) && (t.CaseStageId == aperture.Id && t.OwnerTeamId.HasValue &&
+                    t.OwnerTeamId != aperture.TeamId && t.Status == "PENDING" && t.CompletedAtUtc == null &&
+                    t.AssignedUserId == null && string.IsNullOrEmpty(t.Details) ||
+                 t.CaseStageId == null && aperture.TeamId.HasValue && t.OwnerTeamId == aperture.TeamId &&
+                    !tasks.Any(other => other.CaseStageId == aperture.Id && other.RuleCode == t.RuleCode) &&
+                    tasks.Count(other => other.CaseStageId == null && other.OwnerTeamId == aperture.TeamId && other.RuleCode == t.RuleCode) == 1)))
+            {
+                var before = new { task.CaseStageId, task.OwnerTeamId };
+                task.CaseStageId = aperture.Id;
+                task.OwnerTeamId = null;
+                task.Version++;
+                task.UpdatedAtUtc = DateTimeOffset.UtcNow;
+                changed = true;
+                OperationsAuditWriter.Case(db, caseId, aperture.Id, Guid.Empty, "operations.checklist.opening-instance.reconciled",
+                    before, new { task.Id, task.CaseStageId, task.OwnerTeamId, task.Version });
+            }
+        }
         // Bind pending team-owned work only to an actual, unambiguous stage for that owner.
         // Reassignment must not transfer ownership to the new team.
         foreach (var task in tasks.Where(t => !documentationOnly && t.OwnerTeamId.HasValue && t.Status is ("PENDING" or "IN_PROGRESS")))
