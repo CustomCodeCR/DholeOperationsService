@@ -92,10 +92,11 @@ public sealed class OperationsDynamicRoutingPlanTests
 
     [TestMethod]
     [DataRow("EXW", "IMPORT", "FCL", "MARITIME", "CN,CR", "ORIGIN,TRANSIT,DESTINATION")]
-    [DataRow("EXW", "IMPORT", "FCL", "MULTIMODAL", "CN,PA,CR", "ORIGIN,TRANSIT,HUB,DESTINATION")]
+    [DataRow("EXW", "IMPORT", "FCL", "MULTIMODAL", "CN,PA,CR", "ORIGIN,HUB,DESTINATION")]
     [DataRow("FCA", "IMPORT", "FCL", "MARITIME", "CN,CR", "ORIGIN,TRANSIT,DESTINATION")]
     [DataRow("FAS", "IMPORT", "FCL", "MARITIME", "CN,CR", "ORIGIN,TRANSIT,DESTINATION")]
     [DataRow("FOB", "IMPORT", "FCL", "MARITIME", "CN,CR", "ORIGIN,TRANSIT,DESTINATION")]
+    [DataRow("FOB", "IMPORT", "FCL", "MULTIMODAL", "CN,PA,CR", "ORIGIN,HUB,DESTINATION")]
     [DataRow("CFR", "IMPORT", "FCL", "MARITIME", "CN,CR", "ORIGIN,TRANSIT,DESTINATION")]
     [DataRow("CPT", "IMPORT", "FCL", "MARITIME", "CN,CR", "ORIGIN,TRANSIT,DESTINATION")]
     [DataRow("CIP", "IMPORT", "FCL", "MARITIME", "CN,CR", "ORIGIN,TRANSIT,DESTINATION")]
@@ -216,7 +217,7 @@ public sealed class OperationsDynamicRoutingPlanTests
     }
 
     [TestMethod]
-    [DataRow("PA", "FCL", "ORIGIN,TRANSIT,HUB,DESTINATION")]
+    [DataRow("PA", "FCL", "ORIGIN,HUB,DESTINATION")]
     [DataRow("PA", "LCL", "ORIGIN,TRANSIT,HUB,DESTINATION")]
     [DataRow("CR", "LCL", "ORIGIN,TRANSIT,DESTINATION")]
     public void PreservesVerifiedFinalWorkspaceWithoutAnExtraTransitTeam(string entry, string shipment, string expected)

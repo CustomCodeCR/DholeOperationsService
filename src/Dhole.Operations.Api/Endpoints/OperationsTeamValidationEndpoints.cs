@@ -37,7 +37,8 @@ public static class OperationsTeamValidationEndpoints
         return db.ApertureValidations.Where(v => v.Status == "PENDING" && v.CaseStage.DepartmentCode == "APERTURAS" &&
             v.CaseStage.Status == "PENDING_VALIDATION" && v.CaseStage.Case.Status == "PENDING_VALIDATION" &&
             (global || db.TeamMembers.Any(m => m.UserId == actor && m.Team.IsActive &&
-                (m.TeamId == v.TeamId && v.UserId == actor ||
+                m.Team.CompanyId == v.CaseStage.Case.CompanyId && m.Team.DepartmentCode == "APERTURAS" &&
+                (m.TeamId == v.TeamId && v.TeamId == v.CaseStage.TeamId && v.UserId == actor ||
                  m.TeamId == v.CaseStage.TeamId && v.TeamId == v.CaseStage.TeamId && m.IsSupervisor &&
                  m.Team.DepartmentCode == "APERTURAS" && m.Team.CompanyId == v.CaseStage.Case.CompanyId))) &&
             !db.ApertureValidations.Any(previous => previous.CaseStageId == v.CaseStageId && previous.Status == "PENDING" && previous.Slot < v.Slot));
@@ -58,7 +59,7 @@ public static class OperationsTeamValidationEndpoints
             if (!OperationsCaseAccess.IsSystemAdministrator(http.User) && company is null) return Results.Forbid();
             var query = access.FilterVisibleCases(db.Cases.AsNoTracking(), http.User, company,
                     department: "APERTURAS")
-                .Where(c => c.Status != "CANCELLED" && c.ApertureType == "AUTOMATIC" && c.Stages.Any(s =>
+                .Where(c => c.Status != "CANCELLED" && c.Stages.Any(s =>
                     s.DepartmentCode == "APERTURAS" && s.Status != "COMPLETED" && s.Status != "SKIPPED"));
             if (q is { Length: > 120 } || status is { Length: > 40 } ||
                 (apertureType is not null && apertureType is not ("" or "MANUAL" or "AUTOMATIC")))
@@ -233,6 +234,7 @@ public static class OperationsTeamValidationEndpoints
             db.ApertureValidations.AddRange(assignments);
             stage.TeamId = selected.TeamId;
             stage.Status = "PENDING_VALIDATION";
+            stage.StartedAtUtc ??= DateTimeOffset.UtcNow;
             stage.Version++;
             operation.Status = "PENDING_VALIDATION";
             operation.Version++;
@@ -285,13 +287,16 @@ public static class OperationsTeamValidationEndpoints
             }
             var stage = await db.CaseStages.SingleAsync(s => s.Id == validation.CaseStageId, ct);
             var operation = await db.Cases.SingleAsync(c => c.Id == caseId, ct);
-            var assigned = validation.UserId == actor.Value && await db.TeamMembers.AnyAsync(m => m.TeamId == validation.TeamId &&
-                m.UserId == actor.Value && m.Team.IsActive, ct);
+            var assigned = validation.TeamId == stage.TeamId && validation.UserId == actor.Value &&
+                await db.TeamMembers.AnyAsync(m => m.TeamId == validation.TeamId && m.UserId == actor.Value &&
+                    m.Team.IsActive && m.Team.CompanyId == operation.CompanyId && m.Team.DepartmentCode == "APERTURAS", ct);
             var supervisor = validation.TeamId == stage.TeamId &&
                 await IsAperturesSupervisorAsync(db, actor.Value, stage.TeamId, operation.CompanyId, ct);
             if (!MayDecide(true, assigned, admin || OperationsCaseAccess.HasGlobalCaseAccess(http.User), supervisor)) return Results.Forbid();
             if (validation.Status == decision)
-                return Results.Ok(new { validation.Id, validation.Status, duplicate = true });
+                return Results.Ok(new { validation.Id, validation.Status, duplicate = true,
+                    assigned = decision == "APPROVED" && await db.RoutingExecutionStages.AnyAsync(s =>
+                        s.CaseId == caseId && (s.Status == "READY" || s.Status == "IN_PROGRESS") && s.AssigneeId.HasValue, ct) });
             if (validation.Status != "PENDING")
                 return Results.Conflict(new { code = "VALIDATION_ALREADY_RESOLVED" });
             if (input.ExpectedVersion.HasValue && input.ExpectedVersion.Value != operation.Version)
@@ -310,7 +315,7 @@ public static class OperationsTeamValidationEndpoints
                 if (operation.ExecutiveUserId == Guid.Empty) missing = missing.Append("executiveUserId").Distinct().ToArray();
                 if (missing.Length > 0)
                     return Results.Conflict(new { code = "APERTURE_MISSING_REQUIRED_FIELDS", missingFields = missing });
-                var checklistBlocked = await OperationsStageChecklistGate.CheckAsync(db, operation, stage, actor.Value, "OPENING_REVIEW", ct);
+                var checklistBlocked = await OperationsStageChecklistGate.CheckAsync(db, operation, stage, actor.Value, "OPENING_REVIEW", ct, allowAutomaticHandoff: false);
                 if (checklistBlocked is not null) return checklistBlocked;
             }
             validation.Status = decision!;

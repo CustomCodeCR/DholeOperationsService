@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "1.45.3",
-  "ecosystemVersion": "7.47.2",
-  "releaseId": "DH-20261228-OPERATIONS-CHECKLIST-7472",
+  "version": "1.45.4",
+  "ecosystemVersion": "7.47.4",
+  "releaseId": "DH-20261228-OPENING-RECOVERY-7474",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261228-OPERATIONS-CHECKLIST-7472"
+  "businessReleaseId": "DH-20261228-OPENING-RECOVERY-7474"
 }

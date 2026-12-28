@@ -24,7 +24,7 @@ public static class OperationsChecklistSynchronizer
         if (operation is null) return;
         var allStages = await db.CaseStages.AsNoTracking().Where(s => s.CaseId == caseId &&
             s.Status != "SKIPPED" && s.Status != "CANCELLED").ToArrayAsync(ct);
-        var stages = allStages.Where(s => s.TeamId.HasValue || s.DepartmentCode == "DOCUMENTACION" ||
+        var stages = allStages.Where(s => s.TeamId.HasValue || s.DepartmentCode is "DOCUMENTACION" or "APERTURAS" ||
             OperationsItineraryPolicy.DestinationCountry(s.DepartmentCode) != null).ToArray();
         var routingStages = await db.RoutingExecutionStages.AsNoTracking().Where(s => s.CaseId == caseId).ToArrayAsync(ct);
         var routedStageIds = routingStages.Select(s => s.Id).ToHashSet();
