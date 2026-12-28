@@ -98,11 +98,22 @@ public static class OperationsDynamicRoutingPlan
             ];
         }
         if (legs is [var main] && standardHub && hubCountries is { Length: 3 } && onward &&
-            main.DestinationKind == "NONE" && main.DestinationStageId is null &&
+            (main.DestinationKind == "NONE" && main.DestinationStageId is null ||
+             main.DestinationKind == "ENTRY_TRANSFER" && main.DestinationServiceLineId is Guid hubService && approvedServices.Contains(hubService) ||
+             operationalHub && main.DestinationKind == "FINAL" && main.Status == "DRAFT" &&
+                main.ActualDepartureAtUtc is null && main.ActualArrivalAtUtc is null &&
+                main.DestinationExecutionJson is null && main.DestinationDraftJson is null) &&
             locations.TryGetValue(main.ToLocationId, out var mainEnd) && Same(mainEnd, poe) &&
             OperationsItineraryPolicy.Compatible("ROAD", poe.TerminalType, pod.TerminalType))
         {
-            legs = [main, new() { Id = Stable(operation.Id, "ONWARD", Canonical(poe), Canonical(pod)),
+            // A historical draft marked the entry port as final before its verified onward leg was planned.
+            var entryLeg = main.DestinationKind == "FINAL" ? new OperationsItineraryLeg
+            {
+                Id = main.Id, CaseId = main.CaseId, Sequence = main.Sequence, FromLocationId = main.FromLocationId,
+                ToLocationId = main.ToLocationId, TransportCode = main.TransportCode,
+                PlannedDepartureAtUtc = main.PlannedDepartureAtUtc, PlannedArrivalAtUtc = main.PlannedArrivalAtUtc
+            } : main;
+            legs = [entryLeg, new() { Id = Stable(operation.Id, "ONWARD", Canonical(poe), Canonical(pod)),
                 CaseId = operation.Id, Sequence = main.Sequence + 1, FromLocationId = poe.Id,
                 ToLocationId = pod.Id, TransportCode = "ROAD" }];
         }
@@ -178,7 +189,10 @@ public static class OperationsDynamicRoutingPlan
                 .GroupBy(r => (Specificity: (r.ModalityCode == null ? 0 : 1) +
                     (r.OriginCountryCode == null ? 0 : 1) + (r.DestinationCountryCode == null ? 0 : 1), r.Priority))
                 .OrderByDescending(g => g.Key.Specificity).ThenByDescending(g => g.Key.Priority).FirstOrDefault();
-            var candidates = matching is null ? preferred : departmentTeams.Where(t => matching.Any(r => r.TeamId == t.Id)).ToArray();
+            var candidates = matching is null
+                ? preferred.Length == 0 && OperationsItineraryPolicy.DestinationCountry(department) is not null
+                    ? departmentTeams : preferred
+                : departmentTeams.Where(t => matching.Any(r => r.TeamId == t.Id)).ToArray();
             var team = candidates.Length == 1 ? candidates[0] : candidates.Intersect(preferred).Take(2).ToArray() is [var standard] ? standard : null;
             if (team is null) review.Add("TEAM_COVERAGE_UNRESOLVED:" + kind + ":" + point.CountryCode);
             var previous = stages.LastOrDefault();

@@ -83,6 +83,34 @@ public sealed class OperationsDynamicRoutingPlanTests
     }
 
     [TestMethod]
+    [DataRow("FINAL", "DRAFT", true)]
+    [DataRow("ENTRY_TRANSFER", "DRAFT", true)]
+    [DataRow("FINAL", "IN_PROGRESS", false)]
+    public void OpeningCompletesVerifiedPanamaConnectionWithoutRewritingRegisteredLeg(
+        string destinationKind, string status, bool canTransfer)
+    {
+        var s = new Scenario();
+        s.Pools();
+        var pol = s.Point("CN");
+        var poe = s.Point("PA");
+        var pod = s.Point("CR", "SD");
+        s.Leg(pol, poe, "MARITIME", destinationKind);
+        s.Legs[0].Status = status;
+        var scope = new QuotedRoutingScope(1, "FOB", null, "IMPORT", "FCL", "MARITIME", pol, poe, pod,
+            null, null, null, null, [], [], false, false, false, false, false, false, false, []);
+        var plan = OperationsDynamicRoutingPlan.Build(s.Case, OperationsCommercialRoutingScope.Resolve(scope),
+            s.Legs, s.Locations, s.Teams, [], s.Services, opening: true);
+
+        Assert.AreEqual(canTransfer, !plan.RequiresReview, string.Join(",", plan.ReviewReasons));
+        Assert.AreEqual(destinationKind, s.Legs[0].DestinationKind);
+        if (canTransfer)
+        {
+            CollectionAssert.AreEqual(new[] { "ORIGIN", "HUB", "DESTINATION" }, plan.Stages.Select(stage => stage.Kind).ToArray());
+            Assert.AreEqual(pod.Id, plan.Segments[^1].ToLocationId);
+        }
+    }
+
+    [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
     public void MaritimeFclArrivalMaterializesLocalDestinationWithoutAddingAnInlandLeg(bool hasOceanLeg)

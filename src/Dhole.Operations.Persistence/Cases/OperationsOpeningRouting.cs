@@ -194,8 +194,12 @@ public static class OperationsOpeningRouting
         if (resolved.Commercial is not { } scope)
         {
             var fields = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(facts.OpeningDataJson));
-            var missing = new[] { "pol", "poe" }.Where(r => string.IsNullOrWhiteSpace(fields[r]?.ToString()) &&
-                !Guid.TryParse(fields[r + "CatalogId"]?.ToString(), out _)).Select(r => r.ToUpperInvariant()).ToArray();
+            var missing = resolved.ReviewReasons.Contains("INVALID_COMMERCIAL_SCOPE")
+                ? new[] { "pol", "poe" }.Where(r => string.IsNullOrWhiteSpace(fields[r]?.ToString()) &&
+                    string.IsNullOrWhiteSpace(fields[r + "CatalogCode"]?.ToString()) &&
+                    (!Guid.TryParse(fields[r + "CatalogId"]?.ToString(), out var id) || id == Guid.Empty))
+                    .Select(r => r.ToUpperInvariant()).ToArray()
+                : [];
             return Pending(missing.Length > 0 ? "ROUTE_LOCATION_MISSING:" + string.Join(",", missing) : resolved.ReviewReasons[0]);
         }
         var anchors = new[] { (scope.Pol, "POL"), (scope.Poe, "POE"), (scope.Pod ?? scope.Poe, "POD") }

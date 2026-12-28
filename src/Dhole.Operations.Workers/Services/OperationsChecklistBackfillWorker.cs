@@ -54,23 +54,24 @@ public sealed class OperationsChecklistBackfillWorker(IServiceScopeFactory scope
         {
             using var scan = scopes.CreateScope();
             var db = scan.ServiceProvider.GetRequiredService<OperationsDbContext>();
-            var routes = await (from route in db.RoutingExecutions.AsNoTracking()
-                join operation in db.Cases.AsNoTracking() on route.CaseId equals operation.Id
-                where (route.State == "PREPARED" || route.State == "ACTIVE") &&
-                    (operation.Status == "PENDING_VALIDATION" || operation.Status == "ACTIVE" ||
-                     operation.Status == "OPEN" || operation.Status == "APERTURA_VALIDADA")
-                orderby operation.Idtra == "IDTRA13137" descending, operation.Idtra
-                select new { route.CaseId, route.State, route.PlanJson, operation.Version, operation.Status,
-                    Count = db.RoutingExecutionStages.Count(s => s.CaseId == route.CaseId && s.Status != "SUPERSEDED") })
+            var routes = await (from operation in db.Cases.AsNoTracking()
+                join execution in db.RoutingExecutions.AsNoTracking() on operation.Id equals execution.CaseId into executions
+                from route in executions.DefaultIfEmpty()
+                where operation.Status == "PENDING_VALIDATION" && (route == null || route.State == "PREPARED") ||
+                    route != null && (route.State == "PREPARED" || route.State == "ACTIVE") &&
+                    (operation.Status == "ACTIVE" || operation.Status == "OPEN" || operation.Status == "APERTURA_VALIDADA")
+                select new { CaseId = operation.Id,
+                    PlanJson = route == null ? null : route.PlanJson, operation.Version, operation.Status,
+                    Count = db.RoutingExecutionStages.Count(s => s.CaseId == operation.Id && s.Status != "SUPERSEDED") })
                 .ToArrayAsync(ct);
             foreach (var route in routes)
             {
                 try
                 {
-                    if (JsonSerializer.Deserialize<DynamicRoutingPlan>(route.PlanJson) is not { } plan) continue;
-                    var openingBlocked = route.State == "PREPARED" && route.Status == "PENDING_VALIDATION" &&
-                        plan.ReviewReasons.Contains("ONWARD_SCOPE_UNRESOLVED");
-                    if (!openingBlocked && (plan.RequiresReview || route.Count >= plan.Stages.Length)) continue;
+                    var plan = route.PlanJson is null ? null : JsonSerializer.Deserialize<DynamicRoutingPlan>(route.PlanJson);
+                    var openingBlocked = route.Status == "PENDING_VALIDATION" &&
+                        (plan is null || plan.RequiresReview || route.Count == 0);
+                    if (!openingBlocked && (plan is null || plan.RequiresReview || route.Count >= plan.Stages.Length)) continue;
                     using var item = scopes.CreateScope();
                     var resolver = item.ServiceProvider.GetRequiredService<IOperationsRouteCountryResolver>();
                     var context = item.ServiceProvider.GetRequiredService<OperationsDbContext>();

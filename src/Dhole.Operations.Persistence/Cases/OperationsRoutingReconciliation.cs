@@ -84,12 +84,13 @@ public static class OperationsRoutingReconciliation
                 planned.Plan.ReviewReasons.Length > 0 ? planned.Plan.ReviewReasons : ["ROUTING_NO_OPERATIONAL_STAGE"]);
 
         var savedPlan = route is null ? null : JsonSerializer.Deserialize<DynamicRoutingPlan>(route.PlanJson);
-        if (missingInstancesOnly && operation.Status == "PENDING_VALIDATION" && route?.State == "PREPARED" &&
-            savedPlan?.ReviewReasons.Contains("ONWARD_SCOPE_UNRESOLVED") == true &&
+        if (missingInstancesOnly && operation.Status == "PENDING_VALIDATION" &&
+            (route is null || route.State == "PREPARED") &&
+            (savedPlan is null || savedPlan.RequiresReview || saved.Length == 0) &&
             saved.All(row => row.Status == "PENDING" && row.AssigneeId == null))
         {
             const string openingFinding = "RUTA_INCOMPLETA";
-            if (!apply) return Result(openingFinding, openingFinding, ["ONWARD_SCOPE_UNRESOLVED"]);
+            if (!apply) return Result(openingFinding, openingFinding, savedPlan?.ReviewReasons ?? []);
             if (!await OperationsRoutingExecutionStore.TeamsValidAsync(db, operation.CompanyId, planned.Plan.ParticipatingTeamIds, ct))
                 return Result(openingFinding, "REVISION_POR_PROGRESO", ["ROUTING_TEAM_REVIEW_REQUIRED"]);
             operation.Version++;
@@ -97,7 +98,7 @@ public static class OperationsRoutingReconciliation
             var preparationError = await OperationsRoutingExecutionStore.SaveOpeningPlanAsync(db, operation, planned, actor, ct, reconcile: true);
             if (preparationError is not null) return Result(openingFinding, "REVISION_POR_PROGRESO", [preparationError]);
             OperationsAuditWriter.Case(db, id, null, actor, AuditAction, null,
-                new { finding = openingFinding, reason = "ONWARD_SCOPE_RESOLVED", operation.Version });
+                new { finding = openingFinding, reason = "OPENING_PLAN_RECOVERED", operation.Version });
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
                 JsonSerializer.Serialize(new { caseId = id, version = operation.Version, companyId = operation.CompanyId })));
             await db.SaveChangesAsync(ct);

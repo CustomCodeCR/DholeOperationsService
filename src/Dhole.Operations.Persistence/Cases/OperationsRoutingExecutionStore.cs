@@ -145,36 +145,9 @@ public static class OperationsRoutingExecutionStore
         OpeningRoutingPlan routing, Guid? actor, CancellationToken ct, IOperationsAssignmentEligibility? eligibility = null,
         bool reconcile = false, Guid? preserveOperator = null)
     {
-        if (routing.Plan.RequiresReview || routing.Commercial is null || routing.Plan.Stages.Length == 0)
-            return "ROUTING_PLAN_REVIEW_REQUIRED";
-        if (!await TeamsValidAsync(db, operation.CompanyId, routing.Plan.ParticipatingTeamIds, ct))
-            return "ROUTING_TEAM_REVIEW_REQUIRED";
-        var legacy = await db.CaseStages.Where(s => s.CaseId == operation.Id &&
-            s.DepartmentCode != "APERTURAS" && s.DepartmentCode != "DOCUMENTACION" && s.DepartmentCode != "FINANZAS" &&
-            s.Status != "SKIPPED" && s.Status != "CANCELLED").ToArrayAsync(ct);
-        var legacyIds = legacy.Select(s => s.Id).ToArray();
-        var assignments = await db.StageAssignments.Where(a => legacyIds.Contains(a.CaseStageId) && a.ReleasedAtUtc == null).ToArrayAsync(ct);
-        var preservedStageIds = assignments.Where(a => a.UserId == preserveOperator && a.TeamId == routing.Plan.Stages[0].TeamId)
-            .Select(a => (Guid?)a.CaseStageId).ToArray();
-        if (legacy.Any(s => s.Status is not ("PENDING" or "WAITING_ARRIVAL" or "READY") ||
-                s.StartedAtUtc.HasValue && (!reconcile || s.Status != "READY") || s.CompletedAtUtc.HasValue) ||
-            !reconcile && (assignments.Any(a => routing.Plan.ParticipatingTeamIds.Contains(a.TeamId)) ||
-                await db.CaseAuditEntries.AnyAsync(a => a.CaseStageId.HasValue && legacyIds.Contains(a.CaseStageId.Value) &&
-                    (a.ActionCode.Contains("manually") || a.ActionCode.Contains("manual") && a.ActionCode.Contains("assign")), ct)) ||
-            reconcile && await db.CaseAuditEntries.AnyAsync(a => a.CaseStageId.HasValue && legacyIds.Contains(a.CaseStageId.Value) &&
-                (a.ActionCode.Contains("manual") && a.ActionCode.Contains("assign")) &&
-                !preservedStageIds.Contains(a.CaseStageId), ct) ||
-            await HasProgressAsync(db, operation.Id, legacy, ct))
-            return "ROUTING_LEGACY_PROGRESS_REVIEW_REQUIRED";
-        foreach (var assignment in assignments)
-        {
-            if (preserveOperator == assignment.UserId && assignment.TeamId == routing.Plan.Stages[0].TeamId) continue;
-            var evidence = JsonSerializer.Serialize(new { assignment.TeamId, assignment.UserId });
-            if (!await db.CaseAuditEntries.AnyAsync(a => a.CaseStageId == assignment.CaseStageId &&
-                a.OccurredAtUtc >= assignment.AssignedAtUtc && a.ActionCode == "operations.stage.assigned" &&
-                a.AfterJson != null && EF.Functions.JsonContains(a.AfterJson, evidence), ct))
-                return "ROUTING_LEGACY_ASSIGNMENT_REVIEW_REQUIRED";
-        }
+        var (blocker, legacy, assignments, preferred) =
+            await InspectOpeningAsync(db, operation, routing, ct, reconcile, preserveOperator);
+        if (blocker is not null) return blocker;
         foreach (var stage in legacy)
         {
             var previousStatus = stage.Status;
@@ -190,7 +163,65 @@ public static class OperationsRoutingExecutionStore
         if (error is not null) return error;
         // An unchanged prepared plan can return without flushing the legacy state.
         await db.SaveChangesAsync(ct);
-        return await ActivateAsync(db, operation, actor, ct, eligibility, preserveOperator);
+        return await ActivateAsync(db, operation, actor, ct, eligibility, preferred);
+    }
+
+    public static async Task<string?> OpeningBlockerAsync(OperationsDbContext db, OperationsCase operation,
+        OpeningRoutingPlan routing, CancellationToken ct) =>
+        (await InspectOpeningAsync(db, operation, routing, ct, false, null)).Blocker;
+
+    private static async Task<(string? Blocker, OperationsCaseStage[] Stages,
+        OperationsStageAssignment[] Assignments, Guid? Preferred)> InspectOpeningAsync(
+        OperationsDbContext db, OperationsCase operation, OpeningRoutingPlan routing,
+        CancellationToken ct, bool reconcile, Guid? preserveOperator)
+    {
+        if (routing.Plan.RequiresReview || routing.Commercial is null || routing.Plan.Stages.FirstOrDefault()?.TeamId is not Guid receiver)
+            return ("ROUTING_PLAN_REVIEW_REQUIRED", [], [], null);
+        if (!await TeamsValidAsync(db, operation.CompanyId, routing.Plan.ParticipatingTeamIds, ct))
+            return ("ROUTING_TEAM_REVIEW_REQUIRED", [], [], null);
+        if (await db.RoutingExecutions.AnyAsync(r => r.CaseId == operation.Id && r.State != "PREPARED", ct))
+            return ("ROUTING_LEGACY_PROGRESS_REVIEW_REQUIRED", [], [], null);
+        var future = await db.RoutingExecutionStages.AsNoTracking().Where(s => s.CaseId == operation.Id &&
+            s.Status == "PENDING").ToArrayAsync(ct);
+        foreach (var row in future)
+        {
+            var definition = routing.Plan.Stages.SingleOrDefault(p => p.Id == row.PlanStageId);
+            if ((definition is null || row.Sequence != definition.Sequence || row.Kind != definition.Kind ||
+                row.DepartmentCode != definition.Department || row.TeamId != definition.TeamId ||
+                !ChecklistMatches(row, definition, routing)) && await HasProgressAsync(db, operation.Id, [row], ct))
+                return ("ROUTING_FUTURE_STAGE_EVIDENCE:" + row.Id, [], [], null);
+        }
+        var legacy = await db.CaseStages.Where(s => s.CaseId == operation.Id &&
+            s.DepartmentCode != "APERTURAS" && s.DepartmentCode != "DOCUMENTACION" && s.DepartmentCode != "FINANZAS" &&
+            s.Status != "SKIPPED" && s.Status != "CANCELLED").ToArrayAsync(ct);
+        var legacyIds = legacy.Select(s => s.Id).ToArray();
+        var assignments = await db.StageAssignments.Where(a => legacyIds.Contains(a.CaseStageId) && a.ReleasedAtUtc == null).ToArrayAsync(ct);
+        if (!reconcile && assignments.Where(a => a.TeamId == receiver).Select(a => a.UserId).Distinct().ToArray() is [var existing] &&
+            await db.TeamMembers.AnyAsync(m => m.TeamId == receiver && m.UserId == existing && m.IsAvailable, ct))
+            preserveOperator = existing;
+        var preservedStageIds = assignments.Where(a => a.UserId == preserveOperator && a.TeamId == receiver)
+            .Select(a => (Guid?)a.CaseStageId).ToArray();
+        if (legacy.Any(s => s.Status is not ("PENDING" or "WAITING_ARRIVAL" or "READY") ||
+                s.StartedAtUtc.HasValue && (!reconcile || s.Status != "READY") || s.CompletedAtUtc.HasValue) ||
+            !reconcile && (assignments.Any(a => a.UserId != preserveOperator && routing.Plan.ParticipatingTeamIds.Contains(a.TeamId)) ||
+                await db.CaseAuditEntries.AnyAsync(a => a.CaseStageId.HasValue && legacyIds.Contains(a.CaseStageId.Value) &&
+                    !preservedStageIds.Contains(a.CaseStageId) &&
+                    (a.ActionCode.Contains("manually") || a.ActionCode.Contains("manual") && a.ActionCode.Contains("assign")), ct)) ||
+            reconcile && await db.CaseAuditEntries.AnyAsync(a => a.CaseStageId.HasValue && legacyIds.Contains(a.CaseStageId.Value) &&
+                (a.ActionCode.Contains("manual") && a.ActionCode.Contains("assign")) &&
+                !preservedStageIds.Contains(a.CaseStageId), ct) ||
+            await HasProgressAsync(db, operation.Id, legacy, ct))
+            return ("ROUTING_LEGACY_PROGRESS_REVIEW_REQUIRED", legacy, assignments, preserveOperator);
+        foreach (var assignment in assignments)
+        {
+            if (preserveOperator == assignment.UserId && assignment.TeamId == routing.Plan.Stages[0].TeamId) continue;
+            var evidence = JsonSerializer.Serialize(new { assignment.TeamId, assignment.UserId });
+            if (!await db.CaseAuditEntries.AnyAsync(a => a.CaseStageId == assignment.CaseStageId &&
+                a.OccurredAtUtc >= assignment.AssignedAtUtc && a.ActionCode == "operations.stage.assigned" &&
+                a.AfterJson != null && EF.Functions.JsonContains(a.AfterJson, evidence), ct))
+                return ("ROUTING_LEGACY_ASSIGNMENT_REVIEW_REQUIRED", legacy, assignments, preserveOperator);
+        }
+        return (null, legacy, assignments, preserveOperator);
     }
 
     internal static async Task<bool> HasProgressAsync(OperationsDbContext db, Guid caseId,
