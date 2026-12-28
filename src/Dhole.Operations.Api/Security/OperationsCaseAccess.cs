@@ -375,17 +375,19 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
                 m.Team.IsActive && m.Team.CompanyId == s.Case.CompanyId &&
                 (m.Team.DepartmentCode == s.DepartmentCode ||
                     (m.Team.DepartmentCode == "COORDINACION_ORIGEN" && m.Team.Name == OperationsOriginRouting.CentralAmericaTeam &&
-                     (s.Case.ModalityCode == "FTL" || s.Case.ModalityCode == "LTL") &&
+                     (s.DepartmentCode == "DESTINO_GT" || s.DepartmentCode == "DESTINO_SV" ||
+                      s.DepartmentCode == "DESTINO_HN" || s.DepartmentCode == "DESTINO_NI" ||
+                      s.DepartmentCode == "DESTINO_BZ" || s.DepartmentCode == "DESTINO_CO" ||
+                      s.DepartmentCode == "DESTINO_CW" || s.DepartmentCode == "COSTA_RICA" ||
+                      s.DepartmentCode == "DESTINO_CR" || s.DepartmentCode == "TRANSITO" &&
+                      (s.Case.ModalityCode == "FTL" || s.Case.ModalityCode == "LTL") &&
                      s.Case.OriginCountryCode != s.Case.DestinationCountryCode &&
                      (s.Case.OriginCountryCode == "CR" || s.Case.OriginCountryCode == "GT" || s.Case.OriginCountryCode == "HN" ||
                       s.Case.OriginCountryCode == "SV" || s.Case.OriginCountryCode == "NI" || s.Case.OriginCountryCode == "BZ") &&
                      (s.Case.DestinationCountryCode == "CR" || s.Case.DestinationCountryCode == "GT" || s.Case.DestinationCountryCode == "HN" ||
                       s.Case.DestinationCountryCode == "SV" || s.Case.DestinationCountryCode == "NI" || s.Case.DestinationCountryCode == "BZ") &&
                      !db.ItineraryLegs.Any(l => l.CaseId == s.CaseId && l.Status != "CANCELLED" &&
-                        (l.FromCountryCode == "PA" || l.ToCountryCode == "PA" || l.TransportCode != "ROAD")) &&
-                     (s.DepartmentCode == "TRANSITO" || s.DepartmentCode == "COSTA_RICA" || s.DepartmentCode == "DESTINO_CR" ||
-                      s.DepartmentCode == "DESTINO_GT" || s.DepartmentCode == "DESTINO_SV" || s.DepartmentCode == "DESTINO_HN" ||
-                      s.DepartmentCode == "DESTINO_NI" || s.DepartmentCode == "DESTINO_BZ"))) &&
+                        (l.FromCountryCode == "PA" || l.ToCountryCode == "PA" || l.TransportCode != "ROAD"))))) &&
                 (m.IsSupervisor || db.StageAssignments.Any(a => a.CaseStageId == s.Id &&
                     a.TeamId == m.TeamId && a.UserId == actor.Value &&
                     (s.Status == "COMPLETED" || a.ReleasedAtUtc == null)))), ct);
@@ -462,17 +464,19 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
                 m.Team.IsActive && m.Team.CompanyId == s.Case.CompanyId &&
                 (m.Team.DepartmentCode == s.DepartmentCode ||
                     (m.Team.DepartmentCode == "COORDINACION_ORIGEN" && m.Team.Name == OperationsOriginRouting.CentralAmericaTeam &&
-                     (s.Case.ModalityCode == "FTL" || s.Case.ModalityCode == "LTL") &&
+                     (s.DepartmentCode == "DESTINO_GT" || s.DepartmentCode == "DESTINO_SV" ||
+                      s.DepartmentCode == "DESTINO_HN" || s.DepartmentCode == "DESTINO_NI" ||
+                      s.DepartmentCode == "DESTINO_BZ" || s.DepartmentCode == "DESTINO_CO" ||
+                      s.DepartmentCode == "DESTINO_CW" || s.DepartmentCode == "COSTA_RICA" ||
+                      s.DepartmentCode == "DESTINO_CR" || s.DepartmentCode == "TRANSITO" &&
+                      (s.Case.ModalityCode == "FTL" || s.Case.ModalityCode == "LTL") &&
                      s.Case.OriginCountryCode != s.Case.DestinationCountryCode &&
                      (s.Case.OriginCountryCode == "CR" || s.Case.OriginCountryCode == "GT" || s.Case.OriginCountryCode == "HN" ||
                       s.Case.OriginCountryCode == "SV" || s.Case.OriginCountryCode == "NI" || s.Case.OriginCountryCode == "BZ") &&
                      (s.Case.DestinationCountryCode == "CR" || s.Case.DestinationCountryCode == "GT" || s.Case.DestinationCountryCode == "HN" ||
                       s.Case.DestinationCountryCode == "SV" || s.Case.DestinationCountryCode == "NI" || s.Case.DestinationCountryCode == "BZ") &&
                      !db.ItineraryLegs.Any(l => l.CaseId == s.CaseId && l.Status != "CANCELLED" &&
-                        (l.FromCountryCode == "PA" || l.ToCountryCode == "PA" || l.TransportCode != "ROAD")) &&
-                     (s.DepartmentCode == "TRANSITO" || s.DepartmentCode == "COSTA_RICA" || s.DepartmentCode == "DESTINO_CR" ||
-                      s.DepartmentCode == "DESTINO_GT" || s.DepartmentCode == "DESTINO_SV" || s.DepartmentCode == "DESTINO_HN" ||
-                      s.DepartmentCode == "DESTINO_NI" || s.DepartmentCode == "DESTINO_BZ"))) &&
+                        (l.FromCountryCode == "PA" || l.ToCountryCode == "PA" || l.TransportCode != "ROAD"))))) &&
                 ((m.IsSupervisor && m.IsAvailable) || db.StageAssignments.Any(a =>
                     a.CaseStageId == s.Id && a.TeamId == m.TeamId &&
                     a.UserId == actor.Value && a.ReleasedAtUtc == null) ||
