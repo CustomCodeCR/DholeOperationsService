@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "1.44.11",
-  "ecosystemVersion": "7.46.11",
-  "releaseId": "DH-20261228-CARGO-ROUTE-74611",
+  "version": "1.44.12",
+  "ecosystemVersion": "7.46.12",
+  "releaseId": "DH-20261228-OPERATIONS-ASSEMBLY-74612",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261228-CARGO-ROUTE-74611"
+  "businessReleaseId": "DH-20261228-OPERATIONS-ASSEMBLY-74612"
 }
