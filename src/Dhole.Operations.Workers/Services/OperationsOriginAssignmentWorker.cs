@@ -30,6 +30,23 @@ public sealed class OperationsOriginAssignmentWorker(
                 var db = scope.ServiceProvider.GetRequiredService<OperationsDbContext>();
                 if (configuration.GetValue<bool>("OperationsRoutingExecution:Enabled"))
                 {
+                    var plans = await db.RoutingExecutions.AsNoTracking()
+                        .Where(r => (r.State == "ACTIVE" || r.State == "PREPARED") && db.Cases.Any(c => c.Id == r.CaseId &&
+                            (c.Status == "ACTIVE" || c.Status == "OPEN" || c.Status == "APERTURA_VALIDADA")))
+                        .Select(r => new { r.CaseId, r.PlanJson }).ToArrayAsync(stoppingToken);
+                    foreach (var plan in plans)
+                    {
+                        try
+                        {
+                            var saved = JsonSerializer.Deserialize<DynamicRoutingPlan>(plan.PlanJson);
+                            if (saved is null || !saved.Stages.Any(s => s.Kind is "ORIGIN" or "DESTINATION" or "HUB" or "REGIONAL")) continue;
+                            using var repair = scopeFactory.CreateScope();
+                            await OperationsRoutingExecutionStore.RepairCoverageAsync(repair.ServiceProvider.GetRequiredService<OperationsDbContext>(),
+                                plan.CaseId, repair.ServiceProvider.GetRequiredService<IOperationsAssignmentEligibility>(), stoppingToken);
+                        }
+                        catch (Exception error) when (error is not OperationCanceledException)
+                        { logger.LogWarning(error, "Unable to reconcile route ownership for case {CaseId}", plan.CaseId); }
+                    }
                     var unstaffed = await db.RoutingExecutionStages.AsNoTracking().Where(s =>
                         (s.Status == "READY" || s.Status == "IN_PROGRESS") && s.AssigneeId == null && db.Cases.Any(c => c.Id == s.CaseId &&
                             c.Status != "CANCELLED" && c.Status != "COMPLETED"))
@@ -167,53 +184,41 @@ public sealed class OperationsOriginAssignmentWorker(
                 else if (incompleteLandOrigin.Length > 0)
                     logger.LogDebug("Historical Origin recovery dry-run: {Count} unassigned land stages", incompleteLandOrigin.Length);
 
-                // Reconcile only active operational stages, never completed history or unvalidated openings.
-                var regionalStages = await db.CaseStages.AsNoTracking()
+                // Reuse assignment transactions for legacy owners without migrating their stage identities.
+                var legacyStages = await db.CaseStages.AsNoTracking()
                     .Where(s => (s.Status == "PENDING" || s.Status == "READY" || s.Status == "IN_PROGRESS") &&
                         (s.Case.Status == "ACTIVE" || s.Case.Status == "OPEN" || s.Case.Status == "APERTURA_VALIDADA") &&
-                        (s.Case.ModalityCode == "FTL" || s.Case.ModalityCode == "LTL") &&
-                        s.Case.OriginCountryCode != s.Case.DestinationCountryCode &&
-                        s.Case.OriginCountryCode != "PA" && s.Case.DestinationCountryCode != "PA" &&
-                        (!db.Teams.Any(t => t.Id == s.TeamId && t.IsActive && t.Name == OperationsOriginRouting.CentralAmericaTeam &&
-                          t.DepartmentCode == "COORDINACION_ORIGEN") ||
-                         !db.StageAssignments.Any(a => a.CaseStageId == s.Id && a.ReleasedAtUtc == null &&
-                            a.TeamId == s.TeamId && db.TeamMembers.Any(m => m.TeamId == a.TeamId && m.UserId == a.UserId))))
-                    .Select(s => new { s.Id, s.CaseId, s.DepartmentCode, s.Case.CreatedBy, s.Case.ModalityCode,
-                        s.Case.OriginCountryCode, s.Case.DestinationCountryCode }).ToArrayAsync(stoppingToken);
-                foreach (var stage in regionalStages.Where(s => OperationsOriginRouting.IsRegionalRoadStage(s.DepartmentCode) &&
-                    OperationsOriginRouting.IsRegionalRoad(s.ModalityCode, s.OriginCountryCode, s.DestinationCountryCode)))
+                        !db.RoutingExecutions.Any(r => r.CaseId == s.CaseId) &&
+                        (s.DepartmentCode == "COORDINACION_ORIGEN" || s.DepartmentCode == "PANAMA" ||
+                         s.DepartmentCode == "COSTA_RICA" || s.DepartmentCode.StartsWith("DESTINO_") ||
+                         s.DepartmentCode == "TRANSITO" && (s.Case.ModalityCode == "FTL" || s.Case.ModalityCode == "LTL")) &&
+                        (s.Case.Stages.Any(a => a.DepartmentCode == "APERTURAS" && a.Status == "COMPLETED") ||
+                         s.Case.ApertureType == "MANUAL" && !s.Case.Stages.Any(a => a.DepartmentCode == "APERTURAS")))
+                    .Select(s => new { s.Id, s.CaseId, s.DepartmentCode, s.TeamId, s.Case.CreatedBy, s.Case.ModalityCode,
+                        s.Case.OriginCountryCode, s.Case.DestinationCountryCode,
+                        Team = db.Teams.Where(t => t.Id == s.TeamId && t.IsActive).Select(t => t.Name).FirstOrDefault(),
+                        Assigned = db.StageAssignments.Any(a => a.CaseStageId == s.Id && a.ReleasedAtUtc == null &&
+                            a.TeamId == s.TeamId && db.TeamMembers.Any(m => m.TeamId == a.TeamId && m.UserId == a.UserId)) })
+                    .ToArrayAsync(stoppingToken);
+                foreach (var stage in legacyStages)
                 {
+                    var isOrigin = stage.DepartmentCode == "COORDINACION_ORIGEN";
+                    var country = isOrigin ? stage.OriginCountryCode : OperationsItineraryPolicy.DestinationCountry(stage.DepartmentCode);
+                    var coverage = OperationsOriginRouting.StageCoverage(isOrigin ? "ORIGIN" : "DESTINATION",
+                        stage.ModalityCode, country, stage.OriginCountryCode, stage.DestinationCountryCode);
+                    var regionalTransit = stage.DepartmentCode == "TRANSITO" && OperationsOriginRouting.IsRegionalRoad(
+                        stage.ModalityCode, stage.OriginCountryCode, stage.DestinationCountryCode);
+                    if (coverage is null && !regionalTransit && !(isOrigin && stage.OriginCountryCode is (null or "CR") &&
+                        stage.ModalityCode is ("FTL" or "LTL"))) continue;
+                    if (stage.Assigned && stage.Team == (coverage?.Team ?? OperationsOriginRouting.CentralAmericaTeam)) continue;
                     try
                     {
-                        using var regionalScope = scopeFactory.CreateScope();
-                        await regionalScope.ServiceProvider.GetRequiredService<AssignStageHandler>().HandleAsync(
+                        using var repair = scopeFactory.CreateScope();
+                        await repair.ServiceProvider.GetRequiredService<AssignStageHandler>().HandleAsync(
                             new AssignStageCommand(stage.CaseId, stage.Id, stage.CreatedBy, RepairRegionalRoad: true), stoppingToken);
                     }
                     catch (Exception error) when (error is not OperationCanceledException)
-                    { logger.LogWarning(error, "Regional assignment reconciliation failed for {CaseId}", stage.CaseId); }
-                }
-
-                // Reconcile existing CR export Origin assignments without touching manually
-                // pinned ownership or releasing an operator before the replacement is eligible.
-                var regionalExports = await db.CaseStages.AsNoTracking()
-                    .Where(stage => stage.DepartmentCode == "COORDINACION_ORIGEN" &&
-                        (stage.Status == "PENDING" || stage.Status == "READY" || stage.Status == "IN_PROGRESS") &&
-                        (stage.Case.Status == "ACTIVE" || stage.Case.Status == "OPEN" || stage.Case.Status == "APERTURA_VALIDADA") &&
-                        (stage.Case.ModalityCode == "FTL" || stage.Case.ModalityCode == "LTL") &&
-                        stage.Case.OriginCountryCode == "CR" && stage.Case.DestinationCountryCode != null &&
-                        stage.Case.DestinationCountryCode != "CR" && (stage.Case.Stages.Any(a => a.DepartmentCode == "APERTURAS" && a.Status == "COMPLETED") ||
-                        (stage.Case.ApertureType == "MANUAL" && !stage.Case.Stages.Any(a => a.DepartmentCode == "APERTURAS"))))
-                    .Select(stage => new { stage.Id, stage.CaseId, stage.Case.CreatedBy, stage.Case.ModalityCode, stage.Case.OriginCountryCode, stage.Case.DestinationCountryCode }).ToArrayAsync(stoppingToken);
-                foreach (var stage in regionalExports.Where(stage => OperationsOriginRouting.IsCostaRicaRegionalRoadExport(stage.ModalityCode, stage.OriginCountryCode, stage.DestinationCountryCode)))
-                {
-                    try
-                    {
-                        using var repairScope = scopeFactory.CreateScope();
-                        await repairScope.ServiceProvider.GetRequiredService<AssignStageHandler>().HandleAsync(
-                            new AssignStageCommand(stage.CaseId, stage.Id, stage.CreatedBy, RepairRegionalOrigin: true), stoppingToken);
-                    }
-                    catch (Exception error) when (error is not OperationCanceledException)
-                    { logger.LogWarning(error, "Unable to repair Regional Origin pool for {CaseId}", stage.CaseId); }
+                    { logger.LogWarning(error, "Unable to reconcile legacy ownership for case {CaseId}", stage.CaseId); }
                 }
 
                 // Repair historical confirmed departures before processing the Transit pool.

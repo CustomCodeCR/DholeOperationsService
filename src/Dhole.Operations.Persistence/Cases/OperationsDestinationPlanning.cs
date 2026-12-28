@@ -47,9 +47,9 @@ public static class OperationsDestinationPlanning
                     null, new { stage.DepartmentCode, stage.Status, stage.TeamId, source = "destination-planning" });
             }
         }
-        var regional = IsRegionalRoute(operation, legs);
+        var coverage = Coverage(operation, department, legs);
         foreach (var future in stages.Where(s => s.Status == "WAITING_ARRIVAL" &&
-            (s.TeamId == null || regional) && s.DepartmentCode == department && originalStageIds.Contains(s.Id)))
+            (s.TeamId == null || coverage.HasValue) && s.DepartmentCode == department && originalStageIds.Contains(s.Id)))
         {
             if (await ResolveTeamAsync(db, operation, future.DepartmentCode, legs, ct) is not Guid plannedTeam ||
                 future.TeamId == plannedTeam) continue;
@@ -62,10 +62,10 @@ public static class OperationsDestinationPlanning
             {
                 var tracked = await db.CaseStages.SingleAsync(s => s.Id == future.Id, ct);
                 if (tracked.Status != "WAITING_ARRIVAL" || tracked.TeamId == plannedTeam ||
-                    (tracked.TeamId.HasValue && !regional)) continue;
+                    (tracked.TeamId.HasValue && !coverage.HasValue)) continue;
                 var previousTeam = tracked.TeamId;
                 tracked.TeamId = plannedTeam; tracked.Version++;
-                if (regional && previousTeam.HasValue)
+                if (coverage.HasValue && previousTeam.HasValue)
                 {
                     var members = await db.TeamMembers.Where(m => m.TeamId == plannedTeam).Select(m => m.UserId).ToArrayAsync(ct);
                     foreach (var task in await db.CaseTasks.Where(t => t.CaseStageId == tracked.Id &&
@@ -104,21 +104,27 @@ public static class OperationsDestinationPlanning
                 JsonSerializer.Serialize(new { caseId })));
         return added;
     }
-    private static bool IsRegionalRoute(OperationsCase operation, OperationsItineraryLeg[] legs) =>
-        OperationsOriginRouting.IsRegionalRoad(operation.ModalityCode, operation.OriginCountryCode, operation.DestinationCountryCode) &&
-        OperationsOriginRouting.Country(OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson))["entryCountryCode"]?.ToString(), null) != "PA" &&
-        !legs.Any(l => l.FromCountryCode == "PA" || l.ToCountryCode == "PA" || l.TransportCode != "ROAD");
+    internal static (string Department, string Team)? Coverage(
+        OperationsCase operation, string? department, OperationsItineraryLeg[] legs)
+    {
+        var country = OperationsItineraryPolicy.DestinationCountry(department);
+        var final = legs.Where(l => l.ToCountryCode == country).MaxBy(l => l.Sequence);
+        var modality = final?.TransportCode == "ROAD" && operation.ModalityCode is ("FCL" or "LCL")
+            ? operation.ModalityCode == "FCL" ? "FTL" : "LTL" : operation.ModalityCode;
+        return OperationsOriginRouting.StageCoverage("DESTINATION", modality, country,
+            final?.FromCountryCode ?? operation.OriginCountryCode, country);
+    }
 
     private static async Task<Guid?> ResolveTeamAsync(OperationsDbContext db, OperationsCase operation,
         string department, OperationsItineraryLeg[] legs, CancellationToken ct)
     {
         var country = OperationsItineraryPolicy.DestinationCountry(department);
         // Preselect only an unambiguous authorized catalog pool. Do not allocate an operator.
-        var regional = IsRegionalRoute(operation, legs);
+        var coverage = Coverage(operation, department, legs);
         Guid[] pools;
-        if (regional)
+        if (coverage is { Department: "COORDINACION_ORIGEN" } owner)
             pools = await db.Teams.AsNoTracking().Where(t => t.CompanyId == operation.CompanyId && t.IsActive &&
-                t.DepartmentCode == "COORDINACION_ORIGEN" && t.Name == OperationsOriginRouting.CentralAmericaTeam).Select(t => t.Id).ToArrayAsync(ct);
+                t.DepartmentCode == owner.Department && t.Name == owner.Team).Select(t => t.Id).ToArrayAsync(ct);
         else
             pools = await db.AssignmentRules.AsNoTracking().Where(r => r.IsActive && r.Team.IsActive &&
                 r.Team.CompanyId == operation.CompanyId && r.DepartmentCode == department && r.Team.DepartmentCode == department &&
@@ -126,7 +132,7 @@ public static class OperationsDestinationPlanning
                 (r.OriginCountryCode == null || r.OriginCountryCode == operation.OriginCountryCode) &&
                 (r.DestinationCountryCode == null || r.DestinationCountryCode == country))
                 .Select(r => r.TeamId).Distinct().ToArrayAsync(ct);
-        if (!regional && pools.Length == 0 && !await db.AssignmentRules.AnyAsync(r =>
+        if (coverage is not { Department: "COORDINACION_ORIGEN" } && pools.Length == 0 && !await db.AssignmentRules.AnyAsync(r =>
             r.Team.CompanyId == operation.CompanyId && r.DepartmentCode == department, ct))
         {
             var expectedName = department switch

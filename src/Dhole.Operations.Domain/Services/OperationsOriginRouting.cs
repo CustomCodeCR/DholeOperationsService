@@ -104,6 +104,31 @@ public static class OperationsOriginRouting
             Country(destination, null) is string target && target != "CR" && CentralAmerica.Contains(target);
     }
 
+    public static (string Department, string Team)? StageCoverage(
+        string kind, string? modality, string? country, string? from, string? to)
+    {
+        if (modality is not ("FTL" or "LTL" or "FCL" or "LCL" or "AIR") ||
+            kind is not ("ORIGIN" or "DESTINATION" or "HUB" or "REGIONAL")) return null;
+        const string originDepartment = "COORDINACION_ORIGEN";
+        if (country == "PA")
+            return kind == "ORIGIN" && !IsCentralAmericanRoad(modality, from, to)
+                ? (originDepartment, PanamaOriginTeam) : ("PANAMA", "Operaciones Panamá");
+        var road = modality is "FTL" or "LTL";
+        if (country == "CR")
+        {
+            if (kind == "ORIGIN")
+                return road ? IsCentralAmericanRoad(modality, country, to) ? (originDepartment, CentralAmericaTeam) : null
+                    : (originDepartment, CostaRicaOriginTeam);
+            if (road && from != "PA" && IsRegionalRoad(modality, from, to) && kind != "HUB")
+                return (originDepartment, CentralAmericaTeam);
+            return ("COSTA_RICA", "Operaciones Costa Rica");
+        }
+        if ((!road && RegionalInternationalCountries.Contains(country ?? "")) ||
+            (road && CentralAmerica.Contains(country ?? "") && IsCentralAmericanRoad(modality, from, to)))
+            return (originDepartment, CentralAmericaTeam);
+        return null;
+    }
+
     /// <summary>2027 origin ownership is distinct from destination ownership.
     /// An undefined coverage returns null and must remain pending for review.
     /// No user names or assumptions about an intermediate port are used.</summary>
