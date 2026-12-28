@@ -67,6 +67,14 @@ urgency_schema="$(docker exec "$container" psql -X -A -t -v ON_ERROR_STOP=1 -U "
 test "$urgency_schema" = "t" || { echo "Operations case urgency migration or column contract missing" >&2; exit 1; }
 echo "Operations case urgency migration verified ($COMPOSE_PROJECT)"
 
+requester_schema="$(docker exec "$container" psql -X -A -t -v ON_ERROR_STOP=1 -U "$user" -d "$db" -c "
+  SELECT EXISTS (SELECT 1 FROM \"__EFMigrationsHistory\" WHERE \"MigrationId\" = '202612282100_OperationsReviewRequester')
+     AND (SELECT count(*) FROM information_schema.columns
+        WHERE table_schema = 'operations' AND table_name = 'operations_quote_discrepancy_reviews'
+          AND column_name IN ('submitted_by','submitted_by_name','submitted_by_team','submitted_at_utc')) = 4;" | tr -d '\r')"
+test "$requester_schema" = "t" || { echo "Operations review requester migration or columns missing" >&2; exit 1; }
+echo "Operations review requester migration verified ($COMPOSE_PROJECT)"
+
 # Verify the actual running containers, not just the rendered Compose file.
 # Never print credentials or the container environment.
 expected_workflow="${OPERATIONS_WORKFLOW_2027_ENABLED:-$(read_key OPERATIONS_WORKFLOW_2027_ENABLED)}"
