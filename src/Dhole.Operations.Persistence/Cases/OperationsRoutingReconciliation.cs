@@ -84,6 +84,26 @@ public static class OperationsRoutingReconciliation
                 planned.Plan.ReviewReasons.Length > 0 ? planned.Plan.ReviewReasons : ["ROUTING_NO_OPERATIONAL_STAGE"]);
 
         var savedPlan = route is null ? null : JsonSerializer.Deserialize<DynamicRoutingPlan>(route.PlanJson);
+        if (missingInstancesOnly && operation.Status == "PENDING_VALIDATION" && route?.State == "PREPARED" &&
+            savedPlan?.ReviewReasons.Contains("ONWARD_SCOPE_UNRESOLVED") == true &&
+            saved.All(row => row.Status == "PENDING" && row.AssigneeId == null))
+        {
+            const string finding = "RUTA_INCOMPLETA";
+            if (!apply) return Result(finding, finding, ["ONWARD_SCOPE_UNRESOLVED"]);
+            if (!await OperationsRoutingExecutionStore.TeamsValidAsync(db, operation.CompanyId, planned.Plan.ParticipatingTeamIds, ct))
+                return Result(finding, "REVISION_POR_PROGRESO", ["ROUTING_TEAM_REVIEW_REQUIRED"]);
+            operation.Version++;
+            operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
+            var error = await OperationsRoutingExecutionStore.SaveOpeningPlanAsync(db, operation, planned, actor, ct, reconcile: true);
+            if (error is not null) return Result(finding, "REVISION_POR_PROGRESO", [error]);
+            OperationsAuditWriter.Case(db, id, null, actor, AuditAction, null,
+                new { finding, reason = "ONWARD_SCOPE_RESOLVED", operation.Version });
+            db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
+                JsonSerializer.Serialize(new { caseId = id, version = operation.Version, companyId = operation.CompanyId })));
+            await db.SaveChangesAsync(ct);
+            await transaction.CommitAsync(ct);
+            return Result(finding, "CORRECTO", [], true, expected);
+        }
         var missingDestination = route?.State is "ACTIVE" or "PREPARED" && legacy.Length == 0 &&
             savedPlan is not null && saved.Length > 0 && saved.Length + 1 == proposed.Length &&
             proposed[^1] is { Kind: "DESTINATION", TeamId: not null } &&
