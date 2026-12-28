@@ -87,6 +87,29 @@ public sealed class OperationsDynamicRoutingPlanTests
     }
 
     [TestMethod]
+    [DataRow("SERVICE_LOCATION_UNRESOLVED", false)]
+    [DataRow("ONWARD_SCOPE_UNRESOLVED", false)]
+    [DataRow("ONWARD_SCOPE_UNRESOLVED", true)]
+    public void OnlyInitialTransferDefersLocationAndOnwardReview(string warning, bool missingTeam)
+    {
+        var s = new Scenario();
+        s.Pools();
+        var pol = s.Point("CN");
+        var poe = s.Point("CR");
+        s.Leg(pol, poe, "MARITIME");
+        var plan = s.Plan(pol, poe, poe);
+        Assert.IsFalse(plan.RequiresReview);
+        var reasons = missingTeam ? new[] { warning, "TEAM_COVERAGE_UNRESOLVED:TRANSIT:CR" } : [warning];
+        var withReview = plan with { ReviewReasons = reasons };
+        var initial = withReview.ForInitialTransfer();
+
+        Assert.IsTrue(withReview.RequiresReview);
+        Assert.AreEqual(missingTeam, initial.RequiresReview);
+        CollectionAssert.AreEqual(new[] { warning }, initial.OpeningWarnings);
+        if (!missingTeam) CollectionAssert.AreEqual(new[] { plan.Stages[0] }, initial.Stages);
+    }
+
+    [TestMethod]
     [DataRow("FINAL", "DRAFT", true)]
     [DataRow("ENTRY_TRANSFER", "DRAFT", true)]
     [DataRow("FINAL", "IN_PROGRESS", false)]

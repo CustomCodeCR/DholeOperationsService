@@ -98,7 +98,7 @@ public static class OperationsRoutingExecutionEndpoints
                     await OperationsRoutingExecutionStore.TeamsValidAsync(db, operation.CompanyId, [team], ct);
                 var canAssign = executable && await CanAssignAsync(db, stage, http, access, ct);
                 var canTransfer = executable && CanTransfer(http, stage);
-                string[] blockers = canTransfer ? await TransferBlockersAsync(db, operation, stage, checks, ct) : [];
+                string[] blockers = canTransfer ? await TransferBlockersAsync(db, operation, route, stage, checks, ct) : [];
                 Guid[]? assignmentOptions = null;
                 if (canAssign)
                 {
@@ -247,9 +247,11 @@ public static class OperationsRoutingExecutionEndpoints
                 : check)).DistinctBy(check => check.Code).ToArray();
     }
 
-    private static async Task<string[]> TransferBlockersAsync(OperationsDbContext db, OperationsCase operation,
+    private static async Task<string[]> TransferBlockersAsync(OperationsDbContext db, OperationsCase operation, OperationsRoutingExecution route,
         OperationsRoutingExecutionStage stage, RoutingExecutionCheck[] checks, CancellationToken ct)
     {
+        if (JsonSerializer.Deserialize<DynamicRoutingPlan>(route.PlanJson)?.OpeningWarnings is { Length: > 0 } warnings)
+            return warnings;
         var last = !await db.RoutingExecutionStages.AnyAsync(s => s.CaseId == operation.Id &&
             s.Sequence > stage.Sequence && s.Status == "PENDING", ct);
         var commercial = await OperationsTransitCommercialGate.BlockerAsync(db, operation,
@@ -338,7 +340,7 @@ public static class OperationsRoutingExecutionEndpoints
                 if (stage.Kind is "DESTINATION" or "HUB")
                     checks = WithDestinationChecks(operation, stage, checks,
                         await OperationsDestinationCommonEndpoints.ReadData(db, id, ct));
-                var pending = await TransferBlockersAsync(db, operation, stage, checks, ct);
+                var pending = await TransferBlockersAsync(db, operation, route, stage, checks, ct);
                 if (pending.Length > 0)
                     return pending[0] is OperationsTransitCommercialGate.CommercialPending or OperationsTransitCommercialGate.CostsPending or
                         OperationsTransitCommercialGate.CostAssignmentRequired or "OPERATIONS_MANAGEMENT_VALIDATION_PENDING"

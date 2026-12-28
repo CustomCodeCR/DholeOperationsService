@@ -1,3 +1,7 @@
+## [1.45.10] - 2026-12-28
+
+- Permite transferir Aperturas al receptor verificado con la ubicación del servicio o el tramo posterior al POE pendientes de revisión.
+
 ## [1.45.9] - 2026-12-28
 
 - Completa la revisión final del checklist al aprobar Aperturas, en la misma transacción que registra la transferencia.

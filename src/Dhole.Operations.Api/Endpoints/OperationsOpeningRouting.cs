@@ -18,18 +18,22 @@ internal static class OperationsOpeningRouting
             previousOpening: previousOpening, previousTransport: previousTransport);
     }
 
-    internal static object Project(OpeningRoutingPlan routing) => new
+    internal static object Project(OpeningRoutingPlan routing)
     {
-        teamId = routing.Plan.RequiresReview ? null : routing.Plan.Stages.FirstOrDefault()?.TeamId,
-        teamName = routing.Plan.RequiresReview ? null : routing.Plan.Stages.FirstOrDefault()?.TeamName,
-        routing.Plan.ReviewReasons,
-        notApplicable = routing.Plan.RequiresReview ? [] : OperationsCommercialRoutingScope.StageKinds
-            .Except(routing.Plan.Stages.Select(stage => stage.Kind)).ToArray(),
-        services = routing.Commercial?.ServiceCodes ?? [],
-        stages = routing.Plan.Stages.Select(stage => new {
-            stage.Kind, stage.TeamId, stage.TeamName, stage.Country,
-            checklist = OperationsRoutingExecutionPolicy.Checklist(stage, routing.Commercial!, routing.Services)
-        })
-    };
+        var plan = routing.Plan.ForInitialTransfer();
+        return new
+        {
+            teamId = plan.RequiresReview ? null : plan.Stages.FirstOrDefault()?.TeamId,
+            teamName = plan.RequiresReview ? null : plan.Stages.FirstOrDefault()?.TeamName,
+            reviewReasons = plan.ReviewReasons.Concat(plan.OpeningWarnings),
+            notApplicable = plan.RequiresReview || plan.OpeningWarnings.Length > 0 ? [] : OperationsCommercialRoutingScope.StageKinds
+                .Except(plan.Stages.Select(stage => stage.Kind)).ToArray(),
+            services = routing.Commercial?.ServiceCodes ?? [],
+            stages = plan.Stages.Select(stage => new {
+                stage.Kind, stage.TeamId, stage.TeamName, stage.Country,
+                checklist = OperationsRoutingExecutionPolicy.Checklist(stage, routing.Commercial!, routing.Services)
+            })
+        };
+    }
 
 }
