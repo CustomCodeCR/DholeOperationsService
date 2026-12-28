@@ -422,7 +422,7 @@ public static class OperationsQuoteComparison
             if (!OperationsCargoOverrides.Applies(mode)) return;
             var quotedVolume = quoted.ChargeableVolumeCbm ?? (mode == "AIR" ? quoted.VolumeCbm : Number(cargo, "chargeableQuantity"));
             var quotedWeight = quoted.ChargeableKg ?? (overrides.ChargeableWeightKg.HasValue && mode != "AIR" ? quoted.GrossKg : null);
-            if (quotedVolume.HasValue || volume.HasValue)
+            if (quotedVolume.HasValue)
                 AddMeasurement("cargoChargeableCbm", "Volumen cobrable (CBM)", quotedVolume, volume, "CBM", overrides.ChargeableVolumeCbm);
             if (quotedWeight.HasValue || mode == "AIR")
                 AddMeasurement("cargoChargeableKg", "Peso cobrable (kg)", quotedWeight, weight, "kg", overrides.ChargeableWeightKg);
