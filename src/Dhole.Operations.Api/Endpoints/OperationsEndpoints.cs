@@ -171,8 +171,8 @@ public static class OperationsEndpoints
 
         api.MapPost("/cases", async (
             NewCaseRequest request, HttpContext http, CreateManualCaseHandler handler,
-            OperationsCaseAccess access, OperationsCrmAccountResolver crm, OperationsOpeningCatalogValidator catalogValidator, AssignStageHandler originAssigner, OperationsDbContext db,
-            ILoggerFactory loggerFactory, IHttpClientFactory clients, IConfiguration configuration, CancellationToken ct) =>
+            OperationsCaseAccess access, OperationsCrmAccountResolver crm, OperationsOpeningCatalogValidator catalogValidator, OperationsDbContext db,
+            IHttpClientFactory clients, IConfiguration configuration, OperationsItineraryCatalog itineraryCatalog, CancellationToken ct) =>
         {
             var actor = OperationsCaseAccess.UserId(http.User);
             var company = await access.ResolveCompanyIdAsync(http.User, ct);
@@ -244,24 +244,16 @@ public static class OperationsEndpoints
                         initialCargo=new(initial.EquipmentIds,detail with { Lines=validated.Lines! });
                     }
                 }
+                var routing = await OperationsOpeningRouting.ResolveAsync(db, itineraryCatalog, new OperationsCase {
+                        CompanyId = request.CompanyId, ModalityCode = request.ModalityCode, OpeningDataJson = openingData,
+                        OriginCountryCode = request.OriginCountryCode, DestinationCountryCode = request.DestinationCountryCode
+                    }, http.Request.Headers.Authorization.ToString(), ct, draft: true);
                 var result = await handler.HandleAsync(
                     new CreateManualCaseCommand(request.CompanyId,
                         request.AccountId, crmAccount.ExecutiveUserId!.Value, request.ModalityCode,
                         request.Priority, request.ComplexityPoints, actor.Value,
                         request.OriginCountryCode, request.DestinationCountryCode,
-                        openingData, SendDirectlyToOrigin: true, QuoteRateId: request.QuoteRateId, InitialCargo: initialCargo), ct);
-                // The persisted pending Origin stage is recovered by the durable worker
-                // even if the immediate assignment fails. Never return failure after creation.
-                try
-                {
-                    await originAssigner.HandleAsync(new AssignStageCommand(
-                        result.Id, result.InitialStageId, actor.Value), ct);
-                }
-                catch (Exception ex)
-                {
-                    loggerFactory.CreateLogger("OperationsManualOrigin").LogWarning(ex,
-                        "Origin assignment pending for {CaseId}; worker will reconcile", result.Id);
-                }
+                        openingData, QuoteRateId: request.QuoteRateId, InitialCargo: initialCargo, Routing: routing), ct);
                 return Results.Created($"/api/operations/cases/{result.Id}", result);
             }
             catch (ArgumentException e) { return Results.BadRequest(new { error = e.Message }); }
@@ -333,6 +325,13 @@ public static class OperationsEndpoints
         {
             if (!await access.CanReadCaseNavigationAsync(id, http.User, "dhole.operations.cases.view-detail", ct)) return Results.Forbid();
             var documentOnly = !await access.CanReadAsync(id, http.User, ct);
+            var routingStages = new List<OperationsRoutingExecutionStage>();
+            if (!documentOnly)
+                foreach (var stage in await db.RoutingExecutionStages.AsNoTracking()
+                    .Where(s => s.CaseId == id && s.Status != "SUPERSEDED").ToArrayAsync(ct))
+                    if (await access.CanAccessRoutingStageAsync(stage, http.User, false, ct))
+                        routingStages.Add(stage);
+            var visibleRoutingIds = routingStages.Select(s => s.Id).ToArray();
             var result = await db.Cases.AsNoTracking().Where(x => x.Id == id)
                 .Select(x => new
                 {
@@ -348,7 +347,8 @@ public static class OperationsEndpoints
                     ManagementValidationLabel=(string?)null,
                     ManagementValidationStages=Array.Empty<ManagementValidationStage>(),
                     x.CancellationReason, x.CancelledBy, x.CancelledByName, x.CancelledAtUtc,
-                    Stages = x.Stages.Where(s => !documentOnly || s.DepartmentCode == "DOCUMENTACION").Select(s => new { s.Id, s.DepartmentCode, s.Status, s.TeamId, s.Version })
+                    Stages = x.Stages.Where(s => (!documentOnly || s.DepartmentCode == "DOCUMENTACION") &&
+                        (!(s is OperationsRoutingExecutionStage) || visibleRoutingIds.Contains(s.Id))).Select(s => new { s.Id, s.DepartmentCode, s.Status, s.TeamId, s.Version })
                 }).SingleAsync(ct);
             var opening = OperationsOriginDetails.ReadForClient(result.OpeningDataJson);
             if (!documentOnly && result.Status is not ("COMPLETED" or "CANCELLED"))
@@ -383,7 +383,8 @@ public static class OperationsEndpoints
             var managementStages = new List<ManagementValidationStage>();
             var managementCompany = OperationsCaseAccess.IsSystemAdministrator(http.User) ? null : await access.ResolveCompanyIdAsync(http.User,ct);
             var readableStages = await access.FilterReadableStageInstances(http.User,managementCompany)
-                .Where(s=>s.CaseId==id).ToArrayAsync(ct);
+                .Where(s=>s.CaseId==id).ToListAsync(ct);
+            readableStages.AddRange(routingStages);
             var leadership = await access.IsCaseLeadershipAsync(id,http.User,ct);
             foreach (var stage in readableStages)
             {
@@ -420,7 +421,7 @@ public static class OperationsEndpoints
                 await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable,ct);
                 await OperationsStageChecklistGate.LockAsync(db,id,ct);
                 var operation = await db.Cases.SingleOrDefaultAsync(c=>c.Id==id,ct);
-                var stage = await db.CaseStages.SingleOrDefaultAsync(s=>s.CaseId==id && s.Id==stageId,ct);
+                var stage = await db.StageInstances.SingleOrDefaultAsync(s=>s.CaseId==id && s.Id==stageId,ct);
                 if (operation is null || stage is null) return Results.NotFound();
                 // Recheck stage ACL in the transaction before modifying the instance.
                 if (!await access.CanReadStageInstanceAsync(id,stageId,http.User,ct) ||
@@ -634,13 +635,9 @@ public static class OperationsEndpoints
             if (!string.IsNullOrWhiteSpace(apertureType))
                 query = query.Where(c => c.ApertureType == apertureType);
             query = query.FilterAccounts(selectedAccounts.ToArray());
-            // Filter the authorized case query before pagination. Waiting-arrival and dual-review
-            // openings are not missing single-operator assignments.
+            var unassignedStages = OperationsCaseListFilters.UnassignedStages(db);
             if (unassigned == true)
-                query = query.Where(c => (c.Status == "ACTIVE" || c.Status == "OPEN" || c.Status == "APERTURA_VALIDADA") &&
-                    c.Stages.Any(s => s.DepartmentCode != "APERTURAS" && s.DepartmentCode != "DOCUMENTACION" &&
-                        (s.Status == "PENDING" || s.Status == "READY" || s.Status == "IN_PROGRESS") &&
-                        !db.StageAssignments.Any(a => a.CaseStageId == s.Id && a.ReleasedAtUtc == null)));
+                query = query.Where(c => unassignedStages.Any(s => s.CaseId == c.Id));
             query = query.FilterCreatedDates(createdFrom, createdTo).FilterUpdatedDates(updatedFrom, updatedTo);
             var scheduleDates = OperationsCaseScheduleDates.Project(db);
             if (etdFrom.HasValue || etdTo.HasValue || etaFrom.HasValue || etaTo.HasValue)
@@ -665,7 +662,7 @@ public static class OperationsEndpoints
                 let openEta = openDates.Where(l => l.TransitStageId == f.StageId).Select(l => l.Eta).FirstOrDefault()
                 let relevantDate = f.OperationalBlock == 20 ? d.CargoReady : f.OperationalBlock == 30 ? d.WarehouseEntry :
                     f.OperationalBlock == 40 ? d.Etd : f.OperationalBlock == 70 ? openEta : null
-                select new { Case = c, f.OperationalBlock, f.ActualDeparture, f.StatusCode, f.FinancialStatusCode, f.StageId,
+                select new { Case = c, f.OperationalBlock, f.ActualDeparture, f.StatusCode, f.FinancialStatusCode, f.StageId, f.OperatorId,
                     d.CargoReady, d.Etd, d.Eta, OpenEta = f.OperationalBlock == 70 ? openEta : null, RelevantDate = relevantDate };
 
             var ordered = rows.OrderByDescending(r => r.Case.IsUrgent && r.Case.Status != "CANCELLED" && r.Case.Status != "COMPLETED");
@@ -695,9 +692,10 @@ public static class OperationsEndpoints
             }
             var orderedPage = await ordered.ThenByDescending(r => r.Case.SequenceNumber).ThenBy(r => r.Case.Id)
                 .Skip((currentPage - 1) * size).Take(size)
-                .Select(r => new { r.Case.Id, r.Etd, r.Eta, r.CargoReady, r.OpenEta, r.StatusCode, r.FinancialStatusCode, r.StageId }).ToArrayAsync(ct);
+                .Select(r => new { r.Case.Id, r.Etd, r.Eta, r.CargoReady, r.OpenEta, r.StatusCode, r.FinancialStatusCode, r.StageId, r.OperatorId }).ToArrayAsync(ct);
             var pageIds = orderedPage.Select(r => r.Id).ToArray();
             var managementPageIds = (await managementCases.Where(id=>pageIds.Contains(id)).Distinct().ToArrayAsync(ct)).ToHashSet();
+            var reviewable = OperationsTeamValidationEndpoints.ReviewableValidations(db, http);
             var rawItems = await query.Where(c => pageIds.Contains(c.Id)).Select(c => new
                 {
                     c.Id, c.Idtra, c.AccountId, c.ExecutiveUserId, c.ModalityCode,
@@ -710,11 +708,8 @@ public static class OperationsEndpoints
                         .OrderByDescending(q => q.SnapshotVersion).Select(q => q.QuoteNumber).FirstOrDefault(),
                     c.Status, c.Priority, c.CreatedAtUtc, c.UpdatedAtUtc,
                     c.IsUrgent,
-                    UnassignedDepartments = c.Stages.Where(s =>
-                        (c.Status == "ACTIVE" || c.Status == "OPEN" || c.Status == "APERTURA_VALIDADA") &&
-                        s.DepartmentCode != "APERTURAS" && s.DepartmentCode != "DOCUMENTACION" &&
-                        (s.Status == "PENDING" || s.Status == "READY" || s.Status == "IN_PROGRESS") &&
-                        !db.StageAssignments.Any(a => a.CaseStageId == s.Id && a.ReleasedAtUtc == null))
+                    CanReview = c.ApertureType == "AUTOMATIC" && reviewable.Any(v => v.CaseStage.CaseId == c.Id),
+                    UnassignedDepartments = unassignedStages.Where(s => s.CaseId == c.Id)
                         .Select(s => s.DepartmentCode).ToArray(),
                     PendingValidatorIds = db.ApertureValidations.Where(v => v.CaseStage.CaseId == c.Id &&
                         v.Status == "PENDING" && v.CaseStage.Status == "PENDING_VALIDATION" &&
@@ -722,9 +717,7 @@ public static class OperationsEndpoints
                     Stages = c.Stages.Select(s => new
                     {
                         s.Id, s.DepartmentCode, s.Status, s.StartedAtUtc,
-                        TeamName = db.Teams.Where(t => t.Id == s.TeamId).Select(t => t.Name).FirstOrDefault(),
-                        AssignedUserId = db.StageAssignments.Where(a => a.CaseStageId == s.Id && a.ReleasedAtUtc == null)
-                            .Select(a => (Guid?)a.UserId).FirstOrDefault()
+                        TeamName = db.Teams.Where(t => t.Id == s.TeamId).Select(t => t.Name).FirstOrDefault()
                     }).ToArray(),
                     OriginStatusCode = db.OriginProgress.Where(p =>
                             p.CaseStage.CaseId == c.Id &&
@@ -747,10 +740,9 @@ public static class OperationsEndpoints
                     CurrentQuoteNumber = primaryQuote?.QuoteNumber, c.Status, c.Priority, c.CreatedAtUtc, c.UpdatedAtUtc,
                     row.Etd, row.Eta, row.CargoReady, row.OpenEta, row.StatusCode, FinancialStatusCode=canSeeFinance?row.FinancialStatusCode:null,
                     ManagementValidationStatusCode=managementPageIds.Contains(c.Id)?OperationsOperationalStatusCatalog.ManagementValidation:null,
-                    c.IsUrgent, c.UnassignedDepartments, c.PendingValidatorIds, CurrentStageId = row.StageId,
+                    c.IsUrgent, c.CanReview, c.UnassignedDepartments, c.PendingValidatorIds, CurrentStageId = row.StageId,
                     DepartmentCode = stage?.DepartmentCode, DepartmentStatus = stage?.Status, TeamName = stage?.TeamName,
-                    AssignedUserId = stage?.AssignedUserId ?? (stage?.DepartmentCode == "APERTURAS"
-                        ? c.PendingValidatorIds.Select(x => (Guid?)x).FirstOrDefault() : null),
+                    AssignedUserId = row.OperatorId,
                     c.OriginStatusCode
                 };
             }).ToArray();

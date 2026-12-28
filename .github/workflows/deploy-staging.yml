@@ -3,6 +3,11 @@ on:
   push:
     branches: [develop]
   workflow_dispatch:
+    inputs:
+      report_recipient:
+        description: "Base64 of the public certificate for the existing reconciliation report"
+        type: string
+        required: false
 permissions:
   contents: read
   actions: read
@@ -18,6 +23,8 @@ env:
   OPERATIONS_DOCUMENTS_ENABLED: 'true'
   OPERATIONS_ITINERARY_ENABLED: 'true'
   OPERATIONS_WORKFLOW_2027_ENABLED: 'true'
+  # Explicit staging-only opt-in; new cases still require authorized preparation.
+  OPERATIONS_ROUTING_EXECUTION_ENABLED: 'true'
   # Staging-only acceptance probe for the explicitly reported regression; no case data is changed.
   OPERATIONS_WORKFLOW_QA_CASE_ID: '5b6fa443-214e-4cd3-9115-d694ff5dff0e'
   # Read-only acceptance of the separately reported Panama transfer regression.
@@ -27,6 +34,7 @@ env:
   COMPOSE_PROJECT: dhole-staging
 jobs:
   build:
+    if: github.event_name == 'push' || inputs.report_recipient == ''
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
@@ -172,12 +180,27 @@ jobs:
             test "$(docker image inspect -f '{{.Id}}' "$image:staging")" = "$(docker image inspect -f '{{.Id}}' "$image:staging-${GITHUB_SHA::12}")"
           done
           rm -rf image-bundle
+      - name: Verify existing staging schema without running relational migration
+        timeout-minutes: 3
+        run: |
+          [[ -n "${DHOLE_DEPLOY_LEASE_PID:-}" && -f "${DHOLE_DEPLOY_LEASE_READY:-/nonexistent}" ]] && kill -0 "$DHOLE_DEPLOY_LEASE_PID" 2>/dev/null && [[ "$(awk '{print $22}' "/proc/$DHOLE_DEPLOY_LEASE_PID/stat" 2>/dev/null)" == "$DHOLE_DEPLOY_LEASE_START" ]] || { echo "::error::Deployment lease lost; refusing host changes"; exit 1; }
+          bash scripts/verify_staging_current_quote_preflight.sh
+      - name: Capture operational assignment baseline
+        run: |
+          [[ -n "${DHOLE_DEPLOY_LEASE_PID:-}" && -f "${DHOLE_DEPLOY_LEASE_READY:-/nonexistent}" ]] && kill -0 "$DHOLE_DEPLOY_LEASE_PID" 2>/dev/null && [[ "$(awk '{print $22}' "/proc/$DHOLE_DEPLOY_LEASE_PID/stat" 2>/dev/null)" == "$DHOLE_DEPLOY_LEASE_START" ]] || { echo "::error::Deployment lease lost; refusing host changes"; exit 1; }
+          bash scripts/verify_assignment_recovery.sh before
       - name: Deploy Operations
         run: |
           [[ -n "${DHOLE_DEPLOY_LEASE_PID:-}" && -f "${DHOLE_DEPLOY_LEASE_READY:-/nonexistent}" ]] && kill -0 "$DHOLE_DEPLOY_LEASE_PID" 2>/dev/null && [[ "$(awk '{print $22}' "/proc/$DHOLE_DEPLOY_LEASE_PID/stat" 2>/dev/null)" == "$DHOLE_DEPLOY_LEASE_START" ]] || { echo "::error::Deployment lease lost; refusing host changes"; exit 1; }
           set -euo pipefail
           docker compose --env-file "$DHOLE_ENV_FILE" -f "$COMPOSE_BASE" -f "$COMPOSE_OPERATIONS" -p "$COMPOSE_PROJECT" up -d --no-deps --force-recreate --pull never operations-api operations-workers
           docker compose --env-file "$DHOLE_ENV_FILE" -f "$COMPOSE_BASE" -f "$COMPOSE_OPERATIONS" -p "$COMPOSE_PROJECT" ps operations-api operations-workers
+          for service in operations-api operations-workers; do
+            container="$(docker compose --env-file "$DHOLE_ENV_FILE" -f "$COMPOSE_BASE" -f "$COMPOSE_OPERATIONS" -p "$COMPOSE_PROJECT" ps -q "$service")"
+            image="$(docker image inspect -f '{{.Id}}' "dhole/$service:staging-${GITHUB_SHA::12}")"
+            test "$(docker inspect -f '{{.Image}}' "$container")" = "$image"
+            echo "Verified running image: $service ${GITHUB_SHA::12} $image"
+          done
       - name: Verify Operations API readiness
         run: |
           [[ -n "${DHOLE_DEPLOY_LEASE_PID:-}" && -f "${DHOLE_DEPLOY_LEASE_READY:-/nonexistent}" ]] && kill -0 "$DHOLE_DEPLOY_LEASE_PID" 2>/dev/null && [[ "$(awk '{print $22}' "/proc/$DHOLE_DEPLOY_LEASE_PID/stat" 2>/dev/null)" == "$DHOLE_DEPLOY_LEASE_START" ]] || { echo "::error::Deployment lease lost; refusing host changes"; exit 1; }
@@ -212,10 +235,71 @@ jobs:
           echo "Operations Pricing acceptance CRM endpoint and service key configured (values hidden)."
           # Keep failures observable without echoing credentials or the env file.
           docker logs --since 3m "$WORKER_ID" 2>&1 | grep -E 'Pricing acceptance|Accepted quotation|Definitive quote acceptance|CRM account|Inbox poll failed|CRM acceptance' | tail -n 20 || true
+      - name: Recover persisted equipment weights for the existing Pricing review
+        run: |
+          set -euo pipefail
+          [[ "$(jq -r .releaseId version.json)" == DH-20261227-OPERATIONS-EQUIPMENT-WEIGHTS-7464 ]] || exit 0
+          [[ "$GITHUB_REF" == refs/heads/develop && "$COMPOSE_PROJECT" == dhole-staging && "$DHOLE_NETWORK" == dhole-staging ]]
+          [[ "${DHOLE_ENV_FILE##*/}" == .env.staging && -f "${DHOLE_DEPLOY_LEASE_READY:?}" ]]
+          kill -0 "${DHOLE_DEPLOY_LEASE_PID:?}"
+          mapfile -t workers < <(docker ps -q --filter 'label=com.docker.compose.project=dhole-staging' --filter 'label=com.docker.compose.service=operations-workers')
+          [[ "${#workers[@]}" == 1 ]]
+          test "$(docker inspect -f '{{.Image}}' "${workers[0]}")" = "$(docker image inspect -f '{{.Id}}' "dhole/operations-workers:staging-${GITHUB_SHA::12}")"
+          mapfile -t db < <(docker ps -q --filter 'label=com.docker.compose.project=dhole-staging-infra' --filter 'label=com.docker.compose.service=postgres')
+          [[ "${#db[@]}" == 1 ]]
+          review_snapshot() {
+            docker exec -i -e 'PGOPTIONS=-c default_transaction_read_only=on -c statement_timeout=5000' "${db[0]}" sh -ec '
+              exec psql -X -qAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "${PRICING_DB:-dhole_pricing}"
+            ' <<'SQL'
+          SELECT json_build_object(
+            'applied', coalesce(evidence_json::jsonb->'pricingApplications', '{}'::jsonb),
+            'decided', coalesce(evidence_json::jsonb->'pricingDecisions', '[]'::jsonb),
+            'amendment', coalesce((evidence_json::jsonb->>'amendmentVersion')::int, 0),
+            'weights', coalesce((SELECT jsonb_object_agg(unit.value->'EquipmentAfter'->>'Id', unit.value->'EquipmentAfter'->'GrossKg')
+              FROM jsonb_array_elements(coalesce(evidence_json::jsonb->'rows', '[]'::jsonb)) AS unit(value)
+              WHERE unit.value->>'Field' LIKE 'equipment-unit:%'
+                AND (unit.value->'EquipmentAfter'->>'GrossKg')::numeric > 0), '{}'::jsonb)
+          )
+          FROM pricing.pricing_operations_review_requests
+          WHERE id = '7d472092-5843-4a14-865a-134667645d8f'
+            AND case_id = 'edb8ea1b-0833-45f0-9355-ff3bacca418b';
+          SQL
+          }
+          before="$(review_snapshot)"
+          [[ -n "$before" ]]
+          expected="$(docker exec -e DHOLE_EQUIPMENT_REVIEW_RECOVERY_STAGING=1 "${workers[0]}" dotnet /app/Dhole.Operations.Workers.dll \
+            --recover-equipment-review-staging edb8ea1b-0833-45f0-9355-ff3bacca418b 7d472092-5843-4a14-865a-134667645d8f)"
+          jq -e '.weights | length > 0' <<< "$expected" >/dev/null
+          for attempt in $(seq 1 18); do
+            after="$(review_snapshot)"
+            if jq -e --argjson before "$before" --argjson expected "$expected" '
+              .amendment >= $expected.amendment and (.weights | contains($expected.weights)) and
+              (.applied | contains($before.applied)) and (.decided | contains($before.decided))
+            ' <<< "$after" >/dev/null; then
+              jq -r --argjson expected "$expected" '"Pricing confirmó \($expected.weights | length) pesos individuales y conservó las decisiones previas."' <<< "$after"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::Pricing did not confirm the equipment weights and preserved decisions"
+          exit 1
+
+      - name: Diagnose all cases in staging (read only)
+        run: |
+          [[ -n "${DHOLE_DEPLOY_LEASE_PID:-}" && -f "${DHOLE_DEPLOY_LEASE_READY:-/nonexistent}" ]] && kill -0 "$DHOLE_DEPLOY_LEASE_PID" 2>/dev/null && [[ "$(awk '{print $22}' "/proc/$DHOLE_DEPLOY_LEASE_PID/stat" 2>/dev/null)" == "$DHOLE_DEPLOY_LEASE_START" ]] || { echo "::error::Deployment lease lost; refusing host changes"; exit 1; }
+          bash scripts/reconcile_routing_staging.sh diagnose
+
+      - name: Apply only versioned recovery candidates in staging
+        run: |
+          [[ -n "${DHOLE_DEPLOY_LEASE_PID:-}" && -f "${DHOLE_DEPLOY_LEASE_READY:-/nonexistent}" ]] && kill -0 "$DHOLE_DEPLOY_LEASE_PID" 2>/dev/null && [[ "$(awk '{print $22}' "/proc/$DHOLE_DEPLOY_LEASE_PID/stat" 2>/dev/null)" == "$DHOLE_DEPLOY_LEASE_START" ]] || { echo "::error::Deployment lease lost; refusing host changes"; exit 1; }
+          bash scripts/reconcile_routing_staging.sh apply
+
       - name: Verify Operations SQL tables and migration history
         run: |
           [[ -n "${DHOLE_DEPLOY_LEASE_PID:-}" && -f "${DHOLE_DEPLOY_LEASE_READY:-/nonexistent}" ]] && kill -0 "$DHOLE_DEPLOY_LEASE_PID" 2>/dev/null && [[ "$(awk '{print $22}' "/proc/$DHOLE_DEPLOY_LEASE_PID/stat" 2>/dev/null)" == "$DHOLE_DEPLOY_LEASE_START" ]] || { echo "::error::Deployment lease lost; refusing host changes"; exit 1; }
           bash scripts/verify_operations_schema.sh
+          bash scripts/verify_assignment_recovery.sh after
+          bash scripts/verify_routing_execution_staging.sh
 
       - name: Record 300 second deployment SLO
         if: always()
@@ -237,3 +321,30 @@ jobs:
           fi
           printf '### Deployment SLO\n- Result: %s\n- Elapsed: %ss (%s)\n- Target: <300s\n' "$JOB_RESULT" "$elapsed" "$scope" >> "$GITHUB_STEP_SUMMARY"
           if (( elapsed >= 300 )); then echo "::warning::Deployment SLO exceeded: ${elapsed}s"; fi
+
+  export-reconciliation:
+    if: github.repository == 'CustomCodeCR/DholeOperationsService' && github.ref == 'refs/heads/develop' && github.event_name == 'workflow_dispatch' && inputs.report_recipient != ''
+    runs-on: dhole-staging
+    timeout-minutes: 3
+    steps:
+      - name: Encrypt the existing report
+        env:
+          REPORT_RECIPIENT: ${{ inputs.report_recipient }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "${#REPORT_RECIPIENT}" -le 6000 ]]
+          source="${XDG_STATE_HOME:-$HOME/.local/state}/dhole-operations-routing/$GITHUB_SHA.tar.gz"
+          test -f "$source"
+          printf '%s' "$REPORT_RECIPIENT" | base64 --decode > "$RUNNER_TEMP/routing-recipient.pem"
+          recipient_digest="$(openssl x509 -in "$RUNNER_TEMP/routing-recipient.pem" -outform DER | sha256sum | cut -d' ' -f1)"
+          [[ "$recipient_digest" == "49e45e5b6ad9d7c7e269447b9f75c4e0f136833b639eb6da5fb8368d3cec0279" ]]
+          openssl cms -encrypt -binary -aes-256-gcm -in "$source" -outform DER \
+            -out "$RUNNER_TEMP/routing-reconciliation.cms" \
+            -recip "$RUNNER_TEMP/routing-recipient.pem" -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: encrypted-routing-reconciliation
+          path: ${{ runner.temp }}/routing-reconciliation.cms
+          if-no-files-found: error
+          retention-days: 3

@@ -24,4 +24,10 @@ public sealed class OperationsQuoteDiscrepancyReview
     // Operational cost reference only; never changes the original accepted snapshot or sale.
     public int? ReconciledRevision { get; set; }
     public string? ReconciledSnapshotJson { get; set; }
+
+    // Acceptance is independent of field decisions delivered out of order for the same amendment.
+    public bool CanApplyAcceptedRevision(long pricingVersion, long amendmentVersion) =>
+        Status is ("PENDING_PRICING" or "REVIEWING") &&
+        amendmentVersion <= AmendmentVersion &&
+        (pricingVersion > LatestPricingVersion || amendmentVersion == AmendmentVersion);
 }

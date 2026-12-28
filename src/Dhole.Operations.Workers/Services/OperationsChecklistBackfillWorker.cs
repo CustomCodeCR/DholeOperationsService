@@ -121,7 +121,7 @@ public sealed class OperationsChecklistBackfillWorker(IServiceScopeFactory scope
                     // Restore only missing parallel documentary ownership. Existing
                     // stages (including manually assigned ones) and primary status are untouched.
                     var stage = new OperationsCaseStage { CaseId = caseId, DepartmentCode = "DOCUMENTACION", Status = "PENDING" };
-                    item.CaseStages.Add(stage);
+                    item.Set<OperationsCaseStage>().Add(stage);
                     operation.Version++;
                     operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
                     OperationsAuditWriter.Case(item, caseId, stage.Id, actor, "operations.workflow.stage.queued",

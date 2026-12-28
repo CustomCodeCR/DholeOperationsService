@@ -33,19 +33,18 @@ internal static class OperationsCaseTeamAssociationEndpoints
                 input.Teams.Select(x => x.TeamId).Distinct().Count() != input.Teams.Length)
                 return Results.BadRequest(new { code = "OPERATIONS_ASSOCIATED_TEAM_INVALID" });
             await using var tx = await db.Database.BeginTransactionAsync(ct);
-            // Preserve the pool-before-case lock order used by stage assignment workers.
             var company = await db.Cases.AsNoTracking().Where(c => c.Id == id)
                 .Select(c => (Guid?)c.CompanyId).SingleOrDefaultAsync(ct);
             if (!company.HasValue) return Results.NotFound();
             var teamIds = input.Teams.Select(x => x.TeamId).ToArray();
             var departments = await db.Teams.AsNoTracking().Where(t => teamIds.Contains(t.Id) && t.CompanyId == company.Value)
                 .Select(t => t.DepartmentCode).Distinct().ToArrayAsync(ct);
+            await OperationsStageChecklistGate.LockAsync(db, id, ct);
             foreach (var department in departments.OrderBy(x => x, StringComparer.Ordinal))
             {
                 var assignmentLock = company.Value.ToString("N") + ":" + department;
                 await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({assignmentLock}, 0));", ct);
             }
-            await OperationsStageChecklistGate.LockAsync(db, id, ct);
             if (!await access.CanManageCaseTeamsAsync(id, http.User, ct)) return Results.Forbid();
             var operation = await db.Cases.SingleOrDefaultAsync(c => c.Id == id, ct);
             if (operation is null || operation.Status is ("COMPLETED" or "CANCELLED")) return Results.Forbid();

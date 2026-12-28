@@ -61,7 +61,7 @@ public static class OperationsApertureChecklistProjection
             new("APE-10", "Validar información inicial", facts.Validated && missing.Length == 0 ? confirmed : permitted, [], 3, "VALIDATE",
                 missing.Length > 0 ? "Resuelve los datos obligatorios antes de validar" : facts.Validated ? null : "Al confirmar la revisión de Aperturas"),
             Event("APE-11", "Asignar equipo y operativo", facts.Assigned, 3, "Cuando el pool confirme la asignación"),
-            Event("APE-12", "Transferir trámite a Origen", facts.Transferred, 3, "Al validar y asignar el expediente")
+            Event("APE-12", "Transferir trámite al equipo responsable", facts.Transferred, 3, "Al validar y asignar el expediente")
         ];
     }
 }

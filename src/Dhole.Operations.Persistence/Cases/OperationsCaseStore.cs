@@ -8,15 +8,16 @@ using Dhole.Operations.Domain.Models;
 using Dhole.Operations.Domain.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.Extensions.Configuration;
 using Npgsql;
 
 namespace Dhole.Operations.Persistence.Cases;
 
 /// <summary>Transactional Operations writes. External CRM/Pricing/Storage identifiers are references only.</summary>
 public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssignmentEligibility? eligibility = null,
-    IOperationsRouteCountryResolver? routeCountries = null) : IOperationsCaseStore
+    IOperationsRouteCountryResolver? routeCountries = null, IConfiguration? configuration = null) : IOperationsCaseStore
 {
-    private async Task<bool> RecoverHistoricalQuoteDocumentsAsync(OperationsCase target,
+    private async Task<bool> RecoverHistoricalQuoteReferencesAsync(OperationsCase target,
         CreateAcceptedQuoteCaseCommand input, CancellationToken ct)
     {
         if (target.AccountId != input.AccountId || target.CompanyId != input.CompanyId ||
@@ -33,12 +34,86 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             .Concat(stored.RecoveredDocumentStorageIds).ToHashSet();
         var added = OperationsQuoteDocumentReferences.Read(input.CommercialSnapshotJson)
             .Where(id => known.Add(id)).ToArray();
-        if (added.Length == 0) return false;
-        stored.RecoveredDocumentStorageIds = stored.RecoveredDocumentStorageIds.Concat(added).ToArray();
+        if (added.Length > 0)
+        {
+            stored.RecoveredDocumentStorageIds = stored.RecoveredDocumentStorageIds.Concat(added).ToArray();
+            OperationsAuditWriter.Case(db, target.Id, null, input.ActorUserId,
+                "operations.quote.documents.recovered", null,
+                new { input.QuoteId, input.AcceptedOptionId, input.SourceEventId, count = added.Length });
+        }
+        var recovered = OperationsCostRevisionReference.RecoverAgentCosts(stored.SnapshotJson, input.CommercialSnapshotJson);
+        if (recovered is null) return added.Length > 0;
         OperationsAuditWriter.Case(db, target.Id, null, input.ActorUserId,
-            "operations.quote.documents.recovered", null,
-            new { input.QuoteId, input.AcceptedOptionId, input.SourceEventId, count = added.Length });
+            "operations.quote.agent-costs.recovered", null,
+            new { input.QuoteId, input.AcceptedOptionId, input.SourceEventId, input.CommercialRevision });
+        stored.SnapshotJson = recovered;
         return true;
+    }
+
+    private async Task AdvanceAcceptedQuoteAsync(OperationsCase operation, OperationsCaseQuoteLink link,
+        CreateAcceptedQuoteCaseCommand input, CancellationToken ct)
+    {
+        var stored = await db.AcceptedQuoteSnapshots.SingleOrDefaultAsync(x => x.CaseId == operation.Id, ct);
+        if (stored is null || stored.QuoteId != input.QuoteId || stored.AcceptedOptionId != input.AcceptedOptionId ||
+            link.QuoteNumber != input.QuoteNumber || input.CommercialRevision < stored.CommercialRevision ||
+            (input.CommercialRevision == stored.CommercialRevision && link.SnapshotVersion >= input.CommercialRevision))
+            return;
+        var reference = await OperationsCostRevisionReference.LoadAsync(db, operation.Id, ct);
+        if (reference is null || input.CommercialRevision < reference.CommercialRevision) return;
+        // The dedicated reconciliation advances the reference and cost checks together.
+        if (await db.QuoteDiscrepancyReviews.AnyAsync(x => x.CaseId == operation.Id &&
+            x.QuoteId == input.QuoteId && x.AcceptedOptionId == input.AcceptedOptionId &&
+            (x.Status == "PENDING_PRICING" || x.Status == "REVIEWING"), ct)) return;
+        if (input.CommercialRevision > stored.CommercialRevision)
+        {
+            OperationsAuditWriter.Case(db, operation.Id, null, input.ActorUserId,
+                OperationsCostRevisionReference.ReferenceHistoryAction, null,
+                new OperationsCostRevisionReference.ReferenceHistory(stored.QuoteId, stored.AcceptedOptionId,
+                    stored.CommercialRevision, stored.SnapshotJson));
+            stored.RecoveredDocumentStorageIds = stored.RecoveredDocumentStorageIds
+                .Union(OperationsQuoteDocumentReferences.Read(stored.SnapshotJson)).ToArray();
+            if (input.CommercialRevision > reference.CommercialRevision)
+                await CarryUnchangedAcceptedChecksAsync(operation, reference, input, ct);
+            stored.CommercialRevision = input.CommercialRevision;
+            stored.SnapshotJson = input.CommercialSnapshotJson;
+            stored.AcceptedAtUtc = input.AcceptedAtUtc;
+        }
+        link.SnapshotVersion = input.CommercialRevision;
+        operation.Version++;
+        operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
+        OperationsAuditWriter.Case(db, operation.Id, null, input.ActorUserId, "operations.quote.revision-accepted", null,
+            new { input.QuoteId, input.AcceptedOptionId, input.CommercialRevision, input.SourceEventId, operation.Idtra });
+        Enqueue("operations.case.updated.v1", new { caseId = operation.Id, version = operation.Version, quoteId = input.QuoteId, commercialOnly = true });
+    }
+
+    private async Task CarryUnchangedAcceptedChecksAsync(OperationsCase operation,
+        OperationsAcceptedQuoteSnapshot previous, CreateAcceptedQuoteCaseCommand input, CancellationToken ct)
+    {
+        var allocation = await OperationsCostRevisionReference.ResolveAllocationAsync(db, operation, previous, ct);
+        var checks = await allocation.Checks(db, previous).AsNoTracking().Where(x => x.Status == "MATCH" || x.Status == "CHANGED")
+            .ToArrayAsync(ct);
+        if (checks.Length == 0) return;
+        var before = OperationsCommercialSnapshotReader.Costs(previous.SnapshotJson, false)
+            .ToLookup(x => x.Id, StringComparer.OrdinalIgnoreCase);
+        var after = OperationsCommercialSnapshotReader.Costs(input.CommercialSnapshotJson, false)
+            .ToLookup(x => x.Id, StringComparer.OrdinalIgnoreCase);
+        var existing = (await db.Set<OperationsCostCheck>().AsNoTracking()
+            .Where(x => x.CaseId == operation.Id && x.SnapshotId == previous.Id && x.CommercialRevision == input.CommercialRevision)
+            .Select(x => x.LineId).ToArrayAsync(ct)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var sameEquipment = OperationsCostRevisionReference.SameCostEquipment(previous.SnapshotJson, input.CommercialSnapshotJson);
+        foreach (var check in checks)
+        {
+            if (existing.Contains(check.LineId) ||
+                before[check.LineId].ToArray() is not [var original] || after[check.LineId].ToArray() is not [var accepted] ||
+                original.CostAmount != check.QuotedAmount || original.CostAmount != accepted.CostAmount ||
+                original.UnitCost != accepted.UnitCost || original.Quantity != accepted.Quantity ||
+                !string.Equals(original.CurrencyCode, accepted.CurrencyCode, StringComparison.OrdinalIgnoreCase) ||
+                !OperationsCostRevisionReference.SameCostIdentity(original, accepted) ||
+                (!sameEquipment && string.Equals(original.ChargeBasis, "PerContainer", StringComparison.OrdinalIgnoreCase))) continue;
+            check.Id = Guid.NewGuid();
+            check.CommercialRevision = input.CommercialRevision;
+            db.Set<OperationsCostCheck>().Add(check);
+        }
     }
 
     public async Task<CaseCreatedResult> CreateManualAsync(CreateManualCaseCommand input, CancellationToken ct)
@@ -52,11 +127,13 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                 (x.Status == "PENDING_LINK" || x.Status == "PENDING_REPLACEMENT"), ct))
                 throw new ArgumentException("Quote already has an active reservation.");
         }
+        var startRouting = input.Routing is { Plan.RequiresReview: false };
         var next = await NextSequenceAsync("00000", ct);
         // One global, server-owned counter. No forced zeros or series in the visible IDTRA.
         var idtra = $"IDTRA{next}";
         var operation = new OperationsCase
         {
+            Id = input.Routing?.Plan.CaseId ?? Guid.NewGuid(),
             CompanyId = input.CompanyId,
             SeriesCode = "00000",
             OpeningDataJson = input.OpeningDataJson ?? "{}",
@@ -69,7 +146,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             DestinationCountryCode = input.DestinationCountryCode?.ToUpperInvariant(),
             Priority = input.Priority,
             ComplexityPoints = input.ComplexityPoints,
-            Status = input.SendDirectlyToOrigin ? "OPEN" : "DRAFT",
+            Status = startRouting ? "OPEN" : "DRAFT",
             CreatedBy = input.ActorUserId
         };
         var gcfData = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
@@ -87,20 +164,12 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         }
 
         var openingStage = new OperationsCaseStage { CaseId = operation.Id, DepartmentCode = "APERTURAS" };
-        if (input.SendDirectlyToOrigin)
+        if (startRouting)
         {
             openingStage.Status = "SKIPPED";
             openingStage.CompletedAtUtc = DateTimeOffset.UtcNow;
         }
         operation.Stages.Add(openingStage);
-        var initialStage = openingStage;
-        if (input.SendDirectlyToOrigin)
-        {
-            initialStage = new OperationsCaseStage {
-                CaseId = operation.Id, DepartmentCode = "COORDINACION_ORIGEN", Status = "PENDING"
-            };
-            operation.Stages.Add(initialStage);
-        }
         var documentationStage = new OperationsCaseStage { CaseId = operation.Id, DepartmentCode = "DOCUMENTACION", Status = "PENDING" };
         operation.Stages.Add(documentationStage);
         OperationsAuditWriter.Case(db, operation.Id, documentationStage.Id, input.ActorUserId,
@@ -146,22 +215,29 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                 operation.Idtra, operation.ModalityCode, existingIdtras = siblings });
         }
         Enqueue("operations.case.created.v1", new { caseId = operation.Id, idtra, actorId = input.ActorUserId, version = operation.Version });
-        if (input.SendDirectlyToOrigin)
+        await db.SaveChangesAsync(ct);
+        if (startRouting)
         {
-            OperationsAuditWriter.Case(db, operation.Id, initialStage.Id, input.ActorUserId,
-                "operations.manual.origin.queued", null, new { initialStage.DepartmentCode });
-            Enqueue("operations.manual.origin.queued.v1", new {
-                caseId = operation.Id, stageId = initialStage.Id, actorId = input.ActorUserId,
-                operation.CompanyId, version = operation.Version
-            });
+            var routingError = await OperationsRoutingExecutionStore.StartOpeningAsync(db, operation, input.Routing!, input.ActorUserId, ct, eligibility);
+            if (routingError is not null) throw new ArgumentException(routingError);
+            operation.Version++;
         }
-        await db.SaveChangesAsync(ct);
-        await OperationsDestinationPlanning.ReconcileAsync(db, operation.Id, true, ct, creation: true);
-        await db.SaveChangesAsync(ct);
+        else if (input.Routing is { } routing)
+        {
+            var routingError = await OperationsRoutingExecutionStore.SaveOpeningPlanAsync(db, operation, routing, input.ActorUserId, ct);
+            if (routingError is not null) throw new ArgumentException(routingError);
+        }
+        else
+        {
+            await OperationsDestinationPlanning.ReconcileAsync(db, operation.Id, true, ct, creation: true);
+            await db.SaveChangesAsync(ct);
+        }
+        if (eligibility is not null)
+            await AssignStageAsync(new AssignStageCommand(operation.Id, documentationStage.Id, input.ActorUserId), ct);
         await OperationsChecklistSynchronizer.ReconcileAsync(db, operation.Id, ct);
         await db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
-        return new CaseCreatedResult(operation.Id, idtra, operation.Status, initialStage.Id);
+        return new CaseCreatedResult(operation.Id, idtra, operation.Status, openingStage.Id);
     }
 
     /// <summary>
@@ -287,6 +363,17 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         var manualCaseId = GuidProperty(accepted, "manualCaseId");
         var requestId = GuidProperty(accepted, "quoteLinkRequestId");
         var explicitManualEvent = manualCaseId != Guid.Empty || requestId != Guid.Empty;
+        var recoveryOnly = accepted.TryGetProperty("existingBindingOnly", out var existingBindingOnly) &&
+            existingBindingOnly.ValueKind == JsonValueKind.True;
+        if (recoveryOnly && (!historicalNumber.HasValue || !await db.Cases.AsNoTracking().AnyAsync(c =>
+            c.SourceQuoteId == input.QuoteId && c.SourceQuoteOptionId == input.AcceptedOptionId &&
+            c.SequenceNumber == historicalNumber && c.CompanyId == input.CompanyId && c.AccountId == input.AccountId, ct)))
+        {
+            if (!processed) AddPricingInboxReceipt(input.SourceEventId);
+            await db.SaveChangesAsync(ct);
+            await transaction.CommitAsync(ct);
+            return new AcceptedQuoteCaseCreatedResult(Guid.Empty, "", true);
+        }
         if (!explicitManualEvent && await db.CaseQuoteLinks.AsNoTracking().AnyAsync(l =>
             l.QuoteOptionId == input.AcceptedOptionId && (l.Status == "REPLACED_OPERATIONAL" || l.Status == "UNLINKED_OPERATIONAL"), ct))
         {
@@ -403,6 +490,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             }
             if (pending.Status == "ACCEPTED" && target.SourceQuoteId == input.QuoteId && target.SourceQuoteOptionId == input.AcceptedOptionId)
             {
+                if (target.Status != "CANCELLED") await AdvanceAcceptedQuoteAsync(target, pending, input, ct);
                 if (!processed) { AddPricingInboxReceipt(input.SourceEventId, explicitManualEvent ? "pricing.quote.linked.v1" : "pricing.quote.accepted.v1"); await db.SaveChangesAsync(ct); }
                 await OperationsQuoteBindingSnapshot.EnqueueAsync(db, input.AcceptedOptionId, input.CompanyId,
                 input.AccountId, input.ActorUserId, Math.Max(1, explicitIds.Count), !processed, ct);
@@ -478,6 +566,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                     "Inbox event exists without an accepted quote Operations case.");
             // Repair a lost primary link only from the original immutable acceptance.
             // The quote lock and case lock serialize this with manual link changes.
+            await OperationsChecklistSynchronizer.LockAsync(db, previous.Id, ct);
             var existingCaseLock = "operations-quote-link:" + previous.Id.ToString("N");
             await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({existingCaseLock}, 0));", ct);
             var existingCase = (await db.Cases.FromSqlInterpolated(
@@ -537,12 +626,13 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             }
             else if (primary.QuoteId != input.QuoteId || primary.QuoteOptionId != input.AcceptedOptionId || primary.Status != "ACCEPTED" || primary.QuoteNumber != input.QuoteNumber)
                 throw new InvalidOperationException("Existing primary QUO link conflicts with accepted quotation.");
+            await AdvanceAcceptedQuoteAsync(existingCase, primary, input, ct);
             // A verified historical replay can supply missing references even after the
             // IDTRA reconciliation. Do not replace the commercial snapshot or create a case.
             if (!processed && historicalNumber.HasValue && !multi && explicitIds.Count == 1 && previous.SequenceNumber == historicalNumber.Value)
             {
                 var target = await db.Cases.SingleAsync(x => x.Id == previous.Id, ct);
-                if (await RecoverHistoricalQuoteDocumentsAsync(target, input, ct))
+                if (await RecoverHistoricalQuoteReferencesAsync(target, input, ct))
                 {
                     target.Version++;
                     target.UpdatedAtUtc = DateTimeOffset.UtcNow;
@@ -768,9 +858,25 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         });
 
         await db.SaveChangesAsync(ct);
-        await OperationsDestinationPlanning.ReconcileAsync(db, operation.Id, true, ct, creation: true);
+        if (routeCountries is not null)
+        {
+            var routing = await OperationsOpeningRouting.ResolveAsync(db, operation,
+                routeCountries.ResolveRoutingLocationsAsync, ct, historical: true,
+                resolveIncoterms: routeCountries.ResolveRoutingIncotermsAsync);
+            var routingError = await OperationsRoutingExecutionStore.SaveOpeningPlanAsync(db, operation, routing, input.ActorUserId, ct);
+            if (routingError is not null) throw new InvalidOperationException(routingError);
+        }
+        else
+        {
+            await OperationsDestinationPlanning.ReconcileAsync(db, operation.Id, true, ct, creation: true);
+        }
         await db.SaveChangesAsync(ct);
-        await OperationsChecklistSynchronizer.ReconcileAsync(db, operation.Id, ct);
+        var reviewerAssigned = eligibility is not null &&
+            await OperationsAutomaticAperturePool.TryAssignAsync(db, operation.Id, eligibility, ct);
+        if (eligibility is not null)
+            await AssignStageAsync(new AssignStageCommand(operation.Id, documentationStage.Id, input.ActorUserId), ct);
+        if (!reviewerAssigned)
+            await OperationsChecklistSynchronizer.ReconcileAsync(db, operation.Id, ct);
         await OperationsQuoteBindingSnapshot.EnqueueAsync(db, input.AcceptedOptionId, input.CompanyId,
                 input.AccountId, input.ActorUserId, Math.Max(1, explicitIds.Count), !processed, ct);
             await db.SaveChangesAsync(ct);
@@ -1042,13 +1148,15 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
 
     public async Task<StageAssignedResult?> AssignStageAsync(AssignStageCommand input, CancellationToken ct)
     {
-        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+        await using var transaction = db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct) : null;
         var stage = await db.CaseStages.SingleOrDefaultAsync(
             x => x.Id == input.StageId && x.CaseId == input.CaseId, ct);
         var operation = await db.Cases.SingleOrDefaultAsync(x => x.Id == input.CaseId, ct);
         if (stage is null || operation is null || stage.Status is "COMPLETED" or "SKIPPED" or "WAITING_ARRIVAL")
             return null;
 
+        await OperationsChecklistSynchronizer.LockAsync(db, operation.Id, ct);
         // Serialize assignments for this department: no simultaneous stale workload calculations.
         var regionalRoute = OperationsOriginRouting.IsRegionalRoad(operation.ModalityCode, operation.OriginCountryCode, operation.DestinationCountryCode) &&
             OperationsOriginRouting.IsRegionalRoadStage(stage.DepartmentCode);
@@ -1061,7 +1169,18 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         if (operation.Status is "CANCELLED" or "COMPLETED" ||
             stage.Status is "COMPLETED" or "SKIPPED" or "WAITING_ARRIVAL" or "CANCELLED")
             return null;
+        if (stage.DepartmentCode is not ("APERTURAS" or "DOCUMENTACION" or "FINANZAS") &&
+            await OperationsRoutingExecutionStore.HasPlanAsync(db, operation.Id, ct)) return null;
         var activeAssignment = await db.StageAssignments.SingleOrDefaultAsync(x => x.CaseStageId == stage.Id && x.ReleasedAtUtc == null, ct);
+        if (stage.DepartmentCode == "COORDINACION_ORIGEN" && activeAssignment is null && stage.StartedAtUtc is null &&
+            configuration?.GetValue<bool>("OperationsRoutingExecution:Enabled") == true)
+        {
+            using var opening = JsonDocument.Parse(operation.OpeningDataJson);
+            var snapshot = await OperationsRoutingExecutionStore.ReadCurrentSnapshotAsync(db, operation, ct);
+            if (IntProperty(opening.RootElement, "openingValidationVersion") >= 10 ||
+                OperationsCommercialRoutingScope.ReadAcceptedSnapshot(snapshot?.SnapshotJson).Commercial is not null)
+                return null;
+        }
         if (input.RecoverValidatedOrigin)
         {
             // Recheck inside the existing advisory lock; the worker's candidate may be stale.
@@ -1086,7 +1205,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                 Enqueue("operations.case.updated.v1", new { caseId = operation.Id, stageId = stage.Id,
                     version = operation.Version, teamId = stage.TeamId });
                 await db.SaveChangesAsync(ct);
-                await transaction.CommitAsync(ct);
+                if (transaction is not null) await transaction.CommitAsync(ct);
                 return null;
             }
         }
@@ -1461,9 +1580,9 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                 foreach (var candidate in candidates)
                 {
                     try { recipient = await eligibility.GetRecipientAsync(candidate.UserId, ct); }
-                    catch (HttpRequestException) when (input.RecoverValidatedOrigin)
+                    catch (HttpRequestException)
                     { eligibilityUnavailable = true; break; }
-                    catch (OperationCanceledException) when (input.RecoverValidatedOrigin && !ct.IsCancellationRequested)
+                    catch (OperationCanceledException) when (!ct.IsCancellationRequested)
                     { eligibilityUnavailable = true; break; }
                     if (recipient is not null) { selected = candidate; break; }
                 }
@@ -1495,7 +1614,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             await db.SaveChangesAsync(ct);
             if (selected is null)
             {
-                await transaction.CommitAsync(ct);
+                if (transaction is not null) await transaction.CommitAsync(ct);
                 return null;
             }
         }
@@ -1517,12 +1636,17 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                     await db.SaveChangesAsync(ct);
                 }
             }
-            if ((regionalRoad || isOrigin || workflowStage) && stage.TeamId == null)
+            if ((regionalRoad || isOrigin || transitHandoff || workflowStage) && stage.TeamId == null)
             {
                 var teamIds = pools.Select(p => p.Team.Id).Distinct().ToArray();
                 if (teamIds.Length == 1)
                 {
                     stage.TeamId = teamIds[0];
+                    if (stage.DepartmentCode == "FINANZAS" && stage.Status == "PENDING")
+                    {
+                        stage.Status = "READY";
+                        stage.StartedAtUtc = DateTimeOffset.UtcNow;
+                    }
                     stage.Version++;
                     operation.Version++;
                     operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
@@ -1556,8 +1680,13 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                 // Persist one actionable reason, independent of whether anyone is eligible to receive an alert.
                 const string pendingAction = "operations.workflow.assignment.pending";
                 var reason = pools.Count == 0 ? "NO_MATCHING_RULE" :
-                    candidates.Count == 0 ? "NO_AVAILABLE_MEMBER" : "NO_AUTHORIZED_MEMBER";
-                if (!await db.CaseAuditEntries.AnyAsync(a => a.CaseStageId == stage.Id && a.ActionCode == pendingAction, ct))
+                    candidates.Count == 0 ? "NO_AVAILABLE_MEMBER" :
+                    eligibilityUnavailable || eligibility is null ? "AUTH_UNAVAILABLE" : "NO_AUTHORIZED_MEMBER";
+                var lastPending = await db.CaseAuditEntries.AsNoTracking()
+                    .Where(a => a.CaseStageId == stage.Id && a.ActionCode == pendingAction)
+                    .OrderByDescending(a => a.OccurredAtUtc).ThenByDescending(a => a.Id)
+                    .Select(a => a.AfterJson).FirstOrDefaultAsync(ct);
+                if (lastPending is null || JsonNode.Parse(lastPending)?["reason"]?.GetValue<string>() != reason)
                 {
                     OperationsAuditWriter.Case(db, operation.Id, stage.Id, input.ActorUserId, pendingAction,
                         null, new { stage.DepartmentCode, stage.TeamId, reason });
@@ -1581,7 +1710,10 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                     var count = 0;
                     foreach (var supervisor in supervisors)
                     {
-                        var contact = await eligibility.GetRecipientAsync(supervisor, ct);
+                        OperationsAssignmentRecipient? contact;
+                        try { contact = await eligibility.GetRecipientAsync(supervisor, ct); }
+                        catch (HttpRequestException) { break; }
+                        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { break; }
                         if (contact is null) continue;
                         db.OutboxMessages.Add(OperationsOutboxFactory.CreateWorkflowPendingNotification(
                             operation.Id, operation.Idtra, stage.DepartmentCode, stage.Id, supervisor));
@@ -1617,7 +1749,9 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                     var notified = new List<Guid>();
                     foreach (var supervisor in supervisors)
                     {
-                        if (await eligibility.GetRecipientAsync(supervisor, ct) is null) continue;
+                        try { if (await eligibility.GetRecipientAsync(supervisor, ct) is null) continue; }
+                        catch (HttpRequestException) { break; }
+                        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { break; }
                         db.OutboxMessages.Add(OperationsOutboxFactory.CreateTransitNotification(
                             operation.Id, operation.Idtra, transfer?.Id ?? automaticFclTransit!.EventId, supervisor, pending: true));
                         notified.Add(supervisor);
@@ -1630,7 +1764,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                     }
                 }
             }
-            await transaction.CommitAsync(ct);
+            if (transaction is not null) await transaction.CommitAsync(ct);
             return null;
         }
         if (repairing)
@@ -1710,13 +1844,9 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         Enqueue("operations.case.assigned.v1",
             new { caseId = operation.Id, stageId = stage.Id, actorId = input.ActorUserId, version = operation.Version });
         await db.SaveChangesAsync(ct);
-        if (regionalRoad || terrestrialOrigin || workflowStage)
-        {
-            // Generate the receiving checklist in the assignment transaction, not on a later refresh.
-            await OperationsChecklistSynchronizer.ReconcileAsync(db, operation.Id, ct);
-            await db.SaveChangesAsync(ct);
-        }
-        await transaction.CommitAsync(ct);
+        await OperationsChecklistSynchronizer.ReconcileAsync(db, operation.Id, ct);
+        await db.SaveChangesAsync(ct);
+        if (transaction is not null) await transaction.CommitAsync(ct);
         return new StageAssignedResult(assignment.Id, selected.TeamId, selected.UserId, selected.RelativeLoad);
     }
 

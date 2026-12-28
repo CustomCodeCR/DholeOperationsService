@@ -22,7 +22,7 @@ public static class OperationsCommercialReviewEndpoints
     public sealed record AddServiceRequest(
         Guid IdempotencyKey, string ServiceCode, string ServiceName, string Reason,
         Guid? CatalogServiceId = null, long? ExpectedVersion = null, bool QuoteProposal = false,
-        QuoteProposalItem?[]? QuoteProposalItems = null, Guid? StageId = null);
+        QuoteProposalItem?[]? QuoteProposalItems = null, Guid? StageId = null, Guid? ExpectedQuoteOptionId = null);
 
     public sealed record QuoteProposalItem(Guid CatalogServiceId, Guid IdempotencyKey, bool Remove = false);
 
@@ -278,16 +278,20 @@ public static class OperationsCommercialReviewEndpoints
             var fullComparison = await CompareAuthorizedAsync(operation, snapshot, http, db, ct);
             var costComparison = OperationsQuoteComparison.CostsOnly(fullComparison, snapshot);
             var comparison = costOnly == true ? costComparison : fullComparison;
-            var history = await db.QuoteDiscrepancyReviews.AsNoTracking().Where(x => x.CaseId == caseId)
-                .OrderByDescending(x => x.RequestedAtUtc).Take(50)
-                .Select(x => new { x.Id, x.Fingerprint, x.Status, x.Reason, x.RequestedAtUtc, x.ResolvedAtUtc,
-                    x.DecisionReason, x.CommercialRevision, x.DifferencesJson, x.ReconciledRevision }).ToArrayAsync(ct);
+            var historyRows = await db.QuoteDiscrepancyReviews.AsNoTracking().Where(x => x.CaseId == caseId)
+                .OrderByDescending(x => x.RequestedAtUtc).Take(50).ToArrayAsync(ct);
+            var relationalReview = OperationsRelationalRead.Enabled(configuration,"Review");
+            if (relationalReview)
+                foreach (var row in historyRows)
+                    row.DifferencesJson = (await OperationsRelationalRead.ReviewAsync(db,caseId,row.Id,row.LatestPricingVersion,row.DifferencesJson,true,ct)).Payload ?? row.DifferencesJson;
+            var history = historyRows.Select(x => new { x.Id, x.Fingerprint, x.Status, x.Reason, x.RequestedAtUtc, x.ResolvedAtUtc,
+                    x.DecisionReason, x.CommercialRevision, x.DifferencesJson, x.ReconciledRevision }).ToArray();
             // The historical payload may contain operational cost amounts. A case-read
             // grant alone does not confer the independent commercial-cost permission.
             if (!OperationsCaseAccess.HasScope(http.User, "operations.cost.read"))
                 history = history.Where(x => !ContainsCostChanges(x.DifferencesJson)).ToArray();
             var current = history.FirstOrDefault(x => x.Fingerprint == comparison.Fingerprint &&
-                (x.Status != "RESOLVED_NO_PRICE_CHANGE" || !comparison.Differences.Any()));
+                x.Status is "PENDING_PRICING" or "REVIEWING");
             // A new operational fingerprint does not close an existing request.
             // Query active requests independently of the bounded, permission-filtered history.
             // Only lifecycle metadata is exposed here, never another user's cost evidence.
@@ -296,6 +300,8 @@ public static class OperationsCommercialReviewEndpoints
                     (x.Status == "PENDING_PRICING" || x.Status == "REVIEWING"))
                 .OrderByDescending(x => x.RequestedAtUtc)
                 .FirstOrDefaultAsync(ct);
+            if (relationalReview && openRequest is not null)
+                openRequest.DifferencesJson = (await OperationsRelationalRead.ReviewAsync(db,caseId,openRequest.Id,openRequest.LatestPricingVersion,openRequest.DifferencesJson,true,ct)).Payload ?? openRequest.DifferencesJson;
             var openCostOnly = openRequest is not null && OperationsQuoteComparison.IsCostOnlyDifferences(openRequest.DifferencesJson);
             var canReadCosts = OperationsCaseAccess.HasScope(http.User, "operations.cost.read");
             var correction = openRequest is null ? null : await OperationsReviewCorrections.PendingAsync(db, openRequest, ct);
@@ -315,11 +321,31 @@ public static class OperationsCommercialReviewEndpoints
                 (costOnly != true || openCostOnly))
                 current = history.FirstOrDefault(x => x.Id == openReview.Id);
             var canRequest = await CanRequestDiscrepancyAsync(operation, http, access, db, ct);
+            var severity = OperationsQuoteComparison.Severity(comparison, openRequest?.Status ?? current?.Status, CostThreshold(configuration));
+            var activeAlerts = await db.CommercialAlerts.AsNoTracking().Where(x => x.CaseId == caseId &&
+                x.Status != "RESOLVED" && x.Severity != "GREEN").Select(x => x.Severity).ToArrayAsync(ct);
+            var pendingServices = await db.CaseServiceLines.AsNoTracking().CountAsync(x =>
+                x.CaseId == caseId && x.RequiresPricingReview, ct);
+            var pendingServiceReview = snapshot is not null && await HasActiveServiceReviewAsync(db, snapshot, ct);
+            var pricingPending = openRequest is not null || pendingServiceReview;
+            var draftRows = OperationsQuoteComparison.PendingDraft(comparison, comparableSentRows)
+                .Where(row => correction is null || !correction.Fields.Contains(row.Field)).ToArray();
+            var costPermissionRequired = !canReadCosts && canRequest && openRequest is null && !pendingServiceReview && draftRows.Length > 0 &&
+                (await CompareAuthorizedAsync(operation, snapshot, http, db, ct, includeCosts: true)).Differences.Any(x => IsCostField(x.Field));
+            var canRetryDelivery = openRequest is not null &&
+                await FailedDelivery(db, openRequest.Id).AnyAsync(ct);
             return Results.Ok(new {
                 comparison.HasSnapshot, comparison.Fingerprint, comparison.Rows, operation.Version,
+                pricingPending, pendingServices, canRetryDelivery, pendingServiceReview, costPermissionRequired,
+                draft = draftRows.Length == 0 || snapshot is null ? null : new
+                {
+                    operation.Idtra, snapshot.QuoteId, snapshot.AcceptedOptionId, snapshot.CommercialRevision, rows = draftRows
+                },
+                commercialReady = await OperationsTransitCommercialGate.IsReadyAsync(db, operation, ct),
                 costOnlyFingerprint = costComparison.Fingerprint,
-                severity = OperationsQuoteComparison.Severity(comparison, current?.Status, CostThreshold(configuration)),
-                requiresFullRequotation = OperationsQuoteComparison.RequiresFullRequotation(comparison, CostThreshold(configuration)),
+                severity = activeAlerts.Contains("RED") ? "RED" : pricingPending && severity is ("GREEN" or "UNKNOWN") ? "YELLOW" : severity,
+                requiresFullRequotation = OperationsQuoteComparison.RequiresFullRequotation(
+                    comparison with { Rows = draftRows }, CostThreshold(configuration)),
                 currentReview = current, openReview, history, canRequest,
                 costReferenceRevision = snapshot?.CommercialRevision,
                 lastReconciledReview = history.FirstOrDefault(x => x.Status == "RESOLVED_MODIFIED" &&
@@ -334,7 +360,7 @@ public static class OperationsCommercialReviewEndpoints
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null || !await access.CanReadAsync(caseId, http.User, ct)) return Results.Forbid();
             if (string.IsNullOrWhiteSpace(input.Fingerprint) || input.Fingerprint.Length != 64 ||
-                (input.ReviewId is null && string.IsNullOrWhiteSpace(input.Comment)) || (input.Comment?.Trim().Length ?? 0) > 300)
+                (input.Comment?.Trim().Length ?? 0) > 300)
                 return Results.BadRequest(new { code = "OPERATIONS_DISCREPANCY_INVALID" });
             await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
             var key = "operations-quote-discrepancy:" + caseId.ToString("N");
@@ -349,13 +375,30 @@ public static class OperationsCommercialReviewEndpoints
             if (input.ExpectedRateId is Guid expectedRateId &&
                 !MatchesModificationQuote(expectedRateId, operation.SourceQuoteOptionId, snapshot?.AcceptedOptionId))
                 return Results.Conflict(new { code = "OPERATIONS_REVIEW_QUOTE_MISMATCH" });
+            if (input is { ReviewId: null, RespondToCorrection: false, LegacyRecoveryPricingVersion: null })
+            {
+                var marker = JsonSerializer.Serialize(new { expectedVersion = input.ExpectedVersion, fingerprint = input.Fingerprint,
+                    requestedBy = actor.Value, costOnly = input.CostOnly, acceptedOptionId = snapshot?.AcceptedOptionId });
+                var receipt = await db.CaseAuditEntries.AsNoTracking()
+                    .Where(x => x.CaseId == caseId && x.ActionCode == "operations.pricing-review.submitted" &&
+                        x.AfterJson != null && EF.Functions.JsonContains(x.AfterJson, marker))
+                    .Select(x => x.AfterJson).FirstOrDefaultAsync(ct);
+                if (receipt is not null)
+                {
+                    using var sent = JsonDocument.Parse(receipt);
+                    var submittedReviewId = sent.RootElement.GetProperty("reviewId").GetGuid();
+                    var status = await db.QuoteDiscrepancyReviews.AsNoTracking().Where(x => x.Id == submittedReviewId)
+                        .Select(x => x.Status).SingleAsync(ct);
+                    return Results.Ok(new { reviewId = submittedReviewId, status, duplicate = true });
+                }
+            }
             var comparison = await CompareAuthorizedAsync(operation, snapshot, http, db, ct);
             if (input.CostOnly)
             {
                 if (!OperationsCaseAccess.HasScope(http.User, "operations.cost.read")) return Results.Forbid();
                 comparison = OperationsQuoteComparison.CostsOnly(comparison, snapshot);
             }
-            if (snapshot is null || (!comparison.Differences.Any() && !input.RespondToCorrection) || input.Fingerprint != comparison.Fingerprint)
+            if (snapshot is null || input.Fingerprint != comparison.Fingerprint)
                 return Results.Conflict(new { code = "OPERATIONS_DISCREPANCY_CHANGED" });
             // Explicit recovery from the authorized current comparison. Pricing
             // verifies its reservation and forwards the persisted business version.
@@ -426,12 +469,9 @@ public static class OperationsCommercialReviewEndpoints
                 .Where(x => x.CaseId == caseId && x.QuoteId == snapshot.QuoteId && x.AcceptedOptionId == snapshot.AcceptedOptionId &&
                     (x.Status == "PENDING_PRICING" || x.Status == "REVIEWING"))
                 .OrderBy(x => x.RequestedAtUtc).Select(x => (Guid?)x.Id).FirstOrDefaultAsync(ct);
-            if (activeId.HasValue && input.ReviewId.HasValue && input.ReviewId != activeId)
-                return Results.Conflict(new { code = "OPERATIONS_PRICING_REVIEW_ALREADY_OPEN", openReviewId = activeId });
-            activeId ??= input.ReviewId ?? await db.QuoteDiscrepancyReviews.AsNoTracking()
-                .Where(x => x.CaseId == caseId && x.QuoteId == snapshot.QuoteId && x.AcceptedOptionId == snapshot.AcceptedOptionId &&
-                    x.Status == "RESOLVED_NO_PRICE_CHANGE" && x.Fingerprint == comparison.Fingerprint)
-                .Select(x => (Guid?)x.Id).FirstOrDefaultAsync(ct);
+            if (input.RespondToCorrection && input.ReviewId.HasValue && activeId.HasValue && input.ReviewId != activeId)
+                return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" });
+            if (input.RespondToCorrection) activeId ??= input.ReviewId;
             if (activeId is Guid reviewId)
             {
                 var canReadCosts = OperationsCaseAccess.HasScope(http.User, "operations.cost.read");
@@ -444,37 +484,55 @@ public static class OperationsCommercialReviewEndpoints
                     input.ExpectedAmendmentVersion == amended.AmendmentVersion - 1 &&
                     !comparison.Differences.Any() && ReviewRows(amended).Length == 0)
                     return Results.Ok(new { reviewId, amended.Status, duplicate = true });
-                if (amended is null || (amended.Status is not ("PENDING_PRICING" or "REVIEWING") &&
-                    (amended.Status != "RESOLVED_NO_PRICE_CHANGE" || amended.Fingerprint != comparison.Fingerprint)))
-                    return Results.Conflict(new { code = "OPERATIONS_REVIEW_NOT_PENDING" });
+                if (amended is null || amended.Status is not ("PENDING_PRICING" or "REVIEWING"))
+                    return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" });
                 var previousRows = ReviewRows(amended);
                 var correction = await OperationsReviewCorrections.PendingAsync(db, amended, ct);
-                var newRows = comparison.Differences.ToArray();
-                if (input.CostOnly || !canReadCosts)
-                    newRows = newRows.Concat(previousRows.Where(x => input.CostOnly ? !IsCostField(x.Field) : IsCostField(x.Field))).ToArray();
-                newRows = newRows.OrderBy(x => x.Field, StringComparer.Ordinal).ToArray();
-                if (newRows.Any(x => IsCostField(x.Field)) &&
-                    !await OperationsCostRevisionReference.HasUnambiguousAllocationAsync(db, operation, snapshot, ct))
-                    return Results.Conflict(new { code = "OPERATIONS_COST_SNAPSHOT_OR_ALLOCATION_INVALID" });
+                var pending = OperationsQuoteComparison.PendingDraft(comparison, previousRows, input.RespondToCorrection)
+                    .Where(row => input.CostOnly ? IsCostField(row.Field) : canReadCosts || !IsCostField(row.Field))
+                    .Where(row => correction is null || input.RespondToCorrection == correction.Fields.Contains(row.Field))
+                    .ToArray();
+                if (!input.RespondToCorrection && pending.Length == 0)
+                    return Results.Ok(new { reviewId, amended.Status, duplicate = true });
+                var fields = pending.Select(row => row.Field).ToHashSet(StringComparer.Ordinal);
+                var submittedRows = WithSubmissionReason(OperationsQuoteComparison.BuildResult(snapshot, pending), actor.Value, input.Comment);
+                var newRows = previousRows.Where(row => !fields.Contains(row.Field)).Concat(submittedRows)
+                    .OrderBy(row => row.Field, StringComparer.Ordinal).ToArray();
+                bool EquipmentEvidence(string field) => field is "weightValue" or "equipment" or "cargoOverweightUnits" ||
+                    OperationsQuoteComparison.IsIndividualEquipment(field);
+                if (pending.Any(row => EquipmentEvidence(row.Field)))
+                {
+                    var projection = comparison.Rows.FirstOrDefault(row => row.EquipmentWeightDraft is not null);
+                    var target = Array.FindIndex(newRows, row => row.Field == projection?.Field);
+                    if (target < 0) target = Array.FindIndex(newRows, row => EquipmentEvidence(row.Field));
+                    for (var index = 0; index < newRows.Length; index++)
+                        newRows[index] = newRows[index] with { EquipmentWeightDraft = index == target ? projection?.EquipmentWeightDraft : null };
+                }
+                if (newRows.Any(x => IsCostField(x.Field)))
+                {
+                    var allocation = await OperationsCostRevisionReference.ResolveAllocationAsync(db, operation, snapshot, ct);
+                    if (newRows.Any(row => IsCostField(row.Field) && !allocation.Includes(row.Field[5..])))
+                        return Results.Conflict(new { code = "OPERATIONS_COST_SNAPSHOT_OR_ALLOCATION_INVALID" });
+                }
                 var merged = OperationsQuoteComparison.BuildResult(snapshot, newRows);
                 var previous = OperationsQuoteComparison.BuildResult(snapshot, previousRows.OrderBy(x => x.Field, StringComparer.Ordinal).ToArray());
-                if (correction is null && merged.Fingerprint == previous.Fingerprint && amended.Status != "RESOLVED_NO_PRICE_CHANGE")
+                if (correction is null && merged.Fingerprint == previous.Fingerprint && amended.Status is "PENDING_PRICING" or "REVIEWING")
                     return Results.Ok(new { reviewId, amended.Status, duplicate = true });
                 if (operation.Version != input.ExpectedVersion || input.ExpectedAmendmentVersion is long expected && expected != amended.AmendmentVersion)
                     return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" });
-                if (correction is not null && (!input.RespondToCorrection || string.IsNullOrWhiteSpace(input.Comment) ||
+                if (correction is not null && input.RespondToCorrection && (string.IsNullOrWhiteSpace(input.Comment) ||
                     !canReadCosts && correction.Fields.Any(IsCostField)))
                     return Results.Conflict(new { code = "OPERATIONS_REVIEW_CORRECTION_RESPONSE_REQUIRED" });
                 if (correction is null && input.RespondToCorrection)
                     return Results.Conflict(new { code = "OPERATIONS_REVIEW_NOT_PENDING" });
-                var corrected = correction is not null && newRows.Length == 0;
+                var corrected = newRows.Length == 0;
                 if (corrected && previousRows.Any(row => !comparison.Rows.Any(current =>
                     current.Field == row.Field && current.Status is "MATCH" or "AUTHORIZED")))
                     return Results.Conflict(new { code = "OPERATIONS_DISCREPANCY_CHANGED" });
                 comparison = merged;
                 var hasHistoricalFingerprint = await db.QuoteDiscrepancyReviews.AnyAsync(x => x.CaseId == caseId && x.Id != reviewId &&
                     x.Fingerprint == comparison.Fingerprint, ct);
-                var rows = WithSubmissionReason(comparison, actor.Value, input.Comment);
+                var rows = newRows;
                 var fullReview = OperationsQuoteComparison.RequiresFullRequotation(comparison, CostThreshold(configuration));
                 var updatedReason = (fullReview ? "Recotización integral requerida: " : "Diferencias entre QUO aceptada y trámite: ") +
                     string.Join("; ", rows.Select(x => x.Label + ": " + x.Quoted + " → " + x.Current)) +
@@ -484,20 +542,29 @@ public static class OperationsCommercialReviewEndpoints
                 OperationsAuditWriter.Case(db, caseId, null, actor.Value, "operations.pricing-review.amended",
                     new { reviewId, amended.AmendmentVersion, amended.Fingerprint, amended.DifferencesJson, amended.Reason, amended.Status },
                     new { reviewId, amendmentVersion = amended.AmendmentVersion + 1, comparison.Fingerprint, rows, reason = updatedReason });
+                if (!input.RespondToCorrection)
+                    OperationsAuditWriter.Case(db, caseId, null, actor.Value, "operations.pricing-review.submitted", null,
+                        new { reviewId, expectedVersion = input.ExpectedVersion, fingerprint = input.Fingerprint,
+                            requestedBy = actor.Value, costOnly = input.CostOnly, acceptedOptionId = snapshot.AcceptedOptionId });
                 amended.CommercialRevision = snapshot.CommercialRevision;
                 amended.AmendmentVersion++;
                 amended.AmendedAtUtc = DateTimeOffset.UtcNow;
                 if (!hasHistoricalFingerprint) amended.Fingerprint = comparison.Fingerprint;
                 amended.DifferencesJson = JsonSerializer.Serialize(rows);
                 amended.Reason = updatedReason;
-                amended.Status = corrected ? "RESOLVED_NO_PRICE_CHANGE" : "PENDING_PRICING";
+                amended.Status = corrected ? "RESOLVED_NO_PRICE_CHANGE" :
+                    input.RespondToCorrection ? "PENDING_PRICING" : amended.Status;
                 amended.ResolvedAtUtc = corrected ? amended.AmendedAtUtc : null;
-                amended.DecisionReason = null;
+                if (correction is null || input.RespondToCorrection) amended.DecisionReason = null;
                 operation.Version++;
                 operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
-                db.OutboxMessages.Add(OperationsOutboxFactory.CreateQuoteDiscrepancyReview(operation, amended, snapshot));
+                if (OperationsOutboxFactory.QuoteReviewEvidence(amended, snapshot).Length > 262144)
+                    return Results.BadRequest(new { code = "OPERATIONS_REVIEW_EVIDENCE_TOO_LARGE" });
+                db.OutboxMessages.Add(OperationsOutboxFactory.CreateQuoteDiscrepancyReview(operation, amended, snapshot,
+                    manualSubmission: true, respondsToCorrection: input.RespondToCorrection));
                 db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.discrepancy.detected.v1",
-                    JsonSerializer.Serialize(new { caseId, reviewRequestId = reviewId, severity = fullReview ? "RED" : "YELLOW", version = operation.Version })));
+                    JsonSerializer.Serialize(new { caseId, reviewRequestId = reviewId, severity = fullReview ? "RED" : "YELLOW", version = operation.Version,
+                        costOnly = OperationsQuoteComparison.IsCostOnlyDifferences(amended.DifferencesJson), commercialOnly = true })));
                 try { await db.SaveChangesAsync(ct); }
                 catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" }); }
                 await tx.CommitAsync(ct);
@@ -507,19 +574,13 @@ public static class OperationsCommercialReviewEndpoints
                 return Results.Conflict(new { code = "OPERATIONS_REVIEW_NOT_PENDING" });
             var existing = await db.QuoteDiscrepancyReviews.AsNoTracking().FirstOrDefaultAsync(x =>
                 x.CaseId == caseId && x.Fingerprint == comparison.Fingerprint, ct);
-            if (existing is not null)
-                return Results.Ok(new { reviewId = existing.Id, existing.Status, duplicate = true });
             if (operation.Version != input.ExpectedVersion)
                 return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" });
-            // Only the explicit amendment command may update the existing request.
-            var openReview = await db.QuoteDiscrepancyReviews.AsNoTracking()
-                .Where(x => x.CaseId == caseId && x.QuoteId == snapshot.QuoteId && x.AcceptedOptionId == snapshot.AcceptedOptionId &&
-                    (x.Status == "PENDING_PRICING" || x.Status == "REVIEWING"))
-                .OrderByDescending(x => x.RequestedAtUtc)
-                .Select(x => new { x.Id, x.Status, x.RequestedAtUtc, x.CommercialRevision })
-                .FirstOrDefaultAsync(ct);
-            if (openReview is not null)
-                return Results.Conflict(new { code = "OPERATIONS_PRICING_REVIEW_ALREADY_OPEN", openReview });
+            if (!OperationsCaseAccess.HasScope(http.User, "operations.cost.read") &&
+                (await CompareAuthorizedAsync(operation, snapshot, http, db, ct, includeCosts: true)).Differences.Any(x => IsCostField(x.Field)))
+                return Results.Forbid();
+            if (!comparison.Differences.Any())
+                return Results.Conflict(new { code = "OPERATIONS_DISCREPANCY_CHANGED" });
             var changes = WithSubmissionReason(comparison, actor.Value, input.Comment);
             var full = OperationsQuoteComparison.RequiresFullRequotation(comparison, CostThreshold(configuration));
             var reason = (full ? "Recotización integral requerida: " : "Diferencias entre QUO aceptada y trámite: ") + string.Join("; ",
@@ -533,16 +594,23 @@ public static class OperationsCommercialReviewEndpoints
                 CommercialRevision = snapshot.CommercialRevision, Fingerprint = comparison.Fingerprint,
                 DifferencesJson = JsonSerializer.Serialize(changes), Reason = reason, RequestedBy = actor.Value
             };
+            if (OperationsOutboxFactory.QuoteReviewEvidence(review, snapshot).Length > 262144)
+                return Results.BadRequest(new { code = "OPERATIONS_REVIEW_EVIDENCE_TOO_LARGE" });
+            if (await HasActiveServiceReviewAsync(db, snapshot, ct))
+                return Results.Conflict(new { code = "OPERATIONS_PRICING_REVIEW_ALREADY_OPEN" });
+            if (existing is not null) AssignRecurringFingerprint(review);
             db.QuoteDiscrepancyReviews.Add(review);
             operation.Version++;
             operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
-            OperationsAuditWriter.Case(db, caseId, null, actor.Value, "operations.pricing-review.requested", null,
-                new { reviewId = review.Id, review.CommercialRevision, changes });
+            OperationsAuditWriter.Case(db, caseId, null, actor.Value, "operations.pricing-review.submitted", null,
+                new { reviewId = review.Id, review.CommercialRevision, changes, expectedVersion = input.ExpectedVersion,
+                    fingerprint = input.Fingerprint, requestedBy = actor.Value, costOnly = input.CostOnly,
+                    acceptedOptionId = snapshot.AcceptedOptionId });
             // ServiceId is a legacy transport correlation field in Pricing's v1 contract.
             // For QUOTE_DISCREPANCY use the review ID, never create a fictional service.
-            db.OutboxMessages.Add(OperationsOutboxFactory.CreateQuoteDiscrepancyReview(operation, review, snapshot));
+            db.OutboxMessages.Add(OperationsOutboxFactory.CreateQuoteDiscrepancyReview(operation, review, snapshot, manualSubmission: true));
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.discrepancy.detected.v1",
-                JsonSerializer.Serialize(new { caseId, reviewRequestId = review.Id, severity = full ? "RED" : "YELLOW", version = operation.Version })));
+                JsonSerializer.Serialize(new { caseId, reviewRequestId = review.Id, severity = full ? "RED" : "YELLOW", version = operation.Version, costOnly = input.CostOnly, commercialOnly = true })));
             try { await db.SaveChangesAsync(ct); }
             catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" }); }
             await tx.CommitAsync(ct);
@@ -567,23 +635,17 @@ public static class OperationsCommercialReviewEndpoints
             var review = await db.QuoteDiscrepancyReviews.AsNoTracking().SingleOrDefaultAsync(x =>
                 x.Id == reviewId && x.CaseId == caseId, ct);
             if (review is null) return Results.NotFound();
-            if (review.Status != "PENDING_PRICING") return Results.Conflict(new { code = "OPERATIONS_REVIEW_NOT_PENDING" });
-            var reviewKey = review.Id.ToString("D");
-            // Canonical review events carry the stable business UUID as correlation ID.
-            // Avoid substring searches on serialized payloads (including jsonb formatting).
-            var events = db.OutboxMessages.Where(x => x.EventName == "operations.pricing-review.requested.v1" &&
-                x.CorrelationId == reviewKey);
-            var cutoff = DateTime.UtcNow.AddMinutes(-1);
-            if (await events.AnyAsync(x => x.Status == CustomCodeFramework.Messaging.Outbox.OutboxMessageStatus.Pending ||
-                x.CreatedAtUtc >= cutoff, ct))
+            if (review.Status is not ("PENDING_PRICING" or "REVIEWING")) return Results.Conflict(new { code = "OPERATIONS_REVIEW_NOT_PENDING" });
+            var failed = await FailedDelivery(db, reviewId).OrderByDescending(x => x.CreatedAtUtc).FirstOrDefaultAsync(ct);
+            if (failed is null)
+                return Results.Conflict(new { code = "OPERATIONS_REVIEW_DELIVERY_NOT_FAILED" });
+            var deliveryKey = "operations-outbox:" + failed.EventId.ToString("N");
+            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({deliveryKey}, 0));", ct);
+            await db.Entry(failed).ReloadAsync(ct);
+            if (failed.Status != CustomCodeFramework.Messaging.Outbox.OutboxMessageStatus.Pending || failed.ErrorMessage is null)
                 return Results.Ok(new { reviewId, status = "ALREADY_QUEUED", duplicate = true });
-            var originalPayload = await events.AsNoTracking().OrderByDescending(x => x.CreatedAtUtc)
-                .Select(x => x.PayloadJson).FirstOrDefaultAsync(ct);
-            var originalSnapshot = await OperationsCostRevisionReference.LoadAsync(db, caseId, ct, review.CommercialRevision);
-            if (originalSnapshot?.QuoteId != review.QuoteId || originalSnapshot?.AcceptedOptionId != review.AcceptedOptionId)
-                originalSnapshot = null;
-            var replay = OperationsOutboxFactory.ReplayQuoteDiscrepancyReview(operation, review, originalSnapshot, originalPayload);
-            db.OutboxMessages.Add(replay);
+            failed.ErrorMessage = null;
+            failed.RetryCount = 0;
             OperationsAuditWriter.Case(db, caseId, null, actor.Value, "operations.pricing-review.delivery-retried", null,
                 new { reviewId });
             await db.SaveChangesAsync(ct);
@@ -681,11 +743,11 @@ public static class OperationsCommercialReviewEndpoints
             {
                 var review = await db.PricingReviewRequests.AsNoTracking()
                     .Where(x => x.ServiceLineId == existing.Id)
-                    .Select(x => new { x.Id, x.Status }).SingleAsync(ct);
+                    .Select(x => new { x.Id, x.Status }).SingleOrDefaultAsync(ct);
                 await tx.CommitAsync(ct);
                 return Results.Ok(new {
                     serviceId = existing.Id, existing.ServiceCode,
-                    reviewId = review.Id, review.Status, severity = "YELLOW",
+                    reviewId = review?.Id, Status = review?.Status ?? existing.ReviewStatus, severity = "YELLOW",
                     duplicate = true, version = operation.Version
                 });
             }
@@ -710,49 +772,13 @@ public static class OperationsCommercialReviewEndpoints
                 ServiceCode = input.ServiceCode.Trim().ToUpperInvariant(),
                 ServiceName = input.ServiceName.Trim(), CreatedBy = actor.Value,
                 Source = "OPERATIONS_ADDED", RequiresPricingReview = true,
-                ReviewStatus = "PENDING_PRICING"
-            };
-            var alert = new OperationsCommercialAlert
-            {
-                CaseId = caseId, ServiceLineId = service.Id,
-                Code = "UNQUOTED_SERVICE", Severity = "YELLOW",
-                Status = "PENDING_PRICING", CreatedBy = actor.Value
-            };
-            var reviewRequest = new OperationsPricingReviewRequest
-            {
-                CaseId = caseId, ServiceLineId = service.Id,
-                QuoteId = operation.SourceQuoteId,
-                AcceptedOptionId = operation.SourceQuoteOptionId,
-                Reason = input.Reason.Trim(), RequestedBy = actor.Value
+                ReviewStatus = "PENDING_QUOTE"
             };
             db.CaseServiceLines.Add(service);
-            db.CommercialAlerts.Add(alert);
-            db.PricingReviewRequests.Add(reviewRequest);
             operation.Version++;
             operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
-            OperationsAuditWriter.Case(db, caseId, null, actor.Value,
-                "operations.pricing-review.requested", null,
-                new { serviceId = service.Id, alertId = alert.Id,
-                    reviewId = reviewRequest.Id, service.ServiceCode });
-            // Separate durable signals: commercial request goes to Pricing's
-            // own stream; user-facing realtime includes IDs/versions only.
-            db.OutboxMessages.Add(OperationsOutboxFactory.Create(
-                "operations.pricing-review.requested.v1",
-                JsonSerializer.Serialize(new {
-                    caseId, operation.Idtra, operation.CompanyId,
-                    reviewRequestId = reviewRequest.Id,
-                    serviceId = service.Id, service.ServiceCode,
-                    reviewRequest.Reason, requestedBy = actor.Value,
-                    requestedAtUtc = reviewRequest.RequestedAtUtc,
-                    quoteId = operation.SourceQuoteId,
-                    acceptedOptionId = operation.SourceQuoteOptionId
-                })));
-            db.OutboxMessages.Add(OperationsOutboxFactory.Create(
-                "operations.discrepancy.detected.v1",
-                JsonSerializer.Serialize(new {
-                    caseId, alertId = alert.Id, reviewRequestId = reviewRequest.Id,
-                    severity = "YELLOW", version = operation.Version
-                })));
+            OperationsAuditWriter.Case(db, caseId, null, actor.Value, "operations.service.added", null,
+                new { serviceId = service.Id, service.ServiceCode, reason = input.Reason.Trim() });
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
                 JsonSerializer.Serialize(new { caseId, version = operation.Version })));
             try { await db.SaveChangesAsync(ct); }
@@ -762,16 +788,12 @@ public static class OperationsCommercialReviewEndpoints
             }
             await tx.CommitAsync(ct);
             return Results.Created($"/api/operations/cases/{caseId}/services-and-reviews",
-                new { serviceId = service.Id, reviewId = reviewRequest.Id,
-                    alertId = alert.Id, severity = alert.Severity,
-                    reviewStatus = reviewRequest.Status, duplicate = false, version = operation.Version });
+                new { serviceId = service.Id, reviewStatus = service.ReviewStatus, duplicate = false, version = operation.Version });
         });
 
         return app;
     }
 
-    // A service proposal belongs to the existing consolidated QUO review, not
-    // to the legacy per-service decision flow. The accepted snapshot is untouched.
     // One command and one transaction for all selected catalog services. Old single-service
     // clients keep their existing payload and response; each row retains its stable retry key.
     public static bool TryGetQuoteProposalItems(AddServiceRequest input, out QuoteProposalItem[] items)
@@ -825,6 +847,8 @@ public static class OperationsCommercialReviewEndpoints
         var operation = await db.Cases.SingleOrDefaultAsync(x => x.Id == caseId, ct);
         if (operation is null) return Results.NotFound();
         if (!await CanRequestDiscrepancyAsync(operation, http, access, db, ct)) return Results.Forbid();
+        if (input.ExpectedQuoteOptionId is Guid expected && operation.SourceQuoteOptionId != expected)
+            return Results.Conflict(new { code = "OPERATIONS_REVIEW_QUOTE_MISMATCH" });
         var keys = items.Select(x => (Guid?)x.IdempotencyKey).ToArray();
         var duplicates = await db.CaseServiceLines.AsNoTracking().Where(x => x.CaseId == caseId &&
             x.Source == OperationsQuoteComparison.QuoteProposalSource &&
@@ -841,13 +865,16 @@ public static class OperationsCommercialReviewEndpoints
         if (operation.Version != input.ExpectedVersion)
             return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT", currentVersion = operation.Version });
         var snapshot = await OperationsCostRevisionReference.LoadAsync(db, caseId, ct);
-        if (snapshot is null || !await OperationsCostRevisionReference.HasUnambiguousAllocationAsync(db, operation, snapshot, ct) ||
-            !OperationsQuoteComparison.TryReadQuotedServiceIds(snapshot.SnapshotJson, out var quotedIds))
+        if (snapshot is null || !OperationsQuoteComparison.TryReadQuotedServiceIds(snapshot.SnapshotJson, out var quotedIds))
             return Results.Conflict(new { code = "OPERATIONS_SERVICE_REFERENCE_UNVERIFIED" });
         var catalogIds = items.Select(x => (Guid?)x.CatalogServiceId).ToArray();
-        if (items.Any(x => quotedIds.Contains(x.CatalogServiceId) != x.Remove) ||
-            await db.CaseServiceLines.AnyAsync(x => x.CaseId == caseId && catalogIds.Contains(x.PricingServiceId) &&
-                x.RequiresPricingReview, ct))
+        var recentProposals = (await db.CaseServiceLines.AsNoTracking().Where(x => x.CaseId == caseId &&
+            catalogIds.Contains(x.PricingServiceId) && x.Source == OperationsQuoteComparison.QuoteProposalSource)
+            .OrderByDescending(x => x.CreatedAtUtc).ThenByDescending(x => x.Id).ToArrayAsync(ct))
+            .DistinctBy(x => x.PricingServiceId).ToDictionary(x => x.PricingServiceId!.Value);
+        bool Included(Guid id) => recentProposals.TryGetValue(id, out var proposal)
+            ? !OperationsQuoteComparison.IsServiceRemoval(proposal) : quotedIds.Contains(id);
+        if (items.Any(x => Included(x.CatalogServiceId) != x.Remove))
             return Results.Conflict(new { code = "OPERATIONS_SERVICE_ALREADY_REGISTERED" });
         OperationsCaseStage? stage = null;
         if (input.StageId is Guid stageId)
@@ -871,18 +898,19 @@ public static class OperationsCommercialReviewEndpoints
             ReviewStatus = verified.Item.Remove ? OperationsQuoteComparison.QuoteRemovalPending : "PENDING_QUOTE"
         }).ToArray();
         db.CaseServiceLines.AddRange(proposals);
+        if (input.CatalogServiceId.HasValue && !items[0].Remove)
+        {
+            var opening = OperationsCargoMeasurements.Parse(operation.OpeningDataJson);
+            AppendOpeningService(opening, items[0].CatalogServiceId, verifiedItems[0].Code, verifiedItems[0].Label);
+            operation.OpeningDataJson = opening.ToJsonString();
+        }
         operation.Version++;
         operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
         foreach (var proposal in proposals)
             await OperationsDiscrepancyDecisions.RecordServiceProposalAsync(db, proposal, stage, http.User, input.Reason.Trim(), ct);
         db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
-            JsonSerializer.Serialize(new { caseId, version = operation.Version })));
-        try
-        {
-            await db.SaveChangesAsync(ct);
-            await QueueActiveReviewChangesAsync(db, operation, actor, http, ct);
-            await db.SaveChangesAsync(ct);
-        }
+            JsonSerializer.Serialize(new { caseId, version = operation.Version, commercialOnly = true })));
+        try { await db.SaveChangesAsync(ct); }
         catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" }); }
         await tx.CommitAsync(ct);
         return Results.Ok(new { serviceId = proposals[0].Id, serviceIds = proposals.Select(x => x.Id).ToArray(), version = operation.Version, duplicate = false });
@@ -904,205 +932,10 @@ public static class OperationsCommercialReviewEndpoints
 
     // Origin has already authorized and validated the catalog pickup. Reuse the exact
     // comparison, permissions and transaction lock used by the commercial review command.
-    internal static async Task<bool> TryQueueExwCommercialReviewAsync(OperationsCase operation,
-        OperationsPricingReviewRequest serviceReview, HttpContext http, OperationsCaseAccess access,
-        OperationsDbContext db, IConfiguration configuration, CancellationToken ct)
-    {
-        if (operation.SourceQuoteId is null || operation.SourceQuoteOptionId is null ||
-            !await CanRequestDiscrepancyAsync(operation, http, access, db, ct)) return false;
-        var key = "operations-quote-discrepancy:" + operation.Id.ToString("N");
-        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0));", ct);
-        var snapshot = await OperationsCostRevisionReference.LoadAsync(db, operation.Id, ct);
-        if (snapshot is null || !await OperationsCostRevisionReference.HasUnambiguousAllocationAsync(db, operation, snapshot, ct)) return false;
-        var comparison = await CompareAuthorizedAsync(operation, snapshot, http, db, ct);
-        var review = OperationsQuoteComparison.CreateExwPickupReview(operation, snapshot, comparison,
-            serviceReview.Id, serviceReview.RequestedBy, serviceReview.RequestedAtUtc, CostThreshold(configuration));
-        var linked = await db.QuoteDiscrepancyReviews.AsNoTracking().AnyAsync(x => x.Id == serviceReview.Id &&
-            x.CaseId == operation.Id && x.QuoteId == snapshot.QuoteId && x.AcceptedOptionId == snapshot.AcceptedOptionId &&
-            (x.Status == "PENDING_PRICING" || x.Status == "REVIEWING"), ct);
-        if (review is null) return linked;
-        if (!linked && await db.QuoteDiscrepancyReviews.AsNoTracking().AnyAsync(x =>
-            x.CaseId == operation.Id && x.Fingerprint == review.Fingerprint, ct)) return false;
-        var queued = await QueueOperationalChangeAsync(db, operation, snapshot, review, http.User, ct);
-        if (queued is null || queued.Id != serviceReview.Id) return linked;
-        review = queued;
-        OperationsAuditWriter.Case(db, operation.Id, null, review.RequestedBy, "operations.pricing-review.exw-routed",
-            null, new { reviewId = review.Id, review.CommercialRevision, review.Fingerprint });
-        return true;
-    }
-
-    // Called by the authorized case edit, before reassignment removes the actor's
-    // stage access. Preserve the accepted QUO and use the ordinary discrepancy
-    // command's durable business identity and lock, never a second Pricing API.
-    internal static async Task TryQueueRouteCommercialReviewAsync(OperationsCase operation,
-        string previousOpeningJson, string previousModality, Guid actor, HttpContext http,
-        OperationsCaseAccess access, OperationsDbContext db, IConfiguration configuration, CancellationToken ct, long? eventVersion = null)
-    {
-        if (operation.SourceQuoteId is null || operation.SourceQuoteOptionId is null ||
-            !(await CanRequestDiscrepancyAsync(operation, http, access, db, ct) ||
-                await access.CanEditGeneralCaseAsync(operation.Id, http.User, ct))) return;
-        var key = "operations-quote-discrepancy:" + operation.Id.ToString("N");
-        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0));", ct);
-        var snapshot = await OperationsCostRevisionReference.LoadAsync(db, operation.Id, ct);
-        if (snapshot is null) return;
-
-        IReadOnlyDictionary<string, string> incoterms;
-        try
-        {
-            incoterms = await http.RequestServices.GetRequiredService<Dhole.Operations.Infrastructure.OperationsIncotermCatalog>()
-                .ResolveAsync(ct, previousOpeningJson, operation.OpeningDataJson, snapshot.SnapshotJson);
-        }
-        catch (global::Grpc.Core.RpcException ex) when (!ct.IsCancellationRequested)
-        {
-            // Route identities and literal terms are still verifiable. A Config
-            // outage must not block saving the case or manufacture an Incoterm.
-            http.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("OperationsCommercialReview")
-                .LogWarning(ex, "Incoterm lookup unavailable for route review {CaseId}", operation.Id);
-            incoterms = new Dictionary<string, string>();
-        }
-        var previousOperation = new OperationsCase { Id = operation.Id, ApertureType = operation.ApertureType,
-            ModalityCode = previousModality, OpeningDataJson = previousOpeningJson };
-        var previous = OperationsQuoteComparison.Compare(previousOperation, snapshot, incoterms: incoterms);
-        var current = await CompareAuthorizedAsync(operation, snapshot, http, db, ct, incoterms);
-        var review = OperationsQuoteComparison.CreateRouteEditReview(operation, snapshot, previous, current, actor,
-            CostThreshold(configuration));
-        if (review is null) return;
-        var queued = await QueueOperationalChangeAsync(db, operation, snapshot, review, http.User, ct);
-        if (queued is null) return;
-        review = queued;
-        OperationsAuditWriter.Case(db, operation.Id, null, actor, "operations.pricing-review.route-edit-requested",
-            null, new { reviewId = review.Id, review.CommercialRevision, review.Fingerprint });
-        db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.discrepancy.detected.v1",
-            JsonSerializer.Serialize(new { caseId = operation.Id, reviewRequestId = review.Id,
-                severity = OperationsQuoteComparison.RequiresFullRequotation(current, CostThreshold(configuration)) ? "RED" : "YELLOW",
-                version = eventVersion ?? operation.Version + 1 })));
-    }
-
-    // Reuse the same durable quote-discrepancy queue and identity. Do not edit
-    // an accepted quotation or replace an existing open request.
-    internal static async Task QueueCustomerChangeReviewAsync(OperationsCase operation, Guid actor,
-        string reason, HttpContext http, OperationsDbContext db, IConfiguration configuration, CancellationToken ct)
-    {
-        if (operation.SourceQuoteId is null) return;
-        var key = "operations-quote-discrepancy:" + operation.Id.ToString("N");
-        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0));", ct);
-        var snapshot = await OperationsCostRevisionReference.LoadAsync(db, operation.Id, ct);
-        if (snapshot is null)
-        {
-            // Legacy quote reference remains intact; no fictional snapshot or pricing request.
-            OperationsAuditWriter.Case(db, operation.Id, null, actor,
-                "operations.pricing-review.customer-reference-unavailable", null, new { operation.SourceQuoteId });
-            return;
-        }
-        await OperationsDiscrepancyDecisions.RecordChangesAsync(db, operation, actor, "APERTURAS", null, null, http.User, ct);
-        OperationsQuoteComparison.Result comparison;
-        try { comparison = await CompareAuthorizedAsync(operation, snapshot, http, db, ct); }
-        catch (global::Grpc.Core.RpcException) when (!ct.IsCancellationRequested)
-        { comparison = OperationsQuoteComparison.Compare(operation, snapshot); }
-        var changes = comparison.Differences.ToArray();
-        if (!changes.Any(x => x.Field is "crmAccountId" or "crmDivisionId")) return;
-        var review = new OperationsQuoteDiscrepancyReview
-        {
-            CaseId = operation.Id, QuoteId = snapshot.QuoteId, AcceptedOptionId = snapshot.AcceptedOptionId,
-            CommercialRevision = snapshot.CommercialRevision, Fingerprint = comparison.Fingerprint,
-            DifferencesJson = JsonSerializer.Serialize(changes), Reason = "Cambio de cliente/división: " + reason,
-            RequestedBy = actor
-        };
-        var queued = await QueueOperationalChangeAsync(db, operation, snapshot, review, http.User, ct);
-        if (queued is null) return;
-        review = queued;
-        db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.discrepancy.detected.v1",
-            JsonSerializer.Serialize(new { caseId = operation.Id, version = operation.Version, reviewRequestId = review.Id, severity = "RED" })));
-    }
-
-    internal static async Task QueueActiveReviewChangesAsync(OperationsDbContext db, OperationsCase operation,
-        Guid actor, HttpContext http, CancellationToken ct)
-    {
-        if (operation.SourceQuoteId is null || operation.SourceQuoteOptionId is null) return;
-        var key = "operations-quote-discrepancy:" + operation.Id.ToString("N");
-        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0));", ct);
-        if (!await db.QuoteDiscrepancyReviews.AnyAsync(x => x.CaseId == operation.Id &&
-            x.QuoteId == operation.SourceQuoteId && x.AcceptedOptionId == operation.SourceQuoteOptionId &&
-            (x.Status == "PENDING_PRICING" || x.Status == "REVIEWING"), ct)) return;
-        var snapshot = await OperationsCostRevisionReference.LoadAsync(db, operation.Id, ct);
-        if (snapshot is null) return;
-        OperationsQuoteComparison.Result comparison;
-        try { comparison = await CompareAuthorizedAsync(operation, snapshot, http, db, ct); }
-        catch (global::Grpc.Core.RpcException ex) when (!ct.IsCancellationRequested)
-        {
-            http.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("OperationsCommercialReview")
-                .LogWarning(ex, "Unable to prepare commercial amendment for {CaseId}", operation.Id);
-            return;
-        }
-        if (!comparison.Differences.Any()) return;
-        var candidate = new OperationsQuoteDiscrepancyReview {
-            CaseId = operation.Id, QuoteId = snapshot.QuoteId, AcceptedOptionId = snapshot.AcceptedOptionId,
-            CommercialRevision = snapshot.CommercialRevision, Fingerprint = comparison.Fingerprint,
-            DifferencesJson = JsonSerializer.Serialize(comparison.Differences),
-            Reason = (OperationsQuoteComparison.RequiresFullRequotation(comparison) ? "Recotización integral requerida: " : "") +
-                "Cambios operativos verificados en el expediente.",
-            RequestedBy = actor
-        };
-        var updated = await QueueOperationalChangeAsync(db, operation, snapshot, candidate, http.User, ct);
-        if (updated is not null)
-            db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.discrepancy.detected.v1",
-                JsonSerializer.Serialize(new { caseId = operation.Id, reviewRequestId = updated.Id, version = operation.Version })));
-    }
-
-    private static async Task<OperationsQuoteDiscrepancyReview?> QueueOperationalChangeAsync(OperationsDbContext db,
-        OperationsCase operation, OperationsAcceptedQuoteSnapshot snapshot, OperationsQuoteDiscrepancyReview candidate,
-        System.Security.Claims.ClaimsPrincipal principal, CancellationToken ct)
-    {
-        var active = db.QuoteDiscrepancyReviews.Local.FirstOrDefault(x => x.CaseId == operation.Id &&
-            x.QuoteId == snapshot.QuoteId && x.AcceptedOptionId == snapshot.AcceptedOptionId &&
-            x.Status is "PENDING_PRICING" or "REVIEWING") ??
-            await db.QuoteDiscrepancyReviews.Where(x => x.CaseId == operation.Id && x.QuoteId == snapshot.QuoteId &&
-                x.AcceptedOptionId == snapshot.AcceptedOptionId && (x.Status == "PENDING_PRICING" || x.Status == "REVIEWING"))
-                .OrderBy(x => x.RequestedAtUtc).FirstOrDefaultAsync(ct);
-        if (active is not null)
-        {
-            if (active.DecisionReason?.StartsWith(OperationsReviewCorrections.Prefix, StringComparison.Ordinal) == true)
-                return null;
-            var previous = ReviewRows(active);
-            var proposed = ReviewRows(candidate).AsEnumerable();
-            if (!OperationsCaseAccess.HasScope(principal, "operations.cost.read"))
-                proposed = proposed.Concat(previous.Where(x => IsCostField(x.Field)));
-            var rows = proposed.OrderBy(x => x.Field, StringComparer.Ordinal).ToArray();
-            var merged = OperationsQuoteComparison.BuildResult(snapshot, rows);
-            if (merged.Fingerprint == OperationsQuoteComparison.BuildResult(snapshot,
-                previous.OrderBy(x => x.Field, StringComparer.Ordinal).ToArray()).Fingerprint) return null;
-            candidate.Fingerprint = merged.Fingerprint;
-            candidate.DifferencesJson = JsonSerializer.Serialize(rows);
-        }
-        var prior = await db.QuoteDiscrepancyReviews.SingleOrDefaultAsync(x =>
-            x.CaseId == operation.Id && x.Fingerprint == candidate.Fingerprint, ct);
-        if (active is null && prior is not null && prior.Status != "RESOLVED_NO_PRICE_CHANGE") return null;
-        active ??= prior;
-        if (active is null)
-        {
-            active = candidate;
-            db.QuoteDiscrepancyReviews.Add(active);
-        }
-        else
-        {
-            if (ContainsCostChanges(candidate.DifferencesJson) &&
-                !await OperationsCostRevisionReference.HasUnambiguousAllocationAsync(db, operation, snapshot, ct)) return null;
-            OperationsAuditWriter.Case(db, operation.Id, null, candidate.RequestedBy, "operations.pricing-review.amended",
-                new { active.Id, active.AmendmentVersion, active.Fingerprint, active.DifferencesJson, active.Reason, active.Status },
-                new { active.Id, amendmentVersion = active.AmendmentVersion + 1, candidate.Fingerprint, candidate.DifferencesJson });
-            active.CommercialRevision = candidate.CommercialRevision;
-            active.AmendmentVersion++;
-            active.AmendedAtUtc = DateTimeOffset.UtcNow;
-            if (prior is null || prior.Id == active.Id) active.Fingerprint = candidate.Fingerprint;
-            active.DifferencesJson = candidate.DifferencesJson;
-            active.Reason = candidate.Reason;
-            active.Status = "PENDING_PRICING";
-            active.ResolvedAtUtc = null;
-            active.DecisionReason = null;
-        }
-        db.OutboxMessages.Add(OperationsOutboxFactory.CreateQuoteDiscrepancyReview(operation, active, snapshot));
-        return active;
-    }
+    // The existing unique index includes history. A recurring difference gets its own request identity.
+    private static void AssignRecurringFingerprint(OperationsQuoteDiscrepancyReview review) =>
+        review.Fingerprint = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(review.Fingerprint + review.Id.ToString("N"))));
 
     public static bool MatchesModificationQuote(Guid expectedRateId, Guid? linkedRateId, Guid? acceptedRateId) =>
         expectedRateId != Guid.Empty && linkedRateId == expectedRateId && acceptedRateId == expectedRateId;
@@ -1113,6 +946,14 @@ public static class OperationsCommercialReviewEndpoints
     private static OperationsQuoteComparison.Row[] WithSubmissionReason(OperationsQuoteComparison.Result comparison, Guid actor, string? reason) =>
         comparison.Differences.Select(row => row.Change is { Reason: null } source && source.ActorId == actor &&
             !string.IsNullOrWhiteSpace(reason) ? row with { Change = source with { Reason = reason.Trim() } } : row).ToArray();
+
+    private static IQueryable<CustomCodeFramework.Messaging.Outbox.OutboxMessage> FailedDelivery(OperationsDbContext db, Guid reviewId)
+    {
+        var correlation = reviewId.ToString("D");
+        return db.OutboxMessages.Where(x => x.EventName == "operations.pricing-review.requested.v1" &&
+            x.CorrelationId == correlation && x.Status == CustomCodeFramework.Messaging.Outbox.OutboxMessageStatus.Pending &&
+            x.ErrorMessage != null);
+    }
 
     private static bool IsCostField(string field) => field.StartsWith("cost:", StringComparison.Ordinal);
 
@@ -1135,23 +976,27 @@ public static class OperationsCommercialReviewEndpoints
 
     private static async Task<OperationsQuoteComparison.Result> CompareAuthorizedAsync(OperationsCase operation,
         OperationsAcceptedQuoteSnapshot? snapshot, HttpContext http, OperationsDbContext db, CancellationToken ct,
-        IReadOnlyDictionary<string, string>? resolvedIncoterms = null)
+        IReadOnlyDictionary<string, string>? resolvedIncoterms = null, bool includeCosts = false)
     {
         var proposals = await db.CaseServiceLines.AsNoTracking().Where(x => x.CaseId == operation.Id &&
             x.Source == OperationsQuoteComparison.QuoteProposalSource).ToArrayAsync(ct);
         var incoterms = resolvedIncoterms ?? await http.RequestServices.GetRequiredService<Dhole.Operations.Infrastructure.OperationsIncotermCatalog>()
             .ResolveAsync(ct, operation.OpeningDataJson, snapshot?.SnapshotJson);
         var comparison = OperationsQuoteComparison.Compare(operation, snapshot, proposals, incoterms);
-        if (snapshot is not null && OperationsCaseAccess.HasScope(http.User, "operations.cost.read") &&
-            await OperationsCostRevisionReference.HasUnambiguousAllocationAsync(db, operation, snapshot, ct))
+        if (snapshot is not null && (includeCosts || OperationsCaseAccess.HasScope(http.User, "operations.cost.read")))
         {
-            var checks = await db.Set<OperationsCostCheck>().AsNoTracking().Where(x => x.CaseId == operation.Id &&
-                x.SnapshotId == snapshot.Id && x.CommercialRevision == snapshot.CommercialRevision).ToArrayAsync(ct);
+            var allocation = await OperationsCostRevisionReference.ResolveAllocationAsync(db, operation, snapshot, ct);
+            var checks = await allocation.Checks(db, snapshot).AsNoTracking().ToArrayAsync(ct);
             comparison = OperationsQuoteComparison.WithCostChecks(comparison, snapshot, checks);
         }
         comparison = await OperationsDiscrepancyDecisions.ExcludeAuthorizedAsync(db, snapshot, comparison, ct);
         return await OperationsDiscrepancyDecisions.WithSourcesAsync(db, operation.Id, comparison, ct);
     }
+
+    private static Task<bool> HasActiveServiceReviewAsync(OperationsDbContext db,
+        OperationsAcceptedQuoteSnapshot snapshot, CancellationToken ct) =>
+        db.PricingReviewRequests.AsNoTracking().AnyAsync(x => x.CaseId == snapshot.CaseId && x.QuoteId == snapshot.QuoteId &&
+            x.AcceptedOptionId == snapshot.AcceptedOptionId && (x.Status == "PENDING_PRICING" || x.Status == "REVIEWING"), ct);
 
     private static async Task<bool> CanRequestDiscrepancyAsync(OperationsCase operation, HttpContext http,
         OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct)
@@ -1161,7 +1006,7 @@ public static class OperationsCommercialReviewEndpoints
         if (actor is null) return false;
         if (await access.CanValidateAllCostsAsync(operation.Id, http.User, ct)) return true;
         if (OperationsCaseAccess.HasScope(http.User, "operations.cost.validate") &&
-            ((await OperationsCostResponsibility.LoadAsync(db, operation, http, access, ct)).Stages.Any(x => x.CanValidate) ||
+            ((await OperationsCostAccess.LoadAsync(db, operation, http, access, ct)).Stages.Any(x => x.CanValidate) ||
              (await OperationsCostCheckEndpoints.EditableAreas(db, operation, http, access, ct)).Count > 0)) return true;
         if (!(OperationsCaseAccess.HasScope(http.User, "operations.case.update") ||
             OperationsCaseAccess.HasScope(http.User, "operations.origin.update") ||

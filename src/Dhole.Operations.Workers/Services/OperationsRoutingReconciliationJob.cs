@@ -1,0 +1,119 @@
+using System.Data;
+using System.Text.Json;
+using Dhole.Operations.Application.Cases;
+using Dhole.Operations.Domain.Models;
+using Dhole.Operations.Domain.Services;
+using Dhole.Operations.Infrastructure;
+using Dhole.Operations.Persistence;
+using Dhole.Operations.Persistence.Cases;
+using Microsoft.EntityFrameworkCore;
+using Npgsql;
+using Row = Dhole.Operations.Persistence.Cases.OperationsRoutingReconciliation.Row;
+
+namespace Dhole.Operations.Workers.Services;
+
+internal static class OperationsRoutingReconciliationJob
+{
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    internal sealed record Candidate(Guid Id, string Idtra, string Status, long Version);
+
+    internal static async Task RunAsync(IServiceProvider services, bool apply, CancellationToken ct)
+    {
+        using var scope = services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<OperationsDbContext>();
+        var destinationOnly = Environment.GetEnvironmentVariable("DHOLE_ROUTING_DESTINATION_ONLY") == "1";
+        Row[]? baseline = null;
+        Row[] applied = [];
+        if (apply)
+        {
+            baseline = await JsonSerializer.DeserializeAsync<Row[]>(Console.OpenStandardInput(), Json, ct)
+                ?? throw new InvalidOperationException("A read-only diagnosis is required.");
+            if (baseline.Length == 0 || baseline.Any(row => row.Changed) ||
+                baseline.Select(row => row.CaseId).Distinct().Count() != baseline.Length)
+                throw new InvalidOperationException("Invalid read-only diagnosis.");
+            var changes = new List<Row>();
+            foreach (var row in baseline.Where(row => row.Reasons.Contains("MISSING_DESTINATION_SUFFIX") || !destinationOnly && row.Reasons.Contains("RECONCILIATION_REQUIRED")))
+                changes.Add(await InspectAsync(services, new(row.CaseId, row.Idtra, "ACTIVE", row.Version), true, ct, destinationOnly));
+            applied = changes.ToArray();
+        }
+
+        var candidates = await db.Cases.AsNoTracking().OrderBy(c => c.Id)
+            .Select(c => new Candidate(c.Id, c.Idtra, c.Status, c.Version)).ToArrayAsync(ct);
+        var diagnosis = new List<Row>(candidates.Length);
+        foreach (var candidate in candidates)
+            diagnosis.Add(await InspectAsync(services, candidate, false, ct, destinationOnly));
+
+        if (!apply)
+        {
+            Console.WriteLine(JsonSerializer.Serialize(diagnosis, Json));
+            return;
+        }
+
+        var evidence = new List<object>();
+        foreach (var row in applied.Where(row => row.Changed))
+        {
+            var auditPayload = JsonSerializer.Serialize(new { row.Version });
+            var audit = await db.CaseAuditEntries.AsNoTracking().AnyAsync(a => a.CaseId == row.CaseId &&
+                a.ActionCode == OperationsRoutingReconciliation.AuditAction && a.AfterJson != null &&
+                EF.Functions.JsonContains(a.AfterJson, auditPayload), ct);
+            var payload = JsonSerializer.Serialize(new { caseId = row.CaseId, version = row.Version });
+            var outbox = await db.OutboxMessages.AsNoTracking()
+                .Where(m => m.EventName == "operations.case.updated.v1" && EF.Functions.JsonContains(m.PayloadJson, payload))
+                .Select(m => m.ProcessedAtUtc).ToArrayAsync(ct);
+            evidence.Add(new { row.CaseId, row.Version, audit, outboxCount = outbox.Length,
+                published = outbox.Length == 1 && outbox[0].HasValue });
+        }
+        Console.WriteLine(JsonSerializer.Serialize(new { applied, diagnosis, evidence }, Json));
+    }
+
+    private static async Task<Row> InspectAsync(IServiceProvider services, Candidate candidate, bool apply, CancellationToken ct, bool destinationOnly)
+    {
+        var empty = new OperationsRoutingReconciliation.Owner(null, null, null, null);
+        Row Pending(string result, params string[] reasons) =>
+            new(candidate.Id, candidate.Idtra, candidate.Version, empty, empty, empty, result, result, reasons, false);
+        if (candidate.Status is "COMPLETED" or "CANCELLED" or "CLOSED")
+            return Pending("HISTORICO_CONSERVADO");
+
+        using var scope = services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<OperationsDbContext>();
+        var resolver = scope.ServiceProvider.GetRequiredService<IOperationsRouteCountryResolver>();
+        var incoterms = scope.ServiceProvider.GetRequiredService<OperationsIncotermCatalog>();
+        Task<OpeningRoutingPlan> Resolve(OperationsCase operation, CancellationToken token) =>
+            OperationsOpeningRouting.ResolveAsync(db, operation, resolver.ResolveRoutingLocationsAsync,
+                token, historical: true, resolveIncoterms: incoterms.ResolveRoutingAsync);
+
+        try
+        {
+            if (candidate.Status is "ACTIVE" or "OPEN" or "APERTURA_VALIDADA")
+                return await OperationsRoutingReconciliation.ReconcileAsync(db, candidate.Id, null, apply, Resolve,
+                    scope.ServiceProvider.GetRequiredService<IOperationsAssignmentEligibility>(), ct, candidate.Version, destinationOnly)
+                    ?? Pending("REVISION_POR_PROGRESO", "CONCURRENT_CASE_UPDATE");
+
+            await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
+            await db.Database.ExecuteSqlRawAsync("SET TRANSACTION READ ONLY", ct);
+            var record = await db.Cases.AsNoTracking().SingleOrDefaultAsync(c => c.Id == candidate.Id && c.Version == candidate.Version, ct);
+            if (record is null) return Pending("REVISION_POR_PROGRESO", "CONCURRENT_CASE_UPDATE");
+            var missing = OperationsOpeningDraftPolicy.MissingFields(record.ModalityCode, record.OpeningDataJson,
+                record.ApertureType == "MANUAL").Select(field => "MISSING_OPENING_FIELD:" + field).ToList();
+            if (record.AccountId == Guid.Empty) missing.Add("MISSING_OPENING_FIELD:accountId");
+            if (record.ExecutiveUserId == Guid.Empty) missing.Add("MISSING_OPENING_FIELD:executiveUserId");
+            if (missing.Count == 0)
+            {
+                var plan = await Resolve(record, ct);
+                missing.AddRange(plan.Plan.ReviewReasons);
+            }
+            return missing.Count > 0 ? Pending("DATOS_INSUFICIENTES", missing.ToArray()) :
+                Pending("APERTURA_PENDIENTE", "OPENING_VALIDATION_INCOMPLETE");
+        }
+        catch (Exception e) when (e is DbUpdateConcurrencyException ||
+            e is PostgresException { SqlState: "40001" or "40P01" } ||
+            e is DbUpdateException { InnerException: PostgresException { SqlState: "40001" or "40P01" } })
+        {
+            return Pending("REVISION_POR_PROGRESO", "CONCURRENT_CASE_UPDATE");
+        }
+        catch (JsonException)
+        {
+            return Pending("DATOS_INSUFICIENTES", "INVALID_PERSISTED_ROUTING_DATA");
+        }
+    }
+}

@@ -69,7 +69,11 @@ public sealed class OperationsConfigSchemaMigrationTests
                     CREATE TABLE public.operations_cases (id uuid PRIMARY KEY, created_at_utc timestamptz NOT NULL, updated_at_utc timestamptz NOT NULL);
                     CREATE TABLE public.operations_case_stages (
                         id uuid PRIMARY KEY,
-                        case_id uuid NOT NULL REFERENCES public.operations_cases(id)
+                        case_id uuid NOT NULL REFERENCES public.operations_cases(id),
+                        department_code varchar(30) NOT NULL, status varchar(30) NOT NULL,
+                        team_id uuid, started_at_utc timestamptz, completed_at_utc timestamptz,
+                        version bigint NOT NULL,
+                        UNIQUE(case_id, department_code)
                     );
                     CREATE TABLE public.operations_teams (
                         id uuid PRIMARY KEY, company_id uuid NOT NULL, department_code varchar(30) NOT NULL,

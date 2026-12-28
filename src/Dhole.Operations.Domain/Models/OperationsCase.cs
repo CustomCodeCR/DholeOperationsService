@@ -46,7 +46,7 @@ public sealed class OperationsCaseSequence
     public DateTimeOffset UpdatedAtUtc { get; set; } = DateTimeOffset.UtcNow;
 }
 
-public sealed class OperationsCaseStage
+public class OperationsCaseStage
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid CaseId { get; set; }

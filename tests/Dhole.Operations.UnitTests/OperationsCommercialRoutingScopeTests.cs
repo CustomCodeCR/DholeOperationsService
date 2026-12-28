@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Dhole.Operations.Domain.Models;
 using Dhole.Operations.Domain.Services;
 
 namespace Dhole.Operations.UnitTests;
@@ -13,33 +14,53 @@ public sealed class OperationsCommercialRoutingScopeTests
             [], [], false, false, false, true, false, false, true, []);
 
     [TestMethod]
-    [DataRow("CIF")]
-    [DataRow("CFR")]
-    public void ExternalFreightStartsAtDirectDestination(string term)
+    [DataRow("CR", "GT", true, false, false)]
+    [DataRow("GT", "CR", false, true, false)]
+    [DataRow("HN", "NI", false, false, true)]
+    public void RegionalCustomsUsesTheVerifiedSideOfTheTransport(string from, string to,
+        bool origin, bool destination, bool requiresReview)
     {
-        var quote = Quote(term, "Fcl", "MARITIME", Point("CN"), Point("CR"));
-        var result = OperationsCommercialRoutingScope.Resolve(quote);
-        Assert.IsFalse(result.RequiresReview);
-        Assert.AreEqual("DESTINATION", result.Applicable.Single().Kind);
-        Assert.AreEqual("Operaciones Costa Rica", result.Applicable.Single().TeamHint);
-        Assert.AreEqual(quote.Poe.Id, result.OperationalStart!.Id);
-        Assert.AreEqual(quote.Poe.Id, result.OperationalEnd!.Id);
-        CollectionAssert.Contains(result.NotApplicable, "TRANSIT");
+        var operation = new OperationsCase
+        {
+            ModalityCode = "LTL", OriginCountryCode = from, DestinationCountryCode = to,
+            OpeningDataJson = JsonSerializer.Serialize(new { operationDirection = "REGIONAL", incoterm = "CPT",
+                polCatalogId = Guid.NewGuid(), poeCatalogId = Guid.NewGuid() })
+        };
+        var scope = OperationsCommercialRoutingScope.FromOpening(operation, [new("CUSTOMS_CR", "Aduana Costa Rica")]);
+        Assert.AreEqual(origin, scope.Commercial?.Origin);
+        Assert.AreEqual(destination, scope.Commercial?.Destination);
+        Assert.AreEqual(requiresReview, scope.ReviewReasons.Contains("SERVICE_LOCATION_UNRESOLVED"));
     }
 
     [TestMethod]
     [DataRow("CIF")]
     [DataRow("CFR")]
-    public void ExternalFreightWithContractedOnwardBeginsAtEntry(string term)
+    public void ExternalFreightTracksTransitAndContinuesToDirectDestination(string term)
+    {
+        var quote = Quote(term, "Fcl", "MARITIME", Point("CN"), Point("CR"));
+        var result = OperationsCommercialRoutingScope.Resolve(quote);
+        Assert.IsFalse(result.RequiresReview);
+        Assert.AreEqual("DESTINATION", result.Applicable.Last().Kind);
+        Assert.AreEqual("Operaciones Costa Rica", result.Applicable.Last().TeamHint);
+        Assert.AreEqual(quote.Pol.Id, result.OperationalStart!.Id);
+        Assert.AreEqual(quote.Poe.Id, result.OperationalEnd!.Id);
+        CollectionAssert.Contains(result.NotApplicable, "ORIGIN");
+        Assert.AreEqual("TRANSIT", result.Applicable.First().Kind);
+    }
+
+    [TestMethod]
+    [DataRow("CIF")]
+    [DataRow("CFR")]
+    public void ExternalFreightWithContractedOnwardTracksTransitAndUsesHub(string term)
     {
         var quote = Quote(term, "Fcl", "MARITIME", Point("CN"), Point("PA"), Point("CR"))
             with { Delivery = true, Inland = true };
         var result = OperationsCommercialRoutingScope.Resolve(quote);
-        Assert.AreEqual(quote.Poe.Id, result.OperationalStart!.Id);
-        Assert.AreEqual("HUB", result.Applicable.First().Kind);
-        Assert.AreEqual("Operaciones Panamá", result.Applicable.First().TeamHint);
+        Assert.AreEqual(quote.Pol.Id, result.OperationalStart!.Id);
+        Assert.AreEqual("HUB", result.Applicable[1].Kind);
+        Assert.AreEqual("Operaciones Panamá", result.Applicable[1].TeamHint);
         Assert.AreEqual(quote.Pod!.Id, result.OperationalEnd!.Id);
-        Assert.IsFalse(result.Applicable.Any(x => x.Kind is "ORIGIN" or "TRANSIT"));
+        Assert.IsFalse(result.Applicable.Any(x => x.Kind == "ORIGIN"));
         Assert.AreEqual(quote.Pol.Id, result.Commercial!.Pol.Id);
     }
 
@@ -84,7 +105,7 @@ public sealed class OperationsCommercialRoutingScopeTests
         var result = OperationsCommercialRoutingScope.ReadAcceptedSnapshot(json);
         Assert.IsFalse(result.RequiresReview);
         Assert.AreEqual(quote.Pol, result.Commercial!.Pol);
-        Assert.AreEqual("DESTINATION", result.Applicable.Single().Kind);
+        Assert.AreEqual("DESTINATION", result.Applicable.Last().Kind);
         Assert.IsTrue(OperationsCommercialRoutingScope.Resolve(quote with { SchemaVersion = 99 }).RequiresReview);
     }
 }

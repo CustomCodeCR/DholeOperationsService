@@ -28,6 +28,89 @@ public sealed class OperationsOriginTransferPostgresTests
     }
 
     [TestMethod]
+    [DataRow("MANUAL", "SKIPPED", true)]
+    [DataRow("MANUAL", "COMPLETED", true)]
+    [DataRow("MANUAL", "PENDING", false)]
+    [DataRow("AUTOMATIC", "COMPLETED", false)]
+    public async Task OnlyValidatedManualOpeningCanTransferWithoutQuote(string aperture, string openingStatus, bool expected)
+    {
+        await using var db = Db();
+        var ct = CancellationToken.None;
+        await db.Database.MigrateAsync(ct);
+        var operation = new OperationsCase { CompanyId = Guid.NewGuid(), Idtra = "QA" + Guid.NewGuid().ToString("N")[..24],
+            ModalityCode = "FCL", Status = "OPEN", ApertureType = aperture };
+        operation.Stages.Add(new OperationsCaseStage { CaseId = operation.Id, DepartmentCode = "APERTURAS", Status = openingStatus });
+        db.Cases.Add(operation);
+        await db.SaveChangesAsync(ct);
+        Assert.AreEqual(expected, await OperationsTransitCommercialGate.CanTransferAsync(db, operation, ct));
+        Assert.IsFalse(await OperationsTransitCommercialGate.IsReadyAsync(db, operation, ct));
+    }
+
+    [TestMethod]
+    public async Task CostBoundaryAllowsFutureDiscrepancyAndHonorsCurrentAuthorization()
+    {
+        await using var db = Db();
+        var ct = CancellationToken.None;
+        await db.Database.MigrateAsync(ct);
+        var actor = Guid.NewGuid();
+        var quoteId = Guid.NewGuid();
+        var optionId = Guid.NewGuid();
+        var originCost = Guid.NewGuid();
+        var destinationCost = Guid.NewGuid();
+        var operation = new OperationsCase { CompanyId = Guid.NewGuid(), Idtra = "QA" + Guid.NewGuid().ToString("N")[..24],
+            Status = "ACTIVE", ModalityCode = "FCL", OriginCountryCode = "CN", DestinationCountryCode = "HN",
+            SourceQuoteId = quoteId, SourceQuoteOptionId = optionId };
+        var originTeam = new OperationsTeam { CompanyId = operation.CompanyId, DepartmentCode = "COORDINACION_ORIGEN", Name = "Origen" };
+        var destinationDepartment = Dhole.Operations.Domain.Services.OperationsItineraryPolicy.DestinationDepartment("HN");
+        var destinationTeam = new OperationsTeam { CompanyId = operation.CompanyId, DepartmentCode = destinationDepartment, Name = "Destino" };
+        var origin = new OperationsCaseStage { CaseId = operation.Id, DepartmentCode = originTeam.DepartmentCode, TeamId = originTeam.Id, Status = "READY" };
+        var destination = new OperationsCaseStage { CaseId = operation.Id, DepartmentCode = destinationDepartment, TeamId = destinationTeam.Id, Status = "PENDING" };
+        db.Teams.AddRange(originTeam, destinationTeam);
+        db.Cases.Add(operation);
+        db.Set<OperationsCaseStage>().AddRange(origin, destination);
+        db.CaseQuoteLinks.Add(new OperationsCaseQuoteLink { CaseId = operation.Id, QuoteId = quoteId, QuoteOptionId = optionId,
+            IsPrimary = true, Status = "ACCEPTED", SnapshotVersion = 1, LinkedBy = actor });
+        var snapshot = new OperationsAcceptedQuoteSnapshot { CaseId = operation.Id, QuoteId = quoteId, AcceptedOptionId = optionId,
+            EventId = Guid.NewGuid(), CommercialRevision = 1, AcceptedAtUtc = DateTimeOffset.UtcNow,
+            SnapshotJson = System.Text.Json.JsonSerializer.Serialize(new { shipmentMode = "FCL", costLines = new[] {
+                new { rateDetailId = originCost, costDetailType = "OriginCharge", chargeBasis = "PerShipment", currencyCode = "USD", quantity = 1, unitCost = 10 },
+                new { rateDetailId = destinationCost, costDetailType = "DestinationCharge", chargeBasis = "PerShipment", currencyCode = "USD", quantity = 1, unitCost = 20 }
+            } }) };
+        db.AcceptedQuoteSnapshots.Add(snapshot);
+        await db.SaveChangesAsync(ct);
+        var fromOrigin = new OperationsTransitCommercialGate.Boundary(origin.Id);
+        Assert.AreEqual(OperationsTransitCommercialGate.CostsPending,
+            await OperationsTransitCommercialGate.BlockerAsync(db, operation, fromOrigin, ct));
+
+        var check = new OperationsCostCheck { CaseId = operation.Id, SnapshotId = snapshot.Id, CommercialRevision = 1,
+            LineId = originCost.ToString("D"), StageId = origin.Id, Status = "CHANGED", CurrencyCode = "USD",
+            QuotedAmount = 10, ActualAmount = 12, Difference = 2, Reason = "Importe confirmado", CheckedBy = actor };
+        var future = new OperationsCostCheck { CaseId = operation.Id, SnapshotId = snapshot.Id, CommercialRevision = 1,
+            LineId = destinationCost.ToString("D"), StageId = destination.Id, Status = "CHANGED", CurrencyCode = "USD",
+            QuotedAmount = 20, ActualAmount = 25, Difference = 5, Reason = "Importe confirmado", CheckedBy = actor };
+        db.Set<OperationsCostCheck>().AddRange(check, future);
+        var evidence = OperationsQuoteComparison.WithCostChecks(OperationsQuoteComparison.Compare(operation, snapshot), snapshot, [check, future]);
+        var review = new OperationsQuoteDiscrepancyReview { CaseId = operation.Id, QuoteId = quoteId, AcceptedOptionId = optionId,
+            CommercialRevision = 1, Fingerprint = evidence.Fingerprint, RequestedBy = actor,
+            DifferencesJson = System.Text.Json.JsonSerializer.Serialize(evidence.Differences) };
+        db.QuoteDiscrepancyReviews.Add(review);
+        var row = evidence.Differences.Single(x => x.Field == "cost:" + check.LineId);
+        Dhole.Operations.Persistence.Audit.OperationsAuditWriter.Case(db, operation.Id, null, actor,
+            OperationsDiscrepancyDecisions.AuthorizationAction, null,
+            new OperationsDiscrepancyDecisions.Authorization(quoteId, optionId, review.Id, row, 1, 0, 2));
+        await db.SaveChangesAsync(ct);
+        Assert.IsNull(await OperationsTransitCommercialGate.BlockerAsync(db, operation, fromOrigin, ct));
+        Assert.AreEqual(OperationsTransitCommercialGate.CostsPending,
+            await OperationsTransitCommercialGate.BlockerAsync(db, operation, new(AllCosts: true), ct));
+
+        check.ActualAmount = 13;
+        check.Difference = 3;
+        await db.SaveChangesAsync(ct);
+        Assert.AreEqual(OperationsTransitCommercialGate.CostsPending,
+            await OperationsTransitCommercialGate.BlockerAsync(db, operation, fromOrigin, ct));
+    }
+
+    [TestMethod]
     [DataRow("PENDING", false, "AUTOMATIC", true, false)]
     [DataRow("IN_PROGRESS", false, "AUTOMATIC", true, false)]
     [DataRow("PENDING", true, "AUTOMATIC", true, false)]
@@ -65,7 +148,7 @@ public sealed class OperationsOriginTransferPostgresTests
         if (approved) db.ApertureValidations.Add(new OperationsApertureValidation { CaseStageId = opening.Id, TeamId = openingTeam.Id,
             UserId = reviewer, AssignedBy = reviewer, Slot = 1, Status = "APPROVED", ReviewedAtUtc = DateTimeOffset.UtcNow });
         var origin = new OperationsCaseStage { CaseId = created.Id, DepartmentCode = "COORDINACION_ORIGEN", Status = status };
-        db.CaseStages.Add(origin);
+        db.Set<OperationsCaseStage>().Add(origin);
         var oldAssignment = new OperationsStageAssignment { CaseStageId = origin.Id, TeamId = team.Id, UserId = operatorId,
             AssignedBy = reviewer, AssignedPoints = 2m };
         if (existing) db.StageAssignments.Add(oldAssignment);
@@ -121,7 +204,7 @@ public sealed class OperationsOriginTransferPostgresTests
         var team = new OperationsTeam { CompanyId = company, DepartmentCode = "COORDINACION_ORIGEN",
             Name = Dhole.Operations.Domain.Services.OperationsOriginRouting.FclTeam,
             Members = [new OperationsTeamMember { UserId = operatorId }] };
-        db.CaseStages.Add(origin);
+        db.Set<OperationsCaseStage>().Add(origin);
         db.Teams.Add(team);
         db.AssignmentRules.Add(new OperationsAssignmentRule { TeamId = team.Id, DepartmentCode = "COORDINACION_ORIGEN",
             ModalityCode = "FCL", DestinationCountryCode = "CR", Priority = 10 });
@@ -175,7 +258,7 @@ public sealed class OperationsOriginTransferPostgresTests
         var origin = new OperationsCaseStage {
             CaseId = created.Id, DepartmentCode = "COORDINACION_ORIGEN", Status = "PENDING"
         };
-        db.CaseStages.Add(origin);
+        db.Set<OperationsCaseStage>().Add(origin);
         var team = new OperationsTeam {
             CompanyId = company, DepartmentCode = "COORDINACION_ORIGEN",
             Name = "Origen-" + Guid.NewGuid().ToString("N"),
@@ -257,7 +340,7 @@ public sealed class OperationsOriginTransferPostgresTests
         db.Teams.AddRange(originTeam,transitTeam);
         if (!missingDocumentation) db.Teams.AddRange(docTeam,otherDocTeam);
         var origin = new OperationsCaseStage { CaseId = created.Id, DepartmentCode = "COORDINACION_ORIGEN", Status = "IN_PROGRESS", TeamId = originTeam.Id };
-        db.CaseStages.Add(origin);
+        db.Set<OperationsCaseStage>().Add(origin);
         db.StageAssignments.Add(new OperationsStageAssignment { CaseStageId = origin.Id, TeamId = originTeam.Id, UserId = actor, AssignedBy = actor, AssignedPoints = 1 });
         var eventId = Guid.NewGuid();
         db.OriginProgress.Add(new OperationsOriginProgress { CaseStageId = origin.Id, StatusCode = "IN_TRANSIT", ActualDepartureAtUtc = DateTimeOffset.UtcNow.AddDays(-1), DepartureSource = "MANUAL_DATE", DepartureEventId = eventId });
@@ -303,7 +386,18 @@ public sealed class OperationsOriginTransferPostgresTests
         Assert.AreEqual("COMPLETED", await verify.CaseStages.Where(x => x.Id == origin.Id).Select(x => x.Status).SingleAsync());
         var transit = await verify.CaseStages.SingleAsync(x => x.CaseId == created.Id && x.DepartmentCode == "TRANSITO");
         Assert.AreEqual("PENDING", transit.Status);
-        var result = await new AssignStageHandler(new OperationsCaseStore(verify,new EligibleUsers())).HandleAsync(new AssignStageCommand(created.Id, transit.Id, actor), CancellationToken.None);
+        var command = new AssignStageCommand(created.Id, transit.Id, actor);
+        await using (var attempted = Db())
+        {
+            await using var transfer = await attempted.Database.BeginTransactionAsync();
+            var stagedAssignment = await new OperationsCaseStore(attempted, new EligibleUsers()).AssignStageAsync(command, CancellationToken.None);
+            Assert.IsNotNull(stagedAssignment);
+            Assert.IsTrue(await attempted.CaseTasks.AnyAsync(t => t.CaseStageId == transit.Id && t.RuleCode != null));
+            await transfer.RollbackAsync();
+        }
+        Assert.IsFalse(await verify.StageAssignments.AnyAsync(a => a.CaseStageId == transit.Id));
+        Assert.IsFalse(await verify.CaseTasks.AnyAsync(t => t.CaseStageId == transit.Id && t.RuleCode != null));
+        var result = await new OperationsCaseStore(verify, new EligibleUsers()).AssignStageAsync(command, CancellationToken.None);
         Assert.IsNotNull(result); Assert.AreEqual(transitTeam.Id, result.TeamId); Assert.AreEqual(transitUser,result.UserId);
         if (missingDocumentation)
         {
@@ -369,7 +463,7 @@ public sealed class OperationsOriginTransferPostgresTests
             Members = [new OperationsTeamMember { UserId = user, IsAvailable = false }] };
         var unrelated = new OperationsTeam { CompanyId = company, DepartmentCode = "COORDINACION_ORIGEN", Name = "Unrelated",
             Members = [new OperationsTeamMember { UserId = Guid.NewGuid() }] };
-        db.CaseStages.Add(stage);
+        db.Set<OperationsCaseStage>().Add(stage);
         db.Teams.AddRange(team, unrelated);
         db.AssignmentRules.AddRange(
             new OperationsAssignmentRule { TeamId = team.Id, DepartmentCode = "COORDINACION_ORIGEN", ModalityCode = modality, OriginCountryCode = "CR", DestinationCountryCode = "CR" },
@@ -415,7 +509,7 @@ public sealed class OperationsOriginTransferPostgresTests
         var origin = new OperationsCaseStage {
             CaseId = created.Id, DepartmentCode = "COORDINACION_ORIGEN", Status = "PENDING"
         };
-        db.CaseStages.Add(origin);
+        db.Set<OperationsCaseStage>().Add(origin);
         await db.SaveChangesAsync();
         var result = await new AssignStageHandler(new OperationsCaseStore(db))
             .HandleAsync(new AssignStageCommand(created.Id, origin.Id, Guid.NewGuid()),
@@ -457,7 +551,7 @@ public sealed class OperationsOriginTransferPostgresTests
         var transitTeam = new OperationsTeam { CompanyId = company, DepartmentCode = "TRANSITO", Name = "Transit", Members = [new OperationsTeamMember { UserId = transitUser }] };
         db.Teams.AddRange(originTeam, docTeam, transitTeam);
         var origin = new OperationsCaseStage { CaseId = created.Id, DepartmentCode = "COORDINACION_ORIGEN", Status = "IN_PROGRESS", TeamId = originTeam.Id };
-        db.CaseStages.Add(origin);
+        db.Set<OperationsCaseStage>().Add(origin);
         db.StageAssignments.Add(new OperationsStageAssignment { CaseStageId = origin.Id, TeamId = originTeam.Id, UserId = actor, AssignedBy = actor, AssignedPoints = 1 });
         var eventId = Guid.NewGuid();
         db.OriginProgress.Add(new OperationsOriginProgress { CaseStageId = origin.Id, StatusCode = "IN_TRANSIT", ActualDepartureAtUtc = DateTimeOffset.UtcNow.AddDays(-1), DepartureSource = "MANUAL_DATE", DepartureEventId = eventId });
@@ -540,7 +634,7 @@ public sealed class OperationsOriginTransferPostgresTests
             new(Guid.NewGuid(), "IN_TRANSIT", "Frontera", now.AddHours(-1), null, "TRACKING", "Seguimiento", null, transitUser)
         ]));
         var transit = new OperationsCaseStage { CaseId = created.Id, DepartmentCode = "TRANSITO", Status = "IN_PROGRESS", TeamId = transitTeam.Id, TransitTrackingJson = track };
-        db.CaseStages.AddRange(origin, transit);
+        db.Set<OperationsCaseStage>().AddRange(origin, transit);
         db.OriginProgress.Add(new OperationsOriginProgress { CaseStageId = origin.Id, StatusCode = "IN_TRANSIT", ActualDepartureAtUtc = now.AddDays(-1), DepartureSource = "MANUAL_DATE", DepartureEventId = Guid.NewGuid() });
         db.StageAssignments.Add(new OperationsStageAssignment { CaseStageId = transit.Id, TeamId = transitTeam.Id, UserId = transitUser, AssignedBy = actor, AssignedPoints = 1 });
         await db.SaveChangesAsync();
@@ -576,7 +670,7 @@ public sealed class OperationsOriginTransferPostgresTests
         if (stage is null)
         {
             stage = new OperationsCaseStage { CaseId = created.Id, DepartmentCode = department, Status = "PENDING" };
-            db.CaseStages.Add(stage);
+            db.Set<OperationsCaseStage>().Add(stage);
         }
         // This fixture exercises assignment after the stage is explicitly activated.
         stage.Status = "PENDING";
@@ -649,7 +743,7 @@ public sealed class OperationsOriginTransferPostgresTests
         if (stage is null)
         {
             stage = new OperationsCaseStage { CaseId = created.Id, DepartmentCode = department, Status = "PENDING" };
-            db.CaseStages.Add(stage);
+            db.Set<OperationsCaseStage>().Add(stage);
         }
         // This fixture exercises assignment after the stage is explicitly activated.
         stage.Status = "PENDING";
@@ -708,7 +802,7 @@ public sealed class OperationsOriginTransferPostgresTests
         if (stage is null)
         {
             stage = new OperationsCaseStage { CaseId = created.Id, DepartmentCode = department };
-            db.CaseStages.Add(stage);
+            db.Set<OperationsCaseStage>().Add(stage);
         }
         stage.TeamId = old.Id; stage.Status = "IN_PROGRESS"; stage.StartedAtUtc = DateTimeOffset.UtcNow.AddDays(-1);
         var started = stage.StartedAtUtc;

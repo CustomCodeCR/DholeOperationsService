@@ -134,7 +134,7 @@ jobs:
                   raise SystemExit("::error::Itinerary credential leaked into shared environment")
               if name not in ("pricing-api", "operations-api") and expected in env.values():
                   raise SystemExit("::error::Itinerary credential exposed to unrelated service")
-              if name == "operations-api" and str(env.get("OperationsRoutingExecution__Enabled", "")).lower() != "false":
+              if name in ("operations-api", "operations-workers") and str(env.get("OperationsRoutingExecution__Enabled", "")).lower() != "false":
                   raise SystemExit("::error::Production dynamic routing must remain disabled pending functional acceptance")
               if name == "operations-api" and env.get("Pricing__OperationsScheduleKey") != expected:
                   raise SystemExit("::error::Effective itinerary credential does not match canonical environment")

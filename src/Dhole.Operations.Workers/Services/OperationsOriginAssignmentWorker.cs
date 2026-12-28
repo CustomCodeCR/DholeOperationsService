@@ -28,6 +28,24 @@ public sealed class OperationsOriginAssignmentWorker(
             {
                 using var scope = scopeFactory.CreateScope();
                 var db = scope.ServiceProvider.GetRequiredService<OperationsDbContext>();
+                if (configuration.GetValue<bool>("OperationsRoutingExecution:Enabled"))
+                {
+                    var unstaffed = await db.RoutingExecutionStages.AsNoTracking().Where(s =>
+                        (s.Status == "READY" || s.Status == "IN_PROGRESS") && s.AssigneeId == null && db.Cases.Any(c => c.Id == s.CaseId &&
+                            c.Status != "CANCELLED" && c.Status != "COMPLETED"))
+                        .OrderBy(s => s.StartedAtUtc).Select(s => s.CaseId).ToArrayAsync(stoppingToken);
+                    foreach (var caseId in unstaffed)
+                    {
+                        try
+                        {
+                            using var dispatch = scopeFactory.CreateScope();
+                            await OperationsRoutingExecutionStore.RetryOperatorAsync(dispatch.ServiceProvider.GetRequiredService<OperationsDbContext>(),
+                                caseId, dispatch.ServiceProvider.GetRequiredService<IOperationsAssignmentEligibility>(), stoppingToken);
+                        }
+                        catch (Exception error) when (!stoppingToken.IsCancellationRequested)
+                        { logger.LogWarning(error, "Unable to recover routing assignment for case {CaseId}", caseId); }
+                    }
+                }
                 // Retired Origin/Transit coverage is never a valid operational responsibility.
                 var obsoleteTeams = (await db.Teams.AsNoTracking().Where(t => t.DepartmentCode == "COORDINACION_ORIGEN")
                     .Select(t => new { t.Id, t.DepartmentCode, t.Name }).ToArrayAsync(stoppingToken))
@@ -342,7 +360,7 @@ public sealed class OperationsOriginAssignmentWorker(
                             if (operation is null || operation.Status is "CANCELLED" or "COMPLETED" ||
                                 await repair.CaseStages.AnyAsync(s => s.CaseId == id && s.DepartmentCode == "DOCUMENTACION", stoppingToken)) continue;
                             var stage = new OperationsCaseStage { CaseId = id, DepartmentCode = "DOCUMENTACION", Status = "PENDING" };
-                            repair.CaseStages.Add(stage);
+                            repair.Set<OperationsCaseStage>().Add(stage);
                             operation.Version++; operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
                             OperationsAuditWriter.Case(repair, id, stage.Id, operation.CreatedBy, "operations.workflow.stage.queued", null, new { stage.DepartmentCode, stage.Status });
                             repair.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1", JsonSerializer.Serialize(new { caseId = id, stageId = stage.Id, version = operation.Version })));

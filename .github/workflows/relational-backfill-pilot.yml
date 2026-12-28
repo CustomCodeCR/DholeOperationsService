@@ -1,0 +1,57 @@
+name: Operations restored-clone resumable backfill
+on:
+  pull_request:
+    branches: [develop]
+    paths:
+      - 'src/Dhole.Operations.Persistence/Migrations/OperationsRelationalCargoShadow20261222.cs'
+      - 'tests/relational-cargo/**'
+      - 'scripts/operations_relational_backfill.py'
+      - 'scripts/operations_relational_evidence.py'
+      - '.github/workflows/relational-backfill-pilot.yml'
+permissions:
+  contents: read
+jobs:
+  postgres-pilot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: pilot
+          POSTGRES_PASSWORD: pilot
+          POSTGRES_DB: operations_clone_backfill
+        ports:
+          - 54321:5432
+        options: >-
+          --health-cmd "pg_isready -U pilot -d operations_clone_backfill"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 54321
+      PGUSER: pilot
+      PGPASSWORD: pilot
+      PGDATABASE: operations_clone_backfill
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract exact EF migration SQL
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('src/Dhole.Operations.Persistence/Migrations/OperationsRelationalCargoShadow20261222.cs')
+          sql = p.read_text().split('migrationBuilder.Sql("""', 1)[1].split('""");', 1)[0]
+          Path('/tmp/cargo-pilot.sql').write_text(sql)
+          PY
+      - name: Run synthetic baseline, migration and acceptance assertions
+        run: |
+          psql -X -v ON_ERROR_STOP=1 -f tests/relational-cargo/setup.sql
+          python3 scripts/operations_relational_evidence.py baseline --baseline /tmp/backfill-baseline.json
+          psql -X -v ON_ERROR_STOP=1 -1 -f /tmp/cargo-pilot.sql
+          python3 scripts/operations_relational_backfill.py --baseline /tmp/backfill-baseline.json --checkpoint /tmp/backfill-checkpoint.json --area cargo --batch-size 1 --max-batches 1 --acknowledge-isolated-restore
+          python3 scripts/operations_relational_backfill.py --baseline /tmp/backfill-baseline.json --checkpoint /tmp/backfill-checkpoint.json --area cargo --batch-size 1 --acknowledge-isolated-restore
+          python3 scripts/operations_relational_backfill.py --baseline /tmp/backfill-baseline.json --checkpoint /tmp/replay-checkpoint.json --area cargo --batch-size 1 --acknowledge-isolated-restore
+          test "$(psql -X -qAt -v ON_ERROR_STOP=1 -c "SELECT count(*) FROM operations.cargo_relational_reconciliation WHERE state='matched'")" = 1
+          test "$(psql -X -qAt -v ON_ERROR_STOP=1 -c "SELECT dual_write FROM operations.cargo_relational_settings")" = f
+          if PGDATABASE=postgres python3 scripts/operations_relational_backfill.py --baseline /tmp/backfill-baseline.json --checkpoint /tmp/refuse.json --area cargo --acknowledge-isolated-restore; then exit 1; fi

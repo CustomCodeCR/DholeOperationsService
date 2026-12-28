@@ -1,3 +1,127 @@
+## [1.44.9] - 2026-12-27
+
+- Concilia la aceptación comercial aunque Redis entregue primero una decisión posterior de Pricing.
+
+## [1.44.8] - 2026-12-27
+
+- Planifica el destino local desde la llegada marítima y excluye del borrador los conceptos ya conciliados.
+
+## [1.44.7] - 2026-12-27
+
+- Recupera Destino Costa Rica y concilia costos de la revisión aceptada usando la evidencia del expediente.
+
+## [1.44.6] - 2026-12-27
+
+- Concilia decisiones por campo vigente y conserva la evidencia de los envíos comerciales.
+
+## [1.44.5] - 2026-12-27
+
+- Concilia y transmite pesos por equipo, y recupera la solicitud de IDTRA12971 mediante una actualización versionada.
+
+## [1.44.4] - 2026-12-27
+
+- Compara el sobrepeso por contenedor y agrega el borrador comercial a la solicitud activa mediante revisiones.
+
+## [1.44.3] - 2026-12-27
+
+- Alinea el bloqueo del borrador con las solicitudes activas de la QUO y sincroniza el envío explícito mediante la proyección comercial.
+
+## [1.44.2] - 2026-12-27
+
+- Identifica el rubro validado o asignado en la invalidación durable de costos. Verifica la asignación, la validación en cero y el borrador comercial por API.
+
+## [1.44.1] - 2026-12-27
+
+- Registra la migración aditiva de recuperación comercial en la lista aprobada del preflight de staging.
+
+## [1.44.0] - 2026-12-27
+
+- Acumula las diferencias desde los registros operativos y publica una revisión comercial únicamente por envío explícito. Concilia revisiones con cambios posteriores pendientes.
+
+## [1.43.24] - 2026-12-27
+
+- Persiste asignaciones por rubro e IDTRA y reconoce al equipo de Destino cuando la ruta física termina en puerto.
+
+## [1.43.23] - 2026-12-27
+
+- Valida y concilia líneas comerciales asignadas individualmente mediante Operations:CostOwnership:Idtra:{opción QUO}:{ID del rubro}. El valor es el IDTRA vinculado que asume la línea completa.
+
+## [1.43.22] - 2026-12-27
+
+- Desacopla los servicios de la asignación de costos, reconoce IDTRA históricos equivalentes y preserva las validaciones vigentes.
+
+## [1.43.21] - 2026-12-27
+
+- Resuelve la responsabilidad de costos con la categoría comercial, conserva las validaciones vigentes y publica invalidaciones acotadas de costos.
+
+## [1.43.20] - 2026-12-27
+
+- Desacopla el registro de equipo de la replanificación y restaura la validación comercial por asignación vigente.
+
+## [1.43.19] - 2026-12-27
+
+- Serializa las escrituras de Destino antes de consultar sus versiones, registra cambios de checklist por instancia y corrige la atribución de costos.
+
+## [1.43.18] - 2026-12-27
+
+- Proyecta las actividades operativas de Destino y de cada HUB desde sus evidencias. Resuelve costos locales con la ruta y la ubicación verificadas.
+
+## [1.43.17] - 2026-12-27
+
+- Identifica POL, POE, HUB y POD en el plan de instancias operativas.
+
+## [1.43.16] - 2026-12-27
+
+- Guarda y recupera el proveedor informado al registrar diferencias de costo.
+
+## [1.43.15] - 2026-12-27
+
+- Recupera cotejos históricos cuando coinciden la línea, el importe y la asignación comercial.
+
+## [1.43.14] - 2026-12-26
+
+- Mantiene un estado comercial coherente, protege la conciliación de eventos tardíos y retira el checklist de transferencia anterior.
+
+## [1.43.13] - 2026-12-26
+
+- Concilia diferencias de la solicitud asociada a la revisión aceptada y separa la edición de recolecta de la actualización de ruta.
+
+## [1.43.12] - 2026-12-26
+
+- Concilia solicitudes por evidencia de su propia revisión, registra recolecta EXW y reutiliza evidencia operativa para transferencias.
+
+## [1.43.11] - 2026-12-26
+
+- Reconcilia revisiones aceptadas de forma idempotente y conserva la referencia vigente y el historial.
+
+## [1.43.9] - 2026-12-26
+
+## [1.43.10] - 2026-12-26
+
+- Usa la referencia comercial vigente, concilia costos totales y crea solicitudes independientes para cambios posteriores.
+
+- Relaciona los cargos aceptados con los registros operativos y cierra la revisión comercial sin alterar el flujo del trámite.
+
+## [1.43.8] - 2026-12-26
+
+- Distingue mediciones informativas de discrepancias tarifarias y concilia decisiones con los valores vigentes.
+
+## [1.43.7] - 2026-12-26
+
+- Valida decisiones contra los valores vigentes y la referencia comercial de la solicitud cuando cambió la revisión vinculada.
+
+## [1.43.6] - 2026-12-26
+
+- Concilia decisiones por valores equivalentes y actualiza la revisión de la QUO vinculada al IDTRA existente.
+
+## [1.43.5] - 2026-12-26
+
+- Actualiza la revisión comercial del IDTRA existente con una aceptación de Pricing y archiva el snapshot anterior.
+
+## [1.43.4] - 2026-12-26
+
+- Registra la revocación de diferencias autorizadas y las devoluciones. Vincula la recolecta verificada con su solicitud comercial activa.
+
 ## [1.43.3] - 2026-12-26
 
 - Procesa decisiones de discrepancia por valores exactos y concilia la revisión comercial aceptada con el IDTRA vigente.
@@ -5,10 +129,6 @@
 ## [1.43.2] - 2026-12-25
 
 - Admite la validación individual sin cambio de tarifa con conciliación auditada de Operations.
-
-## [1.43.1] - 2026-12-25
-
-- Revierte la Fase 7 en producción y restaura el comportamiento comercial y operativo de la versión anterior.
 
 ## [1.43.0] - 2026-12-25
 
@@ -38,6 +158,70 @@
 
 - Concilia discrepancias por campo contra el IDTRA vigente y conserva las validaciones, atribución e historial comercial.
 
+## [1.36.15] - 2026-12-25
+
+- Verifica en staging el operativo efectivo del relevo a Panamá y registra los motivos de las correcciones omitidas.
+
+## [1.36.14] - 2026-12-25
+
+- Diagnostica todo el inventario en modo de solo lectura antes de aplicar correcciones de rutas, checklists y asignaciones por versión.
+- Verifica auditoría, Outbox e invariantes de staging y conserva los expedientes que requieren revisión autorizada.
+
+## [1.36.13] - 2026-12-25
+
+- Expone la etapa y revisión del espacio operativo, junto con los permisos, operativos elegibles y bloqueos de transferencia.
+
+## [1.36.12] - 2026-12-25
+
+- Mantiene los permisos de ejecución por etapa activa y persiste el relevo a Finanzas junto al cierre operativo.
+- Comparte ETD y ETA con el responsable del tramo y publica las invalidaciones de realtime después de confirmar Inbox y checklists.
+
+## [1.36.11] - 2026-12-25
+
+- Comparte la resolución de rutas entre aperturas, vista previa y aprobación. Conserva los tramos verificados y la cobertura configurada por modalidad y país.
+- Registra la causa de la asignación pendiente y permite transferir aperturas manuales validadas sin cotización vinculada.
+
+## [1.36.10] - 2026-12-25
+
+- Asigna revisores y materializa checklists en la creación automática. Activa las rutas preparadas al validar la apertura o completar una apertura manual.
+- Comparte la proyección de responsabilidad entre listado, panel y expediente. Persiste los relevos y la asignación receptora en una transacción.
+
+## [1.36.9] - 2026-12-25
+
+- Reusa el relevo efectivo de itinerarios Panamá y Costa Rica al adoptar etapas antiguas. Conserva el vínculo original de los tramos y la identidad de las etapas terminadas.
+- Resuelve códigos históricos de Incoterm en Config y reconoce el tramo regional directo con puntos comerciales verificados.
+
+## [1.36.8] - 2026-12-25
+
+- Resuelve referencias históricas con códigos y etiquetas normalizadas inequívocas de Config. Unifica la conciliación autenticada y de staging y conserva etapas futuras con identidad física verificada.
+- Envía roles de ubicación en el formato requerido por Config durante Aperturas y verifica la segunda pasada después de las publicaciones.
+
+## [1.36.7] - 2026-12-25
+
+- Reconcilia expedientes históricos con evidencia comercial anterior al contrato v1 y conserva la identidad de las etapas con progreso compatible.
+- Prepara el corredor CIF con recepción en destino y mantiene la activación sujeta a Aperturas.
+
+## [1.36.6] - 2026-12-25
+
+- Concilia equipos, operativos y rutas de todos los expedientes activos con el motor. Conserva el historial, protege el progreso y emite una matriz verificable en staging.
+
+## [1.36.5] - 2026-12-25
+
+- La ruta operativa comparte identidad, versión y recursos con las etapas del expediente. Tránsito, Origen, HUB y Destino usan sus recursos autorizados y la recuperación registra los casos que requieren revisión.
+
+## [1.36.4] - 2026-12-24
+
+- Persiste el plan operativo desde Aperturas y recalcula el alcance al aprobar. Conserva asignaciones y etapas ejecutadas durante la revisión.
+- Cubre la persistencia de Tránsito, HUB Panamá y Destino Costa Rica en una apertura CIF FCL con flete externo.
+
+## [1.36.3] - 2026-12-24
+
+- Unifica el despacho y el relevo operativo con el plan de ruta, la elegibilidad y la carga laboral. Agrega recuperación auditada de asignaciones automáticas incompatibles sin actividad y diagnóstico en staging.
+
+## [1.36.2] - 2026-12-24
+
+- Aperturas manuales y automáticas usan el mismo plan operativo. CIF/CFR separa seguimiento y contratación. Persiste los responsables y el checklist de las etapas aplicables.
+
 ## [1.36.1] - 2026-12-24 (PATCH; Fase 5)
 
 - Habilitación opt-in exclusivamente staging, allowlist de la migración aditiva de ejecución, diagnóstico PostgreSQL de solo lectura y regresión que verifica preservación de etapas y asignaciones históricas. No se habilita el piloto relacional ni se reescriben snapshots.
@@ -54,7 +238,7 @@
 
 - Motor puro de alcance operativo basado en el snapshot comercial; identifica etapas aplicables, límites, cobertura y datos pendientes de revisión. No activa el flujo ni modifica expedientes.
 
-## [1.33.0] - 2026-12-24 (DHOLE 7.34.0; alcance implementado; seguimiento pendiente)
+## [1.33.0] - 2026-12-24 (DHOLE 7.34.0; candidato incompleto)
 
 - Estado transversal Validación de gerencia en todas las etapas y modalidades; solicitud/resolución autorizadas, revisión independiente por instancia, evidencias, auditoría, outbox y filtro ACL sin sobrescribir avances logísticos o financieros.
 - Catálogo de filtro oficial por responsabilidad y selección de la etapa del equipo consultado sin depender de los estados observados en la página.
@@ -104,18 +288,21 @@
 - Expose authorized stage note access and safe route summary. Add PostgreSQL regressions for cross-case, cross-company and cross-stage denial.
 - Candidate remains gated on complete operational parity, CI and staging; no schema migration.
 
+## [1.29.1] - 2026-12-23 (PATCH P0; candidato)
 
-## [1.29.1] - 2026-12-24 (PATCH P0; candidato master DHOLE 7.30.2)
+- Corrige la regresión de promoción 7.29.9/7.30.0 que exigía dimensiones en master, elimina la condición del checklist aéreo, conserva volumen manual con dimensiones ausentes o parciales y separa el formulario de mercancías de la tabla DH. Caso ENTREPISO: 2 bultos, 2368 KG, 10.35 CBM. CI y reproducción autenticada pendientes; sin Pricing, Dynamics, F10 ni migración relacional.
 
-- Backport selectivo del PR #438: confirmación sin dimensiones, incluso parciales; volumen manual, checklist y transferencia. Conserva persistencia JSONB, sin proyecciones ni migraciones relacionales. QA autenticada y CI del candidato master requeridos.
+## [1.29.0] - 2026-12-23 (MINOR; candidato)
 
-## [1.29.0] - 2026-12-23 (MINOR)
+- Incorpora ETD inicial y ETA final al listado de trámites, con filtros inclusivos combinables, ordenamiento servidor y paginación PostgreSQL. Reutiliza componentes DH y la actualización realtime existente. Sin cambios de permisos, Pricing, Dynamics, F10 ni migración relacional.
 
-- Incorpora ETD inicial y ETA final al listado de trámites, filtros inclusivos combinables, ordenamiento y paginación PostgreSQL, componentes DH y realtime. CI y staging aprobados; comprobación autenticada en pantalla pendiente y expresamente dispensada para producción. Excluye Pricing, Dynamics, F10 y migración relacional fallida.
+## [1.28.7] - 2026-12-23 (PATCH P0; candidato)
 
-## [1.28.7] - 2026-12-23 (PATCH P0)
+- Confirma la reserva QUO ↔ IDTRA en ambos servicios, reintentos idempotentes y diagnóstico específico de conflictos. Caso real QUO-00000-001025 / IDTRA13107 pendiente de validación autenticada. Sin Dynamics, F10 ni migración relacional.
 
-- Promoción selectiva del hotfix de reserva y aceptación QUO ↔ IDTRA; confirmación durable en ambos servicios, reintentos idempotentes y motivo de rechazo. CI y staging aprobados; prueba autenticada del caso FERHER pendiente. Excluye cambios independientes de dimensiones, Dynamics, F10 y migración relacional.
+## [1.28.6] - 2026-12-23 (PATCH P0; candidato)
+
+- Dimensiones de mercancías opcionales e independientes del volumen manual; cálculo automático solo con medidas y unidad completas. Conserva permisos, auditoría y realtime. CI y staging pendientes; sin Dynamics, F10 ni migración relacional.
 
 ## [1.28.5] - 2026-12-23 (PATCH P0; candidato)
 
@@ -129,13 +316,13 @@
 
 - Aviso de arribo opcional, no bloqueante; revisión de Origen coherente con la confirmación registrada y reparación idempotente del checklist. Regresión de transferencia sin aviso, sin alterar permisos ni historial. CI y staging obligatorios.
 
-## [1.28.2] - 2026-12-23 (PATCH P0; CI y staging aprobados, promoción condicionada al CI de master)
+## [1.28.2] - 2026-12-23 (candidato P0, CI/staging pendientes)
 
 - Corrige la clasificación de cotizaciones Air-LCL: QUO-00000-001013 / IDTRA999.13066. Conserva el snapshot y exige evidencia independiente para LCL histórico; sin reparación masiva, Dynamics ni F10.
 
-## [1.28.1] - 2026-12-23 (PATCH; promoción condicionada a CI y staging)
+## [1.28.1] - 2026-12-23 (borrador, no integrar)
 
-- Seguimiento manual compatible con evidencia auditada; propiedad de entrega nacional final y transferencia sin esperar el tramo terrestre de Destino; códigos de bloqueo explícitos. Incluye revisión de Origen, evidencia de arribo e idempotencia de la transferencia.
+- Seguimiento manual compatible con evidencia auditada; propiedad de entrega nacional final y transferencia sin esperar el tramo terrestre de Destino; códigos de bloqueo explícitos. Validación CI/staging pendiente.
 
 ## [1.28.0] - 2026-12-23 (candidato CI/staging)
 
@@ -153,31 +340,57 @@
 
 - Avanza a BOOKING_READY al guardar un número de booking válido en Origen, sin exigir fechas ni Shipping Order; conserva estados superiores, validaciones documentales, auditoría y Outbox transaccionales.
 
-## [1.27.2] - 2026-12-23 (candidato de producción)
+## [1.27.2] - 2026-12-23 (borrador, no integrar)
 
-- Separa navegación de Origen/Tránsito de la mera lectura del expediente. Verifica responsabilidad por etapa en consultas protegidas de Origen; preserva roles globales autorizados. Añade regresión PostgreSQL validada por CI. No modifica esquema ni Dynamics. Release coordinado 7.28.2 sujeto a staging.
+- Separa navegación de Origen/Tránsito de la mera lectura del expediente. Verifica responsabilidad por etapa en consultas protegidas de Origen; preserva roles globales autorizados. Añade regresión PostgreSQL pendiente de CI. No modifica esquema ni Dynamics. Release coordinado 7.28.2 pendiente de completar.
 - Habilita planificación de la ruta compartida mediante scope explícito y asignación activa; mantiene autorización de movimientos reales por tramo. Resuelve POE histórico mediante catálogo si falta país persistido. Reconcilia checklist tras guardar estimaciones en la misma transacción.
 - Permite rectificar planes HUB no ejecutados y no vinculados conservando IDs; actualiza estimaciones compartidas con ACL explícita y recalcula checklist según evidencia persistida y propietario regional.
-
 
 ## [1.27.1] - 2026-12-22 (candidato)
 
 - PATCH del release 7.28.0: permite exclusivamente la migración aditiva de asociación HUB en staging, bloquea cualquier otra pendiente, verifica FK/columnas y ejecuta diagnóstico de solo lectura IDTRA13110.
 
-## [1.27.0] - 2026-12-22 (candidato)
+## [1.27.0] - 2026-12-22 (borrador, no integrar)
 
-- Protege las mutaciones de planificación de Origen después del traspaso, añade resumen autorizado de tramos de Tránsito y clasificación diagnóstica de rutas HUB estándar. 
+- Protege las mutaciones de planificación de Origen después del traspaso, añade resumen autorizado de tramos de Tránsito y clasificación diagnóstica de rutas HUB estándar. Pendientes rectificación auditada, generación/persistencia de asociaciones por tramo, ejecución HUB y validaciones.
 - Valida la secuencia de nuevos itinerarios FCL/LCL/LTL, persiste el consolidado de cada tramo con FK y referencia histórica, aplica permisos por etapa y revisiones optimistas, audita y emite evento. Protege también la asociación de Origen al expediente después del traspaso. Prueba de integración de asociación aprobada.
-- Rectificación POL documentada por Jefe Operaciones/SuperAdmin, mismo país y terminal verificados, conserva actuals y referencias, activa conciliación comercial. Transferencia regional encadenada por arribo real y servicio aprobado, cierra únicamente la etapa propietaria y activa la siguiente. CI Operations verde: 488 unitarias y 172 integración.
+- Rectificación POL documentada por Jefe Operaciones/SuperAdmin, mismo país y terminal verificados, conserva actuals y referencias, activa conciliación comercial. Transferencia regional encadenada por arribo real y servicio aprobado, cierra únicamente la etapa propietaria y activa la siguiente. CI pendiente del nuevo candidato.
 
-## [1.26.5] - 2026-12-22 (candidato master, hotfix QUO exclusivamente)
+## [1.26.5] - 2026-12-22 (candidato)
 
-- Corrige la presencia de QUO confirmadas (ACCEPTED y LINKED), múltiples asociaciones vigentes, búsqueda y reconciliación realtime del listado. Sin migraciones, cambios comerciales, permisos, Dynamics ni F10. Conserva permisos y ejecución por propietario.
+- Corrige la presencia de QUO confirmadas (ACCEPTED y LINKED), múltiples asociaciones vigentes, búsqueda y reconciliación realtime del listado. Sin migraciones, cambios comerciales, permisos, Dynamics ni F10. CI y staging pendientes.
 
+## [1.26.4] - 2026-12-22 (candidato)
 
-## [1.26.4] - 2026-12-22 (candidato master, filtros exclusivamente)
+- Filtros de trámites por Status operativo vigente, operativo responsable y vínculo QUO vigente. Respeta el alcance autorizado, la paginación y reconciliación realtime. CI y staging pendientes.
 
-- Promoción selectiva de los filtros de trámites por Status vigente, operativo y QUO. Se excluyen los cambios de arquitectura y migraciones relacionales de develop. CI y despliegue de producción pendientes.
+## [1.26.3] - 2026-12-22 (candidato exclusivo staging)
+
+- Normaliza los campos históricos de Aperturas observados en 109 expedientes de staging: servicios y selecciones ordenadas, referencias compartidas, campos de cuenta y cronograma, documentos de soporte y condiciones unitarias de equipo. Conserva tipos, presencia, orden y duplicados; las formas no reconocidas siguen bloqueando conciliación. JSONB y fuentes operativas intactas.
+
+## [1.26.2] - 2026-12-22 (staging exclusivamente)
+
+- Migración directa con conexiones adicionales permitidas sin terminarlas; pg_dump y hashes comparten snapshot exportado, y la transacción comprueba ese respaldo bajo bloqueos de escrituras antes de migrar. Si la fuente cambia, se detiene sin alterar los JSONB.
+
+## [1.26.1] - 2026-12-22 (staging exclusivamente)
+
+- Compatibilidad directa con PostgreSQL 16 y 17 (DholeSystem staging declara 17); verifica versión real, identidad y respaldo antes de EF. Pruebas en ambas versiones. No cambia PostgreSQL, Dynamics ni producción.
+
+## [1.26.0] - 2026-12-22 (piloto, no promover)
+
+- Preparación de persistencia relacional de mercancías: esquema aditivo, proyección transaccional deshabilitada por defecto, backfill manual y conciliación exacta; JSONB permanece como fuente de verdad. CI, restauración histórica y coordinación pendientes.
+
+- Incremento Aperturas/Origen: proyección tipada de encabezado, rutas, participantes, facturas, equipos y puntos; preserva representaciones históricas y marca fragmentos pendientes de normalizar. No activar ni promover.
+
+- Incremento Tránsito: observaciones, revisión de Origen y llegada/ETA legadas en tablas tipadas por etapa, conciliación exacta y cuarentena; pruebas de carrera entre backfill y escritor, y consistencia de representación numérica de Aperturas. Sin activación.
+
+- Incremento Destino, itinerarios y pesos: proyecciones por alcance y por tramo, campos comunes, unidades, impuestos, perfil configurable y pesos ordenados; proyección deshabilitada, backfill explícito y conciliación. Sin activación.
+
+- Incremento borradores editables: HBL, documentos terrestres, líneas y revisión OCR, metadata del borrador manual con residual explícito. Mantiene evidencia original e identidades.
+
+- Piloto de lectura EF Core de mercancías con flag deshabilitado, comparación exacta y retorno a fuente legada ante discrepancia. Adaptador preparatorio de Aperturas.
+
+- Proyección tipada de evidencia de discrepancias comerciales; 34 modelos EF de consulta, lectura tipada de mercancías con paridad exacta, y gate de integridad de copia restaurada. Sin activación.
 
 ## [1.25.0] - 2026-12-22 (candidato)
 

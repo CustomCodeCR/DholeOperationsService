@@ -1,5 +1,6 @@
 using System.Data;
 using System.Text.Json;
+using Dhole.Operations.Application.Cases;
 using Dhole.Operations.Domain.Models;
 using Dhole.Operations.Domain.Services;
 using Dhole.Operations.Persistence.Audit;
@@ -12,16 +13,18 @@ namespace Dhole.Operations.Persistence.Cases;
 public static class OperationsAutomaticAperturePool
 {
     public static async Task<bool> TryAssignAsync(OperationsDbContext db, Guid caseId,
-        Func<Guid, CancellationToken, Task<bool>> eligible, CancellationToken ct,
-        Func<Guid, string?>? emailForUser = null)
+        IOperationsAssignmentEligibility eligibility, CancellationToken ct, IOperationsRouteCountryResolver? locations = null)
     {
         var company = await db.Cases.AsNoTracking().Where(c => c.Id == caseId)
             .Select(c => (Guid?)c.CompanyId).SingleOrDefaultAsync(ct);
         if (!company.HasValue) return false;
-        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+        await using var tx = db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct) : null;
         var key = "apertures-pool:" + company.Value.ToString("N");
         await db.Database.ExecuteSqlInterpolatedAsync(
             $"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0));", ct);
+        var caseKey = "operations-collaboration:" + caseId.ToString("N");
+        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({caseKey}, 0));", ct);
         var decisionKey = "apertures-decision:" + caseId.ToString("N");
         await db.Database.ExecuteSqlInterpolatedAsync(
             $"SELECT pg_advisory_xact_lock(hashtextextended({decisionKey}, 0));", ct);
@@ -40,14 +43,12 @@ public static class OperationsAutomaticAperturePool
         var approved = existing.FirstOrDefault(v => v.Status == "APPROVED");
         if (approved is not null && existing.All(v => v.Status is "APPROVED" or "PENDING"))
         {
-            var origin = await db.CaseStages.SingleOrDefaultAsync(s => s.CaseId == caseId &&
-                s.DepartmentCode == "COORDINACION_ORIGEN", ct);
-            if (origin is null)
-            {
-                origin = new OperationsCaseStage { CaseId = caseId,
-                    DepartmentCode = "COORDINACION_ORIGEN", Status = "PENDING" };
-                db.CaseStages.Add(origin);
-            }
+            if (locations is null) return false;
+            var routing = await OperationsOpeningRouting.ResolveAsync(db, operation,
+                locations.ResolveRoutingLocationsAsync, ct, historical: true,
+                resolveIncoterms: locations.ResolveRoutingIncotermsAsync);
+            var routingError = await OperationsRoutingExecutionStore.StartOpeningAsync(db, operation, routing, approved.UserId, ct, eligibility);
+            if (routingError is not null) return false;
             await db.ApertureValidations.Where(v => v.CaseStageId == stage.Id && v.Status == "PENDING" &&
                 v.ReviewedAtUtc == null && v.Comment == null).ExecuteDeleteAsync(ct);
             stage.Status = "COMPLETED";
@@ -59,54 +60,24 @@ public static class OperationsAutomaticAperturePool
             OperationsAuditWriter.Case(db, caseId, stage.Id, approved.UserId,
                 "operations.aperture.validation.policy-reconciled",
                 existing.Select(v => new { v.Id, v.Slot, v.UserId, v.Status }).ToArray(),
-                new { approved.Id, requiredReviewers = 1, originStageId = origin.Id, source = "SingleReviewPolicy" });
+                new { approved.Id, requiredReviewers = 1, source = "SingleReviewPolicy" });
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.validated.v1",
-                JsonSerializer.Serialize(new { caseId, stageId = stage.Id, originStageId = origin.Id,
+                JsonSerializer.Serialize(new { caseId, stageId = stage.Id,
                     actorId = approved.UserId, operation.CompanyId, version = operation.Version })));
             await db.SaveChangesAsync(ct);
-            await tx.CommitAsync(ct);
+            await OperationsChecklistSynchronizer.ReconcileAsync(db, caseId, ct);
+            await db.SaveChangesAsync(ct);
+            if (tx is not null) await tx.CommitAsync(ct);
             return true;
         }
         if (existing.Length != 0 && !legacyPair) return false;
-        var rules = await db.AssignmentRules.AsNoTracking().Where(r => r.IsActive &&
-            r.Team.IsActive && r.Team.CompanyId == operation.CompanyId && r.DepartmentCode == "APERTURAS" &&
-            (r.ModalityCode == null || r.ModalityCode == operation.ModalityCode) &&
-            (r.OriginCountryCode == null || r.OriginCountryCode == operation.OriginCountryCode) &&
-            (r.DestinationCountryCode == null || r.DestinationCountryCode == operation.DestinationCountryCode))
-            .Select(r => new { r.TeamId, r.Priority }).ToArrayAsync(ct);
-        var teamIds = rules.Select(r => r.TeamId).Distinct().ToArray();
-        var teamsQuery = db.Teams.AsNoTracking().Include(t => t.Members).Where(t =>
-            t.IsActive && t.CompanyId == operation.CompanyId && t.DepartmentCode == "APERTURAS");
-        if (stage.TeamId.HasValue) teamsQuery = teamsQuery.Where(t => t.Id == stage.TeamId.Value);
-        else if (teamIds.Length > 0) teamsQuery = teamsQuery.Where(t => teamIds.Contains(t.Id));
-        // A deliberately inactive or nonmatching configured rule must not silently become a wildcard.
-        else if (await db.AssignmentRules.AnyAsync(r => r.Team.CompanyId == operation.CompanyId &&
-            r.DepartmentCode == "APERTURAS", ct)) return false;
-        var teams = await teamsQuery.ToArrayAsync(ct);
-        var workloads = await db.ApertureValidations.AsNoTracking()
-            .Where(v => v.Status == "PENDING" && v.CaseStage.Case.CompanyId == operation.CompanyId &&
-                v.CaseStage.Status == "PENDING_VALIDATION" && v.CaseStage.Case.Status == "PENDING_VALIDATION" &&
-                v.CaseStageId != stage.Id && !db.ApertureValidations.Any(previous => previous.CaseStageId == v.CaseStageId && previous.Status == "PENDING" && previous.Slot < v.Slot))
-            .GroupBy(v => v.UserId).Select(gr => new { UserId = gr.Key,
-                Points = gr.Sum(v => v.CaseStage.Case.ComplexityPoints) })
-            .ToDictionaryAsync(x => x.UserId, x => x.Points, ct);
-        var stageWorkloads = await db.StageAssignments.AsNoTracking()
-            .Where(v => v.ReleasedAtUtc == null && v.CaseStage.Case.CompanyId == operation.CompanyId &&
-                v.CaseStage.Case.Status != "CANCELLED" &&
-                v.CaseStage.Status != "COMPLETED" && v.CaseStage.Status != "SKIPPED")
-            .GroupBy(v => v.UserId).Select(gr => new { UserId = gr.Key, Points = gr.Sum(v => v.AssignedPoints) })
-            .ToDictionaryAsync(x => x.UserId, x => x.Points, ct);
-        var candidates = teams.SelectMany(team => team.Members
-            .Where(member => member.IsAvailable && member.CapacityPoints > 0)
-            .Select(member => new AperturePoolMember(team.Id, member.UserId, member.CapacityPoints,
-                workloads.GetValueOrDefault(member.UserId) + stageWorkloads.GetValueOrDefault(member.UserId),
-                rules.Where(r => r.TeamId == team.Id).Select(r => r.Priority).DefaultIfEmpty(0).Max()))).ToList();
-        AperturePoolMember? selected;
-        while ((selected = OperationsDualPoolScoring.SelectSingle(candidates, operation.ComplexityPoints)) is not null)
+        string? emailAddress = null;
+        var selected = await SelectReviewerAsync(db, operation, stage.TeamId, async (userId, token) =>
         {
-            if (await eligible(selected.UserId, ct)) break;
-            candidates.RemoveAll(x => x.UserId == selected.UserId);
-        }
+            var reviewer = await eligibility.GetRecipientAsync(userId, token);
+            emailAddress = reviewer?.Email;
+            return reviewer?.CanReviewAperturas == true;
+        }, ct);
         if (selected is null) return false;
         var selectedTeam = selected.TeamId;
         var selectedUser = selected.UserId;
@@ -143,10 +114,10 @@ public static class OperationsAutomaticAperturePool
         {
             db.OutboxMessages.Add(OperationsOutboxFactory.CreateOpeningAssignedNotification(
                 caseId, operation.Idtra, assignment.Id, selectedUser));
-            if (System.Net.Mail.MailAddress.TryCreate(emailForUser?.Invoke(selectedUser), out var email))
+            if (System.Net.Mail.MailAddress.TryCreate(emailAddress, out var email))
                 db.OutboxMessages.Add(OperationsOutboxFactory.CreateOpeningAssignedNotification(
                     caseId, operation.Idtra, assignment.Id, selectedUser, email.Address));
-            else if (emailForUser is not null)
+            else
                 OperationsAuditWriter.Case(db, caseId, stage.Id, operation.CreatedBy,
                     "operations.aperture.notification.email.unavailable", null, new { userId = selectedUser });
         }
@@ -155,7 +126,51 @@ public static class OperationsAutomaticAperturePool
         // the existing durable backfill also repairs previously missed openings.
         await OperationsChecklistSynchronizer.ReconcileAsync(db, caseId, ct);
         await db.SaveChangesAsync(ct);
-        await tx.CommitAsync(ct);
+        if (tx is not null) await tx.CommitAsync(ct);
         return true;
+    }
+
+    public static async Task<AperturePoolMember?> SelectReviewerAsync(OperationsDbContext db, OperationsCase operation,
+        Guid? teamId, Func<Guid, CancellationToken, Task<bool>> eligible, CancellationToken ct)
+    {
+        var rules = await db.AssignmentRules.AsNoTracking().Where(r => r.IsActive &&
+            r.Team.IsActive && r.Team.CompanyId == operation.CompanyId && r.DepartmentCode == "APERTURAS" &&
+            (r.ModalityCode == null || r.ModalityCode == operation.ModalityCode) &&
+            (r.OriginCountryCode == null || r.OriginCountryCode == operation.OriginCountryCode) &&
+            (r.DestinationCountryCode == null || r.DestinationCountryCode == operation.DestinationCountryCode))
+            .Select(r => new { r.TeamId, r.Priority }).ToArrayAsync(ct);
+        var teamIds = rules.Select(r => r.TeamId).Distinct().ToArray();
+        var teamsQuery = db.Teams.AsNoTracking().Include(t => t.Members).Where(t =>
+            t.IsActive && t.CompanyId == operation.CompanyId && t.DepartmentCode == "APERTURAS");
+        if (teamId.HasValue) teamsQuery = teamsQuery.Where(t => t.Id == teamId.Value);
+        else if (teamIds.Length > 0) teamsQuery = teamsQuery.Where(t => teamIds.Contains(t.Id));
+        // A deliberately inactive or nonmatching configured rule must not silently become a wildcard.
+        else if (await db.AssignmentRules.AnyAsync(r => r.Team.CompanyId == operation.CompanyId &&
+            r.DepartmentCode == "APERTURAS", ct)) return null;
+        var teams = await teamsQuery.ToArrayAsync(ct);
+        var workloads = await db.ApertureValidations.AsNoTracking()
+            .Where(v => v.Status == "PENDING" && v.CaseStage.Case.CompanyId == operation.CompanyId &&
+                v.CaseStage.Status == "PENDING_VALIDATION" && v.CaseStage.Case.Status == "PENDING_VALIDATION" &&
+                !db.ApertureValidations.Any(previous => previous.CaseStageId == v.CaseStageId && previous.Status == "PENDING" && previous.Slot < v.Slot))
+            .GroupBy(v => v.UserId).Select(gr => new { UserId = gr.Key,
+                Points = gr.Sum(v => v.CaseStage.Case.ComplexityPoints) })
+            .ToDictionaryAsync(x => x.UserId, x => x.Points, ct);
+        var stageWorkloads = await db.StageAssignments.AsNoTracking()
+            .Where(v => v.ReleasedAtUtc == null && v.CaseStage.Case.CompanyId == operation.CompanyId &&
+                v.CaseStage.Case.Status != "CANCELLED" &&
+                v.CaseStage.Status != "COMPLETED" && v.CaseStage.Status != "SKIPPED")
+            .GroupBy(v => v.UserId).Select(gr => new { UserId = gr.Key, Points = gr.Sum(v => v.AssignedPoints) })
+            .ToDictionaryAsync(x => x.UserId, x => x.Points, ct);
+        var candidates = teams.SelectMany(team => team.Members
+            .Where(member => member.IsAvailable && member.CapacityPoints > 0)
+            .Select(member => new AperturePoolMember(team.Id, member.UserId, member.CapacityPoints,
+                workloads.GetValueOrDefault(member.UserId) + stageWorkloads.GetValueOrDefault(member.UserId),
+                rules.Where(r => r.TeamId == team.Id).Select(r => r.Priority).DefaultIfEmpty(0).Max()))).ToList();
+        while (OperationsDualPoolScoring.SelectSingle(candidates, operation.ComplexityPoints) is { } selected)
+        {
+            if (await eligible(selected.UserId, ct)) return selected;
+            candidates.RemoveAll(x => x.UserId == selected.UserId);
+        }
+        return null;
     }
 }

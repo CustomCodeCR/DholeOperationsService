@@ -1,0 +1,12 @@
+# Transit tracking shadow — candidate only
+
+Source: OperationsTransitTrackingPolicy.cs records TransitTracking, TransitObservation and TransitOriginReview, default System.Text.Json PascalCase. OperationsTransitTrackingEndpoints writes the JSON on the stage, deduplicates by RequestId, updates legacy ETA/arrival and validates fingerprint review. A case can have separate origin/transit stage rows; retain stage UUID and ordering. No transfer, checklist, route, API, ACL, document or legacy ETA behavior changes. Existing itinerary legs remain authoritative for leg schedules.
+
+- operations_stage_transit_details: typed legacy arrival/ETA and evidence keyed by original stage.
+- operations_stage_transit_observations: ordered events per stage, original RequestId/ActorId UUID, status, location, kind, detail, reference, timestamp and optional next update/legacy ETA. Composite stage/request key does not assume global uniqueness. No regenerated IDs.
+- operations_stage_transit_origin_review: fingerprint, reviewer UUID, reason and review time. No fingerprint recalculation, no review authorization change.
+- Original timestamp string and timestamptz both retained, check constraint prevents divergence. Presence metadata distinguishes omitted vs explicit null. Original source column is never changed by migration.
+- Unknown properties, invalid types or UUIDs, duplicate request IDs and incompatible shapes are quarantined as unmodified payload and marked blocked, not discarded. Source remains authoritative.
+- Settings dual_write=false by default, backfill explicit UUID batches with row lock. SQL NULL distinguished from JSON null. Reconciliation compares full reconstructed JSONB, detects stale shadows, requires zero unresolved blocked/pending/stale records for rollout.
+- Rollback: disable trigger projection using settings, retain legacy reads and shadow evidence; EF Down prohibited. No public sync/backfill grants; validate actual runtime DB owner/roles and apply least privilege before activating. No migration in staging or production.
+- Isolated PostgreSQL test verifies observations, optional keys, original timestamp offset and typed instant, duplicate request IDs, unknown fields, SQL NULL, transaction rollback and replay. Opening pilot adds two-session source-row lock test and numeric wire consistency constraint. Historical DB restore, throughput, grants, destination scope design and read cutover remain pending.

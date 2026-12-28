@@ -163,7 +163,7 @@ public static class OperationsOutboxFactory
     }
 
     public static OutboxMessage CreateQuoteDiscrepancyReview(OperationsCase operation, OperationsQuoteDiscrepancyReview review,
-        OperationsAcceptedQuoteSnapshot? snapshot = null)
+        OperationsAcceptedQuoteSnapshot? snapshot = null, Guid? supersededPickupRequestId = null, bool manualSubmission = false, bool respondsToCorrection = false, bool preserveWork = false)
     {
         if (operation.Id != review.CaseId) throw new ArgumentException("Review belongs to another case.");
         return Create("operations.pricing-review.requested.v1", JsonSerializer.Serialize(new
@@ -173,7 +173,8 @@ public static class OperationsOutboxFactory
             requestedBy = review.RequestedBy, requestedAtUtc = review.RequestedAtUtc,
             quoteId = review.QuoteId, acceptedOptionId = review.AcceptedOptionId,
             preferredPricingStep = PreferredPricingStep(review.DifferencesJson),
-            evidenceJson = QuoteReviewEvidence(review, snapshot)
+            version = operation.Version, costOnly = PreferredPricingStep(review.DifferencesJson) == 7,
+            evidenceJson = QuoteReviewEvidence(review, snapshot), supersededPickupRequestId, manualSubmission, respondsToCorrection, preserveWork
         }), review.Id.ToString("D"));
     }
 
@@ -259,7 +260,10 @@ public static class OperationsOutboxFactory
         var assigned = await db.StageAssignments.AsNoTracking()
             .Where(a => a.CaseStage.CaseId == operation.Id && a.CaseStage.Case.CompanyId == operation.CompanyId &&
                 a.ReleasedAtUtc == null && a.CaseStage.Status != "COMPLETED" && a.CaseStage.Status != "SKIPPED")
-            .Select(a => a.UserId).Distinct().ToArrayAsync(ct);
+            .Select(a => a.UserId)
+            .Union(db.RoutingExecutionStages.AsNoTracking().Where(s => s.CaseId == operation.Id && s.AssigneeId != null &&
+                (s.Status == "READY" || s.Status == "IN_PROGRESS")).Select(s => s.AssigneeId!.Value))
+            .ToArrayAsync(ct);
         foreach (var recipient in assigned.Append(operation.ExecutiveUserId).Where(x => x != Guid.Empty).Distinct())
         {
             db.OutboxMessages.Add(Create(NotificationRequested, JsonSerializer.Serialize(new

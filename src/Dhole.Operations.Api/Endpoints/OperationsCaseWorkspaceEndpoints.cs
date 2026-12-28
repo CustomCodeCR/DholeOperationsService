@@ -68,6 +68,14 @@ public static class OperationsCaseWorkspaceEndpoints
         return true;
     }
 
+    internal static IQueryable<OperationsCaseStage> OriginStages(OperationsDbContext db, Guid caseId, Guid? stageId)
+    {
+        return stageId is Guid instance
+            ? db.RoutingExecutionStages.Where(s => s.Id == instance && s.CaseId == caseId &&
+                s.Kind == "ORIGIN" && s.DepartmentCode == "COORDINACION_ORIGEN" && s.Status != "SUPERSEDED")
+            : db.CaseStages.Where(s => s.CaseId == caseId && s.DepartmentCode == "COORDINACION_ORIGEN");
+    }
+
     private static readonly string[] DepartmentTabs =
     [
         "APERTURAS", "COORDINACION_ORIGEN", "DOCUMENTACION", "TRANSITO", "PANAMA", "COSTA_RICA", "FINANZAS"
@@ -90,7 +98,12 @@ public static class OperationsCaseWorkspaceEndpoints
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null) return Results.Forbid();
             if (!await access.CanReadAsync(id, http.User, ct))
-                return Results.Ok(new { caseId = id, tabs = new[] { new { code = "DOCUMENTACION", accessLevel = await access.CanWorkDocumentationAsync(id, http.User, ct) ? "EDITABLE" : "READ_ONLY" } } });
+            {
+                var stageId = await db.CaseStages.AsNoTracking().Where(s => s.CaseId == id && s.DepartmentCode == "DOCUMENTACION" &&
+                    s.Status != "SKIPPED" && s.Status != "CANCELLED").Select(s => (Guid?)s.Id).SingleOrDefaultAsync(ct);
+                return Results.Ok(new { caseId = id, tabs = new[] { new { code = "DOCUMENTACION", stageId,
+                    accessLevel = await access.CanWorkDocumentationAsync(id, http.User, ct) ? "EDITABLE" : "READ_ONLY" } } });
+            }
             var operation = await db.Cases.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct);
             if (operation is null) return Results.NotFound();
             var directNonMaritime = OperationsTransportOwnership.Transport(operation) is ("ROAD" or "AIR") &&
@@ -158,7 +171,9 @@ public static class OperationsCaseWorkspaceEndpoints
                         await access.CanEditAssignedStageAsync(owner.Id, http.User, ct);
                     level = DepartmentNavigationLevel(OperationsCaseAccess.IsSystemAdministrator(http.User), canReadOwner, canEditOwner);
                 }
-                tabs.Add(new { code, accessLevel = level, ownerDepartment = code == "TRANSITO" && directNonMaritime ? "COORDINACION_ORIGEN" : code });
+                var ownerDepartment = code == "TRANSITO" && directNonMaritime ? "COORDINACION_ORIGEN" : code;
+                var stageId = ownerDepartment == code ? stage?.Id : stages.FirstOrDefault(s => s.DepartmentCode == ownerDepartment && s.Status != "SKIPPED")?.Id;
+                tabs.Add(new { code, accessLevel = level, ownerDepartment, stageId = level is "EDITABLE" or "READ_ONLY" ? stageId : null });
             }
             return Results.Ok(new { caseId = id, tabs, canEditGeneral =
                 await access.CanEditGeneralCaseAsync(id, http.User, ct) &&
@@ -298,15 +313,23 @@ public static class OperationsCaseWorkspaceEndpoints
             Guid id, HttpContext http, OperationsCaseAccess access,
             OperationsDbContext db, Dhole.Operations.Api.Integrations.OperationsAssignedUserLabels labels, CancellationToken ct) =>
         {
+            await using var snapshot = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
             if (!await access.CanReadCaseNavigationAsync(id, http.User, "dhole.operations.cases.view-workspace", ct)) return Results.Forbid();
             var documentOnly = !await access.CanReadAsync(id, http.User, ct);
-            var stages = await db.CaseStages.AsNoTracking()
-                .Where(s => s.CaseId == id && (!documentOnly || s.DepartmentCode == "DOCUMENTACION")).Select(s => new
+            var visibleRoutingIds = new List<Guid>();
+            if (!documentOnly)
+                foreach (var routingStage in await db.RoutingExecutionStages.AsNoTracking()
+                    .Where(s => s.CaseId == id && s.Status != "SUPERSEDED").ToArrayAsync(ct))
+                    if (await access.CanAccessRoutingStageAsync(routingStage, http.User, false, ct))
+                        visibleRoutingIds.Add(routingStage.Id);
+            var stages = await db.StageInstances.AsNoTracking()
+                .Where(s => s.CaseId == id && (!documentOnly || s.DepartmentCode == "DOCUMENTACION") &&
+                    (!(s is OperationsRoutingExecutionStage) || visibleRoutingIds.Contains(s.Id))).Select(s => new
                 {
                     s.Id, s.DepartmentCode, s.Status, s.TeamId,
                     TeamName = db.Teams.Where(t => t.Id == s.TeamId)
                         .Select(t => t.Name).FirstOrDefault(),
-                    AssignedUserId = db.StageAssignments.Where(a =>
+                    AssignedUserId = s is OperationsRoutingExecutionStage ? ((OperationsRoutingExecutionStage)s).AssigneeId : db.StageAssignments.Where(a =>
                         a.CaseStageId == s.Id && a.ReleasedAtUtc == null)
                         .Select(a => (Guid?)a.UserId).FirstOrDefault() ??
                         db.ApertureValidations.Where(v => v.CaseStageId == s.Id && v.Status == "PENDING")
@@ -333,7 +356,9 @@ public static class OperationsCaseWorkspaceEndpoints
                     q.Status, q.IsPrimary, q.SnapshotVersion, q.LinkedAtUtc })
                 .ToArrayAsync(ct);
             var milestones = await db.CaseMilestones.AsNoTracking()
-                .Where(m => m.CaseId == id && !documentOnly).OrderBy(m => m.PlannedAtUtc)
+                .Where(m => m.CaseId == id && !documentOnly && (m.CaseStageId == null ||
+                    !db.RoutingExecutionStages.Any(s => s.Id == m.CaseStageId) ||
+                    visibleRoutingIds.Contains(m.CaseStageId.Value))).OrderBy(m => m.PlannedAtUtc)
                 .Select(m => new { m.Id, m.CaseStageId, m.MilestoneCode, m.Title,
                     m.Status, m.PlannedAtUtc, m.ActualAtUtc }).ToArrayAsync(ct);
             var taskPermissions = await OperationsCollaborationEndpoints.Permissions(id,http,access,db,ct);
@@ -355,16 +380,16 @@ public static class OperationsCaseWorkspaceEndpoints
                 .OrderByDescending(x => x.CommercialRevision)
                 .Select(x => new { x.SnapshotJson, x.RecoveredDocumentStorageIds }).FirstOrDefaultAsync(ct);
             var snapshotJson = acceptedSnapshot?.SnapshotJson;
-            var commercialData = documentOnly ? null : OperationsCommercialSnapshotReader.Summary(await db.Cases.AnyAsync(c => c.Id == id && c.SourceQuoteId.HasValue, ct) ? snapshotJson : null);
+            var commercialReference = documentOnly ? null : await OperationsCostRevisionReference.LoadAsync(db, id, ct);
+            var commercialData = OperationsCommercialSnapshotReader.Summary(commercialReference?.SnapshotJson);
+            var cargoOperation = documentOnly ? null : await db.Cases.AsNoTracking().SingleOrDefaultAsync(c => c.Id == id, ct);
+            var cargoTotals = cargoOperation is null ? null : OperationsCargoDetailEndpoints.ConfirmedTotals(cargoOperation);
             var quoteDocumentStorageIds = OperationsQuoteDocumentReferences.Read(snapshotJson)
                 .Concat(acceptedSnapshot?.RecoveredDocumentStorageIds ?? []).Distinct().ToArray();
-            var people = await labels.ReadAsync(validators.Select(v => v.UserId)
-                .Concat(stages.Where(s => s.AssignedUserId.HasValue).Select(s => s.AssignedUserId!.Value))
-                .Concat(stages.SelectMany(s => s.SupervisorUserIds)), ct);
             // Related IDTRAs share a confirmed QUO, customer and company.
             // Apply the same visibility predicate as list, REST and SignalR.
             var currentCase = await db.Cases.AsNoTracking().Where(c => c.Id == id)
-                .Select(c => new { c.CompanyId, c.AccountId, c.SourceQuoteId }).SingleAsync(ct);
+                .Select(c => new { c.CompanyId, c.AccountId, c.SourceQuoteId, c.Version }).SingleAsync(ct);
             var currentQuoteLinks = OperationsCaseListFilters.CurrentQuoteLinks(db);
             var quoteIds = await currentQuoteLinks.Where(q => q.CaseId == id && !documentOnly)
                 .Select(q => q.QuoteId).Distinct().ToArrayAsync(ct);
@@ -377,14 +402,35 @@ public static class OperationsCaseWorkspaceEndpoints
                 http.User, company)
                 .OrderBy(c => c.Idtra).Select(c => new { c.Id, c.Idtra, c.Status, c.ModalityCode })
                 .ToArrayAsync(ct);
-            var currentStageId = OperationsResponsibilityPolicy.Select(stages.Select(s =>
-                new OperationsResponsibilityPolicy.Stage(s.Id, s.DepartmentCode, s.Status, s.StartedAtUtc)));
+            var responsibility = documentOnly ? null : await OperationsCaseListFilters.Project(
+                db.Cases.AsNoTracking().Where(c => c.Id == id), db).SingleAsync(ct);
+            var currentStageId = stages.Any(s => s.Id == responsibility?.StageId) ? responsibility?.StageId : null;
+            var assignmentTeams = new Dictionary<Guid, object>();
+            if (!documentOnly && OperationsCaseAccess.HasScope(http.User, "operations.assignment.manage") &&
+                !await OperationsRoutingExecutionStore.OwnsExecutionAsync(db, id, ct))
+            {
+                var leadership = await access.IsCaseLeadershipAsync(id, http.User, ct);
+                var teamOptions = await db.Teams.AsNoTracking()
+                    .Where(t => t.CompanyId == currentCase.CompanyId && t.IsActive)
+                    .OrderBy(t => t.Name).Select(t => new { t.Id, t.Name, t.DepartmentCode }).ToArrayAsync(ct);
+                foreach (var stage in stages.Where(s => (s.Id == currentStageId || s.DepartmentCode == "COORDINACION_ORIGEN") &&
+                    s.DepartmentCode != "APERTURAS" && s.Status is ("READY" or "IN_PROGRESS")))
+                {
+                    if (!leadership && !await access.CanEditAssignedStageAsync(stage.Id, http.User, ct)) continue;
+                    assignmentTeams[stage.Id] = teamOptions.Where(t => t.DepartmentCode == stage.DepartmentCode &&
+                        !OperationsOriginRouting.IsLegacyTransitTeam(t.DepartmentCode, t.Name)).ToArray();
+                }
+            }
             var summaryLegs = await db.ItineraryLegs.AsNoTracking().Where(l => l.CaseId == id && l.Status != "CANCELLED" && !documentOnly)
                 .OrderBy(l => l.Sequence).Select(l => new { l.Id, l.Sequence, l.TransitStageId, l.DestinationStageId,
                     l.DestinationKind, l.FromLabel, l.ToLabel, l.Status, l.TransportCode, l.EstimatedDepartureAtUtc,
                     l.EstimatedArrivalAtUtc, l.EstimatedDepartureOffsetMinutes, l.EstimatedArrivalOffsetMinutes,
                     l.ActualDepartureAtUtc, l.ActualArrivalAtUtc }).ToArrayAsync(ct);
-            return Results.Ok(new { caseId = id, currentStageId, stages, summaryLegs, validators, quotes, milestones, tasks, commercialData, quoteDocumentStorageIds, people, relatedCases });
+            await snapshot.CommitAsync(ct);
+            var people = await labels.ReadAsync(validators.Select(v => v.UserId)
+                .Concat(stages.Where(s => s.AssignedUserId.HasValue).Select(s => s.AssignedUserId!.Value))
+                .Concat(stages.SelectMany(s => s.SupervisorUserIds)), ct);
+            return Results.Ok(new { caseId = id, caseVersion = currentCase.Version, currentStageId, stages, assignmentTeams, summaryLegs, validators, quotes, milestones, tasks, commercialData, cargoTotals, quoteDocumentStorageIds, people, relatedCases });
         });
 
         // Provisional read-only Origin cost contract. The legacy contract remains
@@ -730,9 +776,6 @@ public static class OperationsCaseWorkspaceEndpoints
                 if (outcome.Error is not null) return outcome.Error;
                 cargoChanged = outcome.Changed;
             }
-            var routingPlan = await db.RoutingExecutions.SingleOrDefaultAsync(r=>r.CaseId==id,ct);
-            if (routingPlan is not null && !await OperationsRoutingExecutionStore.CurrentAsync(db,operation,routingPlan,ct))
-                OperationsAuditWriter.Case(db,id,null,actor.Value,"operations.routing.review.required",null,new {routingPlan.Version,reason="ROUTING_INPUT_CHANGED"});
             await OperationsDiscrepancyDecisions.RecordChangesAsync(db, operation, actor.Value, "APERTURAS", null, null, http.User, ct);
             operation.Version++;
             operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
@@ -743,26 +786,40 @@ public static class OperationsCaseWorkspaceEndpoints
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
                 JsonSerializer.Serialize(new { caseId = id, version = operation.Version })));
             if (cargoChanged)
-                await OperationsCommercialReviewEndpoints.QueueActiveReviewChangesAsync(db, operation, actor.Value, http, ct);
-            if (cargoChanged)
                 db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.cargo.changed.v1",
                     JsonSerializer.Serialize(new { caseId = id, version = operation.Version })));
             try
             {
                 await db.SaveChangesAsync(ct);
-                if (await OperationsRoutingExecutionStore.HasPlanAsync(db, id, ct) &&
+                var routing = await OperationsOpeningRouting.ResolveAsync(db, itineraryCatalog, operation,
+                    http.Request.Headers.Authorization.ToString(), ct);
+                var activate = operation.ApertureType == "MANUAL" && operation.Status == "DRAFT" &&
+                    !routing.Plan.RequiresReview && OperationsOpeningDraftValidator.MissingFields(
+                        operation.ModalityCode, operation.OpeningDataJson, manualOpening: true).Length == 0;
+                string? routingError;
+                if (activate)
+                {
+                    var validation = await catalog.ValidateAsync(operation.OpeningDataJson, http.Request.Headers.Authorization.ToString(), ct);
+                    if (validation.ErrorCode is not null)
+                        return Results.Json(new { code = validation.ErrorCode, missingFields = validation.Fields }, statusCode: validation.StatusCode);
+                    var openingStage = await db.CaseStages.SingleAsync(s => s.CaseId == id && s.DepartmentCode == "APERTURAS", ct);
+                    openingStage.Status = "SKIPPED";
+                    openingStage.CompletedAtUtc = DateTimeOffset.UtcNow;
+                    openingStage.Version++;
+                    operation.Status = "OPEN";
+                    routingError = await OperationsRoutingExecutionStore.StartOpeningAsync(db, operation, routing,
+                        actor.Value, ct, http.RequestServices.GetRequiredService<IOperationsAssignmentEligibility>());
+                    if (routingError is null) await OperationsWorkflow2027Endpoints.Changed(db, operation, ct);
+                }
+                else if (await OperationsRoutingExecutionStore.HasPlanAsync(db, id, ct) && !routing.Plan.RequiresReview &&
                     OperationsRoutingExecutionPolicy.ModificationChangesRoute(operation, before.OpeningDataJson,
                         before.ModalityCode, before.OriginCountryCode, before.DestinationCountryCode))
-                {
-                    var beforeOpening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(before.OpeningDataJson));
-                    var beforeTransport = OperationsOriginTransport.Normalize(beforeOpening["transportType"]?.ToString(), before.ModalityCode);
-                    var routing = await OperationsOpeningRouting.ResolveAsync(db, itineraryCatalog, operation,
-                        http.Request.Headers.Authorization.ToString(), ct, previousOpening: before.OpeningDataJson, previousTransport: beforeTransport);
-                    var error = await OperationsRoutingModification.ApplyAsync(db, operation, routing, actor.Value,
+                    routingError = await OperationsRoutingModification.ApplyAsync(db, operation, routing, actor.Value,
                         http.RequestServices.GetRequiredService<IOperationsAssignmentEligibility>(), ct);
-                    if (error is not null) return Results.Conflict(new { code = error, routing.Plan.ReviewReasons });
-                }
-                if (before.ModalityCode != operation.ModalityCode)
+                else
+                    routingError = await OperationsRoutingExecutionStore.SaveOpeningPlanAsync(db, operation, routing, actor.Value, ct);
+                if (routingError is not null) return Results.Conflict(new { code = routingError, routing.Plan.ReviewReasons });
+                if (activate || before.ModalityCode != operation.ModalityCode)
                 {
                     await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);
                     await db.SaveChangesAsync(ct);
@@ -779,16 +836,17 @@ public static class OperationsCaseWorkspaceEndpoints
 
         // Weight confirmation is stage-authorized and retains the quoted estimate.
         api.MapPost("/cases/{id:guid}/origin/actual-weight", async (
-            Guid id, ConfirmOriginWeightRequest input, HttpContext http,
+            Guid id, Guid? stageId, ConfirmOriginWeightRequest input, HttpContext http,
             OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
         {
             if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.origin.confirm-weight")) return Results.Forbid();
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null || !OperationsCaseAccess.HasScope(http.User, "operations.origin.update") ||
                 !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
+            await OperationsStageChecklistGate.LockAsync(db, id, ct);
             var operation = await db.Cases.SingleOrDefaultAsync(x => x.Id == id, ct);
-            var stage = await db.CaseStages.SingleOrDefaultAsync(x =>
-                x.CaseId == id && x.DepartmentCode == "COORDINACION_ORIGEN", ct);
+            var stage = await OriginStages(db, id, stageId).SingleOrDefaultAsync(ct);
             if (operation is null || stage is null) return Results.NotFound();
             if (operation.Status is "CANCELLED" or "COMPLETED" ||
                 stage.Status is not ("READY" or "IN_PROGRESS") ||
@@ -810,18 +868,19 @@ public static class OperationsCaseWorkspaceEndpoints
             OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.origin.weight.confirmed", before, after);
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
                 JsonSerializer.Serialize(new { caseId = id, stageId = stage.Id, version = operation.Version })));
-            try { await db.SaveChangesAsync(ct); }
+            try { await db.SaveChangesAsync(ct); await tx.CommitAsync(ct); }
             catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" }); }
             return Results.Ok(new { operation.Id, operation.Version, actualWeightKg = data["actualWeightKg"] });
         });
 
         api.MapGet("/cases/{id:guid}/edit-context", async (Guid id, HttpContext http,
-            OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
+            OperationsCaseAccess access, OperationsDbContext db, IConfiguration config, CancellationToken ct) =>
         {
             if (!await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
             var operation = await db.Cases.AsNoTracking().SingleOrDefaultAsync(c => c.Id == id, ct);
             if (operation is null) return Results.NotFound();
-            var data = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
+            var read = await OperationsRelationalRead.OpeningAsync(db,id,operation.Version,operation.OpeningDataJson,OperationsRelationalRead.Enabled(config,"Opening"),ct);
+            var data = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(read.Payload ?? operation.OpeningDataJson));
             var stages = await db.CaseStages.AsNoTracking().Where(s => s.CaseId == id)
                 .Select(s => new { s.Id, s.DepartmentCode, s.Status, s.TeamId }).ToArrayAsync(ct);
             var primary = await db.StageAssignments.AsNoTracking().Where(a => a.CaseStage.CaseId == id && a.ReleasedAtUtc == null)
@@ -848,12 +907,13 @@ public static class OperationsCaseWorkspaceEndpoints
         // Profile metadata and persisted estimated duration only. No new
         // document, carrier or party data is returned through this contract.
         api.MapGet("/cases/{id:guid}/origin/profile", async (
-            Guid id, HttpContext http, OperationsCaseAccess access,
+            Guid id, Guid? stageId, HttpContext http, OperationsCaseAccess access,
             OperationsDbContext db, IConfiguration configuration, CancellationToken ct) =>
         {
             if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.origin.view-profile")) return Results.Forbid();
             if (!OperationsCaseAccess.HasScope(http.User, "operations.origin.read") ||
-                !await access.CanReadTrackingStageAsync(id, "COORDINACION_ORIGEN", http.User, ct)) return Results.Forbid();
+                !(stageId is Guid instance ? await access.CanReadStageInstanceAsync(id, instance, http.User, ct) :
+                    await access.CanReadTrackingStageAsync(id, "COORDINACION_ORIGEN", http.User, ct))) return Results.Forbid();
             var admin = OperationsCaseAccess.IsSystemAdministrator(http.User);
             var company = admin ? null : await access.ResolveCompanyIdAsync(http.User, ct);
             var cases = db.Cases.AsNoTracking().Where(c => c.Id == id);
@@ -861,13 +921,13 @@ public static class OperationsCaseWorkspaceEndpoints
                 department: "COORDINACION_ORIGEN").AnyAsync(ct)) return Results.Forbid();
             var operation = await cases.SingleOrDefaultAsync(ct);
             if (operation is null) return Results.NotFound();
-            var stage = await db.CaseStages.AsNoTracking().SingleOrDefaultAsync(s =>
-                s.CaseId == id && s.DepartmentCode == "COORDINACION_ORIGEN", ct);
+            var stage = await OriginStages(db, id, stageId).AsNoTracking().SingleOrDefaultAsync(ct);
             if (stage is null) return Results.NotFound();
             var team = await db.Teams.AsNoTracking().SingleOrDefaultAsync(t =>
                 t.Id == stage.TeamId && t.CompanyId == operation.CompanyId &&
                 t.DepartmentCode == "COORDINACION_ORIGEN", ct);
-            var data = OperationsCargoMeasurements.Parse(operation.OpeningDataJson);
+            var read = await OperationsRelationalRead.OpeningAsync(db,id,operation.Version,operation.OpeningDataJson,OperationsRelationalRead.Enabled(configuration,"Opening"),ct);
+            var data = OperationsCargoMeasurements.Parse(read.Payload ?? operation.OpeningDataJson);
             var portIds = configuration.GetSection("Operations:OriginProfiles:CalderaCatalogIds")
                 .GetChildren().Select(x => x.Value?.Trim()).OfType<string>()
                 .Where(x => x.Length > 0).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -883,7 +943,7 @@ public static class OperationsCaseWorkspaceEndpoints
 
         // Operational dates and consolidation are controlled by the Origin stage.
         api.MapPost("/cases/{id:guid}/origin/planning", async (
-            Guid id, UpdateOriginPlanningRequest input, HttpContext http,
+            Guid id, Guid? stageId, UpdateOriginPlanningRequest input, HttpContext http,
             OperationsCaseAccess access, OperationsDbContext db, IConfiguration configuration, OperationsCrmAccountResolver crm, OperationsOpeningCatalogValidator catalog, OperationsItineraryCatalog itineraryCatalog, IOperationsAssignmentEligibility eligibility, IHttpClientFactory clients, CancellationToken ct) =>
         {
             var actor = OperationsCaseAccess.UserId(http.User);
@@ -902,7 +962,7 @@ public static class OperationsCaseWorkspaceEndpoints
             else if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.origin.edit-planning") ||
                 !OperationsCaseAccess.HasScope(http.User, "operations.origin.update")) return Results.Forbid();
             await using var tx = await db.Database.BeginTransactionAsync(ct);
-            // Assignment workers acquire this pool lock before reconciliation's case lock.
+            await OperationsStageChecklistGate.LockAsync(db, id, ct);
             var company = await db.Cases.AsNoTracking().Where(c => c.Id == id)
                 .Select(c => (Guid?)c.CompanyId).SingleOrDefaultAsync(ct);
             if (!company.HasValue) return Results.NotFound();
@@ -918,29 +978,21 @@ public static class OperationsCaseWorkspaceEndpoints
                 var assignmentLock = company.Value.ToString("N") + ":" + department;
                 await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({assignmentLock}, 0));", ct);
             }
-            await OperationsStageChecklistGate.LockAsync(db, id, ct);
             var operation = await db.Cases.SingleOrDefaultAsync(x => x.Id == id, ct);
-            var stage = await db.CaseStages.SingleOrDefaultAsync(x =>
-                x.CaseId == id && x.DepartmentCode == "COORDINACION_ORIGEN", ct);
-            if (operation is null) return Results.NotFound();
-            var dynamicStage = await OperationsRoutingExecutionStore.HasPlanAsync(db, id, ct);
-            // The production routing instances have separate storage. Use the existing case edit permission
-            // and opening audit anchor for shared facts, while routing-stage commands retain their ACL.
-            if (dynamicStage)
-            {
-                if (!input.GeneralEdit || input.AssignmentStageId.HasValue || input.OriginTeamId.HasValue ||
-                    input.OriginUserId.HasValue || input.RouteCorrectionReason is not null) return Results.Forbid();
-                stage ??= await db.CaseStages.SingleOrDefaultAsync(s => s.CaseId == id && s.DepartmentCode == "APERTURAS", ct);
-                var originCompleted = await db.RoutingExecutionStages.AnyAsync(s =>
-                    s.CaseId == id && s.Kind == "ORIGIN" && s.State == "COMPLETED", ct);
-                if (originCompleted && !OperationsCaseAccess.HasTransferredOriginCorrectionRole(http.User)) return Results.Forbid();
-            }
-            if (stage is null) return Results.NotFound();
+            var stage = await OriginStages(db, id, stageId).SingleOrDefaultAsync(ct);
+            if (input.GeneralEdit && (stage is null || stage.Status == "SKIPPED"))
+                stage = await db.RoutingExecutionStages.Where(s => s.CaseId == id && s.Status != "SUPERSEDED" &&
+                    (s.Kind == "ORIGIN" || s.Status == "READY" || s.Status == "IN_PROGRESS"))
+                    .OrderByDescending(s => s.Kind == "ORIGIN").ThenBy(s => s.Sequence).FirstOrDefaultAsync(ct) ?? stage;
+            if (operation is null || stage is null) return Results.NotFound();
             if (operation.Status is "CANCELLED" or "COMPLETED") return Results.Forbid();
+            var dynamicStage = stage is OperationsRoutingExecutionStage;
+            if (dynamicStage && (input.AssignmentStageId.HasValue || input.OriginTeamId.HasValue ||
+                input.OriginUserId.HasValue || input.RouteCorrectionReason is not null)) return Results.Forbid();
             // A persisted handoff is authoritative even if a legacy stage has
             // an inconsistent status. Do not rely on client flags or general
             // case-edit permission to rewrite transferred Origin information.
-            var originTransferred = stage.DepartmentCode == "COORDINACION_ORIGEN" && stage.Status == "COMPLETED" ||
+            var originTransferred = stage.Status == "COMPLETED" ||
                 await db.OriginTransfers.AnyAsync(t => t.CaseId == id && t.OriginStageId == stage.Id, ct);
             if (originTransferred && !OperationsCaseAccess.HasTransferredOriginCorrectionRole(http.User))
                 return Results.Forbid();
@@ -969,7 +1021,6 @@ public static class OperationsCaseWorkspaceEndpoints
                     http.Request.Headers.Authorization.ToString(), ct);
                 if (verified.ErrorCode is not null) return Results.Json(new { code = verified.ErrorCode }, statusCode: verified.StatusCode);
                 if (verified.CountryCode is null) return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_ROUTE_COUNTRY_UNVERIFIED" });
-                var previousOpening = operation.OpeningDataJson;
                 var correctionVersion = operation.Version;
                 var error = await OperationsPolCorrection.ApplyAsync(db, operation, stage, actor.Value,
                     correctedPol.Id, correctedPol.Code, correctedPol.Label, verified.CountryCode, correctionTransport,
@@ -977,8 +1028,6 @@ public static class OperationsCaseWorkspaceEndpoints
                 if (error is not null) return Results.Conflict(new { code = error });
                 if (operation.Version == correctionVersion) return Results.Ok(new { operation.Id, operation.Version });
                 await OperationsDiscrepancyDecisions.RecordChangesAsync(db, operation, actor.Value, stage.DepartmentCode, stage.Id, stage.TeamId, http.User, ct);
-                await OperationsCommercialReviewEndpoints.TryQueueRouteCommercialReviewAsync(operation, previousOpening,
-                    operation.ModalityCode, actor.Value, http, access, db, configuration, ct, operation.Version);
                 try
                 {
                     await db.SaveChangesAsync(ct);
@@ -990,6 +1039,14 @@ public static class OperationsCaseWorkspaceEndpoints
                 return Results.Ok(new { operation.Id, operation.Version });
             }
             var data = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
+            var operationalPickupEdit = input.Incoterm is null && (input.PickupLocations.HasValue || input.PickupServiceId.HasValue);
+            var pickupOnly = operationalPickupEdit && input == new UpdateOriginPlanningRequest(
+                input.ExpectedVersion, null, null, null, PickupLocations: input.PickupLocations,
+                PickupServiceId: input.PickupServiceId, GeneralEdit: input.GeneralEdit);
+            var pickupRoute = dynamicStage && operationalPickupEdit
+                ? await db.RoutingExecutions.SingleOrDefaultAsync(x => x.CaseId == id, ct) : null;
+            var pickupRouteWasCurrent = pickupRoute is not null &&
+                await OperationsRoutingExecutionStore.CurrentAsync(db, operation, pickupRoute, ct);
             var previousGcf = data["gcf"]?.ToString();
             var previousData = (JsonObject)data.DeepClone();
             var previousOrigin = operation.OriginCountryCode;
@@ -1214,9 +1271,14 @@ public static class OperationsCaseWorkspaceEndpoints
             }
             // EXW must include a physical collection point and a real catalog
             // service. Preserve an existing explicit pickup if the term changes away.
-            OperationsPricingReviewRequest? newPickupReview = null;
-            OperationsCaseServiceLine? newPickupService = null;
-            var exw = string.Equals(data["incotermName"]?.ToString() ?? data["incoterm"]?.ToString(), "EXW", StringComparison.OrdinalIgnoreCase);
+            Guid? authorizedPickupServiceId = null;
+            var exw = OperationsQuoteComparison.Term(JsonSerializer.SerializeToElement(data), null) == "EXW";
+            if (!exw && operationalPickupEdit)
+            {
+                var incoterms = await http.RequestServices.GetRequiredService<Dhole.Operations.Infrastructure.OperationsIncotermCatalog>()
+                    .ResolveRoutingAsync(ct, [data.ToJsonString()]);
+                exw = OperationsQuoteComparison.Term(JsonSerializer.SerializeToElement(data), incoterms) == "EXW";
+            }
             if (input.PickupLocations.HasValue || input.PickupServiceId.HasValue || (exw && input.Incoterm is not null))
             {
                 if (!exw) return Results.BadRequest(new { code = "OPERATIONS_EXW_PICKUP_NOT_APPLICABLE" });
@@ -1253,45 +1315,20 @@ public static class OperationsCaseWorkspaceEndpoints
                     {
                         CaseId = id, IdempotencyKey = Guid.NewGuid(), PricingServiceId = pickupId,
                         ServiceCode = verified.Code.Trim().ToUpperInvariant(), ServiceName = verified.Label.Trim(),
-                        CreatedBy = actor.Value, Source = "OPERATIONS_ADDED", RequiresPricingReview = true, ReviewStatus = "PENDING_PRICING"
+                        CreatedBy = actor.Value, Source = OperationsQuoteComparison.QuoteProposalSource,
+                        RequiresPricingReview = true, ReviewStatus = "PENDING_QUOTE"
                     };
-                    var alert = new OperationsCommercialAlert
-                    {
-                        CaseId = id, ServiceLineId = service.Id, Code = "UNQUOTED_SERVICE", Severity = "YELLOW",
-                        Status = "PENDING_PRICING", CreatedBy = actor.Value
-                    };
-                    var review = new OperationsPricingReviewRequest
-                    {
-                        CaseId = id, ServiceLineId = service.Id, QuoteId = operation.SourceQuoteId,
-                        AcceptedOptionId = operation.SourceQuoteOptionId,
-                        Reason = "Servicio de recolección requerido por cambio operativo a EXW.", RequestedBy = actor.Value
-                    };
-                    if (operation.SourceQuoteId.HasValue && operation.SourceQuoteOptionId.HasValue)
-                    {
-                        var commercialLock = "operations-quote-discrepancy:" + id.ToString("N");
-                        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({commercialLock}, 0));", ct);
-                        var activeId = await db.QuoteDiscrepancyReviews.AsNoTracking().Where(x => x.CaseId == id &&
-                            x.QuoteId == operation.SourceQuoteId && x.AcceptedOptionId == operation.SourceQuoteOptionId &&
-                            (x.Status == "PENDING_PRICING" || x.Status == "REVIEWING"))
-                            .OrderBy(x => x.RequestedAtUtc).Select(x => (Guid?)x.Id).FirstOrDefaultAsync(ct);
-                        if (activeId.HasValue && !await db.PricingReviewRequests.AnyAsync(x => x.Id == activeId, ct))
-                            review.Id = activeId.Value;
-                    }
                     db.CaseServiceLines.Add(service);
-                    db.CommercialAlerts.Add(alert);
-                    db.PricingReviewRequests.Add(review);
+                    await OperationsDiscrepancyDecisions.RecordServiceProposalAsync(db, service, stage, http.User,
+                        "Servicio de recolección requerido por cambio operativo a EXW.", ct);
                     OperationsCommercialReviewEndpoints.AppendOpeningService(data, pickupId, service.ServiceCode, service.ServiceName);
-                    await OperationsDiscrepancyDecisions.RecordChangesAsync(db, operation, actor.Value, stage.DepartmentCode, stage.Id, stage.TeamId, http.User, ct, data.ToJsonString());
-                    OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.pricing-review.requested", null,
-                        new { serviceId = service.Id, alertId = alert.Id, reviewId = review.Id, service.ServiceCode });
-                    // Route the request after all confirmed operational data has been persisted in the draft.
-                    newPickupReview = review;
-                    newPickupService = service;
-                    db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.discrepancy.detected.v1",
-                        JsonSerializer.Serialize(new { caseId = id, alertId = alert.Id, reviewRequestId = review.Id, severity = "YELLOW", version = operation.Version + 1 })));
+                    authorizedPickupServiceId = pickupId;
                 }
                 else if (pickupService.PricingServiceId is Guid existingPickupId)
+                {
                     OperationsCommercialReviewEndpoints.AppendOpeningService(data, existingPickupId, pickupService.ServiceCode, pickupService.ServiceName);
+                    authorizedPickupServiceId = existingPickupId;
+                }
                 data["requiresPickup"] = true;
                 OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.origin.pickup.updated", beforePickup,
                     new { address = data["pickupAddress"], locations = data["pickupLocations"], required = true });
@@ -1504,7 +1541,7 @@ public static class OperationsCaseWorkspaceEndpoints
                 OperationsAuditWriter.Case(db,id,stage.Id,actor.Value,"operations.origin.equipment-plan.updated",
                     previousData["equipmentUnits"],data["equipmentUnits"]);
             }
-            else if (!OperationsCargoDetail.PreservesEquipment(OperationsCargoDetail.Read(operation.CargoDetailJson),previousData,data))
+            else if (!pickupOnly && !OperationsCargoDetail.PreservesEquipment(OperationsCargoDetail.Read(operation.CargoDetailJson),previousData,data))
                 return Results.Conflict(new { code = "OPERATIONS_CARGO_DETAIL_EQUIPMENT_REVIEW_REQUIRED" });
             var cargoChanged = false;
             if (input.Cargo is not null)
@@ -1514,6 +1551,15 @@ public static class OperationsCaseWorkspaceEndpoints
                     actor.Value,data,http,db,access,catalog,clients,configuration,ct);
                 if (outcome.Error is not null) return outcome.Error;
                 cargoChanged = outcome.Changed;
+            }
+            if (pickupOnly)
+            {
+                // The origin editor also normalizes legacy cargo and route data. A pickup-only save
+                // must persist only the fields it owns and cannot trigger a route replacement.
+                var pickupData = (JsonObject)previousData.DeepClone();
+                foreach (var field in new[] { "pickupAddress", "pickupLocations", "requiresPickup", "services", "serviceSelections" })
+                    if (data.TryGetPropertyValue(field, out var value)) pickupData[field] = value?.DeepClone();
+                data = pickupData;
             }
             OperationsConsolidationTransportProjection.PreserveInheritedOrigin(data, previousData);
             operation.OpeningDataJson = data.ToJsonString();
@@ -1525,11 +1571,6 @@ public static class OperationsCaseWorkspaceEndpoints
             }
             await OperationsDiscrepancyDecisions.RecordChangesAsync(db, operation, actor.Value, stage.DepartmentCode, stage.Id, stage.TeamId, http.User, ct,
                 reason: input.RouteCorrectionReason);
-            if (newPickupReview is null && (classificationChanged || input.Route is { Count: > 0 } || input.Incoterm is not null || input.OperationType is not null ||
-                input.CarrierId.HasValue || input.AgentId.HasValue || input.Airline is not null || input.Equipment is not null || input.Cargo?.Equipment is not null ||
-                input.OriginDetails?.Keys.Any(k => k is "carrier" or "roadCarrier" or "airlineId") == true))
-                await OperationsCommercialReviewEndpoints.TryQueueRouteCommercialReviewAsync(operation, previousData.ToJsonString(),
-                    previousModality, actor.Value, http, access, db, configuration, ct);
             var coverageChanged = previousModality != operation.ModalityCode || currentShipment != shipment ||
                 currentTransport != transportType || previousOrigin != operation.OriginCountryCode ||
                 previousDestination != operation.DestinationCountryCode ||
@@ -1561,7 +1602,7 @@ public static class OperationsCaseWorkspaceEndpoints
             string? teamResult = null;
             try
             {
-                if (!dynamicStage) teamResult = await OperationsRouteEditCoordinator.ReconcileAsync(db, operation, stage, actor.Value,
+                if (!dynamicStage && !pickupOnly) teamResult = await OperationsRouteEditCoordinator.ReconcileAsync(db, operation, stage, actor.Value,
                     previousDestination, coverageChanged, selectedOrigin, selectedOwner,
                     OperationsCaseAccess.HasScope(http.User, "operations.assignment.manage"), eligibility, ct);
             }
@@ -1574,20 +1615,10 @@ public static class OperationsCaseWorkspaceEndpoints
                     currentTransport, transportType, actor.Value, itineraryCatalog, http.Request.Headers.Authorization.ToString(), ct, dynamicStage);
                 if (itineraryError is not null) return Results.Conflict(new { code = itineraryError });
             }
-            if (newPickupReview is not null && newPickupService is not null &&
-                !await OperationsCommercialReviewEndpoints.TryQueueExwCommercialReviewAsync(
-                    operation, newPickupReview, http, access, db, configuration, ct))
-            {
-                // Preserve the legacy service decision when there is no safely attributable commercial comparison.
-                db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.pricing-review.requested.v1",
-                    JsonSerializer.Serialize(new { caseId = id, operation.Idtra, operation.CompanyId, reviewRequestId = newPickupReview.Id,
-                        serviceId = newPickupService.Id, newPickupService.ServiceCode, newPickupReview.Reason, requestedBy = actor.Value,
-                        requestedAtUtc = newPickupReview.RequestedAtUtc, quoteId = operation.SourceQuoteId, acceptedOptionId = operation.SourceQuoteOptionId })));
-            }
             // Synchronize only the Origin POL/POE boundaries in the same transaction.
             // Each later HUB leg retains its own estimates and actual timestamps.
-            var departureChanged = input.Etd is not null || !JsonNode.DeepEquals(previousData["etm"], data["etm"]);
-            var arrivalChanged = input.Eta is not null || !JsonNode.DeepEquals(previousData["eta"], data["eta"]);
+            var departureChanged = !JsonNode.DeepEquals(previousData["etm"], data["etm"]);
+            var arrivalChanged = !JsonNode.DeepEquals(previousData["eta"], data["eta"]);
             if (departureChanged || arrivalChanged)
             {
                 var itineraryLegs = await db.ItineraryLegs.Where(l => l.CaseId == id && l.Status != "CANCELLED").ToArrayAsync(ct);
@@ -1627,7 +1658,7 @@ public static class OperationsCaseWorkspaceEndpoints
                     new { airlineId = previousData["airlineId"], airline = previousData["airline"] },
                     new { airlineId = data["airlineId"], airline = data["airline"] });
             var bookingReferenceSaved = input.BookingNumber is not null || input.OriginDetails?.ContainsKey("bookingNumber") == true;
-            if (!input.GeneralEdit && (bookingChanged || input.OriginDetails?.Keys.Any(key=>key is "bookingNumber" or "bookingConfirmedDate" or "terminalDeliveredAt") == true))
+            if (!dynamicStage && !input.GeneralEdit && (bookingChanged || input.OriginDetails?.Keys.Any(key=>key is "bookingNumber" or "bookingConfirmedDate" or "terminalDeliveredAt") == true))
                 await TryAdvanceBookingAsync(operation, actor.Value, db, false, ct, bookingReferenceSaved);
             OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.origin.planning.updated",
                 before, new { etd, eta, consolidation, po = data["clientPoReference"], invoice = data["invoiceReference"] });
@@ -1643,14 +1674,27 @@ public static class OperationsCaseWorkspaceEndpoints
             try
             {
                 await db.SaveChangesAsync(ct);
-                if (dynamicStage && OperationsRoutingExecutionPolicy.ModificationChangesRoute(operation,
-                    previousData.ToJsonString(), previousModality, previousOrigin, previousDestination))
+                // EXW collection details can change without replacing the authorized route or approving a new service.
+                var pickupDetailsOnly = exw && operationalPickupEdit;
+                if (dynamicStage && !pickupOnly && OperationsRoutingExecutionPolicy.ModificationChangesRoute(operation,
+                    previousData.ToJsonString(), previousModality, previousOrigin, previousDestination,
+                    pickupDetailsOnly, authorizedPickupServiceId))
                 {
                     var update = await OperationsOpeningRouting.ResolveAsync(db, itineraryCatalog, operation,
                         http.Request.Headers.Authorization.ToString(), ct,
                         previousOpening: previousData.ToJsonString(), previousTransport: currentTransport);
                     var routeError = await OperationsRoutingModification.ApplyAsync(db, operation, update, actor.Value, eligibility, ct);
                     if (routeError is not null) return Results.Conflict(new { code = routeError, update.Plan.ReviewReasons });
+                }
+                else if (pickupDetailsOnly && pickupRouteWasCurrent && pickupRoute is not null)
+                {
+                    var fingerprint = OperationsRoutingExecutionPolicy.Fingerprint(operation, pickupRoute.SnapshotId);
+                    if (pickupRoute.Fingerprint != fingerprint)
+                    {
+                        pickupRoute.Fingerprint = fingerprint;
+                        pickupRoute.Version++;
+                        await db.SaveChangesAsync(ct);
+                    }
                 }
                 if (coverageChanged || input.Route is { Count: > 0 } || input.Incoterm is not null || input.OriginTeamId.HasValue ||
                     OperationsMaritimeChecklistPolicy.Applies(operation.ModalityCode, data) || OperationsFtlChecklistPolicy.Applies(operation.ModalityCode, data) || OperationsAirChecklistPolicy.Applies(operation.ModalityCode, data))
@@ -1663,23 +1707,35 @@ public static class OperationsCaseWorkspaceEndpoints
                         await db.SaveChangesAsync(ct);
                     }
                 }
+                if (coverageChanged && stage.Status == "PENDING")
+                    await http.RequestServices.GetRequiredService<AssignStageHandler>().HandleAsync(
+                        new AssignStageCommand(id, stage.Id, actor.Value), ct);
+                if (!dynamicStage) await OperationsPreparationEndpoints.AssignQueuedReceiversAsync(id, http, db, ct);
                 await tx.CommitAsync(ct);
             }
             catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" }); }
-            if (!dynamicStage && coverageChanged && stage.Status == "PENDING")
-            {
-                await OperationsRouteEditCoordinator.AssignPendingOriginAsync(http, id, stage.Id, actor.Value, ct);
-                // The pool may have created another case revision after this transaction.
-                await db.Entry(operation).ReloadAsync(ct);
-            }
-            if (!dynamicStage) await OperationsPreparationEndpoints.AssignQueuedTransitAsync(id, http, ct);
             return Results.Ok(new { operation.Id, operation.Version });
+        }).AddEndpointFilter(async (context, next) =>
+        {
+            var result = await next(context);
+            if (result is IStatusCodeHttpResult { StatusCode: StatusCodes.Status409Conflict } &&
+                result is IValueHttpResult { Value: { } body })
+            {
+                var code = JsonSerializer.SerializeToElement(body);
+                if (code.TryGetProperty("code", out var reason))
+                    context.HttpContext.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("OperationsOriginPlanning")
+                        .LogWarning("Origin planning conflict {Code}: case {CaseId}, stage {StageId}, expected version {ExpectedVersion}",
+                            reason.GetString(), context.Arguments.OfType<Guid>().FirstOrDefault(),
+                            context.HttpContext.Request.Query["stageId"].ToString(),
+                            context.Arguments.OfType<UpdateOriginPlanningRequest>().Single().ExpectedVersion);
+            }
+            return result;
         });
 
         // Manual origin progression, not a claim of confirmed physical departure.
         // IN_TRANSIT is exclusively handled by evidence-backed departure confirmation.
         api.MapPost("/cases/{id:guid}/origin/progress", async (
-            Guid id, UpdateOriginStatusRequest input, HttpContext http,
+            Guid id, Guid? stageId, UpdateOriginStatusRequest input, HttpContext http,
             OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
         {
             if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.origin.edit-progress")) return Results.Forbid();
@@ -1687,9 +1743,10 @@ public static class OperationsCaseWorkspaceEndpoints
             if (actor is null ||
                 !OperationsCaseAccess.HasScope(http.User, "operations.origin.update") ||
                 !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
+            await OperationsStageChecklistGate.LockAsync(db, id, ct);
             var operation = await db.Cases.SingleOrDefaultAsync(x => x.Id == id, ct);
-            var stage = await db.CaseStages.SingleOrDefaultAsync(x =>
-                x.CaseId == id && x.DepartmentCode == "COORDINACION_ORIGEN", ct);
+            var stage = await OriginStages(db, id, stageId).SingleOrDefaultAsync(ct);
             if (operation is null || stage is null) return Results.NotFound();
             if (operation.Status is "CANCELLED" or "COMPLETED" ||
                 stage.Status is not ("READY" or "IN_PROGRESS") ||
@@ -1702,7 +1759,7 @@ public static class OperationsCaseWorkspaceEndpoints
             if (!outcome.Changed) return Results.Ok(new { progress.StatusCode, progress.Version });
             operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
             operation.Version++;
-            try { await db.SaveChangesAsync(ct); }
+            try { await db.SaveChangesAsync(ct); await tx.CommitAsync(ct); }
             catch (DbUpdateConcurrencyException)
             {
                 return Results.Conflict(new { code = "ORIGIN_VERSION_CONFLICT" });

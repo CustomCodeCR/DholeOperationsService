@@ -24,10 +24,10 @@ public static class OperationsRoutingModification
             return "ROUTING_PLAN_REVIEW_REQUIRED";
 
         var previousPlan = JsonSerializer.Deserialize<DynamicRoutingPlan>(route.PlanJson)!;
-        var stages = await db.RoutingExecutionStages.Where(s => s.CaseId == operation.Id && s.State != "SUPERSEDED")
+        var stages = await db.RoutingExecutionStages.Where(s => s.CaseId == operation.Id && s.Status != "SUPERSEDED")
             .OrderBy(s => s.Sequence).ToArrayAsync(ct);
-        var completed = stages.TakeWhile(s => s.State == "COMPLETED").ToArray();
-        if (stages.Skip(completed.Length).Any(s => s.State == "COMPLETED") || plan.Stages.Length < completed.Length)
+        var completed = stages.TakeWhile(s => s.Status == "COMPLETED").ToArray();
+        if (stages.Skip(completed.Length).Any(s => s.Status == "COMPLETED") || plan.Stages.Length < completed.Length)
             return "ROUTING_EXECUTED_PREFIX_IMMUTABLE";
         var definitions = plan.Stages.ToArray();
         for (var index = 0; index < completed.Length; index++)
@@ -41,7 +41,7 @@ public static class OperationsRoutingModification
             definitions[index] = old;
         }
 
-        var active = stages.SingleOrDefault(s => s.State is "READY" or "IN_PROGRESS");
+        var active = stages.SingleOrDefault(s => s.Status is "READY" or "IN_PROGRESS");
         var retained = new Dictionary<Guid, OperationsRoutingExecutionStage>();
         foreach (var row in stages.Skip(completed.Length))
         {
@@ -51,24 +51,24 @@ public static class OperationsRoutingModification
                 ReadChecks(row).Any(c => c.ActualAt.HasValue))
                 return "ROUTING_EXECUTED_PREFIX_IMMUTABLE";
             if (definition is not null && row.Sequence == definition.Sequence && row.TeamId == definition.TeamId &&
-                row.Department == definition.Department && (row != active || isActive))
+                row.DepartmentCode == definition.Department && (row != active || isActive))
                 retained.Add(row.PlanStageId, row);
         }
         var protectedLegs = stages
-            .Where(s => s.State == "COMPLETED" || ReadChecks(s).Any(c => c.ActualAt.HasValue))
+            .Where(s => s.Status == "COMPLETED" || ReadChecks(s).Any(c => c.ActualAt.HasValue))
             .Select(s => JsonSerializer.Deserialize<DynamicRoutingStage>(s.PlanJson)?.LegId).OfType<Guid>().ToHashSet();
         if (!previousPlan.Segments.Where(s => protectedLegs.Contains(s.Id))
             .SequenceEqual(plan.Segments.Where(s => protectedLegs.Contains(s.Id))))
             return "ROUTING_EXECUTED_PREFIX_IMMUTABLE";
 
         object Describe(OperationsRoutingExecutionStage stage) =>
-            new { stage.Id, stage.PlanStageId, stage.Sequence, stage.Kind, stage.Department, stage.TeamId, stage.AssigneeId, stage.State };
+            new { stage.Id, stage.PlanStageId, stage.Sequence, stage.Kind, stage.DepartmentCode, stage.TeamId, stage.AssigneeId, stage.Status };
         var before = stages.Select(Describe).ToArray();
         var retired = stages.Skip(completed.Length).Where(s => !retained.ContainsKey(s.PlanStageId)).ToArray();
-        foreach (var row in retired) { row.State = "SUPERSEDED"; row.Version++; }
+        foreach (var row in retired) { row.Status = "SUPERSEDED"; row.Version++; }
         if (retired.Length > 0) await db.SaveChangesAsync(ct);
 
-        var changedTeams = retired.Select(s => s.TeamId).ToHashSet();
+        var changedTeams = retired.Select(s => s.TeamId).OfType<Guid>().ToHashSet();
         var now = DateTimeOffset.UtcNow;
         var live = new List<OperationsRoutingExecutionStage>(completed);
         for (var index = completed.Length; index < definitions.Length; index++)
@@ -82,9 +82,9 @@ public static class OperationsRoutingModification
             if (row is null)
             {
                 row = new OperationsRoutingExecutionStage { CaseId = operation.Id, PlanStageId = definition.Id,
-                    Sequence = definition.Sequence, Kind = definition.Kind, Department = definition.Department,
-                    TeamId = definition.TeamId!.Value };
-                db.RoutingExecutionStages.Add(row);
+                    Sequence = definition.Sequence, Kind = definition.Kind, DepartmentCode = definition.Department,
+                    TeamId = definition.TeamId };
+                db.Set<OperationsCaseStage>().Add(row);
             }
             var details = JsonSerializer.Serialize(definition);
             var checks = JsonSerializer.Serialize(OperationsRoutingExecutionPolicy.ReconcileChecklist(ReadChecks(row),
@@ -97,11 +97,11 @@ public static class OperationsRoutingModification
                 var assignee = row.AssigneeId;
                 if (row != active)
                 {
-                    row.State = "READY";
+                    row.Status = "READY";
                     row.StartedAtUtc = now;
                     changed = true;
                 }
-                row.AssigneeId = await OperationsRoutingExecutionStore.AssignOperatorAsync(db, operation, row, actor, eligibility, ct,
+                row.AssigneeId = await OperationsRoutingExecutionStore.AssignOperatorAsync(db, operation, row, eligibility, ct,
                         assignee ?? active?.AssigneeId);
                 changed |= row.AssigneeId != assignee;
             }
@@ -110,7 +110,7 @@ public static class OperationsRoutingModification
                 row.PlanJson = details;
                 row.ChecklistJson = checks;
                 if (!added) row.Version++;
-                changedTeams.Add(row.TeamId);
+                changedTeams.Add(row.TeamId!.Value);
             }
             live.Add(row);
         }
@@ -145,7 +145,7 @@ public static class OperationsRoutingModification
             m.Team.IsActive && m.Team.CompanyId == operation.CompanyId)
             .Select(m => new { m.UserId, m.IsSupervisor, m.RoleCode }).ToArrayAsync(ct);
         var recipients = supervisors.Where(m => m.IsSupervisor || OperationsTeamResponsibility.IsLeadership(m.RoleCode))
-            .Select(m => m.UserId).Concat(stages.Where(s => changedTeams.Contains(s.TeamId))
+            .Select(m => m.UserId).Concat(stages.Where(s => s.TeamId.HasValue && changedTeams.Contains(s.TeamId.Value))
                 .Select(s => s.AssigneeId).OfType<Guid>()).Distinct();
         foreach (var user in recipients)
         {

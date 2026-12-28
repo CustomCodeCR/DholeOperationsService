@@ -27,7 +27,7 @@ public static class OperationsAuditWriter
                 JsonSerializer.Serialize(new { teamId })));
     }
     public static void Case(OperationsDbContext db, Guid caseId, Guid? stageId,
-        Guid actor, string action, object? before, object? after)
+        Guid? actor, string action, object? before, object? after)
     {
         var eventId = Guid.NewGuid();
         var beforeJson = before is null ? null : JsonSerializer.Serialize(before);
@@ -49,7 +49,7 @@ public static class OperationsAuditWriter
     }
 
     private static void EnqueueAudit(OperationsDbContext db, Guid eventId, string entityType,
-        Guid entityId, Guid actor, string action, string? beforeJson, string? afterJson)
+        Guid entityId, Guid? actor, string action, string? beforeJson, string? afterJson)
     {
         // Matches DholeAuditLogsService RegisterAuditEventRequest.
         var data = new {

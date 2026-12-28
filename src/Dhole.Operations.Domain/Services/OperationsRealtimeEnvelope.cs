@@ -8,7 +8,7 @@ namespace Dhole.Operations.Domain.Services;
 /// source stream. This is not a business event parser or an authorization policy.</summary>
 public static class OperationsRealtimeEnvelope
 {
-    public sealed record Projection(Guid? CaseId, Guid? TeamId, long? Version, string Fingerprint, Guid? ScheduleId = null, Guid? InventoryId = null);
+    public sealed record Projection(Guid? CaseId, Guid? TeamId, long? Version, string Fingerprint, Guid? ScheduleId = null, Guid? InventoryId = null, bool CostOnly = false, bool CommercialOnly = false, Guid? CostLineId = null);
     public static string Fingerprint(string payload) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payload)));
 
@@ -56,7 +56,9 @@ public static class OperationsRealtimeEnvelope
             if (caseId is null && teamId is null && scheduleId is null && inventoryId is null) return null;
             long? version = (root.TryGetProperty("version", out var revision) || root.TryGetProperty("Version", out revision)) &&
                 revision.ValueKind == JsonValueKind.Number && revision.TryGetInt64(out var v) && v > 0 ? v : null;
-            return new(caseId, teamId, version, Fingerprint(payload), scheduleId, inventoryId);
+            var costOnly = root.TryGetProperty("costOnly", out var cost) && cost.ValueKind == JsonValueKind.True;
+            var commercialOnly = root.TryGetProperty("commercialOnly", out var commercial) && commercial.ValueKind == JsonValueKind.True;
+            return new(caseId, teamId, version, Fingerprint(payload), scheduleId, inventoryId, costOnly, commercialOnly, costOnly ? Id("costLineId") : null);
         }
         catch (JsonException) { return null; }
     }

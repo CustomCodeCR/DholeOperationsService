@@ -1,4 +1,5 @@
 using Dhole.Operations.Domain.Models;
+using Dhole.Operations.Persistence.Cases;
 using CustomCodeFramework.Messaging.Outbox;
 using CustomCodeFramework.Messaging.Inbox;
 using CustomCodeFramework.Postgres.EntityFramework.DbContexts;
@@ -13,6 +14,18 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
     // Read on each evaluation so reloadable configuration can restore the gate. Missing/invalid configuration fails closed.
     public bool BlockOperationalTransferForCommercialReview =>
         !bool.TryParse(configuration?["Operations:CommercialReconciliation:BlockOperationalTransfer"], out var block) || block;
+    internal Dictionary<Guid, long> ReadCostIdtraAssignments(Guid quoteOptionId)
+    {
+        var entries = configuration?.GetSection($"Operations:CostOwnership:Idtra:{quoteOptionId:D}").GetChildren() ?? [];
+        return entries.Select(item => (
+                LineId: Guid.TryParse(item.Key, out var lineId) ? lineId : Guid.Empty,
+                Owner: OperationsCaseStore.TryHistoricalNumber(item.Value?.Trim() ?? "", out var sequence) ? sequence : 0))
+            .Where(item => item.LineId != Guid.Empty)
+            .GroupBy(item => item.LineId)
+            .Where(group => group.Count() == 1 && group.Single().Owner > 0)
+            .ToDictionary(group => group.Key, group => group.Single().Owner);
+    }
+
     public DbSet<OutboxMessage> OutboxMessages => Set<OutboxMessage>();
     public DbSet<InboxMessage> InboxMessages => Set<InboxMessage>();
     public DbSet<OperationsConsolidationTransport> ConsolidationTransport => Set<OperationsConsolidationTransport>();
@@ -27,12 +40,15 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
     public DbSet<OperationsInventoryMovement> InventoryMovements => Set<OperationsInventoryMovement>();
     public DbSet<OperationsInventoryCount> InventoryCounts => Set<OperationsInventoryCount>();
     public DbSet<OperationsRoutingExecution> RoutingExecutions => Set<OperationsRoutingExecution>();
-    public DbSet<OperationsRoutingExecutionStage> RoutingExecutionStages => Set<OperationsRoutingExecutionStage>();
+    public IQueryable<OperationsRoutingExecutionStage> RoutingExecutionStages =>
+        Set<OperationsRoutingExecutionStage>();
+    public IQueryable<OperationsCaseStage> StageInstances =>
+        Set<OperationsCaseStage>().Where(s => s.Status != "SUPERSEDED");
     public DbSet<OperationsCase> Cases => Set<OperationsCase>();
     public DbSet<OperationsClosureApproval> ClosureApprovals => Set<OperationsClosureApproval>();
     public DbSet<OperationsManualOpeningDraft> ManualOpeningDrafts => Set<OperationsManualOpeningDraft>();
     public DbSet<OperationsCaseSequence> CaseSequences => Set<OperationsCaseSequence>();
-    public DbSet<OperationsCaseStage> CaseStages => Set<OperationsCaseStage>();
+    public IQueryable<OperationsCaseStage> CaseStages => Set<OperationsCaseStage>().Where(s => !(s is OperationsRoutingExecutionStage));
     public DbSet<OperationsTeam> Teams => Set<OperationsTeam>();
     public DbSet<OperationsCaseTeamAssociation> CaseTeamAssociations => Set<OperationsCaseTeamAssociation>();
     public DbSet<OperationsTeamMember> TeamMembers => Set<OperationsTeamMember>();
@@ -73,6 +89,7 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
         // Exact same framework mappings and message entities as DholeConfigService.
         m.HasDefaultSchema("operations");
         base.OnModelCreating(m);
+        Relational.OperationsRelationalReadMapping.Configure(m);
         m.ApplyConfiguration(new OutboxMessageConfiguration());
         m.ApplyConfiguration(new InboxMessageConfiguration());
         // Config inbox does not retain payloads. Operations needs payload for
@@ -298,20 +315,19 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
         });
         m.Entity<OperationsRoutingExecutionStage>(e =>
         {
-            e.ToTable("operations_routing_execution_stages");
-            e.HasKey(x => x.Id);
             e.Property(x => x.PlanJson).HasColumnType("jsonb");
             e.Property(x => x.ChecklistJson).HasColumnType("jsonb");
-            e.Property(x => x.Version).IsConcurrencyToken();
-            e.HasOne<OperationsRoutingExecution>().WithMany().HasForeignKey(x => x.CaseId).OnDelete(DeleteBehavior.Restrict);
-            e.HasOne<OperationsTeam>().WithMany().HasForeignKey(x => x.TeamId).OnDelete(DeleteBehavior.Restrict);
-            e.HasIndex(x => new { x.CaseId, x.Sequence }).IsUnique().HasFilter("state <> 'SUPERSEDED'").HasDatabaseName("ux_routing_stage_sequence_live");
-            e.HasIndex(x => new { x.TeamId, x.State }).HasDatabaseName("ix_routing_stage_owner");
-            e.HasIndex(x => x.TransferRequestId).IsUnique().HasFilter("transfer_request_id IS NOT NULL").HasDatabaseName("ux_routing_transfer_request");
+            e.HasIndex(x => new { x.CaseId, x.Sequence }).IsUnique()
+                .HasFilter("is_routing_stage AND status <> 'SUPERSEDED'").HasDatabaseName("ux_routing_stage_sequence_live");
+            e.HasIndex(x => x.TransferRequestId).IsUnique()
+                .HasFilter("transfer_request_id IS NOT NULL").HasDatabaseName("ux_routing_transfer_request");
         });
         m.Entity<OperationsCaseStage>(e =>
         {
             e.ToTable("operations_case_stages");
+            e.HasDiscriminator<bool>("IsRoutingStage").HasValue<OperationsCaseStage>(false)
+                .HasValue<OperationsRoutingExecutionStage>(true);
+            e.Property<bool>("IsRoutingStage").HasColumnName("is_routing_stage");
             e.Property(x => x.TransitTrackingJson).HasColumnType("jsonb");
             e.Property(x => x.DestinationCommonJson).HasColumnType("jsonb");
             e.Property(x => x.ManagementValidationPending).HasColumnName("management_validation_pending").HasDefaultValue(false);
@@ -321,7 +337,7 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
             e.Property(x => x.Version).IsConcurrencyToken();
             e.HasOne(x => x.Case).WithMany(x => x.Stages).HasForeignKey(x => x.CaseId).OnDelete(DeleteBehavior.Cascade);
             e.HasOne<OperationsTeam>().WithMany().HasForeignKey(x => x.TeamId).OnDelete(DeleteBehavior.Restrict);
-            e.HasIndex(x => new { x.CaseId, x.DepartmentCode }).IsUnique();
+            e.HasIndex(x => new { x.CaseId, x.DepartmentCode }).IsUnique().HasFilter("NOT is_routing_stage");
             e.HasIndex(x => new { x.DepartmentCode, x.Status });
         });
         m.Entity<OperationsTeam>(e =>
@@ -748,7 +764,8 @@ public sealed class OperationsDbContext(DbContextOptions<OperationsDbContext> op
         // Business entities use the established snake_case convention from Config.
         // Messaging columns are mapped by CustomCodeFramework configurations.
         foreach (var entity in m.Model.GetEntityTypes().Where(e =>
-            e.ClrType != typeof(OutboxMessage) && e.ClrType != typeof(InboxMessage)))
+            e.ClrType != typeof(OutboxMessage) && e.ClrType != typeof(InboxMessage) &&
+            e.ClrType.Namespace != typeof(Relational.RelationalCaseCargoDetails).Namespace))
             foreach (var property in entity.GetProperties())
                 property.SetColumnName(ToSnakeCase(property.Name));
     }

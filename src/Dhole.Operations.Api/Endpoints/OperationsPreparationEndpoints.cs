@@ -16,26 +16,27 @@ namespace Dhole.Operations.Api.Endpoints;
 /// <summary>First functional v1.2 backend slice. No carrier calls or human-account provisioning.</summary>
 public static class OperationsPreparationEndpoints
 {
-    // Use the persisted receipt actor and authorized pool; failures remain retryable by the worker.
-    internal static async Task AssignQueuedTransitAsync(Guid id, HttpContext http, CancellationToken ct)
+    internal static async Task AssignQueuedReceiversAsync(Guid id, HttpContext http, OperationsDbContext db, CancellationToken ct)
     {
-        try
-        {
-            using var scope = http.RequestServices.CreateScope();
-            var assignmentDb = scope.ServiceProvider.GetRequiredService<OperationsDbContext>();
-            var pending = await (from stage in assignmentDb.CaseStages.AsNoTracking()
-                join entry in assignmentDb.CaseAuditEntries.AsNoTracking() on (Guid?)stage.Id equals entry.CaseStageId
-                where stage.CaseId == id && entry.CaseId == id && stage.DepartmentCode == "TRANSITO" && stage.Status == "PENDING" && stage.Case.Status == "ACTIVE" && entry.ActorUserId != null &&
-                    (entry.ActionCode == "operations.origin.fcl.transit.queued" || entry.ActionCode == "operations.origin.lcl.transit.queued" || entry.ActionCode == "operations.origin.road.transit.queued" || entry.ActionCode == "operations.origin.air.transit.queued")
-                orderby entry.OccurredAtUtc descending
-                select new { StageId = stage.Id, Actor = entry.ActorUserId!.Value }).FirstOrDefaultAsync(ct);
-            if (pending is not null)
-                await scope.ServiceProvider.GetRequiredService<AssignStageHandler>().HandleAsync(new AssignStageCommand(id, pending.StageId, pending.Actor), ct);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            http.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("OperationsTransitAssignment").LogError(ex, "Immediate Transit assignment failed for case {CaseId}", id);
-        }
+        var pending = await db.CaseStages.AsNoTracking()
+            .Where(stage => stage.CaseId == id && stage.Status == "PENDING" &&
+                !db.StageAssignments.Any(a => a.CaseStageId == stage.Id && a.ReleasedAtUtc == null))
+            .OrderBy(stage => stage.DepartmentCode).ThenBy(stage => stage.Id)
+            .Select(stage => new
+            {
+                stage.Id,
+                Actor = db.CaseAuditEntries.Where(entry => entry.CaseId == id && stage.Id == entry.CaseStageId &&
+                    entry.ActorUserId != null && (entry.ActionCode == "operations.workflow.stage.queued" ||
+                    entry.ActionCode == "operations.origin.fcl.transit.queued" || entry.ActionCode == "operations.origin.lcl.transit.queued" ||
+                    entry.ActionCode == "operations.origin.road.transit.queued" || entry.ActionCode == "operations.origin.air.transit.queued"))
+                    .OrderByDescending(entry => entry.OccurredAtUtc).ThenByDescending(entry => entry.Id)
+                    .Select(entry => entry.ActorUserId).FirstOrDefault()
+            })
+            .Where(stage => stage.Actor != null && stage.Actor != Guid.Empty).ToArrayAsync(ct);
+        if (pending.Length == 0) return;
+        var handler = http.RequestServices.GetRequiredService<AssignStageHandler>();
+        foreach (var stage in pending)
+            await handler.HandleAsync(new AssignStageCommand(id, stage.Id, stage.Actor!.Value), ct);
     }
 
     public sealed record NewCarrierConnection(Guid CompanyId, string CarrierCode, string Environment, Guid? SrmProviderId);
@@ -162,13 +163,13 @@ public static class OperationsPreparationEndpoints
                 enabled = false, lastSuccessfulSyncAt = (DateTimeOffset?)null, manualWorkflowUnchanged = true });
         });
 
-        api.MapGet("/cases/{id:guid}/origin/progress", async (Guid id, HttpContext http,
+        api.MapGet("/cases/{id:guid}/origin/progress", async (Guid id, Guid? stageId, HttpContext http,
             OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
         {
             if (!OperationsCaseAccess.HasScope(http.User, "operations.origin.read") ||
-                !await access.CanReadTrackingStageAsync(id, "COORDINACION_ORIGEN", http.User, ct)) return Results.Forbid();
-            var stage = await db.CaseStages.AsNoTracking()
-                .Where(x => x.CaseId == id && x.DepartmentCode == "COORDINACION_ORIGEN")
+                !(stageId is Guid instance ? await access.CanReadStageInstanceAsync(id, instance, http.User, ct) :
+                    await access.CanReadTrackingStageAsync(id, "COORDINACION_ORIGEN", http.User, ct))) return Results.Forbid();
+            var stage = await OperationsCaseWorkspaceEndpoints.OriginStages(db, id, stageId).AsNoTracking()
                 .Select(x => new { x.Id, x.Status, x.Version }).SingleOrDefaultAsync(ct);
             if (stage is null) return Results.NotFound();
             var progress = await db.OriginProgress.AsNoTracking()
@@ -176,13 +177,13 @@ public static class OperationsPreparationEndpoints
                 .Select(x => new { x.StatusCode, x.ActualDepartureAtUtc, x.DepartureSource,
                     x.EvidenceStorageFileId, x.Version }).SingleOrDefaultAsync(ct);
             return Results.Ok(new { caseId = id, stage, progress,
-                canConfirmDeparture = progress?.ActualDepartureAtUtc is null && await access.CanConfirmOriginDepartureAsync(stage.Id, http.User, ct),
+                canConfirmDeparture = stageId is null && progress?.ActualDepartureAtUtc is null && await access.CanConfirmOriginDepartureAsync(stage.Id, http.User, ct),
                 commercialBlockingEnabled = db.BlockOperationalTransferForCommercialReview });
         });
 
         api.MapPost("/cases/{id:guid}/origin/departure-confirmations", async (Guid id,
             ConfirmDeparture input, HttpContext http, OperationsCaseAccess access,
-            OperationsDbContext db, OperationsTransitionChecklist checklist, CancellationToken ct) =>
+            OperationsDbContext db, IConfiguration configuration, CancellationToken ct) =>
         {
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null || !OperationsCaseAccess.HasScope(http.User, "operations.origin.departure.confirm") ||
@@ -214,10 +215,10 @@ public static class OperationsPreparationEndpoints
             }
             if (actualAt == default || actualAt > DateTimeOffset.UtcNow || (!dateOnly && (!input.EvidenceStorageFileId.HasValue || input.EvidenceStorageFileId == Guid.Empty)))
                 return Results.BadRequest(new { code = "DEPARTURE_EVIDENCE_REQUIRED" });
-            // When the new workflow is enabled, departure evidence and transfer
-            // are separate commands. No legacy shortcut may complete the stage.
+            var routed = await OperationsRoutingExecutionStore.HasPlanAsync(db, id, ct);
+            var requireEvidence = configuration.GetValue<bool>("OperationsTransitions:Enabled") || routed || fcl;
             if (!await access.CanConfirmOriginDepartureAsync(stage.Id, http.User, ct)) return Results.Forbid();
-            if (!dateOnly && (checklist.EnforcementEnabled || fcl) &&
+            if (!dateOnly && requireEvidence &&
                 !await db.Documents.AsNoTracking().AnyAsync(d => d.Status != "REMOVED" && d.CaseId == id && d.OwnerStageId == stage.Id &&
                     d.AccessClass == OperationsDocumentPolicy.Operational && d.Status != "ANNULLED" &&
                     d.Versions.Any(v => v.StorageFileId == input.EvidenceStorageFileId &&
@@ -242,7 +243,7 @@ public static class OperationsPreparationEndpoints
             if (fcl && !OperationsFclChecklistPolicy.BookingReady(opening, DateTimeOffset.UtcNow,
                 OperationsFclChecklistPolicy.HasShippingOrder(await db.Documents.AsNoTracking().Where(d => d.Status != "REMOVED" && d.CaseId == id).ToArrayAsync(ct), stage.Id)))
                 return Results.Conflict(new { code = "OPERATIONS_BOOKING_REQUIRED" });
-            if (!checklist.EnforcementEnabled && !unifiedOrigin)
+            if (!routed && !unifiedOrigin)
             {
                 var checklistBlocked = await OperationsStageChecklistGate.CheckAsync(db, operation, stage, actor.Value, "ORIGIN_DEPARTURE", ct);
                 if (checklistBlocked is not null) return checklistBlocked;
@@ -259,14 +260,14 @@ public static class OperationsPreparationEndpoints
             progress.EvidenceStorageFileId = dateOnly ? null : input.EvidenceStorageFileId;
             progress.UpdatedAtUtc = DateTimeOffset.UtcNow;
             progress.Version++;
-            if (!checklist.EnforcementEnabled && !unifiedOrigin)
+            if (!routed && !unifiedOrigin)
             {
                 // Preserve the previous workflow until business approval and validation.
                 stage.Status = "COMPLETED";
                 stage.CompletedAtUtc = DateTimeOffset.UtcNow;
                 stage.Version++;
                 if (!await db.CaseStages.AnyAsync(x => x.CaseId == id && x.DepartmentCode == "TRANSITO", ct))
-                    db.CaseStages.Add(new OperationsCaseStage { CaseId = id, DepartmentCode = "TRANSITO", Status = "READY" });
+                    db.Set<OperationsCaseStage>().Add(new OperationsCaseStage { CaseId = id, DepartmentCode = "TRANSITO", Status = "READY" });
                 operation.Status = "ACTIVE";
             }
             operation.Version++;
@@ -289,8 +290,8 @@ public static class OperationsPreparationEndpoints
                     await db.SaveChangesAsync(ct);
                 }
             }
+            if (unifiedOrigin) await AssignQueuedReceiversAsync(id, http, db, ct);
             await tx.CommitAsync(ct);
-            if (unifiedOrigin) await AssignQueuedTransitAsync(id, http, ct);
             return Results.Ok(new { progress.StatusCode, progress.Version, duplicate = false });
         });
 

@@ -60,52 +60,69 @@ public static class OperationsCargoCommercialEvidence
     }
 
     public record DraftLine(long Quantity, decimal GrossKg, decimal LengthCm, decimal WidthCm,
-        decimal HeightCm, bool IsStackable, string UnitType, decimal? AirFactor = null);
+        decimal HeightCm, bool IsStackable, string UnitType, decimal? AirFactor = null,
+        decimal? VolumeCbm = null, DraftGoods? Goods = null);
 
-    // Commercial draft evidence excludes descriptions, CABYS, IDs and other
-    // non-commercial metadata. The accepted quote remains unchanged.
     public static DraftLine[]? ConsolidatedDraft(OperationsCargoDetail.Detail detail, IReadOnlySet<Guid> equipmentIds)
     {
         if (detail.Modality is not ("LCL" or "LTL" or "AIR")) return null;
-        var rows = OperationsCargoDetail.Validate(detail,equipmentIds);
-        if (rows.Length == 0 || rows.Any(r=>r.Line.Size is not { Length: not null, Width: not null, Height: not null, Unit: not (null or "") } || r.GrossUnitKg is null ||
-            r.Line.Stackable is null || string.IsNullOrWhiteSpace(r.Line.PackageCode))) return null;
-        var data = rows.Select(r => {
-            var s = r.Line.Size!;
-            var f = s.Unit switch { "M"=>100m,"CM"=>1m,"MM"=>.1m,"IN"=>2.54m,"FT"=>30.48m,_=>0m };
-            var kind = r.Line.PackageCode switch { "PALLET"=>"Pallet","BOX"=>"Box","PACKAGE" or "PARCEL"=>"Loose",_=>"Other" };
-            return new { Quantity=(long)r.Line.Quantity, GrossUnitKg=r.GrossUnitKg!.Value,
-                Length=s.Length!.Value*f,Width=s.Width!.Value*f,Height=s.Height!.Value*f,Stackable=r.Line.Stackable!.Value,Kind=kind };
-        });
-        return data.GroupBy(r=>new { r.Length,r.Width,r.Height,r.Stackable,r.Kind,r.GrossUnitKg })
-            .OrderBy(g=>g.Key.Length).ThenBy(g=>g.Key.Width).ThenBy(g=>g.Key.Height).ThenBy(g=>g.Key.Stackable)
-            .ThenBy(g=>g.Key.Kind,StringComparer.Ordinal).ThenBy(g=>g.Key.GrossUnitKg)
-            .Select(g=>new DraftLine(g.Sum(r=>r.Quantity),g.Sum(r=>r.Quantity*r.GrossUnitKg),g.Key.Length,g.Key.Width,g.Key.Height,g.Key.Stackable,g.Key.Kind, detail.Modality == "AIR" ? detail.AirFactor : null)).ToArray();
+        var rows = OperationsCargoDetail.Validate(detail, equipmentIds);
+        if (rows.Length == 0 || rows.Any(row => row.GrossKg is not > 0 || row.VolumeCbm is not > 0 ||
+            row.Line.Stackable is null || string.IsNullOrWhiteSpace(row.Line.PackageCode))) return null;
+        return rows.Select(row =>
+        {
+            var size = row.Line.Size;
+            var factor = size?.Unit switch { "M" => 100m, "CM" => 1m, "MM" => .1m, "IN" => 2.54m, "FT" => 30.48m, _ => 0m };
+            var kind = row.Line.PackageCode switch { "PALLET" => "Pallet", "BOX" => "Box", "PACKAGE" or "PARCEL" => "Loose", _ => "Other" };
+            return new DraftLine(row.Line.Quantity, row.GrossKg!.Value, (size?.Length ?? 0) * factor,
+                (size?.Width ?? 0) * factor, (size?.Height ?? 0) * factor, row.Line.Stackable!.Value, kind,
+                detail.Modality == "AIR" ? detail.AirFactor : null, row.VolumeCbm, ToDraftGoods(row));
+        }).ToArray();
     }
 
-    public record EquipmentWeightGroup(Guid EquipmentTypeId, decimal[] UnitWeightsKg);
-    public static EquipmentWeightGroup[]? FullEquipmentDraft(OperationsCargoDetail.Detail detail,
-        OperationsCargoDetail.Equipment[] equipment, System.Text.Json.Nodes.JsonObject opening)
+    public record DraftGoods(Guid Id, string? Description, string? CabysCode, Guid? PackageTypeId,
+        string? PackageCode, string? PackageName, int Quantity, decimal? GrossKg, decimal? VolumeCbm,
+        OperationsCargoDetail.Dimensions? Dimensions, bool? Stackable);
+    private static DraftGoods ToDraftGoods(OperationsCargoDetail.CalculatedLine row) =>
+        new(row.Line.Id, row.Line.CommercialDescription, row.Line.CabysCode, row.Line.PackageTypeId,
+            row.Line.PackageCode, row.Line.PackageName, row.Line.Quantity, row.GrossKg, row.VolumeCbm,
+            row.Line.Size, row.Line.Stackable);
+    public record DraftEquipment(Guid Id, string? Type, string? Number, string? Seal, bool? Imo, bool? Overweight,
+        decimal? GrossKg, decimal? VolumeCbm, DraftGoods[] Goods, Guid? EquipmentTypeId = null, string? Size = null,
+        string WeightUnit = "KG", Guid? OperationsCaseId = null);
+    public record EquipmentWeightGroup(Guid EquipmentTypeId, decimal[] UnitWeightsKg, DraftEquipment[]? Units = null);
+
+    public static DraftEquipment[] FullEquipmentUnits(OperationsCargoDetail.Detail? detail,
+        OperationsCargoDetail.Equipment[] equipment, Guid caseId)
     {
-        if (!OperationsCargoDetail.IsFull(detail.Modality) ||
-            opening["equipment"] is not System.Text.Json.Nodes.JsonArray groups ||
-            OperationsOriginDetails.ExpectedEquipmentCount(opening) != equipment.Length)
-            return null;
-        var rows = OperationsCargoDetail.Validate(detail,equipment.Select(e=>e.Id).ToHashSet());
-        var weights = equipment.Select(e=>OperationsCargoDetail.Sum(rows.Where(r=>r.Line.EquipmentId==e.Id),detail.Modality,detail.AirFactor).GrossKg).ToArray();
-        if (weights.Any(w=>w is null or <= 0)) return null;
-        var offset=0;
-        var result=new List<EquipmentWeightGroup>();
-        foreach (var group in groups)
+        var lines = detail is null ? [] : OperationsCargoDetail.Validate(detail, equipment.Select(unit => unit.Id).ToHashSet());
+        var byEquipment = lines.ToLookup(row => row.Line.EquipmentId);
+        return equipment.Select(unit =>
         {
-            if (!Guid.TryParse(group?["equipmentCatalogId"]?.ToString(),out var id) || id==Guid.Empty ||
-                !int.TryParse(group?["quantity"]?.ToString(),out var count) || count<=0 ||
-                offset+count>weights.Length || result.Any(r=>r.EquipmentTypeId==id)) return null;
-            result.Add(new(id,weights.Skip(offset).Take(count).Select(w=>w!.Value).ToArray()));
-            offset+=count;
-        }
-        return offset==weights.Length ? result.ToArray() : null;
+            var goods = byEquipment[unit.Id].ToArray();
+            var totals = detail is null ? null : OperationsCargoDetail.Sum(goods, detail.Modality, detail.AirFactor);
+            decimal? LegacyKg()
+            {
+                if (!decimal.TryParse(unit.Historical?["weightValue"]?.ToString(), NumberStyles.Number,
+                    CultureInfo.InvariantCulture, out var weight) || weight <= 0m) return null;
+                return unit.Historical?["weightUnit"]?.ToString().ToUpperInvariant() switch
+                {
+                    "KG" => weight,
+                    "LB" => weight * .45359237m,
+                    _ => null
+                };
+            }
+            return new DraftEquipment(unit.Id, unit.Type, unit.Number, unit.Seal, unit.Imo, unit.Overweight,
+                totals?.GrossKg ?? LegacyKg(), totals?.VolumeCbm,
+                goods.All(row => row.GrossKg is > 0) ? goods.Select(ToDraftGoods).ToArray() : [],
+                unit.CatalogId, unit.Size, OperationsCaseId: caseId);
+        }).ToArray();
     }
+
+    public static EquipmentWeightGroup[] GroupEquipmentWeights(IEnumerable<DraftEquipment> units) =>
+        units.Where(unit => unit.EquipmentTypeId.HasValue).GroupBy(unit => unit.EquipmentTypeId!.Value)
+            .Select(group => new EquipmentWeightGroup(group.Key, group.Select(unit => unit.GrossKg ?? 0m).ToArray(),
+                group.ToArray())).ToArray();
 
     public static Profile Actual(OperationsCargoDetail.Detail detail, IReadOnlySet<Guid> equipmentIds, decimal? overweightThreshold, OperationsCargoOverrides? measurements = null, decimal? kgPerCbm = null)
     {

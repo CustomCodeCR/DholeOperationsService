@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Dhole.Operations.Domain.Services;
+using Dhole.Operations.Persistence.Cases;
 
 namespace Dhole.Operations.Persistence;
 
@@ -11,6 +12,8 @@ public static class OperationsCommercialSnapshotReader
         e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) ? v : default;
     private static string? Text(JsonElement e, string name) =>
         Get(e, name) is { ValueKind: JsonValueKind.String } v ? v.GetString() : null;
+    private static string? CategoryCode(JsonElement e, string name) =>
+        Get(e, name) is { ValueKind: JsonValueKind.Number } code ? code.GetRawText() : Text(e, name);
     private static decimal? Number(JsonElement e, string name) =>
         Get(e, name) is { ValueKind: JsonValueKind.Number } v && v.TryGetDecimal(out var n) ? n : null;
     private static decimal? Multiply(decimal? a, decimal? b)
@@ -132,7 +135,7 @@ public static class OperationsCommercialSnapshotReader
                 Text(line, "currencyCode"), Text(line, "currencyName"), quantity, cost,
                 Number(line, "commercialCostSubtotal") ?? Multiply(quantity, cost),
                 canSeeSale ? Number(line, "commercialSaleSubtotal") ?? Multiply(quantity, sale) : null,
-                Text(line, "costDetailType"), Text(line, "chargeBasis"),
+                CategoryCode(line, "costDetailType"), Text(line, "chargeBasis"),
                 Text(line, "sourceCostId"), Text(line, "supplierId"),
                 canSeeSale ? Number(line, "commercialTaxAmount") : null,
                 canSeeSale ? Number(line, "commercialSaleTotal") : null,
@@ -140,7 +143,7 @@ public static class OperationsCommercialSnapshotReader
                 Text(line, "serviceName"), Text(line, "portRole"),
                 Guid.TryParse(Text(line, "locationId"), out var location) ? location : null,
                 Guid.TryParse(Text(line, "fromLocationId"), out var from) ? from : null,
-                Guid.TryParse(Text(line, "toLocationId"), out var to) ? to : null);
+                Guid.TryParse(Text(line, "toLocationId"), out var to) ? to : null, Text(line, "notes"), CategoryCode(line, "commercialCategory"));
         }).ToArray();
     }
     // The HBL displays the commercial sale subtotal of international freight,
@@ -195,18 +198,21 @@ public static class OperationsCommercialSnapshotReader
     {
         var root = Read(json);
         if (root.ValueKind != JsonValueKind.Object || string.IsNullOrWhiteSpace(idtra)) return false;
+        bool Matches(JsonElement value) => value.ValueKind == JsonValueKind.String &&
+            (string.Equals(value.GetString(), idtra, StringComparison.Ordinal) ||
+                OperationsCaseStore.TryHistoricalNumber(idtra, out var localNumber) &&
+                OperationsCaseStore.TryHistoricalNumber(value.GetString()!, out var historicalNumber) &&
+                localNumber == historicalNumber);
+
         var multiple = Get(root, "historicalIdtras");
         if (multiple.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null))
         {
             if (multiple.ValueKind != JsonValueKind.Array) return false;
             var ids = multiple.EnumerateArray().ToArray();
-            if (ids.Length != 1 || ids[0].ValueKind != JsonValueKind.String ||
-                !string.Equals(ids[0].GetString(), idtra, StringComparison.Ordinal)) return false;
+            if (ids.Length != 1 || !Matches(ids[0])) return false;
         }
         var single = Get(root, "historicalIdtra");
-        return single.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null ||
-            single.ValueKind == JsonValueKind.String &&
-            string.Equals(single.GetString(), idtra, StringComparison.Ordinal);
+        return single.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null || Matches(single);
     }
 
     public sealed record OperationalCost(Guid Id, string? Description, string? SupplierName,
@@ -218,7 +224,8 @@ public static class OperationsCommercialSnapshotReader
         decimal? CostAmount, decimal? SaleAmount, string? CostDetailType, string? ChargeBasis,
         string? SourceCostId, string? SupplierId, decimal? TaxAmount, decimal? SaleTotal,
         Guid? ServiceId = null, string? ServiceName = null, string? PortRole = null,
-        Guid? LocationId = null, Guid? FromLocationId = null, Guid? ToLocationId = null)
+        Guid? LocationId = null, Guid? FromLocationId = null, Guid? ToLocationId = null,
+        [property: System.Text.Json.Serialization.JsonIgnore] string? Notes = null, string? CommercialCategory = null)
     {
         public decimal? Utility => SaleAmount - CostAmount;
         public decimal? Margin => SaleAmount > 0 ? Utility / SaleAmount * 100 : null;

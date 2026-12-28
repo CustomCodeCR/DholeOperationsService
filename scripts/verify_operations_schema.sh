@@ -180,7 +180,10 @@ if [[ "$COMPOSE_PROJECT" == "dhole-staging" && -n "${OPERATIONS_TRANSIT_HANDOFF_
   [[ "$handoff_case" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] || { echo "Invalid Transit QA case identifier" >&2; exit 1; }
   handoff_sql="
     SELECT s.department_code, s.status, s.team_id IS NOT NULL,
-      (SELECT count(*) FROM operations.operations_stage_assignments x WHERE x.case_stage_id=s.id AND x.released_at_utc IS NULL),
+      CASE WHEN s.is_routing_stage THEN
+        CASE WHEN s.status IN ('READY','IN_PROGRESS') AND s.assignee_id IS NOT NULL THEN 1 ELSE 0 END
+        ELSE (SELECT count(*) FROM operations.operations_stage_assignments x WHERE x.case_stage_id=s.id AND x.released_at_utc IS NULL)
+      END,
       (SELECT count(*) FROM operations.operations_case_tasks t WHERE t.case_stage_id=s.id AND t.rule_code='TRANSIT_2027_DESTINATION_HANDOVER' AND t.status='COMPLETED'),
       (SELECT count(*) FROM operations.operations_case_tasks t WHERE t.case_stage_id=s.id AND t.rule_code='TRANSIT_2027_DESTINATION_HANDOVER' AND t.status IN ('PENDING','IN_PROGRESS'))
     FROM operations.operations_case_stages s
@@ -200,7 +203,7 @@ if [[ "$COMPOSE_PROJECT" == "dhole-staging" && -n "${OPERATIONS_TRANSIT_HANDOFF_
     fi
     [[ "$attempt" == "4" ]] || sleep 10
   done
-  echo "Transit acceptance (department|stage_status|has_team|active_assignments|completed_handoff_checks|pending_handoff_checks):"
+  echo "Transit acceptance (department|stage_status|has_team|effective_operators|completed_handoff_checks|pending_handoff_checks):"
   printf '%s\n' "$handoff_result"
   echo "Transit acceptance (leg_sequence|transport|destination_kind|country|leg_status|has_actual_departure|has_actual_arrival|verified_service):"
   read_qa "$leg_sql"
@@ -219,7 +222,7 @@ test "$hub_columns" = "2" || { echo "HUB consolidation columns missing" >&2; exi
 hub_constraints="$(docker exec -e PGOPTIONS='-c default_transaction_read_only=on' "$container" psql -X -A -t -v ON_ERROR_STOP=1 -U "$user" -d "$db" -c "SELECT count(*) FROM pg_constraint WHERE conrelid='operations.operations_itinerary_legs'::regclass AND conname IN ('fk_operations_itinerary_leg_consolidation','ck_operations_itinerary_leg_consolidation_reference') AND convalidated;" | tr -d '\r')"
 test "$hub_constraints" = "2" || { echo "HUB consolidation constraints missing" >&2; exit 1; }
 echo "HUB consolidation association migration, columns and constraints verified ($COMPOSE_PROJECT)"
-if [[ "$COMPOSE_PROJECT" == "dhole-staging" || "$COMPOSE_PROJECT" == "dhole" ]]; then
+if [[ "$COMPOSE_PROJECT" == "dhole-staging" ]]; then
   docker exec -i -e 'PGOPTIONS=-c default_transaction_read_only=on -c statement_timeout=30000' "$container" psql -X -v ON_ERROR_STOP=1 -U "$user" -d "$db" < scripts/diagnose_transit_hubs_idtra13110.sql
 fi
 
@@ -259,12 +262,25 @@ management_validation_schema="$(docker exec -e PGOPTIONS='-c default_transaction
           AND column_name='management_validation_pending' AND data_type='boolean' AND is_nullable='NO');" | tr -d '\r')"
 test "$management_validation_schema" = "t" || { echo "Management validation migration or column missing" >&2; exit 1; }
 echo "Independent financial status schema verified ($COMPOSE_PROJECT)"
-# Routing is deployed with execution disabled; verify only the authorized additive schema.
-routing_schema="$(docker exec -e PGOPTIONS='-c default_transaction_read_only=on' "$container" psql -X -A -t -v ON_ERROR_STOP=1 -U "$user" -d "$db" -c "
-  SELECT EXISTS (SELECT 1 FROM \"__EFMigrationsHistory\" WHERE \"MigrationId\"='202612249901_OperationsRoutingExecution')
-    AND to_regclass('operations.operations_routing_executions') IS NOT NULL
-    AND to_regclass('operations.operations_routing_execution_stages') IS NOT NULL
-    AND (SELECT count(*) FROM pg_indexes WHERE schemaname='operations' AND indexname IN
-      ('ux_routing_stage_sequence_live','ux_routing_transfer_request','ix_routing_stage_owner'))=3;" | tr -d '\r')"
-test "$routing_schema" = "t" || { echo "Routing execution migration, tables or indexes missing" >&2; exit 1; }
-echo "Routing execution additive schema verified ($COMPOSE_PROJECT)"
+
+if [[ "$COMPOSE_PROJECT" == "dhole" ]]; then
+  routing_schema="$(docker exec -e PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=10000' "$container" psql -X -A -t -v ON_ERROR_STOP=1 -U "$user" -d "$db" <<'SQL'
+SELECT EXISTS (SELECT 1 FROM "__EFMigrationsHistory" WHERE "MigrationId"='202612249901_OperationsRoutingExecution')
+   AND EXISTS (SELECT 1 FROM "__EFMigrationsHistory" WHERE "MigrationId"='202612250100_OperationsRoutingStageIdentity')
+   AND to_regclass('operations.operations_routing_executions') IS NOT NULL
+   AND (SELECT count(*) FROM pg_indexes
+        WHERE schemaname='operations' AND tablename='operations_case_stages'
+          AND indexname IN ('ux_routing_stage_sequence_live','ux_routing_transfer_request','ix_routing_stage_owner'))=3
+   AND (SELECT count(*) FROM pg_indexes
+        WHERE schemaname='operations' AND tablename='operations_routing_execution_stages'
+          AND indexname IN ('ux_legacy_routing_stage_sequence_live','ux_legacy_routing_transfer_request','ix_legacy_routing_stage_owner'))=3
+   AND NOT EXISTS (
+        SELECT 1 FROM operations.operations_routing_execution_stages legacy
+        LEFT JOIN operations.operations_case_stages stage
+          ON stage.id=legacy.id AND stage.case_id=legacy.case_id AND stage.is_routing_stage
+        WHERE stage.id IS NULL);
+SQL
+)"
+  test "$routing_schema" = "t" || { echo "Routing stage schema or preserved history missing" >&2; exit 1; }
+  echo "Routing stage migration and retained legacy history verified ($COMPOSE_PROJECT)"
+fi

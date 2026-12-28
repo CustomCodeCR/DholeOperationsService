@@ -55,11 +55,11 @@ public sealed class OperationsRoutingModificationPostgresTests
             operation.CreatedBy, new EligibleOperators(), CancellationToken.None);
 
         Assert.IsNull(error);
-        Assert.AreEqual("COMPLETED", finished.State);
+        Assert.AreEqual("COMPLETED", finished.Status);
         Assert.AreEqual(previousTeam.Id, finished.TeamId);
-        Assert.AreEqual("SUPERSEDED", active.State);
+        Assert.AreEqual("SUPERSEDED", active.Status);
         Assert.AreEqual(checklist, active.ChecklistJson);
-        var current = await db.RoutingExecutionStages.SingleAsync(s => s.CaseId == operation.Id && s.State == "READY");
+        var current = await db.RoutingExecutionStages.SingleAsync(s => s.CaseId == operation.Id && s.Status == "READY");
         Assert.AreEqual(targetTeam.Id, current.TeamId);
         Assert.AreEqual(user, current.AssigneeId);
         Assert.IsTrue(await db.CaseAuditEntries.AnyAsync(a => a.CaseId == operation.Id &&
@@ -67,8 +67,8 @@ public sealed class OperationsRoutingModificationPostgresTests
 
         OperationsRoutingExecutionStage Stage(DynamicRoutingStage definition, string status) => new()
         {
-            CaseId = operation.Id, PlanStageId = definition.Id, Sequence = definition.Sequence, Department = "TRANSITO",
-            TeamId = previousTeam.Id, Kind = definition.Kind, State = status, AssigneeId = user,
+            CaseId = operation.Id, PlanStageId = definition.Id, Sequence = definition.Sequence, DepartmentCode = "TRANSITO",
+            TeamId = previousTeam.Id, Kind = definition.Kind, Status = status, AssigneeId = user,
             PlanJson = JsonSerializer.Serialize(definition), ChecklistJson = checklist
         };
     }

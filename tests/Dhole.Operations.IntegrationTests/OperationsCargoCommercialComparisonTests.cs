@@ -53,10 +53,53 @@ public sealed class OperationsCargoCommercialComparisonTests
             shipmentMode=mode,equipment=new[]{new { equipmentCode="40HC",quantity=1 }},
             cargo=new { weightKg=20000,volumeCbm=3,packages=10,overweightThresholdKg=21500,overweightUnits=0 } })};
         var result=OperationsQuoteComparison.Compare(operation,snapshot);
-        Assert.IsFalse(result.Rows.Any(x=>x.Field is "packageCount" or "weightValue" or "volumeValue" or "cargoDescription"));
-        Assert.AreEqual("CHANGED",result.Rows.Single(x=>x.Field=="cargoOverweightUnits").Status);
+        foreach (var field in new[] { "packageCount", "weightValue", "volumeValue" })
+            Assert.AreEqual("INFORMATIONAL", result.Rows.Single(x => x.Field == field).Status);
+        Assert.IsFalse(result.Differences.Any(x => x.Field is "packageCount" or "weightValue" or "volumeValue"));
+        Assert.AreEqual("CHANGED",result.Rows.Single(x=>OperationsQuoteComparison.IsEquipmentOverweight(x.Field)).Status);
         Assert.AreEqual("MATCH",result.Rows.Single(x=>x.Field=="equipment").Status);
     }
+    [TestMethod]
+    public void OverweightChangesInBothDirectionsWithTheSameShipmentWeight()
+    {
+        var first = Guid.NewGuid();
+        var second = Guid.NewGuid();
+        var type = Guid.NewGuid();
+        var operation = new OperationsCase { Id = Guid.NewGuid(), ModalityCode = "FCL",
+            OpeningDataJson = JsonSerializer.Serialize(new {
+                equipment = new[] { new { equipmentType = "40HC", equipmentCatalogId = type, quantity = 2 } },
+                equipmentUnits = new[] {
+                    new { equipmentId = first, containerNumber = "FIRST", overweight = true },
+                    new { equipmentId = second, containerNumber = "SECOND", overweight = false }
+                }
+            }),
+            CargoDetailJson = JsonSerializer.Serialize(new Detail("FCL", 6000, [
+                Cargo(first) with { Gross = new(23000, "KG", true) },
+                Cargo(second) with { Gross = new(20000, "KG", true) }
+            ])) };
+        var snapshot = new OperationsAcceptedQuoteSnapshot { SnapshotJson = JsonSerializer.Serialize(new {
+            shipmentMode = "FCL",
+            equipment = new[] { new { equipmentId = type, equipmentCode = "40HC", quantity = 2, unitWeightsKg = new[] { 20000, 23000 } } },
+            cargo = new { weightKg = 43000, overweightThresholdKg = 21500, overweightUnits = 1,
+                cargoLinesJson = JsonSerializer.Serialize(new[] {
+                    new { operationsCargo = new { id = first, equipmentTypeId = type, type = "40HC", grossKg = 20000, overweight = false } },
+                    new { operationsCargo = new { id = second, equipmentTypeId = type, type = "40HC", grossKg = 23000, overweight = true } }
+                }) }
+        }) };
+        var comparison = OperationsQuoteComparison.Compare(operation, snapshot);
+        var rows = comparison.Differences.Where(row => OperationsQuoteComparison.IsEquipmentOverweight(row.Field)).ToArray();
+        CollectionAssert.AreEquivalent(new[] { (first, "No", "Sí"), (second, "Sí", "No") },
+            rows.Select(row => (Guid.Parse(row.Field[11..]), row.Quoted, row.Current)).ToArray());
+        StringAssert.Contains(rows.Single(row => row.Field.EndsWith(first.ToString("D"))).Label, "FIRST · 40HC · 23000 kg");
+        Assert.AreEqual(1, rows.Count(row => row.EquipmentWeightDraft is not null));
+        var weights = comparison.Differences.Where(row => row.Field.StartsWith("equipment-unit:")).ToArray();
+        Assert.HasCount(2, weights);
+        Assert.AreEqual(20000m, weights.Single(row => row.EquipmentAfter?.Id == first).EquipmentBefore!.GrossKg);
+        Assert.AreEqual(20000m, weights.Single(row => row.EquipmentAfter?.Id == second).EquipmentAfter!.GrossKg);
+        Assert.IsFalse(OperationsQuoteComparison.PendingDraft(comparison, rows)
+            .Any(row => OperationsQuoteComparison.IsEquipmentOverweight(row.Field)));
+    }
+
     [TestMethod]
     [DataRow("LCL")]
     [DataRow("LTL")]

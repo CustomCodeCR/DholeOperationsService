@@ -4,6 +4,7 @@ using Dhole.Operations.Domain.Models;
 using Dhole.Operations.Domain.Services;
 using Dhole.Operations.Persistence;
 using Dhole.Operations.Persistence.Audit;
+using Dhole.Operations.Persistence.Cases;
 using Dhole.Operations.Persistence.Messaging;
 using Microsoft.EntityFrameworkCore;
 
@@ -21,6 +22,8 @@ internal static class OperationsRouteEditCoordinator
         bool coverageChanged, Guid? teamId, Guid? userId, bool mayAssign,
         IOperationsAssignmentEligibility eligibility, CancellationToken ct)
     {
+        if (await OperationsRoutingExecutionStore.HasPlanAsync(db, operation.Id, ct))
+            return "ROUTING_USE_DYNAMIC_EXECUTION";
         var explicitAssignment = teamId.HasValue || userId.HasValue;
         if (explicitAssignment)
         {
@@ -86,7 +89,7 @@ internal static class OperationsRouteEditCoordinator
                     if (next is null)
                     {
                         next = new OperationsCaseStage { CaseId = operation.Id, DepartmentCode = nextDepartment, Status = "WAITING_ARRIVAL" };
-                        db.CaseStages.Add(next);
+                        db.Set<OperationsCaseStage>().Add(next);
                     }
                     else if (next.Status == "SKIPPED")
                     {
@@ -200,19 +203,5 @@ internal static class OperationsRouteEditCoordinator
                 teamId, assignedUserId = userId })));
         db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.collaboration.changed.v1", JsonSerializer.Serialize(new { caseId = operation.Id })));
         return null;
-    }
-
-    internal static async Task AssignPendingOriginAsync(HttpContext http, Guid caseId, Guid stageId, Guid actor, CancellationToken ct)
-    {
-        try
-        {
-            using var scope = http.RequestServices.CreateScope();
-            await scope.ServiceProvider.GetRequiredService<AssignStageHandler>().HandleAsync(new AssignStageCommand(caseId, stageId, actor), ct);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            http.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("OperationsRouteEdit")
-                .LogError(ex, "Origin route assignment queued for retry {CaseId}", caseId);
-        }
     }
 }

@@ -103,12 +103,39 @@ public sealed class OperationsCommercialSnapshotReaderTests
     }
 
     [TestMethod]
+    public void AgentRecoveryOnlyAppendsStableLinesFromTheExactAcceptedRevision()
+    {
+        var quoteId = Guid.NewGuid();
+        var optionId = Guid.NewGuid();
+        var agentId = Guid.NewGuid();
+        var originId = Guid.NewGuid();
+        object Line(Guid id, string type, decimal cost) => new
+        {
+            rateDetailId = id, costDetailType = type, currencyCode = "USD", chargeBasis = "PerShipment",
+            commercialQuantity = 1, commercialCostSubtotal = cost, supplierName = "Proveedor"
+        };
+        string Snapshot(int revision, params object[] lines) =>
+            JsonSerializer.Serialize(new { quoteId, acceptedOptionId = optionId, commercialRevision = revision, costLines = lines });
+        var baseline = Snapshot(11, Line(originId, "OriginCharge", 20));
+        var source = Snapshot(11, Line(originId, "OriginCharge", 90), Line(agentId, "AgentCharge", 35));
+        var recovered = OperationsCostRevisionReference.RecoverAgentCosts(baseline, source);
+        Assert.IsNotNull(recovered);
+        var costs = OperationsCommercialSnapshotReader.Costs(recovered, false);
+        Assert.AreEqual(20m, costs.Single(row => row.Id == originId.ToString()).CostAmount);
+        Assert.AreEqual(35m, costs.Single(row => row.Id == agentId.ToString()).CostAmount);
+        Assert.IsNull(OperationsCostRevisionReference.RecoverAgentCosts(recovered, source));
+        Assert.IsNull(OperationsCostRevisionReference.RecoverAgentCosts(baseline, Snapshot(12, Line(agentId, "AgentCharge", 35))));
+    }
+
+    [TestMethod]
     public void HistoricalQuoteAllocationFailsClosedWhenIdtraIsAmbiguous()
     {
         const string idtra = "IDTRA123";
         Assert.IsTrue(OperationsCommercialSnapshotReader.HasUnambiguousHistoricalIdtra("{}", idtra));
         Assert.IsTrue(OperationsCommercialSnapshotReader.HasUnambiguousHistoricalIdtra(
             """{"historicalIdtras":["IDTRA123"],"historicalIdtra":"IDTRA123"}""", idtra));
+        Assert.IsTrue(OperationsCommercialSnapshotReader.HasUnambiguousHistoricalIdtra(
+            """{"historicalIdtras":["IDTRA999.00123"],"historicalIdtra":"IDTRA999.123"}""", idtra));
         Assert.IsFalse(OperationsCommercialSnapshotReader.HasUnambiguousHistoricalIdtra(
             """{"historicalIdtras":["IDTRA123","IDTRA456"]}""", idtra));
         Assert.IsFalse(OperationsCommercialSnapshotReader.HasUnambiguousHistoricalIdtra(

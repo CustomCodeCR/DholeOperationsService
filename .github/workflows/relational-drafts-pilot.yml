@@ -1,0 +1,49 @@
+name: Operations relational draft pilot
+on:
+  pull_request:
+    branches: [develop]
+    paths:
+      - 'src/Dhole.Operations.Persistence/Migrations/OperationsRelationalDraftShadow20261222.cs'
+      - 'tests/relational-drafts/**'
+      - '.github/workflows/relational-drafts-pilot.yml'
+permissions:
+  contents: read
+jobs:
+  postgres-pilot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: pilot
+          POSTGRES_PASSWORD: pilot
+          POSTGRES_DB: draft_pilot
+        ports:
+          - 54321:5432
+        options: >-
+          --health-cmd "pg_isready -U pilot -d draft_pilot"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      PGHOST: localhost
+      PGPORT: 54321
+      PGUSER: pilot
+      PGPASSWORD: pilot
+      PGDATABASE: draft_pilot
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract exact EF migration SQL
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('src/Dhole.Operations.Persistence/Migrations/OperationsRelationalDraftShadow20261222.cs')
+          sql = p.read_text().split('migrationBuilder.Sql("""', 1)[1].split('""");', 1)[0]
+          Path('/tmp/draft-pilot.sql').write_text(sql)
+          PY
+      - name: Run synthetic baseline, migration and acceptance assertions
+        run: |
+          psql -X -v ON_ERROR_STOP=1 -f tests/relational-drafts/setup.sql
+          psql -X -v ON_ERROR_STOP=1 -1 -f /tmp/draft-pilot.sql
+          psql -X -v ON_ERROR_STOP=1 -f tests/relational-drafts/assertions.sql

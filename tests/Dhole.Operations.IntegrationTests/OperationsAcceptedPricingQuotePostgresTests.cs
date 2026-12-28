@@ -10,10 +10,12 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using System.Text.Json;
 using Dhole.Operations.Application.Cases;
+using Dhole.Operations.Domain.Services;
 using Dhole.Operations.Persistence;
 using Dhole.Operations.Persistence.Cases;
 using Microsoft.EntityFrameworkCore;
@@ -23,13 +25,20 @@ namespace Dhole.Operations.IntegrationTests;
 [TestClass]
 public sealed class OperationsAcceptedPricingQuotePostgresTests
 {
-    private static OperationsDbContext Db()
+    private sealed class ReviewerEligibility(bool canReview) : IOperationsAssignmentEligibility
+    {
+        public Task<bool> IsEligibleAsync(Guid userId, CancellationToken ct) => Task.FromResult(true);
+        public Task<OperationsAssignmentRecipient?> GetRecipientAsync(Guid userId, CancellationToken ct) =>
+            Task.FromResult<OperationsAssignmentRecipient?>(new(null, canReview));
+    }
+
+    private static OperationsDbContext Db(IConfiguration? configuration = null)
     {
         var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
         if (string.IsNullOrWhiteSpace(connection))
             Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
         return new OperationsDbContext(new DbContextOptionsBuilder<OperationsDbContext>()
-            .UseNpgsql(connection).Options);
+            .UseNpgsql(connection).Options, configuration);
     }
 
     private static CreateAcceptedQuoteCaseCommand Quote(Guid eventId,
@@ -84,7 +93,7 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
     [DataRow("AirConsol")]
     [DataRow("Lcl")]
     [DataRow("LclCatalog")]
-    public async Task AirAcceptedFromMiamiUsesAirExecutionAndVerifiedUsOriginPoolWithoutAnOperator(string mode)
+    public async Task AirHistoricalQuotePreservesVerifiedRouteAndWaitsForLocationCatalog(string mode)
     {
         await using var db = Db();
         await db.Database.MigrateAsync();
@@ -103,12 +112,6 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         payload["route"] = JsonSerializer.SerializeToNode(new { polId = pol, polName = catalogEvidence ? "Miami" : "Miami (MIA)", polCode = catalogEvidence ? "US_MIA_APT" : "",
             poeId = poe, poeName = catalogEvidence ? "Tocumen" : "Tocumen (PTY)", poeCode = catalogEvidence ? "PA_PTY_APT" : "" });
         input = input with { ModalityCode = mode, CommercialSnapshotJson = payload.ToJsonString() };
-        var team = new Dhole.Operations.Domain.Models.OperationsTeam {
-            CompanyId = input.CompanyId, DepartmentCode = "COORDINACION_ORIGEN",
-            Name = "Origen · Estados Unidos"
-        };
-        db.Teams.Add(team);
-        await db.SaveChangesAsync(ct);
         var store = new OperationsCaseStore(db, routeCountries: new ExactAirRouteCountries(pol, poe));
         var created = await store.CreateAcceptedQuoteAsync(input, ct);
         var operation = await db.Cases.SingleAsync(x => x.Id == created.Id, ct);
@@ -123,21 +126,14 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         Assert.AreEqual("US", operation.OriginCountryCode);
         Assert.AreEqual("PA", operation.DestinationCountryCode);
         Assert.IsTrue(opening.RootElement.GetProperty("requiresPickup").GetBoolean());
-        // Origin stage becomes available after the existing aperture validation gate.
-        var stage = new Dhole.Operations.Domain.Models.OperationsCaseStage {
-            CaseId = created.Id, DepartmentCode = "COORDINACION_ORIGEN", Status = "PENDING"
-        };
-        db.CaseStages.Add(stage);
-        await db.SaveChangesAsync(ct);
-        await store.AssignStageAsync(new AssignStageCommand(created.Id, stage.Id, input.ActorUserId), ct);
-        await db.Entry(stage).ReloadAsync(ct);
-        Assert.AreEqual(team.Id, stage.TeamId);
-        Assert.IsFalse(await db.CaseTasks.AnyAsync(t => t.CaseStageId == stage.Id && t.RuleCode == "ORIGIN_DEPARTURE", ct));
-        Assert.IsFalse(await db.CaseTasks.AnyAsync(t => t.CaseStageId == stage.Id && t.RuleCode == "ORIGIN_BOOKING", ct));
-        var count = await db.CaseTasks.CountAsync(t => t.CaseStageId == stage.Id, ct);
+        var route = await db.RoutingExecutions.SingleAsync(r => r.CaseId == created.Id, ct);
+        Assert.AreEqual("PREPARED", route.State);
+        CollectionAssert.AreEqual(new[] { "LOCATION_CATALOG_UNAVAILABLE" },
+            JsonSerializer.Deserialize<DynamicRoutingPlan>(route.PlanJson)!.ReviewReasons);
+        Assert.IsFalse(await db.CaseStages.AnyAsync(s => s.CaseId == created.Id && s.DepartmentCode == "COORDINACION_ORIGEN", ct));
+        Assert.IsFalse(await db.RoutingExecutionStages.AnyAsync(s => s.CaseId == created.Id, ct));
         var retry = await store.CreateAcceptedQuoteAsync(input, ct);
         Assert.AreEqual(created.Id, retry.Id);
-        Assert.AreEqual(count, await db.CaseTasks.CountAsync(t => t.CaseStageId == stage.Id, ct));
         using var original = JsonDocument.Parse(await db.AcceptedQuoteSnapshots.Where(x => x.CaseId == created.Id)
             .Select(x => x.SnapshotJson).SingleAsync(ct));
         Assert.AreEqual(mode, original.RootElement.GetProperty("shipmentMode").GetString());
@@ -266,6 +262,61 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
     }
 
     [TestMethod]
+    public async Task AcceptedRevisionAdvancesSameIdtraAndArchivesPreviousSnapshotInPostgres()
+    {
+        await using var db = Db();
+        await db.Database.MigrateAsync();
+        var ct = CancellationToken.None;
+        var initial = Quote(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+            Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), [Guid.NewGuid(), Guid.NewGuid()]);
+        var store = new OperationsCaseStore(db);
+        var created = await store.CreateAcceptedQuoteAsync(initial, ct);
+        var operation = await db.Cases.AsNoTracking().SingleAsync(x => x.Id == created.Id, ct);
+        var revision = System.Text.Json.Nodes.JsonNode.Parse(initial.CommercialSnapshotJson)!.AsObject();
+        revision["commercialRevision"] = initial.CommercialRevision + 1;
+        revision["incoterm"] = "EXW";
+        revision["pickupAddress"] = "Ningbo";
+        revision["historicalIdtra"] = created.Idtra;
+        revision["historicalIdtras"] = JsonSerializer.SerializeToNode(new[] { created.Idtra });
+        revision["existingBindingOnly"] = true;
+        var firstCost = revision["costLines"]!.AsArray()[0]!;
+        firstCost["unitCost"] = 125;
+        firstCost["unitSale"] = 175;
+        var accepted = initial with { CommercialRevision = initial.CommercialRevision + 1,
+            SourceEventId = Guid.NewGuid(), CommercialSnapshotJson = revision.ToJsonString() };
+        db.ChangeTracker.Clear();
+
+        var synchronized = await store.CreateAcceptedQuoteAsync(accepted, ct);
+        db.ChangeTracker.Clear();
+        await store.CreateAcceptedQuoteAsync(accepted, ct);
+        db.ChangeTracker.Clear();
+        await store.CreateAcceptedQuoteAsync(initial with { SourceEventId = Guid.NewGuid() }, ct);
+        db.ChangeTracker.Clear();
+
+        revision["historicalIdtra"] = "IDTRA999.9999999";
+        revision["historicalIdtras"] = JsonSerializer.SerializeToNode(new[] { "IDTRA999.9999999" });
+        var unmatched = await store.CreateAcceptedQuoteAsync(accepted with { SourceEventId = Guid.NewGuid(),
+            CommercialSnapshotJson = revision.ToJsonString() }, ct);
+        Assert.AreEqual(Guid.Empty, unmatched.Id);
+        Assert.AreEqual(created.Id, synchronized.Id);
+        Assert.AreEqual(created.Idtra, synchronized.Idtra);
+        Assert.AreEqual(1, await db.Cases.CountAsync(x => x.SourceQuoteId == initial.QuoteId, ct));
+        var current = await OperationsCostRevisionReference.LoadAsync(db, created.Id, ct);
+        Assert.AreEqual(accepted.CommercialRevision, current!.CommercialRevision);
+        Assert.AreEqual(accepted.CommercialRevision, await db.CaseQuoteLinks.Where(x => x.CaseId == created.Id && x.IsPrimary)
+            .Select(x => x.SnapshotVersion).SingleAsync(ct));
+        var archived = await OperationsCostRevisionReference.LoadAsync(db, created.Id, ct, initial.CommercialRevision);
+        using var original = JsonDocument.Parse(archived!.SnapshotJson);
+        using var updated = JsonDocument.Parse(current.SnapshotJson);
+        Assert.AreEqual("FOB", original.RootElement.GetProperty("incoterm").GetString());
+        Assert.AreEqual("EXW", updated.RootElement.GetProperty("incoterm").GetString());
+        Assert.AreEqual(175m, updated.RootElement.GetProperty("costLines")[0].GetProperty("unitSale").GetDecimal());
+        Assert.AreEqual(operation.OpeningDataJson, (await db.Cases.AsNoTracking().SingleAsync(x => x.Id == created.Id, ct)).OpeningDataJson);
+        Assert.AreEqual(1, await db.CaseAuditEntries.CountAsync(x => x.CaseId == created.Id &&
+            x.ActionCode == "operations.quote.revision-accepted", ct));
+    }
+
+    [TestMethod]
     public async Task ExactlyOneIdtraForRepeatedEventAndSameParentQuote()
     {
         var company=Guid.NewGuid(); var quoteId=Guid.NewGuid();var option=Guid.NewGuid();
@@ -345,7 +396,8 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
     [TestMethod]
     public async Task ExplicitMultipleIdtrasShareOneQuoteWithoutDuplicatingOnRetries()
     {
-        await using var db = Db();
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection().Build();
+        await using var db = Db(configuration);
         await db.Database.MigrateAsync();
         var ct = CancellationToken.None;
         var number = await OperationsCaseStore.ReadNextIdtraAsync(db, ct);
@@ -355,6 +407,13 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         CreateAcceptedQuoteCaseCommand WithId(string id, Guid eventId)
         {
             var payload = System.Text.Json.Nodes.JsonNode.Parse(input.CommercialSnapshotJson)!.AsObject();
+            var cost = payload["costLines"]![0]!.AsObject();
+            cost["costDetailType"] = "Freight";
+            cost["chargeBasis"] = "PerShipment";
+            var destination = payload["costLines"]![1]!.AsObject();
+            destination["costDetailType"] = "DestinationCharge";
+            destination["chargeBasis"] = "PerShipment";
+            destination["unitCost"] = 0m;
             payload["historicalIdtra"] = id;
             payload["historicalIdtras"] = JsonSerializer.SerializeToNode(ids);
             return input with { SourceEventId = eventId, CommercialSnapshotJson = payload.ToJsonString() };
@@ -370,6 +429,193 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         Assert.IsTrue(retry.Existing);
         Assert.AreEqual(2, await db.Cases.CountAsync(c => c.SourceQuoteId == input.QuoteId, ct));
         Assert.AreEqual(2, await db.AcceptedQuoteSnapshots.CountAsync(c => c.QuoteId == input.QuoteId, ct));
+
+        var first = await db.Cases.SingleAsync(x => x.Id == one.Id, ct);
+        var second = await db.Cases.SingleAsync(x => x.Id == two.Id, ct);
+        var firstSnapshot = (await OperationsCostRevisionReference.LoadAsync(db, one.Id, ct))!;
+        var secondSnapshot = (await OperationsCostRevisionReference.LoadAsync(db, two.Id, ct))!;
+        var lines = OperationsCommercialSnapshotReader.Costs(firstSnapshot.SnapshotJson, false);
+        var prefix = $"Operations:CostOwnership:Idtra:{input.AcceptedOptionId:D}";
+        configuration[$"{prefix}:{lines[0].Id}"] = one.Idtra;
+        var partial = await OperationsCostRevisionReference.ResolveAllocationAsync(db, first, firstSnapshot, ct);
+        Assert.IsFalse(partial.WholeQuote);
+        Assert.IsTrue(partial.Includes(lines[0].Id));
+        Assert.IsFalse(partial.Includes(lines[1].Id));
+        Assert.IsTrue(partial.HasMissingAssignments);
+
+        second.DestinationCountryCode = "CR";
+        var team = new Dhole.Operations.Domain.Models.OperationsTeam {
+            CompanyId = input.CompanyId, DepartmentCode = "COSTA_RICA", Name = "Destino"
+        };
+        db.AddRange(team, new Dhole.Operations.Domain.Models.OperationsCaseStage {
+            CaseId = two.Id, TeamId = team.Id, DepartmentCode = team.DepartmentCode, Status = "SKIPPED"
+        }, new Dhole.Operations.Domain.Models.OperationsRoutingExecution {
+            CaseId = two.Id, State = "ACTIVE",
+            PlanJson = JsonSerializer.Serialize(new DynamicRoutingPlan(two.Id, second.Version, [], [], []))
+        });
+        await db.SaveChangesAsync(ct);
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Configuration[$"{prefix}:{lines[0].Id}"] = one.Idtra;
+        builder.Services.AddDbContext<OperationsDbContext>(options =>
+            options.UseNpgsql(Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES")));
+        builder.Services.AddScoped<AssignStageHandler>();
+        builder.Services.AddScoped<IOperationsCaseStore, OperationsCaseStore>();
+        builder.Services.AddScoped<OperationsCaseAccess>();
+        builder.Services.AddHttpClient();
+        builder.Services.AddScoped<OperationsOpeningCatalogValidator>();
+        builder.Services.AddSingleton<Dhole.Operations.Infrastructure.OperationsIncotermCatalog>();
+        builder.Services.AddAuthentication("test").AddScheme<AuthenticationSchemeOptions, RecoveryTestAuth>("test", _ => {});
+        builder.Services.AddAuthorization();
+        await using var app = builder.Build();
+        app.UseAuthentication();
+        app.UseAuthorization();
+        OperationsCostCheckEndpoints.Map(app.MapGroup("/api/operations").RequireAuthorization());
+        app.MapOperationsCommercialReviewEndpoints();
+        await app.StartAsync(ct);
+        using var client = app.GetTestClient();
+        client.DefaultRequestHeaders.Authorization = new("Bearer", input.ActorUserId.ToString());
+
+        var path = $"/api/operations/cases/{two.Id}/commercial/cost-checks/{lines[1].Id}";
+        var assignment = new OperationsCostCheckEndpoints.CheckInput(second.Version, secondSnapshot.Id, 7,
+            "ASSIGN_IDTRA", null, "Distribución confirmada");
+        var unassigned = await client.GetFromJsonAsync<JsonElement>($"/api/operations/cases/{two.Id}/commercial/cost-checks", ct);
+        Assert.AreEqual("ALLOCATION_REVIEW_REQUIRED", unassigned.GetProperty("state").GetString());
+        var pending = unassigned.GetProperty("items").EnumerateArray().Single(x => x.GetProperty("lineId").GetString() == lines[1].Id);
+        Assert.IsTrue(pending.GetProperty("canAssign").GetBoolean());
+        Assert.IsFalse(pending.GetProperty("canValidate").GetBoolean());
+        using var prematureMatch = await client.PutAsJsonAsync(path, assignment with { Status = "MATCH", Reason = null }, ct);
+        Assert.AreEqual(HttpStatusCode.Conflict, prematureMatch.StatusCode);
+
+        using var assign = await client.PutAsJsonAsync(path, assignment, ct);
+        Assert.AreEqual(HttpStatusCode.OK, assign.StatusCode, await assign.Content.ReadAsStringAsync(ct));
+        using var repeated = await client.PutAsJsonAsync(path, assignment, ct);
+        Assert.IsTrue((await repeated.Content.ReadFromJsonAsync<JsonElement>(ct)).GetProperty("duplicate").GetBoolean());
+
+        var projection = await client.GetFromJsonAsync<JsonElement>($"/api/operations/cases/{two.Id}/commercial/cost-checks", ct);
+        var item = projection.GetProperty("items").EnumerateArray().Single(x => x.GetProperty("lineId").GetString() == lines[1].Id);
+        Assert.IsTrue(item.GetProperty("canValidate").GetBoolean());
+        Assert.AreEqual("DESTINATION", item.GetProperty("stageKind").GetString());
+        var match = assignment with { ExpectedVersion = projection.GetProperty("version").GetInt64(), Status = "MATCH", Reason = null };
+        using var confirm = await client.PutAsJsonAsync(path, match, ct);
+        Assert.AreEqual(HttpStatusCode.OK, confirm.StatusCode, await confirm.Content.ReadAsStringAsync(ct));
+        var afterMatch = await client.GetFromJsonAsync<JsonElement>($"/api/operations/cases/{two.Id}/commercial/cost-checks", ct);
+        var confirmed = afterMatch.GetProperty("items").EnumerateArray().Single(x => x.GetProperty("lineId").GetString() == lines[1].Id);
+        Assert.AreEqual(0m, confirmed.GetProperty("confirmedAmount").GetDecimal());
+        Assert.AreEqual("MATCH", confirmed.GetProperty("status").GetString());
+        Assert.AreEqual(input.ActorUserId, confirmed.GetProperty("checkedBy").GetGuid());
+        var changed = match with { ExpectedVersion = afterMatch.GetProperty("version").GetInt64(), Status = "CHANGED", ActualAmount = 5m, Reason = "Recibo del proveedor" };
+        using var withoutReason = await client.PutAsJsonAsync(path, changed with { Reason = null }, ct);
+        Assert.AreEqual(HttpStatusCode.BadRequest, withoutReason.StatusCode);
+        using var difference = await client.PutAsJsonAsync(path, changed, ct);
+        Assert.AreEqual(HttpStatusCode.OK, difference.StatusCode, await difference.Content.ReadAsStringAsync(ct));
+        var check = await db.Set<Dhole.Operations.Domain.Models.OperationsCostCheck>().AsNoTracking()
+            .SingleAsync(x => x.CaseId == two.Id && x.LineId == lines[1].Id, ct);
+        Assert.AreEqual(5m, check.Difference);
+        Assert.IsFalse(await db.QuoteDiscrepancyReviews.AnyAsync(x => x.CaseId == two.Id, ct));
+        await db.Entry(second).ReloadAsync(ct);
+        var opening = System.Text.Json.Nodes.JsonNode.Parse(second.OpeningDataJson)!.AsObject();
+        opening["incoterm"] = "EXW";
+        opening["incotermName"] = "EXW";
+        opening["pickupAddress"] = "Bodega operativa, andén 4";
+        opening["equipment"] = JsonSerializer.SerializeToNode(new[] {
+            new { equipmentType = "20DV", quantity = 1 },
+            new { equipmentType = "40HC", quantity = 1 }
+        });
+        second.OpeningDataJson = opening.ToJsonString();
+        var proposals = new[] { "Aduanas", "Entrega", "Recolecta" }.Select(service =>
+            new Dhole.Operations.Domain.Models.OperationsCaseServiceLine {
+                CaseId = two.Id, PricingServiceId = Guid.NewGuid(), ServiceCode = service.ToUpperInvariant(), ServiceName = service,
+                Source = OperationsQuoteComparison.QuoteProposalSource, RequiresPricingReview = true,
+                ReviewStatus = "PENDING_QUOTE", CreatedBy = input.ActorUserId
+            }).ToArray();
+        db.CaseServiceLines.AddRange(proposals);
+        var historicService = new Dhole.Operations.Domain.Models.OperationsPricingReviewRequest {
+            CaseId = two.Id, QuoteId = input.QuoteId, AcceptedOptionId = input.AcceptedOptionId,
+            ServiceLineId = proposals[0].Id, Status = "SUPERSEDED", RequestedBy = input.ActorUserId, Reason = "Solicitud de servicio anterior."
+        };
+        db.PricingReviewRequests.Add(historicService);
+        db.CommercialAlerts.Add(new() { CaseId = two.Id, ServiceLineId = proposals[0].Id, CreatedBy = input.ActorUserId });
+        await db.SaveChangesAsync(ct);
+
+        var reviewPath = $"/api/operations/cases/{two.Id}/commercial/comparison";
+        var draft = await client.GetFromJsonAsync<JsonElement>(reviewPath, ct);
+        Assert.IsFalse(draft.GetProperty("commercialReady").GetBoolean());
+        Assert.AreEqual(3, draft.GetProperty("pendingServices").GetInt32());
+        var expectedFields = new[] { "incoterm", "equipment", "pickupAddress", "cost:" + lines[1].Id }
+            .Concat(proposals.Select(p => $"service:{p.PricingServiceId:D}")).ToArray();
+        var draftRows = draft.GetProperty("draft").GetProperty("rows").EnumerateArray().ToArray();
+        CollectionAssert.AreEquivalent(expectedFields, draftRows.Select(row => row.GetProperty("field").GetString()).ToArray());
+        Assert.IsFalse(draft.GetProperty("pricingPending").GetBoolean());
+        var pendingCost = draft.GetProperty("draft").GetProperty("rows").EnumerateArray()
+            .Single(row => row.GetProperty("field").GetString() == "cost:" + lines[1].Id);
+        Assert.AreEqual(5m, pendingCost.GetProperty("costValue").GetProperty("actual").GetDecimal());
+        var send = new OperationsCommercialReviewEndpoints.RequestDiscrepancyReview(
+            draft.GetProperty("version").GetInt64(), draft.GetProperty("fingerprint").GetString()!, null,
+            ExpectedRateId: input.AcceptedOptionId);
+        var historicalReview = new Dhole.Operations.Domain.Models.OperationsQuoteDiscrepancyReview {
+            CaseId = two.Id, QuoteId = input.QuoteId, AcceptedOptionId = input.AcceptedOptionId,
+            CommercialRevision = 7, Fingerprint = send.Fingerprint, Status = "SUPERSEDED", RequestedBy = input.ActorUserId,
+            Reason = "Solicitud comercial anterior."
+        };
+        db.QuoteDiscrepancyReviews.Add(historicalReview);
+        historicService.Status = "PENDING_PRICING";
+        await db.SaveChangesAsync(ct);
+        var blockedDraft = await client.GetFromJsonAsync<JsonElement>(reviewPath, ct);
+        Assert.IsTrue(blockedDraft.GetProperty("pendingServiceReview").GetBoolean());
+        using var blockedSend = await client.PostAsJsonAsync(reviewPath + "/review", send, ct);
+        Assert.AreEqual(HttpStatusCode.Conflict, blockedSend.StatusCode);
+        historicService.Status = "SUPERSEDED";
+        await db.SaveChangesAsync(ct);
+        using var sent = await client.PostAsJsonAsync(reviewPath + "/review", send, ct);
+        Assert.AreEqual(HttpStatusCode.OK, sent.StatusCode, await sent.Content.ReadAsStringAsync(ct));
+        var sentId = (await sent.Content.ReadFromJsonAsync<JsonElement>(ct)).GetProperty("reviewId").GetGuid();
+        using var resent = await client.PostAsJsonAsync(reviewPath + "/review", send, ct);
+        Assert.AreEqual(HttpStatusCode.OK, resent.StatusCode, await resent.Content.ReadAsStringAsync(ct));
+        var receipt = await resent.Content.ReadFromJsonAsync<JsonElement>(ct);
+        Assert.AreEqual(sentId, receipt.GetProperty("reviewId").GetGuid());
+        Assert.IsTrue(receipt.GetProperty("duplicate").GetBoolean());
+        Assert.AreNotEqual(historicalReview.Id, sentId);
+        var outbound = await db.OutboxMessages.AsNoTracking().SingleAsync(x =>
+            x.EventName == "operations.pricing-review.requested.v1" && x.CorrelationId == sentId.ToString("D"), ct);
+        using var commandPayload = JsonDocument.Parse(outbound.PayloadJson);
+        Assert.IsTrue(commandPayload.RootElement.GetProperty("manualSubmission").GetBoolean());
+        using var evidence = JsonDocument.Parse(commandPayload.RootElement.GetProperty("evidenceJson").GetString()!);
+        CollectionAssert.AreEquivalent(expectedFields, evidence.RootElement.GetProperty("rows").EnumerateArray()
+            .Select(row => row.GetProperty("Field").GetString()).ToArray());
+        var persistedReview = await client.GetFromJsonAsync<JsonElement>(reviewPath, ct);
+        Assert.AreEqual("PENDING_PRICING", persistedReview.GetProperty("openReview").GetProperty("status").GetString());
+        Assert.AreEqual(7, persistedReview.GetProperty("openReview").GetProperty("rows").GetArrayLength());
+        Assert.IsTrue(await db.QuoteDiscrepancyReviews.AsNoTracking().AnyAsync(x => x.Id == historicalReview.Id && x.Status == "SUPERSEDED", ct));
+        Assert.AreEqual(secondSnapshot.SnapshotJson, await db.AcceptedQuoteSnapshots.AsNoTracking()
+            .Where(x => x.Id == secondSnapshot.Id).Select(x => x.SnapshotJson).SingleAsync(ct));
+        var competing = assignment with { ExpectedVersion = first.Version, SnapshotId = firstSnapshot.Id };
+        using var conflict = await client.PutAsJsonAsync($"/api/operations/cases/{one.Id}/commercial/cost-checks/{lines[1].Id}", competing, ct);
+        Assert.AreEqual(HttpStatusCode.Conflict, conflict.StatusCode);
+
+        var firstAllocation = await OperationsCostRevisionReference.ResolveAllocationAsync(db, first, firstSnapshot, ct);
+        var secondAllocation = await OperationsCostRevisionReference.ResolveAllocationAsync(db, second, secondSnapshot, ct);
+        Assert.IsFalse(firstAllocation.HasMissingAssignments);
+        CollectionAssert.AreEqual(new[] { lines[0].Id }, firstAllocation.LineIds);
+        CollectionAssert.AreEqual(new[] { lines[1].Id }, secondAllocation.LineIds);
+
+        db.Set<Dhole.Operations.Domain.Models.OperationsCostCheck>().Add(new() {
+            CaseId = one.Id, SnapshotId = firstSnapshot.Id, CommercialRevision = 7, LineId = lines[0].Id,
+            Status = "MATCH", QuotedAmount = lines[0].CostAmount!.Value, ActualAmount = lines[0].CostAmount!.Value,
+            CurrencyCode = "USD", CheckedBy = input.ActorUserId, CheckedAtUtc = DateTimeOffset.UtcNow
+        });
+        await db.SaveChangesAsync(ct);
+        var revision = WithId(ids[0], Guid.NewGuid());
+        var payload = System.Text.Json.Nodes.JsonNode.Parse(revision.CommercialSnapshotJson)!.AsObject();
+        payload["commercialRevision"] = 8;
+        revision = revision with { CommercialRevision = 8, CommercialSnapshotJson = payload.ToJsonString() };
+        await store.CreateAcceptedQuoteAsync(revision, ct);
+
+        var current = (await OperationsCostRevisionReference.LoadAsync(db, one.Id, ct))!;
+        Assert.AreEqual(8, current.CommercialRevision);
+        var carried = await firstAllocation.Checks(db, current).SingleAsync(ct);
+        Assert.AreEqual("MATCH", carried.Status);
+        Assert.AreEqual(input.ActorUserId, carried.CheckedBy);
     }
 
     [TestMethod]
@@ -604,6 +850,34 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
     }
 
     [TestMethod]
+    public async Task AcceptedQuotePersistsReviewerAndChecklistBeforeReturning()
+    {
+        await using var db = Db();
+        var ct = CancellationToken.None;
+        await db.Database.MigrateAsync(ct);
+        var company = Guid.NewGuid();
+        var reviewer = Guid.NewGuid();
+        var team = new Dhole.Operations.Domain.Models.OperationsTeam
+        {
+            CompanyId = company, DepartmentCode = "APERTURAS", Name = "Aperturas",
+            Members = [new() { UserId = reviewer, CapacityPoints = 10, IsAvailable = true }]
+        };
+        db.Teams.Add(team);
+        await db.SaveChangesAsync(ct);
+        var input = Quote(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+            company, Guid.NewGuid(), []);
+        var store = new OperationsCaseStore(db, new ReviewerEligibility(true));
+        var created = await store.CreateAcceptedQuoteAsync(input, ct);
+        Assert.AreEqual(created.Id, (await store.CreateAcceptedQuoteAsync(input, ct)).Id);
+        await using var verify = Db();
+        var stage = await verify.CaseStages.SingleAsync(s => s.CaseId == created.Id && s.DepartmentCode == "APERTURAS", ct);
+        Assert.AreEqual("PENDING_VALIDATION", stage.Status);
+        Assert.AreEqual(team.Id, stage.TeamId);
+        Assert.AreEqual(reviewer, (await verify.ApertureValidations.SingleAsync(v => v.CaseStageId == stage.Id, ct)).UserId);
+        Assert.IsTrue(await verify.CaseTasks.AnyAsync(t => t.CaseStageId == stage.Id && t.RuleCode == "OPENING_REVIEW", ct));
+    }
+
+    [TestMethod]
     public async Task AutomaticPoolRecoversHistoricalAndNewCasesWithoutDuplicateValidators()
     {
         var ct = CancellationToken.None;
@@ -635,14 +909,14 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         await using (var db = Db())
         {
             Assert.IsFalse(await OperationsAutomaticAperturePool.TryAssignAsync(db, case1,
-                (_, _) => Task.FromResult(false), ct));
+                new ReviewerEligibility(false), ct));
             Assert.AreEqual(0, await db.ApertureValidations.CountAsync(v => v.CaseStage.CaseId == case1, ct));
         }
         async Task<bool> Assign(Guid id)
         {
             await using var db = Db();
             return await OperationsAutomaticAperturePool.TryAssignAsync(db, id,
-                (_, _) => Task.FromResult(true), ct);
+                new ReviewerEligibility(true), ct);
         }
         var concurrent = await Task.WhenAll(Assign(case1), Assign(case1));
         Assert.AreEqual(1, concurrent.Count(x => x));
@@ -661,17 +935,52 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
             initial.ReviewedAtUtc = DateTimeOffset.UtcNow;
             await db.SaveChangesAsync(ct);
         }
-        Assert.IsTrue(await Assign(case1));
         Assert.IsFalse(await Assign(case1));
         await using (var db = Db())
         {
             var reviews = await db.ApertureValidations.Where(v => v.CaseStage.CaseId == case1).OrderBy(v => v.Slot).ToArrayAsync(ct);
             Assert.HasCount(1, reviews);
             Assert.AreEqual("APPROVED", reviews[0].Status);
-            Assert.AreEqual("APERTURA_VALIDADA", await db.Cases.Where(c => c.Id == case1).Select(c => c.Status).SingleAsync(ct));
-            Assert.AreEqual(1, await db.CaseStages.CountAsync(x => x.CaseId == case1 && x.DepartmentCode == "COORDINACION_ORIGEN", ct));
+            Assert.AreEqual("PENDING_VALIDATION", await db.Cases.Where(c => c.Id == case1).Select(c => c.Status).SingleAsync(ct));
+            Assert.IsFalse(await db.CaseStages.AnyAsync(x => x.CaseId == case1 && x.DepartmentCode == "COORDINACION_ORIGEN", ct));
         }
     }
+    [TestMethod]
+    public async Task PricingRevocationRestoresOnlyTheSelectedDifferenceAfterReload()
+    {
+        await using var db = Db();
+        await db.Database.MigrateAsync();
+        var ct = CancellationToken.None;
+        var input = Quote(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+            Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), []);
+        var created = await new OperationsCaseStore(db).CreateAcceptedQuoteAsync(input, ct);
+        var snapshot = await db.AcceptedQuoteSnapshots.AsNoTracking().SingleAsync(x => x.CaseId == created.Id, ct);
+        var incoterm = new OperationsQuoteComparison.Row("incoterm", "Incoterm", "FOB", "EXW", "CHANGED");
+        var carrier = new OperationsQuoteComparison.Row("carrierReference", "Naviera", "Original", "Actual", "CHANGED");
+        var comparison = OperationsQuoteComparison.BuildResult(snapshot, [incoterm, carrier]);
+        var reviewId = Guid.NewGuid();
+        foreach (var row in comparison.Differences)
+            Dhole.Operations.Persistence.Audit.OperationsAuditWriter.Case(db, created.Id, null, input.ActorUserId,
+                OperationsDiscrepancyDecisions.AuthorizationAction, null,
+                new OperationsDiscrepancyDecisions.Authorization(snapshot.QuoteId, snapshot.AcceptedOptionId,
+                    reviewId, row, snapshot.CommercialRevision, PricingVersion: 2));
+        await db.SaveChangesAsync(ct);
+        Assert.IsFalse((await OperationsDiscrepancyDecisions.ExcludeAuthorizedAsync(db, snapshot, comparison, ct)).Differences.Any());
+
+        Dhole.Operations.Persistence.Audit.OperationsAuditWriter.Case(db, created.Id, null, input.ActorUserId,
+            OperationsDiscrepancyDecisions.RevocationAction, null,
+            new OperationsDiscrepancyDecisions.Authorization(snapshot.QuoteId, snapshot.AcceptedOptionId,
+                reviewId, incoterm, snapshot.CommercialRevision, PricingVersion: 3));
+        await db.SaveChangesAsync(ct);
+
+        await using var reloaded = Db();
+        var visible = await OperationsDiscrepancyDecisions.ExcludeAuthorizedAsync(reloaded, snapshot, comparison, ct);
+        Assert.AreEqual("incoterm", visible.Differences.Single().Field);
+        Assert.AreEqual("AUTHORIZED", visible.Rows.Single(x => x.Field == "carrierReference").Status);
+        Assert.AreEqual(2, await reloaded.CaseAuditEntries.CountAsync(x => x.CaseId == created.Id &&
+            x.ActionCode == OperationsDiscrepancyDecisions.AuthorizationAction, ct));
+    }
+
     [TestMethod]
     public async Task ManualQuoteLinkPreservesIdtraAndOpeningAndIsIdempotent()
     {
@@ -684,7 +993,7 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         var store = new OperationsCaseStore(db);
         var created = await store.CreateManualAsync(new CreateManualCaseCommand(input.CompanyId,
             input.AccountId, input.ExecutiveUserId, "FCL", 1, 1m, input.ActorUserId, "CN", "CR",
-            opening, SendDirectlyToOrigin: true), ct);
+            opening), ct);
         var link = new Dhole.Operations.Domain.Models.OperationsCaseQuoteLink {
             CaseId = created.Id, QuoteId = input.AcceptedOptionId, QuoteOptionId = input.AcceptedOptionId,
             Status = "PENDING_LINK", LinkedBy = input.ActorUserId
@@ -706,7 +1015,7 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         Assert.AreEqual(next, await OperationsCaseStore.ReadNextIdtraAsync(db, ct));
         var operation = await db.Cases.AsNoTracking().SingleAsync(x => x.Id == created.Id, ct);
         Assert.AreEqual("MANUAL", operation.ApertureType);
-        Assert.AreEqual("OPEN", operation.Status);
+        Assert.AreEqual("DRAFT", operation.Status);
         Assert.AreEqual("Manual preserved", JsonDocument.Parse(operation.OpeningDataJson).RootElement.GetProperty("cargoDescription").GetString());
         Assert.AreEqual<Guid?>(input.QuoteId, operation.SourceQuoteId);
         Assert.AreEqual(1, await db.Cases.CountAsync(x => x.SourceQuoteId == input.QuoteId, ct));
@@ -729,7 +1038,7 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         var store = new OperationsCaseStore(db);
         var created = await store.CreateManualAsync(new CreateManualCaseCommand(input.CompanyId,
             input.AccountId, input.ExecutiveUserId, "FCL", 1, 1m, input.ActorUserId, "CN", "CR",
-            "{\"cargoDescription\":\"Reserved\"}", SendDirectlyToOrigin: true), ct);
+            "{\"cargoDescription\":\"Reserved\"}"), ct);
         var reservation = new Dhole.Operations.Domain.Models.OperationsCaseQuoteLink {
             CaseId = created.Id, QuoteId = input.AcceptedOptionId, QuoteOptionId = input.AcceptedOptionId,
             Status = "PENDING_LINK", LinkedBy = Guid.NewGuid()
@@ -756,7 +1065,7 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         var store = new OperationsCaseStore(db);
         var created = await store.CreateManualAsync(new CreateManualCaseCommand(input.CompanyId,
             input.AccountId, input.ExecutiveUserId, "AIR", 1, 1m, input.ActorUserId, "US", "CR",
-            "{\"transportType\":\"AIR\",\"cargoDescription\":\"Reserved AIR\"}", SendDirectlyToOrigin: true), ct);
+            "{\"transportType\":\"AIR\",\"cargoDescription\":\"Reserved AIR\"}"), ct);
         var prior = new Dhole.Operations.Domain.Models.OperationsCaseQuoteLink {
             CaseId = created.Id, QuoteId = input.AcceptedOptionId, QuoteOptionId = input.AcceptedOptionId,
             Status = "PENDING_LINK", LinkedBy = input.ActorUserId
@@ -797,10 +1106,10 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         var store = new OperationsCaseStore(db);
         var prior = await store.CreateManualAsync(new CreateManualCaseCommand(input.CompanyId,
             input.AccountId, input.ExecutiveUserId, "FCL", 1, 1m, input.ActorUserId, "CN", "CR",
-            "{\"cargoDescription\":\"Previous case\"}", SendDirectlyToOrigin: true), ct);
+            "{\"cargoDescription\":\"Previous case\"}"), ct);
         var target = await store.CreateManualAsync(new CreateManualCaseCommand(input.CompanyId,
             input.AccountId, input.ExecutiveUserId, "FCL", 1, 1m, input.ActorUserId, "CN", "CR",
-            "{\"cargoDescription\":\"Chosen case\"}", SendDirectlyToOrigin: true), ct);
+            "{\"cargoDescription\":\"Chosen case\"}"), ct);
         var oldLink = new Dhole.Operations.Domain.Models.OperationsCaseQuoteLink {
             CaseId = prior.Id, QuoteId = input.AcceptedOptionId, QuoteOptionId = input.AcceptedOptionId,
             Status = "PENDING_LINK", LinkedBy = input.ActorUserId
@@ -824,6 +1133,38 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         Assert.IsNull((await db.Cases.SingleAsync(x => x.Id == prior.Id, ct)).SourceQuoteId);
         Assert.AreEqual(1, await db.Cases.CountAsync(x => x.SourceQuoteId == input.QuoteId, ct));
         Assert.AreEqual(target.Id, (await store.CreateAcceptedQuoteAsync(linked, ct)).Id);
+    }
+
+    [TestMethod]
+    public async Task CostAllocationDistinguishesOtherOptionsAndRetiredLinksFromSharedAcceptedOption()
+    {
+        await using var db = Db();
+        await db.Database.MigrateAsync();
+        var ct = CancellationToken.None;
+        var actor = Guid.NewGuid();
+        var store = new OperationsCaseStore(db);
+        var input = Quote(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+            actor, Guid.NewGuid(), Guid.NewGuid(), [Guid.NewGuid()]);
+        var created = await store.CreateAcceptedQuoteAsync(input, ct);
+        var other = await store.CreateAcceptedQuoteAsync(Quote(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+            input.AccountId, actor, input.CompanyId, Guid.NewGuid(), [Guid.NewGuid()]), ct);
+        var operation = await db.Cases.SingleAsync(x => x.Id == created.Id, ct);
+        var snapshot = await db.AcceptedQuoteSnapshots.SingleAsync(x => x.CaseId == created.Id, ct);
+        var otherCase = await db.Cases.SingleAsync(x => x.Id == other.Id, ct);
+        var otherLink = await db.CaseQuoteLinks.SingleAsync(x => x.CaseId == other.Id, ct);
+        otherCase.SourceQuoteId = input.QuoteId;
+        otherLink.QuoteId = input.QuoteId;
+        var retired = new Dhole.Operations.Domain.Models.OperationsCaseQuoteLink {
+            CaseId = other.Id, QuoteId = input.QuoteId, QuoteOptionId = input.AcceptedOptionId,
+            Status = "REPLACED", LinkedBy = actor
+        };
+        db.CaseQuoteLinks.Add(retired);
+        await db.SaveChangesAsync(ct);
+
+        Assert.IsTrue(await OperationsCostRevisionReference.HasUnambiguousAllocationAsync(db, operation, snapshot, ct));
+        retired.Status = "ACCEPTED";
+        await db.SaveChangesAsync(ct);
+        Assert.IsFalse(await OperationsCostRevisionReference.HasUnambiguousAllocationAsync(db, operation, snapshot, ct));
     }
 
     [TestMethod]

@@ -19,6 +19,20 @@ public sealed class OperationsRoutingExecutionPolicyTests
     }
 
     [TestMethod]
+    public void RecordingFclEquipmentOnAnExistingRouteDoesNotRequireReplanning()
+    {
+        const string before = """
+            {"incoterm":"EXW","transportType":"MARITIME","shipmentType":"FCL","poe":"Caldera","equipment":[{"equipmentType":"40 High Cube","quantity":1}]}
+            """;
+        var operation = new OperationsCase { ModalityCode = "FCL", OpeningDataJson = """
+            {"incoterm":"EXW","transportType":"MARITIME","shipmentType":"FCL","poe":"Caldera","equipment":[{"equipmentType":"40HC","quantity":1}],"equipmentUnits":[{"containerNumber":"TEST1234567"}]}
+            """ };
+        Assert.IsFalse(OperationsRoutingExecutionPolicy.ModificationChangesRoute(operation, before, "FCL", null, null));
+        operation.OpeningDataJson = operation.OpeningDataJson.Replace("Caldera", "Moín", StringComparison.Ordinal);
+        Assert.IsTrue(OperationsRoutingExecutionPolicy.ModificationChangesRoute(operation, before, "FCL", null, null));
+    }
+
+    [TestMethod]
     public void RecalculationKeepsCompletedChecksAndIntroducesNewRequirements()
     {
         var completed = new RoutingExecutionCheck("OLD", "Previous", true, false, false, CompletedBy: Guid.NewGuid());
@@ -70,8 +84,8 @@ public sealed class OperationsRoutingExecutionPolicyTests
     {
         var team=Guid.NewGuid(); var stage=new DynamicRoutingStage(Guid.NewGuid(),1,"HUB",Guid.NewGuid(),"Panama","PA",
             Guid.NewGuid(),"ROAD","FTL","PANAMA",team,"Panama","PLANNED",null,null,null,null,null,false,Guid.NewGuid());
-        var row=new OperationsRoutingExecutionStage { PlanStageId=stage.Id,Sequence=1,State="COMPLETED",Kind="HUB",
-            Department="PANAMA",TeamId=team,PlanJson=JsonSerializer.Serialize(stage) };
+        var row=new OperationsRoutingExecutionStage { PlanStageId=stage.Id,Sequence=1,Status="COMPLETED",Kind="HUB",
+            DepartmentCode="PANAMA",TeamId=team,PlanJson=JsonSerializer.Serialize(stage) };
         var plan=new DynamicRoutingPlan(Guid.NewGuid(),1,[stage],[team],[]);
         Assert.IsTrue(OperationsRoutingExecutionPolicy.PrefixPreserved([row],plan));
         Assert.IsFalse(OperationsRoutingExecutionPolicy.PrefixPreserved([row],plan with {Stages=[stage with {TeamId=Guid.NewGuid()}]}));

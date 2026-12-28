@@ -30,6 +30,12 @@ public static class OperationsCargoDetailEndpoints
             var permissions = await Permissions(operation,http,db,access,ct,stage);
             if (!await CanWriteStageAsync(operation,http,db,access,stage,ct))
                 permissions = permissions with { CanEdit = false, CanConfirm = false, Teams = [] };
+            if (bool.TryParse(config["OperationsRelational:CargoReadEnabled"], out var readEnabled) && readEnabled)
+            {
+                var read = await OperationsRelationalRead.CargoAsync(db,id,operation.Version,operation.CargoDetailJson,true,ct);
+                // This object was loaded AsNoTracking; commands and source remain unchanged.
+                operation.CargoDetailJson = read.Payload;
+            }
             return Results.Ok(Project(operation,config,permissions));
         });
         api.MapPut("/", async (Guid id, Edit input, HttpContext http, OperationsDbContext db, OperationsCaseAccess access,
@@ -55,7 +61,6 @@ public static class OperationsCargoDetailEndpoints
                 JsonSerializer.Serialize(new { caseId=id,version=operation.Version })));
             try
             {
-                await OperationsCommercialReviewEndpoints.QueueActiveReviewChangesAsync(db, operation, actor.Value, http, ct);
                 await db.SaveChangesAsync(ct);
                 await OperationsChecklistSynchronizer.ReconcileAsync(db,id,ct);
                 await db.SaveChangesAsync(ct);
@@ -131,7 +136,14 @@ public static class OperationsCargoDetailEndpoints
             var json = JsonSerializer.Serialize(next);
             var linesChanged = json != operation.CargoDetailJson && !(before is null && next.Lines.Length == 0);
             if (!linesChanged && !measurementsChanged) return (false,null);
-            if (linesChanged) operation.CargoDetailJson=json;
+            if (linesChanged && bool.TryParse(config["OperationsRelational:CargoRelationalFirstWriteEnabled"],out var relationalFirst) && relationalFirst)
+            {
+                var projected = await OperationsRelationalCargoWrite.PrepareAsync(db,operation.Id,operation.Version,operation.CargoDetailJson,json,ct);
+                if (projected is null)
+                    return (false,Results.Conflict(new { code = "OPERATIONS_RELATIONAL_CARGO_NOT_RECONCILED" }));
+                operation.CargoDetailJson = projected;
+            }
+            else if (linesChanged) operation.CargoDetailJson=json;
             if (measurementsChanged)
             {
                 var previousTotals = ProjectMeasurements(opening, before ?? new Detail(modality,factor,[]), equipment);
@@ -211,6 +223,9 @@ public static class OperationsCargoDetailEndpoints
         OperationsDbContext db,OperationsCaseAccess access,string? stage,CancellationToken ct)
     {
         // Legacy clients have already passed Permissions; new operational commands declare their stage.
+        if (http.Request.Query.TryGetValue("stageId", out var value))
+            return stage == "COORDINACION_ORIGEN" && Guid.TryParse(value.ToString(), out var instance) &&
+                await CanEditRoutingOriginAsync(operation, instance, http, access, db, ct);
         if (stage is null) return true;
         if (stage == "APERTURAS")
             return OperationsCaseAccess.UserId(http.User) is Guid actor &&
@@ -321,6 +336,14 @@ public static class OperationsCargoDetailEndpoints
         return await clients.CreateClient("pricing-hbl-freight").SendAsync(request,ct);
     }
 
+    private static async Task<bool> CanEditRoutingOriginAsync(OperationsCase operation, Guid id,
+        HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct)
+    {
+        var stage = await db.RoutingExecutionStages.AsNoTracking().SingleOrDefaultAsync(s =>
+            s.Id == id && s.CaseId == operation.Id && s.Kind == "ORIGIN" && s.DepartmentCode == "COORDINACION_ORIGEN", ct);
+        return stage is not null && await access.CanAccessRoutingStageAsync(stage, http.User, true, ct);
+    }
+
     private static async Task<CargoAccess> Permissions(OperationsCase operation,HttpContext http,OperationsDbContext db,OperationsCaseAccess access,CancellationToken ct,string? stageContext = null)
     {
         var actor = OperationsCaseAccess.UserId(http.User);
@@ -328,6 +351,12 @@ public static class OperationsCargoDetailEndpoints
         var leadership = OperationsCaseAccess.IsSystemAdministrator(http.User) || await access.IsCaseLeadershipAsync(operation.Id,http.User,ct);
         var edit = leadership || (stageContext == "APERTURAS" && await OperationsCaseWorkspaceEndpoints.CanEditApertureAsync(operation.Id,actor.Value,http,access,db,ct));
         var confirm = leadership;
+        if (http.Request.Query.TryGetValue("stageId", out var value))
+        {
+            edit = confirm = stageContext == "COORDINACION_ORIGEN" && Guid.TryParse(value.ToString(), out var stageId) &&
+                await CanEditRoutingOriginAsync(operation, stageId, http, access, db, ct);
+            return new(edit, confirm, []);
+        }
         if (!edit && OperationsCaseAccess.HasScope(http.User,"operations.cargo.edit"))
             edit = await access.CanWorkDocumentationAsync(operation.Id,http.User,ct);
         if (OperationsCaseAccess.HasScope(http.User,"operations.origin.update") ||
@@ -358,6 +387,20 @@ public static class OperationsCargoDetailEndpoints
             totals = totals with { GrossKg = OperationsCargoMeasurements.Positive(opening["actualWeightKg"]) ?? OperationsCargoMeasurements.Positive(opening["weightKg"]),
                 VolumeCbm = OperationsCargoMeasurements.Positive(opening["volumeCbm"]) };
         return OperationsCargoOverrides.Read(opening).Apply(totals,detail.Modality,detail.AirFactor);
+    }
+
+    internal static object? ConfirmedTotals(OperationsCase operation)
+    {
+        var detail = Read(operation.CargoDetailJson);
+        if (detail?.ConfirmedAtUtc is null || detail.Lines.Length == 0) return null;
+        var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
+        if (detail.Modality != Modality(operation.ModalityCode, opening)) return null;
+        try
+        {
+            var totals = ProjectMeasurements(opening, detail, EquipmentFor(operation.Id, opening));
+            return new { totals.GrossKg, totals.VolumeCbm, totals.Packages };
+        }
+        catch (ArgumentException) { return null; }
     }
 
     private static object Project(OperationsCase operation,IConfiguration config,CargoAccess permissions)

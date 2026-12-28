@@ -18,6 +18,15 @@ services:
       OperationsItinerary__Enabled: ${OPERATIONS_ITINERARY_ENABLED:-false}
       OperationsWorkflow2027__Enabled: ${OPERATIONS_WORKFLOW_2027_ENABLED:-false}
       OperationsRoutingExecution__Enabled: ${OPERATIONS_ROUTING_EXECUTION_ENABLED:-false}
+      OperationsRelational__CargoReadEnabled: ${OPERATIONS_RELATIONAL_CARGO_READ:-false}
+      OperationsRelational__OpeningReadEnabled: ${OPERATIONS_RELATIONAL_OPENING_READ:-false}
+      OperationsRelational__TransitReadEnabled: ${OPERATIONS_RELATIONAL_TRANSIT_READ:-false}
+      OperationsRelational__DestinationReadEnabled: ${OPERATIONS_RELATIONAL_DESTINATION_READ:-false}
+      OperationsRelational__ItineraryReadEnabled: ${OPERATIONS_RELATIONAL_ITINERARY_READ:-false}
+      OperationsRelational__RoadDraftReadEnabled: ${OPERATIONS_RELATIONAL_ROAD_DRAFT_READ:-false}
+      OperationsRelational__HouseBillReadEnabled: ${OPERATIONS_RELATIONAL_HOUSE_BILL_READ:-false}
+      OperationsRelational__ReviewReadEnabled: ${OPERATIONS_RELATIONAL_REVIEW_READ:-false}
+      OperationsRelational__ManualDraftReadEnabled: ${OPERATIONS_RELATIONAL_MANUAL_DRAFT_READ:-false}
       OperationsDocuments__Enabled: ${OPERATIONS_DOCUMENTS_ENABLED:-false}
       OperationsDocuments__StorageBaseUrl: ${STORAGE_HTTP_URL:-http://storage-api:5207}
       OperationsDocuments__DataExtractionBaseUrl: ${DATAEXTRACTION_HTTP_URL:-http://dataextraction-api:5205}
@@ -54,6 +63,7 @@ services:
       # Panama handoff recovery requires both workflow and itinerary flags.
       OperationsItinerary__Enabled: ${OPERATIONS_ITINERARY_ENABLED:-false}
       OperationsWorkflow2027__Enabled: ${OPERATIONS_WORKFLOW_2027_ENABLED:-false}
+      OperationsRoutingExecution__Enabled: ${OPERATIONS_ROUTING_EXECUTION_ENABLED:-false}
       # Destination recovery diagnoses only until explicitly enabled.
       OperationsDestinationRecovery__Apply: ${OPERATIONS_DESTINATION_RECOVERY_APPLY:-true}
       OperationsDestinationRecovery__CaseId: ${OPERATIONS_DESTINATION_RECOVERY_CASE_ID:-}
