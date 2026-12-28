@@ -56,7 +56,7 @@ public static class OperationsDynamicRoutingPlan
         var hubCountries = OperationsItineraryPolicy.StandardHubCountries(commercialMode, pol.CountryCode, poe.CountryCode, pod.CountryCode);
         var standardHub = opening && !Same(poe, pod) && poe.CountryCode != pod.CountryCode && hubCountries is { Length: >= 3 };
         // The standard FOB corridor establishes operational responsibility, independently of contracted delivery.
-        var operationalHub = standardHub && commercialMode is ("FCL" or "LCL") && scope is
+        var operationalHub = standardHub && (commercialMode == "FCL" || commercialMode == "LCL" && !scope.International) && scope is
             { TransportType: "MARITIME", Incoterm: "FOB", OperationType: "IMPORT" } &&
             poe.CountryCode == "PA" && pod.CountryCode == "CR";
         var tracksMainLeg = scope.TracksTransit || operationalHub;

@@ -417,11 +417,15 @@ public static class OperationsCollaborationEndpoints
             var checklistTaskDepartments = summaryTasks.Where(t => visibleTaskIds.Contains(t.Id))
                 .ToDictionary(t => t.Id,t => OperationsSummaryChecklist.Group(t.Department));
             var activeChecklistStages = await db.CaseStages.AsNoTracking().Where(s => s.CaseId == id && (followStages.Contains(s.Id) || openingStages.Contains(s.Id))).ToArrayAsync(ct);
+            var openingReviewStageId = activeChecklistStages
+                .SingleOrDefault(s => OperationsStageChecklistGate.IsOpeningReviewStage(operation, s))?.Id;
             var stageChecklistGates = new List<object>();
             foreach (var stage in activeChecklistStages.Where(s => OperationsStageChecklistPolicy.IsActive(s.Status)))
             {
                 var transitionRule = stage.DepartmentCode == "TRANSITO" ? "TRANSIT_2027_DESTINATION_HANDOVER" : null;
-                var pending = await OperationsStageChecklistGate.PendingAsync(db, operation, stage, transitionRule, ct);
+                var pending = stage.Id == openingReviewStageId
+                    ? await OperationsStageChecklistGate.OpeningPendingAsync(db, operation, stage, ct)
+                    : await OperationsStageChecklistGate.PendingAsync(db, operation, stage, transitionRule, ct);
                 stageChecklistGates.Add(new { stageId = stage.Id, pendingCount = pending.Length, pendingCodes = pending, canAdvance = pending.Length == 0 });
             }
             var customerStatusHistory = await db.CaseAuditEntries.AsNoTracking().Where(a => a.CaseId == id && !documentOnly && a.ActionCode == "operations.customer-status.updated").OrderByDescending(a => a.OccurredAtUtc).Select(a => new { a.Id, a.ActorUserId, a.OccurredAtUtc, a.AfterJson }).ToArrayAsync(ct);
@@ -430,7 +434,7 @@ public static class OperationsCollaborationEndpoints
             var trackingCanEdit = await CanEditTrackingNumber(id,http,access,db,ct);
             var people = await labels.ReadAsync(notes.Select(n => n.CreatedBy).Concat(notes.SelectMany(n => n.Attachments.Select(a => a.UploadedBy))).Concat(instructions.Select(n => n.CreatedBy))
                 .Concat(instructions.Where(n => n.UpdatedBy.HasValue).Select(n => n.UpdatedBy!.Value)).Concat(instructions.SelectMany(n => n.Followups.Select(f => f.CreatedBy))).Concat(tasks.Where(t => t.CompletedBy.HasValue).Select(t => t.CompletedBy!.Value)).Concat(tasks.Where(t=>t.AssignedUserId.HasValue).Select(t=>t.AssignedUserId!.Value)).Concat(taskMembers.Select(m=>m.UserId)).Concat(customerStatusHistory.Where(a=>a.ActorUserId.HasValue).Select(a=>a.ActorUserId!.Value)), ct);
-            return Results.Ok(new { caseId = id, canManageInstructions, canReadInternalLog, stageNoteAccess, trackingNumber = documentOnly ? null : new { value = operation.TrackingNumber, version = operation.TrackingNumberVersion, canEdit = trackingCanEdit }, customerStatus = new { body = documentOnly ? "" : operation.CustomerStatusNotes, version = documentOnly ? 0 : operation.CustomerStatusVersion, canEdit = customerStatusCanEdit, history = customerStatusHistory }, taskMembers, teams = permissions, editableStages, openingStages, notes, instructions, tasks, checklistPlans = plans, checklistSummary, checklistTaskDepartments, teamChecklistPlans, stageChecklistGates, people, attachmentsEnabled = bool.TryParse(config["OperationsDocuments:Enabled"],out var enabled) && enabled, writable });
+            return Results.Ok(new { caseId = id, canManageInstructions, canReadInternalLog, stageNoteAccess, trackingNumber = documentOnly ? null : new { value = operation.TrackingNumber, version = operation.TrackingNumberVersion, canEdit = trackingCanEdit }, customerStatus = new { body = documentOnly ? "" : operation.CustomerStatusNotes, version = documentOnly ? 0 : operation.CustomerStatusVersion, canEdit = customerStatusCanEdit, history = customerStatusHistory }, taskMembers, teams = permissions, editableStages, openingStages, notes, instructions, tasks, checklistPlans = plans, checklistSummary, checklistTaskDepartments, teamChecklistPlans, stageChecklistGates, openingReviewStageId, people, attachmentsEnabled = bool.TryParse(config["OperationsDocuments:Enabled"],out var enabled) && enabled, writable });
         });
         api.MapPut("/tracking-number", async (Guid id, TrackingNumberInput input, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
         {

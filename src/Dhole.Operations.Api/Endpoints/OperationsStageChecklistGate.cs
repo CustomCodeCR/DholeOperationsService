@@ -13,6 +13,15 @@ internal static class OperationsStageChecklistGate
     internal static Task LockAsync(OperationsDbContext db, Guid caseId, CancellationToken ct) =>
         OperationsChecklistSynchronizer.LockAsync(db, caseId, ct);
 
+    internal static bool IsOpeningReviewStage(OperationsCase operation, OperationsCaseStage stage) =>
+        stage.CaseId == operation.Id && stage.DepartmentCode == "APERTURAS" &&
+        stage.Status == "PENDING_VALIDATION" && operation.Status == "PENDING_VALIDATION";
+
+    internal static Task<string[]> OpeningPendingAsync(OperationsDbContext db, OperationsCase operation,
+        OperationsCaseStage stage, CancellationToken ct) => IsOpeningReviewStage(operation, stage)
+        ? PendingAsync(db, operation, stage, null, ct)
+        : Task.FromResult<string[]>(["APERTURE_REVIEW_CLOSED"]);
+
     internal static async Task<string[]> PendingAsync(OperationsDbContext db, OperationsCase operation,
         OperationsCaseStage stage, string? transitionRule, CancellationToken ct)
     {

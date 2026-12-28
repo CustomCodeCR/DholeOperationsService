@@ -136,7 +136,8 @@ public sealed class OperationsRoutingExecutionPostgresTests
         Assert.AreEqual("PENDING", validation.Status);
         Assert.IsFalse(await db.RoutingExecutionStages.AnyAsync(s => s.CaseId == operation.Id, ct));
 
-        var review = tasks.Single(t => t.RuleCode == "OPENING_REVIEW");
+        db.ChangeTracker.Clear();
+        var review = await db.CaseTasks.SingleAsync(t => t.CaseStageId == opening.Id && t.RuleCode == "OPENING_REVIEW", ct);
         review.Status = "COMPLETED";
         review.CompletedBy = reviewer;
         review.CompletedAtUtc = DateTimeOffset.UtcNow;
