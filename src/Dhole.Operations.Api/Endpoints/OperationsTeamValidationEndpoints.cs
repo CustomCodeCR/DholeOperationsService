@@ -169,6 +169,22 @@ public static class OperationsTeamValidationEndpoints
         }
         else if (routing is not null)
         {
+            var reviewTasks = await db.CaseTasks.Where(t => t.CaseId == caseId &&
+                (t.CaseStageId == stage.Id && (t.OwnerTeamId == null || t.OwnerTeamId == stage.TeamId) ||
+                 t.CaseStageId == null && t.OwnerTeamId == stage.TeamId) &&
+                t.RuleCode == OperationsStageChecklistGate.OpeningReviewRule &&
+                (t.Status == "PENDING" || t.Status == "IN_PROGRESS")).ToArrayAsync(ct);
+            foreach (var task in reviewTasks)
+            {
+                task.Status = "COMPLETED";
+                task.CompletedBy = actor.Value;
+                task.CompletedAtUtc = validation.ReviewedAtUtc;
+                task.CompletionSource = "AUTOMATIC";
+                task.UpdatedAtUtc = validation.ReviewedAtUtc!.Value;
+                task.Version++;
+                OperationsAuditWriter.Case(db, caseId, stage.Id, actor.Value, "operations.checklist.automatically-completed",
+                    null, new { task.Id, task.RuleCode, task.CompletedAtUtc, validationId });
+            }
             stage.Status = "COMPLETED";
             stage.CompletedAtUtc = DateTimeOffset.UtcNow;
             operation.Status = "APERTURA_VALIDADA";

@@ -1,3 +1,7 @@
+## [1.45.9] - 2026-12-28
+
+- Completa la revisión final del checklist al aprobar Aperturas, en la misma transacción que registra la transferencia.
+
 ## [1.45.8] - 2026-12-28
 
 - Corrige la evaluación de Aperturas para ubicaciones verificadas y referencias opcionales, resuelve el corredor FOB LCL por Panamá y conserva la respuesta idempotente después de transferir.
