@@ -177,11 +177,11 @@ public static class OperationsPreparationEndpoints
                 .Select(x => new { x.StatusCode, x.ActualDepartureAtUtc, x.DepartureSource,
                     x.EvidenceStorageFileId, x.Version }).SingleOrDefaultAsync(ct);
             return Results.Ok(new { caseId = id, stage, progress,
-                canConfirmDeparture = stageId is null && progress?.ActualDepartureAtUtc is null && await access.CanConfirmOriginDepartureAsync(stage.Id, http.User, ct),
+                canConfirmDeparture = progress?.ActualDepartureAtUtc is null && await access.CanConfirmOriginDepartureAsync(stage.Id, http.User, ct),
                 commercialBlockingEnabled = db.BlockOperationalTransferForCommercialReview });
         });
 
-        api.MapPost("/cases/{id:guid}/origin/departure-confirmations", async (Guid id,
+        api.MapPost("/cases/{id:guid}/origin/departure-confirmations", async (Guid id, Guid? stageId,
             ConfirmDeparture input, HttpContext http, OperationsCaseAccess access,
             OperationsDbContext db, IConfiguration configuration, CancellationToken ct) =>
         {
@@ -197,8 +197,7 @@ public static class OperationsPreparationEndpoints
             await db.Database.ExecuteSqlInterpolatedAsync(
                 $"SELECT pg_advisory_xact_lock(hashtextextended({lockKey}, 0));", ct);
             var operation = await db.Cases.SingleOrDefaultAsync(x => x.Id == id, ct);
-            var stage = await db.CaseStages.SingleOrDefaultAsync(x =>
-                x.CaseId == id && x.DepartmentCode == "COORDINACION_ORIGEN", ct);
+            var stage = await OperationsCaseWorkspaceEndpoints.OriginStages(db, id, stageId).SingleOrDefaultAsync(ct);
             if (operation is null || stage is null) return Results.NotFound();
             var opening = OperationsCargoDetail.OperationalFacts(operation.Id,operation.OpeningDataJson,operation.CargoDetailJson);
             var fcl = OperationsMaritimeChecklistPolicy.Applies(operation.ModalityCode, opening);

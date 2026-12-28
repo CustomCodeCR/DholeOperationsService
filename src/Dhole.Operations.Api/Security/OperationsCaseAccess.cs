@@ -416,7 +416,7 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
         var actor = UserId(user);
         if (actor is null || !HasScope(user, "operations.origin.departure.confirm")) return false;
         if (await CanEditAssignedStageAsync(stageId, user, ct))
-            return await db.CaseStages.AsNoTracking().AnyAsync(s => s.Id == stageId &&
+            return await db.StageInstances.AsNoTracking().AnyAsync(s => s.Id == stageId &&
                 s.DepartmentCode == "COORDINACION_ORIGEN" && (s.Status == "READY" || s.Status == "IN_PROGRESS"), ct);
         // Only explicit, active company-wide leadership memberships qualify. This grants
         // departure confirmation, not general edits or cross-company access.

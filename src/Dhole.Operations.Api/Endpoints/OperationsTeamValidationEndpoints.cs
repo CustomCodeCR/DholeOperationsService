@@ -258,7 +258,8 @@ public static class OperationsTeamValidationEndpoints
 
         api.MapPost("/cases/{caseId:guid}/aperture-validations/{validationId:guid}/decision", async (
             Guid caseId, Guid validationId, ReviewDecisionRequest input, HttpContext http,
-            OperationsDbContext db, OperationsCaseAccess access, OperationsItineraryCatalog itineraryCatalog, CancellationToken ct) =>
+            OperationsDbContext db, OperationsCaseAccess access, OperationsItineraryCatalog itineraryCatalog,
+            OperationsOpeningCatalogValidator catalog, CancellationToken ct) =>
         {
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null ||
@@ -315,6 +316,14 @@ public static class OperationsTeamValidationEndpoints
                 if (operation.ExecutiveUserId == Guid.Empty) missing = missing.Append("executiveUserId").Distinct().ToArray();
                 if (missing.Length > 0)
                     return Results.Conflict(new { code = "APERTURE_MISSING_REQUIRED_FIELDS", missingFields = missing });
+                if (operation.ApertureType == "MANUAL")
+                {
+                    var validationResult = await catalog.ValidateAsync(operation.OpeningDataJson,
+                        http.Request.Headers.Authorization.ToString(), ct);
+                    if (validationResult.ErrorCode is not null)
+                        return Results.Json(new { code = validationResult.ErrorCode, missingFields = validationResult.Fields },
+                            statusCode: validationResult.StatusCode);
+                }
                 var checklistBlocked = await OperationsStageChecklistGate.CheckAsync(db, operation, stage, actor.Value, "OPENING_REVIEW", ct, allowAutomaticHandoff: false);
                 if (checklistBlocked is not null) return checklistBlocked;
             }
