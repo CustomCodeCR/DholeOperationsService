@@ -1,3 +1,7 @@
+## [1.45.7] - 2026-12-28
+
+- Restablece la revisión manual de Aperturas, valida las acciones sobre la etapa real y recupera las asociaciones verificables del checklist sin aprobar expedientes.
+
 ## [1.45.6] - 2026-12-28
 
 - Unifica la disponibilidad y la aprobación de Aperturas, resuelve su equipo receptor desde la ruta y recupera planes pendientes verificables sin aprobar expedientes.
