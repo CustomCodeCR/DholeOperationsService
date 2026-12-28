@@ -282,11 +282,11 @@ public static class OperationsPreparationEndpoints
             await db.SaveChangesAsync(ct);
             if (unifiedOrigin)
             {
-                await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);
+                await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct, allowAirHandoff: true);
                 await db.SaveChangesAsync(ct);
                 if (!fcl)
                 {
-                    await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);
+                    await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct, allowAirHandoff: true);
                     await db.SaveChangesAsync(ct);
                 }
             }

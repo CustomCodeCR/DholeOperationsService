@@ -224,7 +224,7 @@ public static class OperationsRoutingExecutionStore
     {
         var requirements = expected.Select(c => (c.Code, c.Blocking, c.TransitionOnly, c.RequiresActual)).ToHashSet();
         return requirements.IsSubsetOf(saved.Select(c => (c.Code, c.Blocking, c.TransitionOnly, c.RequiresActual))) &&
-            saved.All(c => c.CompletedBy.HasValue || requirements.Contains((c.Code, c.Blocking, c.TransitionOnly, c.RequiresActual)));
+            saved.All(c => OperationsChecklistPolicy.IsRetiredRule(c.Code) || c.CompletedBy.HasValue || requirements.Contains((c.Code, c.Blocking, c.TransitionOnly, c.RequiresActual)));
     }
 
     public static async Task<string?> SaveOpeningPlanAsync(OperationsDbContext db, OperationsCase operation,
