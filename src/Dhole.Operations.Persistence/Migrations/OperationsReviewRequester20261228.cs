@@ -14,6 +14,12 @@ public sealed class OperationsReviewRequester20261228 : Migration
             ADD COLUMN IF NOT EXISTS submitted_by_team text,
             ADD COLUMN IF NOT EXISTS submitted_at_utc timestamptz;
 
+        DO $backfill$
+        BEGIN
+        IF NOT EXISTS (SELECT 1 FROM operations.operations_quote_discrepancy_reviews WHERE submitted_by IS NULL) THEN
+            RETURN;
+        END IF;
+
         WITH audited AS (
             SELECT r.id, a.actor_user_id AS actor, a.occurred_at_utc AS recorded_at,
                 CASE WHEN a.after_json ? 'changes' AND r.requested_by = a.actor_user_id
@@ -21,10 +27,11 @@ public sealed class OperationsReviewRequester20261228 : Migration
             FROM operations.operations_quote_discrepancy_reviews r
             JOIN operations.operations_case_audit_entries a ON a.case_id = r.case_id
                 AND a.after_json->>'reviewId' = r.id::text
-                AND a.after_json->>'requestedBy' = a.actor_user_id::text
             WHERE r.submitted_by IS NULL AND a.actor_user_id <> '00000000-0000-0000-0000-000000000000'
-              AND (a.action_code = 'operations.pricing-review.submitted'
-                OR (a.action_code = 'operations.pricing-review.requested' AND a.after_json ? 'changes'))
+              AND ((a.action_code = 'operations.pricing-review.submitted'
+                    AND a.after_json->>'requestedBy' = a.actor_user_id::text)
+                OR (a.action_code = 'operations.pricing-review.requested' AND a.after_json ? 'changes'
+                    AND r.requested_by = a.actor_user_id))
         ), original_events AS (
             SELECT r.id, r.requested_by AS actor, o.created_at AS recorded_at, r.requested_at_utc AS sent_at
             FROM operations.outbox_messages o
@@ -103,6 +110,8 @@ public sealed class OperationsReviewRequester20261228 : Migration
                 'submittedByTeam', r.submitted_by_team, 'submittedAtUtc', r.submitted_at_utc),
             now(), 0, 'Pending'
         FROM recovered r;
+        END
+        $backfill$;
         """);
 
     protected override void Down(MigrationBuilder migrationBuilder)
