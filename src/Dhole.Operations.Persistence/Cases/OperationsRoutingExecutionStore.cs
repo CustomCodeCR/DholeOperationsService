@@ -145,6 +145,7 @@ public static class OperationsRoutingExecutionStore
         OpeningRoutingPlan routing, Guid? actor, CancellationToken ct, IOperationsAssignmentEligibility? eligibility = null,
         bool reconcile = false, Guid? preserveOperator = null)
     {
+        routing = routing with { Plan = routing.Plan.ForInitialTransfer() };
         var (blocker, legacy, assignments, preferred) =
             await InspectOpeningAsync(db, operation, routing, ct, reconcile, preserveOperator);
         if (blocker is not null) return blocker;
@@ -352,7 +353,7 @@ public static class OperationsRoutingExecutionStore
             AddStages(db, operation, plan.Stages.Where(p => !retainedPending.Contains(p.Id) && !prior.Any(s =>
                 s.Status is ("READY" or "IN_PROGRESS" or "COMPLETED") && s.PlanStageId == p.Id)), routing.Commercial!, routing.Services);
         OperationsAuditWriter.Case(db, operation.Id, null, actor, "operations.routing.plan.prepared", null,
-            new { route.Version, route.State, plan.ReviewReasons });
+            new { route.Version, route.State, plan.ReviewReasons, plan.OpeningWarnings });
         await db.SaveChangesAsync(ct);
         return null;
     }

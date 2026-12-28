@@ -60,6 +60,7 @@ public static class OperationsTeamValidationEndpoints
         if (operation.ExecutiveUserId == Guid.Empty) missing = [.. missing, "executiveUserId"];
         var pending = await OperationsStageChecklistGate.OpeningPendingAsync(db, operation, stage, ct);
         var routing = await OperationsOpeningRouting.ResolveAsync(db, itineraryCatalog, operation, authorization, ct);
+        routing = routing with { Plan = routing.Plan.ForInitialTransfer() };
         if (missing.Length > 0) return new(routing, missing, pending, "APERTURE_MISSING_REQUIRED_FIELDS");
         if (routing.Plan.RequiresReview || routing.Commercial is null || routing.Plan.Stages.FirstOrDefault()?.TeamId is null)
             return new(routing, [], pending, "ROUTING_PLAN_REVIEW_REQUIRED");
@@ -319,7 +320,8 @@ public static class OperationsTeamValidationEndpoints
                     canApprove = approval.Blocker is null, canTransfer = approval.Blocker is null, canRequestChanges = true,
                     receiver = receiver is null ? null : new { receiver.Id, receiver.Kind, receiver.Department, receiver.TeamId, receiver.TeamName },
                     approval.MissingFields, approval.PendingCodes, approval.Blocker,
-                    reviewReasons = approval.Routing?.Plan.ReviewReasons
+                    reviewReasons = approval.Routing?.Plan.ReviewReasons,
+                    warnings = approval.Routing?.Plan.OpeningWarnings
                 },
                 reviewBlockedReason = validators.Any(v => v.CanReview) ? null :
                     !OperationsCaseAccess.HasScope(http.User, "operations.aperture.validation.review") ? "REVIEW_SCOPE_REQUIRED" :
