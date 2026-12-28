@@ -31,16 +31,18 @@ public static class OperationsTeamValidationEndpoints
     internal static IQueryable<OperationsApertureValidation> ReviewableValidations(OperationsDbContext db, HttpContext http)
     {
         var actor = OperationsCaseAccess.UserId(http.User);
-        if (!actor.HasValue || !OperationsCaseAccess.HasScope(http.User, "operations.aperture.validation.review"))
+        if (!actor.HasValue || !OperationsCaseAccess.HasScope(http.User, "operations.case.read") ||
+            !OperationsCaseAccess.HasScope(http.User, "operations.aperture.validation.review"))
             return db.ApertureValidations.Where(v => false);
         var global = OperationsCaseAccess.IsSystemAdministrator(http.User) || OperationsCaseAccess.HasGlobalCaseAccess(http.User);
+        var mayLead = OperationsCaseAccess.HasScope(http.User, "operations.case.read-all");
         return db.ApertureValidations.Where(v => v.Status == "PENDING" && v.CaseStage.DepartmentCode == "APERTURAS" &&
             v.CaseStage.Status == "PENDING_VALIDATION" && v.CaseStage.Case.Status == "PENDING_VALIDATION" &&
             (global || db.TeamMembers.Any(m => m.UserId == actor && m.Team.IsActive &&
-                m.Team.CompanyId == v.CaseStage.Case.CompanyId && m.Team.DepartmentCode == "APERTURAS" &&
-                (m.TeamId == v.TeamId && v.TeamId == v.CaseStage.TeamId && v.UserId == actor ||
-                 m.TeamId == v.CaseStage.TeamId && v.TeamId == v.CaseStage.TeamId && m.IsSupervisor &&
-                 m.Team.DepartmentCode == "APERTURAS" && m.Team.CompanyId == v.CaseStage.Case.CompanyId))) &&
+                m.Team.CompanyId == v.CaseStage.Case.CompanyId &&
+                (mayLead && (m.RoleCode == OperationsTeamResponsibility.OperationsHead || m.RoleCode == OperationsTeamResponsibility.LogisticsManager) ||
+                 m.Team.DepartmentCode == "APERTURAS" && m.TeamId == v.CaseStage.TeamId &&
+                 (m.IsSupervisor || m.TeamId == v.TeamId && v.UserId == actor)))) &&
             !db.ApertureValidations.Any(previous => previous.CaseStageId == v.CaseStageId && previous.Status == "PENDING" && previous.Slot < v.Slot));
     }
 
@@ -56,7 +58,7 @@ public static class OperationsTeamValidationEndpoints
             .Where(field => field.CompletionStatus == "PENDIENTE_BLOQUEANTE")
             .Select(field => field.FieldCode).ToArray();
         if (operation.ExecutiveUserId == Guid.Empty) missing = [.. missing, "executiveUserId"];
-        var pending = await OperationsStageChecklistGate.PendingAsync(db, operation, stage, "OPENING_REVIEW", ct);
+        var pending = await OperationsStageChecklistGate.PendingAsync(db, operation, stage, null, ct);
         var routing = await OperationsOpeningRouting.ResolveAsync(db, itineraryCatalog, operation, authorization, ct);
         if (missing.Length > 0) return new(routing, missing, pending, "APERTURE_MISSING_REQUIRED_FIELDS");
         if (routing.Plan.RequiresReview || routing.Commercial is null || routing.Plan.Stages.FirstOrDefault()?.TeamId is null)
@@ -136,7 +138,8 @@ public static class OperationsTeamValidationEndpoints
             var admin = OperationsCaseAccess.IsSystemAdministrator(http.User);
             var supervisor = actor.HasValue && await IsAperturesSupervisorAsync(db, actor.Value, stage.TeamId, stage.CompanyId, ct);
             var global = OperationsCaseAccess.HasGlobalCaseAccess(http.User);
-            var supervisoryReview = mayReview && (admin || global || supervisor);
+            var leadership = admin || global || await access.IsCaseLeadershipAsync(caseId, http.User, ct);
+            var supervisoryReview = mayReview && (leadership || supervisor);
             var canAssign = actor.HasValue && (admin || (OperationsCaseAccess.HasScope(http.User, "operations.aperture.validation.assign") &&
                 (global || OperationsCaseAccess.HasScope(http.User, "operations.team.manage")) &&
                 await access.ResolveCompanyIdAsync(http.User, ct) == stage.CompanyId));
@@ -146,7 +149,7 @@ public static class OperationsTeamValidationEndpoints
                 .Select(v => new { v.Id, v.TeamId, v.UserId, v.Slot, v.Status,
                     v.AssignedAtUtc, v.ReviewedAtUtc, v.Comment,
                     CanReview = reviewable.Any(candidate => candidate.Id == v.Id),
-                    SupervisoryReview = supervisoryReview && v.UserId != actor && (admin || global || v.TeamId == stage.TeamId) }).ToArrayAsync(ct);
+                    SupervisoryReview = supervisoryReview && (v.UserId != actor || v.TeamId != stage.TeamId) }).ToArrayAsync(ct);
             var approval = !validators.Any(v => v.CanReview) ? null : await EvaluateApprovalAsync(db, stage.Operation,
                 new OperationsCaseStage { Id = stage.Id, TeamId = stage.TeamId, DepartmentCode = "APERTURAS" },
                 itineraryCatalog, catalog, http.Request.Headers.Authorization.ToString(), ct);
@@ -154,7 +157,7 @@ public static class OperationsTeamValidationEndpoints
             http.Response.Headers.CacheControl = "private, no-store";
             return Results.Ok(new { stage = new { stage.Id, stage.Status, stage.TeamId }, stage.CaseVersion, requiredReviewers = 1, validators, canAssign,
                 approval = approval is null ? null : new {
-                    canApprove = approval.Blocker is null, canTransfer = approval.Blocker is null,
+                    canApprove = approval.Blocker is null, canTransfer = approval.Blocker is null, canRequestChanges = true,
                     receiver = receiver is null ? null : new { receiver.Id, receiver.Kind, receiver.Department, receiver.TeamId, receiver.TeamName },
                     approval.MissingFields, approval.PendingCodes, approval.Blocker,
                     reviewReasons = approval.Routing?.Plan.ReviewReasons
@@ -331,9 +334,11 @@ public static class OperationsTeamValidationEndpoints
             var assigned = validation.TeamId == stage.TeamId && validation.UserId == actor.Value &&
                 await db.TeamMembers.AnyAsync(m => m.TeamId == validation.TeamId && m.UserId == actor.Value &&
                     m.Team.IsActive && m.Team.CompanyId == operation.CompanyId && m.Team.DepartmentCode == "APERTURAS", ct);
-            var supervisor = validation.TeamId == stage.TeamId &&
-                await IsAperturesSupervisorAsync(db, actor.Value, stage.TeamId, operation.CompanyId, ct);
-            if (!MayDecide(true, assigned, admin || OperationsCaseAccess.HasGlobalCaseAccess(http.User), supervisor)) return Results.Forbid();
+            if (stage.DepartmentCode != "APERTURAS" || !await access.CanReadAsync(caseId, http.User, ct))
+                return Results.Forbid();
+            var supervisor = await IsAperturesSupervisorAsync(db, actor.Value, stage.TeamId, operation.CompanyId, ct);
+            var leadership = await access.IsCaseLeadershipAsync(caseId, http.User, ct);
+            if (!MayDecide(true, assigned, leadership, supervisor)) return Results.Forbid();
             if (validation.Status == decision)
                 return Results.Ok(new { validation.Id, validation.Status, duplicate = true,
                     assigned = decision == "APPROVED" && await db.RoutingExecutionStages.AnyAsync(s =>
@@ -360,8 +365,6 @@ public static class OperationsTeamValidationEndpoints
                         approval.PendingCodes, pendingCount = approval.PendingCodes.Length,
                         reviewReasons = approval.Routing?.Plan.ReviewReasons }, statusCode: approval.StatusCode);
                 routing = approval.Routing;
-                var checklistBlocked = await OperationsStageChecklistGate.CheckAsync(db, operation, stage, actor.Value, "OPENING_REVIEW", ct, allowAutomaticHandoff: false, reconcile: false);
-                if (checklistBlocked is not null) return checklistBlocked;
             }
             validation.Status = decision!;
             validation.Comment = input.Comment?.Trim();
@@ -400,7 +403,7 @@ public static class OperationsTeamValidationEndpoints
                 "operations.aperture.validation.reviewed",
                 new { validationId, status = "PENDING" },
                 new { validationId, decision, slot = validation.Slot, approved, assignedReviewerId = validation.UserId,
-                    decisionActorId = actor.Value, reviewAuthority = assigned ? "ASSIGNED" : admin ? "SYSTEM_ADMIN" : "TEAM_SUPERVISOR" });
+                    decisionActorId = actor.Value, reviewAuthority = assigned ? "ASSIGNED" : admin ? "SYSTEM_ADMIN" : leadership ? "CASE_LEADERSHIP" : "TEAM_SUPERVISOR" });
             if (approved)
                 db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.validated.v1",
                     JsonSerializer.Serialize(new { caseId, stageId = stage.Id, actorId = actor.Value,

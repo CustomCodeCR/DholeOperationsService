@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "1.45.6",
-  "ecosystemVersion": "7.47.6",
-  "releaseId": "DH-20261228-APERTURAS-7476",
+  "version": "1.45.7",
+  "ecosystemVersion": "7.47.7",
+  "releaseId": "DH-20261228-APERTURAS-ACL-7477",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261228-APERTURAS-7476"
+  "businessReleaseId": "DH-20261228-APERTURAS-ACL-7477"
 }
