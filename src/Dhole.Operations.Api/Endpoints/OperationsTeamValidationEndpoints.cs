@@ -58,7 +58,7 @@ public static class OperationsTeamValidationEndpoints
             .Where(field => field.CompletionStatus == "PENDIENTE_BLOQUEANTE")
             .Select(field => field.FieldCode).ToArray();
         if (operation.ExecutiveUserId == Guid.Empty) missing = [.. missing, "executiveUserId"];
-        var pending = await OperationsStageChecklistGate.PendingAsync(db, operation, stage, null, ct);
+        var pending = await OperationsStageChecklistGate.OpeningPendingAsync(db, operation, stage, ct);
         var routing = await OperationsOpeningRouting.ResolveAsync(db, itineraryCatalog, operation, authorization, ct);
         if (missing.Length > 0) return new(routing, missing, pending, "APERTURE_MISSING_REQUIRED_FIELDS");
         if (routing.Plan.RequiresReview || routing.Commercial is null || routing.Plan.Stages.FirstOrDefault()?.TeamId is null)
@@ -128,7 +128,7 @@ public static class OperationsTeamValidationEndpoints
             return Results.Conflict(new { code = "VALIDATION_ALREADY_RESOLVED" });
         if (input.ExpectedVersion.HasValue && input.ExpectedVersion.Value != operation.Version)
             return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT", currentVersion = operation.Version });
-        if (stage.Status != "PENDING_VALIDATION" || operation.Status != "PENDING_VALIDATION")
+        if (!OperationsStageChecklistGate.IsOpeningReviewStage(operation, stage))
             return Results.Conflict(new { code = "APERTURE_REVIEW_CLOSED" });
         if (await db.ApertureValidations.AnyAsync(v => v.CaseStageId == stage.Id &&
             v.Slot < validation.Slot && v.Status == "PENDING", ct))
@@ -272,8 +272,10 @@ public static class OperationsTeamValidationEndpoints
             var stage = await db.CaseStages.AsNoTracking()
                 .Where(s => s.CaseId == caseId && s.DepartmentCode == "APERTURAS")
                 .Select(s => new { s.Id, s.Status, s.TeamId, s.Case.CompanyId, CaseStatus = s.Case.Status, CaseVersion = s.Case.Version, Operation = s.Case }).SingleOrDefaultAsync(ct);
-            if (stage is null) return Results.NotFound();
+            if (stage is null) return Results.NotFound(new { code = "APERTURE_REVIEW_STAGE_NOT_FOUND" });
             var actor = OperationsCaseAccess.UserId(http.User);
+            var canEditOpening = actor.HasValue &&
+                await OperationsCaseWorkspaceEndpoints.CanEditApertureAsync(caseId, actor.Value, http, access, db, ct);
             var mayReview = actor.HasValue && stage.Status == "PENDING_VALIDATION" && stage.CaseStatus == "PENDING_VALIDATION" &&
                 OperationsCaseAccess.HasScope(http.User, "operations.aperture.validation.review");
             var admin = OperationsCaseAccess.IsSystemAdministrator(http.User);
@@ -292,11 +294,11 @@ public static class OperationsTeamValidationEndpoints
                     CanReview = reviewable.Any(candidate => candidate.Id == v.Id),
                     SupervisoryReview = supervisoryReview && (v.UserId != actor || v.TeamId != stage.TeamId) }).ToArrayAsync(ct);
             var approval = !validators.Any(v => v.CanReview) ? null : await EvaluateApprovalAsync(db, stage.Operation,
-                new OperationsCaseStage { Id = stage.Id, TeamId = stage.TeamId, DepartmentCode = "APERTURAS" },
+                new OperationsCaseStage { Id = stage.Id, CaseId = caseId, TeamId = stage.TeamId, DepartmentCode = "APERTURAS", Status = stage.Status },
                 itineraryCatalog, catalog, http.Request.Headers.Authorization.ToString(), ct);
             var receiver = approval?.Routing?.Plan.Stages.FirstOrDefault();
             http.Response.Headers.CacheControl = "private, no-store";
-            return Results.Ok(new { stage = new { stage.Id, stage.Status, stage.TeamId }, stage.CaseVersion, requiredReviewers = 1, validators, canAssign,
+            return Results.Ok(new { stage = new { stage.Id, stage.Status, stage.TeamId }, stage.CaseVersion, requiredReviewers = 1, validators, canAssign, canEditOpening,
                 approval = approval is null ? null : new {
                     canApprove = approval.Blocker is null, canTransfer = approval.Blocker is null, canRequestChanges = true,
                     receiver = receiver is null ? null : new { receiver.Id, receiver.Kind, receiver.Department, receiver.TeamId, receiver.TeamName },
