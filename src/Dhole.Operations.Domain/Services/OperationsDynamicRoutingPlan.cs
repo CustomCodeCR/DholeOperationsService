@@ -229,7 +229,11 @@ public static class OperationsDynamicRoutingPlan
                 if (leg.TransportCode == "ROAD" && PanamaRoad(from.CountryCode,to.CountryCode) &&
                     from.CountryCode != "CR" && to.CountryCode != "CR") review.Add("PANAMA_CR_HUB_REQUIRED");
                 var regionalLeg = leg.TransportCode == "ROAD" && RoadRegional(from.CountryCode,to.CountryCode);
-                if (!localFinalLeg && (regionalLeg || !(panamaDirect || verifiedStandardHub && leg.TransportCode == "ROAD")))
+                var transversePanamaArrival = verifiedStandardHub && commercialMode == "FCL" && scope.Origin &&
+                    scope.International && poe.CountryCode == "PA" && pod.CountryCode == "CR" &&
+                    leg.TransportCode == "MARITIME" && Same(to, poe);
+                if (!localFinalLeg && !transversePanamaArrival &&
+                    (regionalLeg || !(panamaDirect || verifiedStandardHub && leg.TransportCode == "ROAD")))
                     Add(regionalLeg ? "REGIONAL" : "TRANSIT", to,leg.TransportCode,mode,from.CountryCode,to.CountryCode,leg,true);
             }
             if (leg.DestinationKind == "ENTRY_TRANSFER" && (inScope || onward && i+1 == entryIndex))

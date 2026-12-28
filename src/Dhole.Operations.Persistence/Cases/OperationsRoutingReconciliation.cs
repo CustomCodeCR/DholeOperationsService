@@ -34,7 +34,7 @@ public static class OperationsRoutingReconciliation
 
     public static async Task<Row?> ReconcileAsync(OperationsDbContext db, Guid id, Guid? actor, bool apply,
         Func<OperationsCase, CancellationToken, Task<OpeningRoutingPlan>> resolve,
-        IOperationsAssignmentEligibility eligibility, CancellationToken ct, long? expectedVersion = null, bool destinationOnly = false)
+        IOperationsAssignmentEligibility eligibility, CancellationToken ct, long? expectedVersion = null, bool destinationOnly = false, bool missingInstancesOnly = false)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(
             apply ? IsolationLevel.ReadCommitted : IsolationLevel.RepeatableRead, ct);
@@ -42,7 +42,10 @@ public static class OperationsRoutingReconciliation
             await OperationsChecklistSynchronizer.LockAsync(db, id, ct);
         else
             await db.Database.ExecuteSqlRawAsync("SET TRANSACTION READ ONLY", ct);
-        var operation = await Active(db).SingleOrDefaultAsync(c => c.Id == id, ct);
+        var operation = await (missingInstancesOnly
+            ? db.Cases.Where(c => c.Status == "PENDING_VALIDATION" || c.Status == "ACTIVE" ||
+                c.Status == "OPEN" || c.Status == "APERTURA_VALIDADA")
+            : Active(db)).SingleOrDefaultAsync(c => c.Id == id, ct);
         if (operation is null || expectedVersion.HasValue && operation.Version != expectedVersion) return null;
 
         var route = await db.RoutingExecutions.SingleOrDefaultAsync(r => r.CaseId == id, ct);
@@ -125,6 +128,8 @@ public static class OperationsRoutingReconciliation
             await transaction.CommitAsync(ct);
             return Result(recoveryFinding, "CORRECTO", [], true);
         }
+        if (missingInstancesOnly)
+            return Result("RUTA_INCOMPLETA", "REVISION_POR_PROGRESO", ["ROUTING_INSTANCE_RECOVERY_AMBIGUOUS"]);
         if (destinationOnly) return saved.Any(row => row.Kind == "DESTINATION")
             ? Result("CORRECTO", "CORRECTO", []) : Result("FUERA_DE_ALCANCE", "FUERA_DE_ALCANCE", []);
         var structureMatches = saved.Length == proposed.Length && saved.Zip(proposed).All(pair =>

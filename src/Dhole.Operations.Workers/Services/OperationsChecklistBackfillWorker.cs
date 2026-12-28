@@ -18,6 +18,7 @@ public sealed class OperationsChecklistBackfillWorker(IServiceScopeFactory scope
         {
             await RecoverDocumentaryStagesAsync(ct);
             await RecoverDestinationStagesAsync(ct);
+            await RecoverRoutingInstancesAsync(ct);
             if (configuration.GetValue<bool>("OperationsChecklist:Enabled"))
             {
                 try
@@ -46,6 +47,47 @@ public sealed class OperationsChecklistBackfillWorker(IServiceScopeFactory scope
             await Task.Delay(TimeSpan.FromMinutes(5),ct);
         }
     }
+    private async Task RecoverRoutingInstancesAsync(CancellationToken ct)
+    {
+        try
+        {
+            using var scan = scopes.CreateScope();
+            var db = scan.ServiceProvider.GetRequiredService<OperationsDbContext>();
+            var routes = await (from route in db.RoutingExecutions.AsNoTracking()
+                join operation in db.Cases.AsNoTracking() on route.CaseId equals operation.Id
+                where (route.State == "PREPARED" || route.State == "ACTIVE") &&
+                    (operation.Status == "PENDING_VALIDATION" || operation.Status == "ACTIVE" ||
+                     operation.Status == "OPEN" || operation.Status == "APERTURA_VALIDADA")
+                orderby operation.Idtra == "IDTRA13137" descending, operation.Idtra
+                select new { route.CaseId, route.PlanJson, operation.Version,
+                    Count = db.RoutingExecutionStages.Count(s => s.CaseId == route.CaseId && s.Status != "SUPERSEDED") })
+                .ToArrayAsync(ct);
+            foreach (var route in routes)
+            {
+                try
+                {
+                    if (JsonSerializer.Deserialize<DynamicRoutingPlan>(route.PlanJson) is not { RequiresReview: false } plan ||
+                        route.Count >= plan.Stages.Length) continue;
+                    using var item = scopes.CreateScope();
+                    var resolver = item.ServiceProvider.GetRequiredService<IOperationsRouteCountryResolver>();
+                    var context = item.ServiceProvider.GetRequiredService<OperationsDbContext>();
+                    var result = await OperationsRoutingReconciliation.ReconcileAsync(context, route.CaseId, null, true,
+                        (operation, token) => OperationsOpeningRouting.ResolveAsync(context, operation,
+                            resolver.ResolveRoutingLocationsAsync, token, historical: true,
+                            resolveIncoterms: resolver.ResolveRoutingIncotermsAsync),
+                        item.ServiceProvider.GetRequiredService<IOperationsAssignmentEligibility>(), ct, route.Version,
+                        missingInstancesOnly: true);
+                    if (result is { Changed: false })
+                        logger.LogWarning("Routing instances pending for case {CaseId}: {Reasons}", route.CaseId, string.Join(", ", result.Reasons));
+                }
+                catch (Exception ex) when (!ct.IsCancellationRequested)
+                { logger.LogWarning(ex, "Unable to recover routing instances for case {CaseId}", route.CaseId); }
+            }
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        { logger.LogWarning(ex, "Routing instance recovery scan failed"); }
+    }
+
     private async Task RecoverDestinationStagesAsync(CancellationToken ct)
     {
         try

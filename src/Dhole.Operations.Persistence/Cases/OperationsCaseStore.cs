@@ -127,7 +127,6 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                 (x.Status == "PENDING_LINK" || x.Status == "PENDING_REPLACEMENT"), ct))
                 throw new ArgumentException("Quote already has an active reservation.");
         }
-        var startRouting = input.Routing is { Plan.RequiresReview: false };
         var next = await NextSequenceAsync("00000", ct);
         // One global, server-owned counter. No forced zeros or series in the visible IDTRA.
         var idtra = $"IDTRA{next}";
@@ -146,7 +145,8 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             DestinationCountryCode = input.DestinationCountryCode?.ToUpperInvariant(),
             Priority = input.Priority,
             ComplexityPoints = input.ComplexityPoints,
-            Status = startRouting ? "OPEN" : "DRAFT",
+            Status = OperationsOpeningDraftPolicy.MissingFields(input.ModalityCode, input.OpeningDataJson ?? "{}", true).Length == 0
+                ? "PENDING_VALIDATION" : "DRAFT",
             CreatedBy = input.ActorUserId
         };
         var gcfData = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
@@ -164,11 +164,6 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         }
 
         var openingStage = new OperationsCaseStage { CaseId = operation.Id, DepartmentCode = "APERTURAS" };
-        if (startRouting)
-        {
-            openingStage.Status = "SKIPPED";
-            openingStage.CompletedAtUtc = DateTimeOffset.UtcNow;
-        }
         operation.Stages.Add(openingStage);
         var documentationStage = new OperationsCaseStage { CaseId = operation.Id, DepartmentCode = "DOCUMENTACION", Status = "PENDING" };
         operation.Stages.Add(documentationStage);
@@ -216,13 +211,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         }
         Enqueue("operations.case.created.v1", new { caseId = operation.Id, idtra, actorId = input.ActorUserId, version = operation.Version });
         await db.SaveChangesAsync(ct);
-        if (startRouting)
-        {
-            var routingError = await OperationsRoutingExecutionStore.StartOpeningAsync(db, operation, input.Routing!, input.ActorUserId, ct, eligibility);
-            if (routingError is not null) throw new ArgumentException(routingError);
-            operation.Version++;
-        }
-        else if (input.Routing is { } routing)
+        if (input.Routing is { } routing)
         {
             var routingError = await OperationsRoutingExecutionStore.SaveOpeningPlanAsync(db, operation, routing, input.ActorUserId, ct);
             if (routingError is not null) throw new ArgumentException(routingError);
@@ -233,7 +222,10 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             await db.SaveChangesAsync(ct);
         }
         if (eligibility is not null)
+        {
+            await OperationsAutomaticAperturePool.TryAssignAsync(db, operation.Id, eligibility, ct);
             await AssignStageAsync(new AssignStageCommand(operation.Id, documentationStage.Id, input.ActorUserId), ct);
+        }
         await OperationsChecklistSynchronizer.ReconcileAsync(db, operation.Id, ct);
         await db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);

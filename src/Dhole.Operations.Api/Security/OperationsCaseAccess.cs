@@ -183,7 +183,7 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
                          ((s.DepartmentCode != "APERTURAS" || c.ApertureType != "AUTOMATIC") &&
                           db.StageAssignments.Any(a => a.CaseStageId == s.Id &&
                              a.TeamId == m.TeamId && a.UserId == actor.Value && a.ReleasedAtUtc == null)) ||
-                         (s.DepartmentCode == "APERTURAS" && c.ApertureType == "AUTOMATIC" &&
+                         (s.DepartmentCode == "APERTURAS" &&
                           db.ApertureValidations.Any(v => v.CaseStageId == s.Id &&
                              v.TeamId == m.TeamId && v.UserId == actor.Value &&
                              ((s.Status == "PENDING_VALIDATION" && v.Status == "PENDING" &&
@@ -477,7 +477,7 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
                     a.CaseStageId == s.Id && a.TeamId == m.TeamId &&
                     a.UserId == actor.Value && a.ReleasedAtUtc == null) ||
                   (mayReviewAperture && s.DepartmentCode == "APERTURAS" &&
-                   s.Case.ApertureType == "AUTOMATIC" && s.Case.Status == "PENDING_VALIDATION" &&
+                   s.Case.Status == "PENDING_VALIDATION" &&
                    s.Status == "PENDING_VALIDATION" &&
                    db.ApertureValidations.Any(v => v.CaseStageId == s.Id && v.TeamId == m.TeamId &&
                        v.UserId == actor.Value && v.Status == "PENDING" &&

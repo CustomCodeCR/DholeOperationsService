@@ -24,6 +24,7 @@ internal static class OperationsStageChecklistGate
         var assignedTeam = await db.Teams.AsNoTracking().Where(t => t.Id == stage.TeamId && t.CompanyId == operation.CompanyId).Select(t => t.Name).SingleOrDefaultAsync(ct);
         var rules = OperationsChecklistPolicy.Rules(stage.DepartmentCode, operation.ModalityCode,
             operation.DestinationCountryCode, operation.OpeningDataJson, services, operation.OriginCountryCode, transports, assignedTeam);
+        if (stage.DepartmentCode == "APERTURAS" && rules.Length == 0) return ["OPENING_CHECKLIST_INITIALIZATION_REQUIRED"];
         OperationsDestinationCommonPolicy.Check[] destinationChecks=[];
         if(OperationsItineraryPolicy.DestinationCountry(stage.DepartmentCode) is not null)
         {

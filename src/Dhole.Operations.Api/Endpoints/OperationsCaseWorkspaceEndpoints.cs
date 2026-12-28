@@ -791,25 +791,8 @@ public static class OperationsCaseWorkspaceEndpoints
                 await db.SaveChangesAsync(ct);
                 var routing = await OperationsOpeningRouting.ResolveAsync(db, itineraryCatalog, operation,
                     http.Request.Headers.Authorization.ToString(), ct);
-                var activate = operation.ApertureType == "MANUAL" && operation.Status == "DRAFT" &&
-                    !routing.Plan.RequiresReview && OperationsOpeningDraftValidator.MissingFields(
-                        operation.ModalityCode, operation.OpeningDataJson, manualOpening: true).Length == 0;
                 string? routingError;
-                if (activate)
-                {
-                    var validation = await catalog.ValidateAsync(operation.OpeningDataJson, http.Request.Headers.Authorization.ToString(), ct);
-                    if (validation.ErrorCode is not null)
-                        return Results.Json(new { code = validation.ErrorCode, missingFields = validation.Fields }, statusCode: validation.StatusCode);
-                    var openingStage = await db.CaseStages.SingleAsync(s => s.CaseId == id && s.DepartmentCode == "APERTURAS", ct);
-                    openingStage.Status = "SKIPPED";
-                    openingStage.CompletedAtUtc = DateTimeOffset.UtcNow;
-                    openingStage.Version++;
-                    operation.Status = "OPEN";
-                    routingError = await OperationsRoutingExecutionStore.StartOpeningAsync(db, operation, routing,
-                        actor.Value, ct, http.RequestServices.GetRequiredService<IOperationsAssignmentEligibility>());
-                    if (routingError is null) await OperationsWorkflow2027Endpoints.Changed(db, operation, ct);
-                }
-                else if (await OperationsRoutingExecutionStore.HasPlanAsync(db, id, ct) && !routing.Plan.RequiresReview &&
+                if (await OperationsRoutingExecutionStore.HasPlanAsync(db, id, ct) && !routing.Plan.RequiresReview &&
                     OperationsRoutingExecutionPolicy.ModificationChangesRoute(operation, before.OpeningDataJson,
                         before.ModalityCode, before.OriginCountryCode, before.DestinationCountryCode))
                     routingError = await OperationsRoutingModification.ApplyAsync(db, operation, routing, actor.Value,
@@ -817,11 +800,8 @@ public static class OperationsCaseWorkspaceEndpoints
                 else
                     routingError = await OperationsRoutingExecutionStore.SaveOpeningPlanAsync(db, operation, routing, actor.Value, ct);
                 if (routingError is not null) return Results.Conflict(new { code = routingError, routing.Plan.ReviewReasons });
-                if (activate || before.ModalityCode != operation.ModalityCode)
-                {
-                    await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);
-                    await db.SaveChangesAsync(ct);
-                }
+                await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);
+                await db.SaveChangesAsync(ct);
                 await transaction.CommitAsync(ct);
             }
             catch (DbUpdateConcurrencyException)
@@ -1838,8 +1818,8 @@ public static class OperationsCaseWorkspaceEndpoints
             .Select(s => new { s.Id, s.TeamId }).SingleOrDefaultAsync(ct);
         if (stage is null) return false;
         if (mayUpdate && await access.CanEditAssignedStageAsync(stage.Id, http.User, ct)) return true;
-        return mayReview && operation.ApertureType == "AUTOMATIC" && operation.Status == "PENDING_VALIDATION" &&
-            await db.ApertureValidations.AnyAsync(v => v.CaseStageId == stage.Id && v.UserId == actor && v.Status == "PENDING" &&
+        return mayReview && operation.Status == "PENDING_VALIDATION" &&
+            await db.ApertureValidations.AnyAsync(v => v.CaseStageId == stage.Id && v.TeamId == stage.TeamId && v.UserId == actor && v.Status == "PENDING" &&
                 db.TeamMembers.Any(m => m.TeamId == v.TeamId && m.UserId == actor && m.Team.IsActive) &&
                 !db.ApertureValidations.Any(previous => previous.CaseStageId == v.CaseStageId && previous.Status == "PENDING" && previous.Slot < v.Slot), ct);
     }
