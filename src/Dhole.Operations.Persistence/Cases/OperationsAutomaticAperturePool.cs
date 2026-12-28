@@ -178,7 +178,7 @@ public static class OperationsAutomaticAperturePool
         await OperationsChecklistSynchronizer.ReconcileAsync(db, caseId, ct);
         await db.SaveChangesAsync(ct);
         if (tx is not null) await tx.CommitAsync(ct);
-        return changed || assignment is not null;
+        return assignment is not null;
     }
 
     private static async Task RecordPendingAsync(OperationsDbContext db, OperationsCase operation,
