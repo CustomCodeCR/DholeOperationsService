@@ -10,6 +10,8 @@ namespace Dhole.Operations.Api.Endpoints;
 /// <summary>Every handoff uses the same transaction lock as checklist mutations and reconciliation.</summary>
 internal static class OperationsStageChecklistGate
 {
+    internal const string OpeningReviewRule = "OPENING_REVIEW";
+
     internal static Task LockAsync(OperationsDbContext db, Guid caseId, CancellationToken ct) =>
         OperationsChecklistSynchronizer.LockAsync(db, caseId, ct);
 
@@ -19,7 +21,7 @@ internal static class OperationsStageChecklistGate
 
     internal static Task<string[]> OpeningPendingAsync(OperationsDbContext db, OperationsCase operation,
         OperationsCaseStage stage, CancellationToken ct) => IsOpeningReviewStage(operation, stage)
-        ? PendingAsync(db, operation, stage, null, ct)
+        ? PendingAsync(db, operation, stage, OpeningReviewRule, ct)
         : Task.FromResult<string[]>(["APERTURE_REVIEW_CLOSED"]);
 
     internal static async Task<string[]> PendingAsync(OperationsDbContext db, OperationsCase operation,
