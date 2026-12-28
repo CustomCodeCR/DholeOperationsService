@@ -13,6 +13,15 @@ internal static class OperationsStageChecklistGate
     internal static Task LockAsync(OperationsDbContext db, Guid caseId, CancellationToken ct) =>
         OperationsChecklistSynchronizer.LockAsync(db, caseId, ct);
 
+    internal static bool IsOpeningReviewStage(OperationsCase operation, OperationsCaseStage stage) =>
+        stage.CaseId == operation.Id && stage.DepartmentCode == "APERTURAS" &&
+        stage.Status == "PENDING_VALIDATION" && operation.Status == "PENDING_VALIDATION";
+
+    internal static Task<string[]> OpeningPendingAsync(OperationsDbContext db, OperationsCase operation,
+        OperationsCaseStage stage, CancellationToken ct) => IsOpeningReviewStage(operation, stage)
+        ? PendingAsync(db, operation, stage, null, ct)
+        : Task.FromResult<string[]>(["APERTURE_REVIEW_CLOSED"]);
+
     internal static async Task<string[]> PendingAsync(OperationsDbContext db, OperationsCase operation,
         OperationsCaseStage stage, string? transitionRule, CancellationToken ct)
     {
@@ -38,6 +47,7 @@ internal static class OperationsStageChecklistGate
             (t.CaseStageId == stage.Id && (t.OwnerTeamId == null || t.OwnerTeamId == stage.TeamId) ||
              t.CaseStageId == null && t.OwnerTeamId == stage.TeamId)).ToArrayAsync(ct);
         var pending = OperationsStageChecklistPolicy.Pending(rules, tasks, transitionRule);
+        if (stage.DepartmentCode == "APERTURAS") return pending;
         if (stage.DepartmentCode == "TRANSITO" && rules.Any(r => r.Code == "TRANSIT_2027_ORIGIN_REVIEW"))
         {
             // Gate and tracking read the same persisted confirmation; a stale derived row cannot override it.

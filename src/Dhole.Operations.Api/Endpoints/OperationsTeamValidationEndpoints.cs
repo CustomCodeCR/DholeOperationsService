@@ -58,7 +58,7 @@ public static class OperationsTeamValidationEndpoints
             .Where(field => field.CompletionStatus == "PENDIENTE_BLOQUEANTE")
             .Select(field => field.FieldCode).ToArray();
         if (operation.ExecutiveUserId == Guid.Empty) missing = [.. missing, "executiveUserId"];
-        var pending = await OperationsStageChecklistGate.PendingAsync(db, operation, stage, null, ct);
+        var pending = await OperationsStageChecklistGate.OpeningPendingAsync(db, operation, stage, ct);
         var routing = await OperationsOpeningRouting.ResolveAsync(db, itineraryCatalog, operation, authorization, ct);
         if (missing.Length > 0) return new(routing, missing, pending, "APERTURE_MISSING_REQUIRED_FIELDS");
         if (routing.Plan.RequiresReview || routing.Commercial is null || routing.Plan.Stages.FirstOrDefault()?.TeamId is null)
@@ -66,13 +66,154 @@ public static class OperationsTeamValidationEndpoints
         if (operation.ApertureType == "MANUAL")
         {
             var result = await catalog.ValidateAsync(operation.OpeningDataJson, authorization, ct,
-                verifiedLegacyRoute: routing.Commercial);
+                verifiedRoute: routing.Commercial);
             if (result.ErrorCode is not null) return new(routing, result.Fields, pending, result.ErrorCode, result.StatusCode);
         }
         var routingBlocker = await OperationsRoutingExecutionStore.OpeningBlockerAsync(db, operation, routing, ct);
         return new(routing, [], pending, routingBlocker ??
             (pending.Length > 0 ? "OPERATIONS_STAGE_CHECKLIST_INCOMPLETE" : null));
     }
+
+    internal static async Task<IResult> DecideAsync(
+        Guid caseId, Guid validationId, ReviewDecisionRequest input, HttpContext http,
+        OperationsDbContext db, OperationsCaseAccess access, OperationsItineraryCatalog itineraryCatalog,
+        OperationsOpeningCatalogValidator catalog, CancellationToken ct)
+    {
+        var actor = OperationsCaseAccess.UserId(http.User);
+        if (actor is null ||
+            !OperationsCaseAccess.HasScope(http.User, "operations.case.read") ||
+            !OperationsCaseAccess.HasScope(http.User, "operations.aperture.validation.review"))
+            return Results.Forbid();
+        var decision = input.Decision?.Trim().ToUpperInvariant();
+        if (decision is not ("APPROVED" or "REJECTED") ||
+            input.Comment?.Length > 2000 ||
+            (decision == "REJECTED" && string.IsNullOrWhiteSpace(input.Comment)))
+            return Results.BadRequest(new { code = "VALIDATION_DECISION_INVALID" });
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+        await OperationsStageChecklistGate.LockAsync(db, caseId, ct);
+        var key = "apertures-decision:" + caseId.ToString("N");
+        await db.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0));", ct);
+        var validation = await db.ApertureValidations.SingleOrDefaultAsync(v =>
+            v.Id == validationId && v.CaseStage.CaseId == caseId, ct);
+        if (validation is null) return Results.NotFound();
+        var admin = OperationsCaseAccess.IsSystemAdministrator(http.User);
+        if (!admin)
+        {
+            var company = await access.ResolveCompanyIdAsync(http.User, ct);
+            if (!company.HasValue || !await db.Cases.AnyAsync(c => c.Id == caseId && c.CompanyId == company.Value, ct))
+                return Results.Forbid();
+        }
+        var stage = await db.CaseStages.SingleAsync(s => s.Id == validation.CaseStageId, ct);
+        var operation = await db.Cases.SingleAsync(c => c.Id == caseId, ct);
+        var assigned = validation.TeamId == stage.TeamId && validation.UserId == actor.Value &&
+            await db.TeamMembers.AnyAsync(m => m.TeamId == validation.TeamId && m.UserId == actor.Value &&
+                m.Team.IsActive && m.Team.CompanyId == operation.CompanyId && m.Team.DepartmentCode == "APERTURAS", ct);
+        if (stage.DepartmentCode != "APERTURAS") return Results.Forbid();
+        if (validation.Status == decision)
+        {
+            var receipt = JsonSerializer.Serialize(new { validationId, decision });
+            if (await db.CaseAuditEntries.AsNoTracking().AnyAsync(a => a.CaseId == caseId && a.CaseStageId == stage.Id &&
+                a.ActorUserId == actor.Value && a.ActionCode == "operations.aperture.validation.reviewed" &&
+                a.AfterJson != null && EF.Functions.JsonContains(a.AfterJson, receipt), ct))
+                return await DecisionReceiptAsync(db, caseId, validation, ct);
+        }
+        if (!await access.CanReadAsync(caseId, http.User, ct)) return Results.Forbid();
+        var supervisor = await IsAperturesSupervisorAsync(db, actor.Value, stage.TeamId, operation.CompanyId, ct);
+        var leadership = await access.IsCaseLeadershipAsync(caseId, http.User, ct);
+        if (!MayDecide(true, assigned, leadership, supervisor)) return Results.Forbid();
+        if (validation.Status == decision)
+            return await DecisionReceiptAsync(db, caseId, validation, ct);
+        if (validation.Status != "PENDING")
+            return Results.Conflict(new { code = "VALIDATION_ALREADY_RESOLVED" });
+        if (input.ExpectedVersion.HasValue && input.ExpectedVersion.Value != operation.Version)
+            return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT", currentVersion = operation.Version });
+        if (!OperationsStageChecklistGate.IsOpeningReviewStage(operation, stage))
+            return Results.Conflict(new { code = "APERTURE_REVIEW_CLOSED" });
+        if (await db.ApertureValidations.AnyAsync(v => v.CaseStageId == stage.Id &&
+            v.Slot < validation.Slot && v.Status == "PENDING", ct))
+            return Results.Conflict(new { code = "VALIDATION_NOT_YOUR_TURN" });
+        var approved = decision == "APPROVED";
+        OpeningRoutingPlan? routing = null;
+        if (approved)
+        {
+            await OperationsChecklistSynchronizer.ReconcileAsync(db, caseId, ct, allowHandoff: false);
+            await db.SaveChangesAsync(ct);
+            var approval = await EvaluateApprovalAsync(db, operation, stage, itineraryCatalog, catalog,
+                http.Request.Headers.Authorization.ToString(), ct);
+            if (approval.Blocker is not null)
+                return Results.Json(new { code = approval.Blocker, stageId = stage.Id, approval.MissingFields,
+                    approval.PendingCodes, pendingCount = approval.PendingCodes.Length,
+                    reviewReasons = approval.Routing?.Plan.ReviewReasons }, statusCode: approval.StatusCode);
+            routing = approval.Routing;
+        }
+        validation.Status = decision!;
+        validation.Comment = input.Comment?.Trim();
+        validation.ReviewedAtUtc = DateTimeOffset.UtcNow;
+        // Cancel only unused legacy reservations; historical reviewed decisions are immutable.
+        var unused = await db.ApertureValidations.AsNoTracking().Where(v => v.CaseStageId == stage.Id &&
+            v.Id != validation.Id && v.Status == "PENDING" && v.ReviewedAtUtc == null && v.Comment == null)
+            .Select(v => new { v.Id, v.UserId, v.Slot }).ToArrayAsync(ct);
+        if (unused.Length > 0)
+        {
+            await db.ApertureValidations.Where(v => v.CaseStageId == stage.Id &&
+                v.Id != validation.Id && v.Status == "PENDING" && v.ReviewedAtUtc == null && v.Comment == null)
+                .ExecuteDeleteAsync(ct);
+            OperationsAuditWriter.Case(db, caseId, stage.Id, actor.Value,
+                "operations.aperture.validation.legacy-reservations-released", unused, new { requiredReviewers = 1 });
+        }
+        if (decision == "REJECTED")
+        {
+            stage.Status = "CHANGES_REQUIRED";
+            operation.Status = "APERTURA_REQUIERE_CAMBIOS";
+        }
+        else if (routing is not null)
+        {
+            stage.Status = "COMPLETED";
+            stage.CompletedAtUtc = DateTimeOffset.UtcNow;
+            operation.Status = "APERTURA_VALIDADA";
+            var eligibility = http.RequestServices.GetService<IOperationsAssignmentEligibility>();
+            var routingError = await OperationsRoutingExecutionStore.StartOpeningAsync(db, operation, routing, actor.Value, ct, eligibility);
+            if (routingError is not null)
+                return Results.Conflict(new { code = routingError, routing.Plan.ReviewReasons });
+        }
+        stage.Version++;
+        operation.Version++;
+        operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
+        OperationsAuditWriter.Case(db, caseId, stage.Id, actor.Value,
+            "operations.aperture.validation.reviewed",
+            new { validationId, status = "PENDING" },
+            new { validationId, decision, slot = validation.Slot, approved, assignedReviewerId = validation.UserId,
+                decisionActorId = actor.Value, reviewAuthority = assigned ? "ASSIGNED" : admin ? "SYSTEM_ADMIN" : leadership ? "CASE_LEADERSHIP" : "TEAM_SUPERVISOR" });
+        if (approved)
+            db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.validated.v1",
+                JsonSerializer.Serialize(new { caseId, stageId = stage.Id, actorId = actor.Value,
+                    operation.CompanyId, version = operation.Version })));
+        db.OutboxMessages.Add(OperationsOutboxFactory.Create(
+            "operations.aperture.validation.reviewed.v1",
+            JsonSerializer.Serialize(new { caseId, stageId = stage.Id, operation.CompanyId,
+                version = operation.Version, status = operation.Status })));
+        await db.SaveChangesAsync(ct);
+        if (approved)
+        {
+            await OperationsChecklistSynchronizer.ReconcileAsync(db, caseId, ct);
+            await db.SaveChangesAsync(ct);
+        }
+        await tx.CommitAsync(ct);
+        var routingAssigned = approved && await db.RoutingExecutionStages.AnyAsync(s =>
+            s.CaseId == caseId && (s.Status == "READY" || s.Status == "IN_PROGRESS") && s.AssigneeId.HasValue, ct);
+        return Results.Ok(new { validation.Id, validation.Status,
+            assigned = routingAssigned,
+            stageStatus = stage.Status, operationStatus = operation.Status,
+            approved, bothApproved = approved, requiredReviewers = 1, originStageId = (Guid?)null, originAssigned = false,
+            originAssigneeId = (Guid?)null, duplicate = false });
+    }
+
+    private static async Task<IResult> DecisionReceiptAsync(OperationsDbContext db, Guid caseId,
+        OperationsApertureValidation validation, CancellationToken ct) =>
+        Results.Ok(new { validation.Id, validation.Status, duplicate = true,
+            assigned = validation.Status == "APPROVED" && await db.RoutingExecutionStages.AnyAsync(s =>
+                s.CaseId == caseId && (s.Status == "READY" || s.Status == "IN_PROGRESS") && s.AssigneeId.HasValue, ct) });
 
     public static IEndpointRouteBuilder MapOperationsTeamValidationEndpoints(this IEndpointRouteBuilder app)
     {
@@ -131,8 +272,10 @@ public static class OperationsTeamValidationEndpoints
             var stage = await db.CaseStages.AsNoTracking()
                 .Where(s => s.CaseId == caseId && s.DepartmentCode == "APERTURAS")
                 .Select(s => new { s.Id, s.Status, s.TeamId, s.Case.CompanyId, CaseStatus = s.Case.Status, CaseVersion = s.Case.Version, Operation = s.Case }).SingleOrDefaultAsync(ct);
-            if (stage is null) return Results.NotFound();
+            if (stage is null) return Results.NotFound(new { code = "APERTURE_REVIEW_STAGE_NOT_FOUND" });
             var actor = OperationsCaseAccess.UserId(http.User);
+            var canEditOpening = actor.HasValue &&
+                await OperationsCaseWorkspaceEndpoints.CanEditApertureAsync(caseId, actor.Value, http, access, db, ct);
             var mayReview = actor.HasValue && stage.Status == "PENDING_VALIDATION" && stage.CaseStatus == "PENDING_VALIDATION" &&
                 OperationsCaseAccess.HasScope(http.User, "operations.aperture.validation.review");
             var admin = OperationsCaseAccess.IsSystemAdministrator(http.User);
@@ -151,11 +294,11 @@ public static class OperationsTeamValidationEndpoints
                     CanReview = reviewable.Any(candidate => candidate.Id == v.Id),
                     SupervisoryReview = supervisoryReview && (v.UserId != actor || v.TeamId != stage.TeamId) }).ToArrayAsync(ct);
             var approval = !validators.Any(v => v.CanReview) ? null : await EvaluateApprovalAsync(db, stage.Operation,
-                new OperationsCaseStage { Id = stage.Id, TeamId = stage.TeamId, DepartmentCode = "APERTURAS" },
+                new OperationsCaseStage { Id = stage.Id, CaseId = caseId, TeamId = stage.TeamId, DepartmentCode = "APERTURAS", Status = stage.Status },
                 itineraryCatalog, catalog, http.Request.Headers.Authorization.ToString(), ct);
             var receiver = approval?.Routing?.Plan.Stages.FirstOrDefault();
             http.Response.Headers.CacheControl = "private, no-store";
-            return Results.Ok(new { stage = new { stage.Id, stage.Status, stage.TeamId }, stage.CaseVersion, requiredReviewers = 1, validators, canAssign,
+            return Results.Ok(new { stage = new { stage.Id, stage.Status, stage.TeamId }, stage.CaseVersion, requiredReviewers = 1, validators, canAssign, canEditOpening,
                 approval = approval is null ? null : new {
                     canApprove = approval.Blocker is null, canTransfer = approval.Blocker is null, canRequestChanges = true,
                     receiver = receiver is null ? null : new { receiver.Id, receiver.Kind, receiver.Department, receiver.TeamId, receiver.TeamName },
@@ -299,134 +442,7 @@ public static class OperationsTeamValidationEndpoints
                 assigned = assignments.Select(a => new { a.Id, a.Slot, a.UserId, a.Status }), duplicate = false });
         });
 
-        api.MapPost("/cases/{caseId:guid}/aperture-validations/{validationId:guid}/decision", async (
-            Guid caseId, Guid validationId, ReviewDecisionRequest input, HttpContext http,
-            OperationsDbContext db, OperationsCaseAccess access, OperationsItineraryCatalog itineraryCatalog,
-            OperationsOpeningCatalogValidator catalog, CancellationToken ct) =>
-        {
-            var actor = OperationsCaseAccess.UserId(http.User);
-            if (actor is null ||
-                !OperationsCaseAccess.HasScope(http.User, "operations.case.read") ||
-                !OperationsCaseAccess.HasScope(http.User, "operations.aperture.validation.review"))
-                return Results.Forbid();
-            var decision = input.Decision?.Trim().ToUpperInvariant();
-            if (decision is not ("APPROVED" or "REJECTED") ||
-                input.Comment?.Length > 2000 ||
-                (decision == "REJECTED" && string.IsNullOrWhiteSpace(input.Comment)))
-                return Results.BadRequest(new { code = "VALIDATION_DECISION_INVALID" });
-            await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
-            await OperationsStageChecklistGate.LockAsync(db, caseId, ct);
-            var key = "apertures-decision:" + caseId.ToString("N");
-            await db.Database.ExecuteSqlInterpolatedAsync(
-                $"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0));", ct);
-            var validation = await db.ApertureValidations.SingleOrDefaultAsync(v =>
-                v.Id == validationId && v.CaseStage.CaseId == caseId, ct);
-            if (validation is null) return Results.NotFound();
-            var admin = OperationsCaseAccess.IsSystemAdministrator(http.User);
-            if (!admin)
-            {
-                var company = await access.ResolveCompanyIdAsync(http.User, ct);
-                if (!company.HasValue || !await db.Cases.AnyAsync(c => c.Id == caseId && c.CompanyId == company.Value, ct))
-                    return Results.Forbid();
-            }
-            var stage = await db.CaseStages.SingleAsync(s => s.Id == validation.CaseStageId, ct);
-            var operation = await db.Cases.SingleAsync(c => c.Id == caseId, ct);
-            var assigned = validation.TeamId == stage.TeamId && validation.UserId == actor.Value &&
-                await db.TeamMembers.AnyAsync(m => m.TeamId == validation.TeamId && m.UserId == actor.Value &&
-                    m.Team.IsActive && m.Team.CompanyId == operation.CompanyId && m.Team.DepartmentCode == "APERTURAS", ct);
-            if (stage.DepartmentCode != "APERTURAS" || !await access.CanReadAsync(caseId, http.User, ct))
-                return Results.Forbid();
-            var supervisor = await IsAperturesSupervisorAsync(db, actor.Value, stage.TeamId, operation.CompanyId, ct);
-            var leadership = await access.IsCaseLeadershipAsync(caseId, http.User, ct);
-            if (!MayDecide(true, assigned, leadership, supervisor)) return Results.Forbid();
-            if (validation.Status == decision)
-                return Results.Ok(new { validation.Id, validation.Status, duplicate = true,
-                    assigned = decision == "APPROVED" && await db.RoutingExecutionStages.AnyAsync(s =>
-                        s.CaseId == caseId && (s.Status == "READY" || s.Status == "IN_PROGRESS") && s.AssigneeId.HasValue, ct) });
-            if (validation.Status != "PENDING")
-                return Results.Conflict(new { code = "VALIDATION_ALREADY_RESOLVED" });
-            if (input.ExpectedVersion.HasValue && input.ExpectedVersion.Value != operation.Version)
-                return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT", currentVersion = operation.Version });
-            if (stage.Status != "PENDING_VALIDATION" || operation.Status != "PENDING_VALIDATION")
-                return Results.Conflict(new { code = "APERTURE_REVIEW_CLOSED" });
-            if (await db.ApertureValidations.AnyAsync(v => v.CaseStageId == stage.Id &&
-                v.Slot < validation.Slot && v.Status == "PENDING", ct))
-                return Results.Conflict(new { code = "VALIDATION_NOT_YOUR_TURN" });
-            var approved = decision == "APPROVED";
-            OpeningRoutingPlan? routing = null;
-            if (approved)
-            {
-                await OperationsChecklistSynchronizer.ReconcileAsync(db, caseId, ct, allowHandoff: false);
-                await db.SaveChangesAsync(ct);
-                var approval = await EvaluateApprovalAsync(db, operation, stage, itineraryCatalog, catalog,
-                    http.Request.Headers.Authorization.ToString(), ct);
-                if (approval.Blocker is not null)
-                    return Results.Json(new { code = approval.Blocker, stageId = stage.Id, approval.MissingFields,
-                        approval.PendingCodes, pendingCount = approval.PendingCodes.Length,
-                        reviewReasons = approval.Routing?.Plan.ReviewReasons }, statusCode: approval.StatusCode);
-                routing = approval.Routing;
-            }
-            validation.Status = decision!;
-            validation.Comment = input.Comment?.Trim();
-            validation.ReviewedAtUtc = DateTimeOffset.UtcNow;
-            // Cancel only unused legacy reservations; historical reviewed decisions are immutable.
-            var unused = await db.ApertureValidations.AsNoTracking().Where(v => v.CaseStageId == stage.Id &&
-                v.Id != validation.Id && v.Status == "PENDING" && v.ReviewedAtUtc == null && v.Comment == null)
-                .Select(v => new { v.Id, v.UserId, v.Slot }).ToArrayAsync(ct);
-            if (unused.Length > 0)
-            {
-                await db.ApertureValidations.Where(v => v.CaseStageId == stage.Id &&
-                    v.Id != validation.Id && v.Status == "PENDING" && v.ReviewedAtUtc == null && v.Comment == null)
-                    .ExecuteDeleteAsync(ct);
-                OperationsAuditWriter.Case(db, caseId, stage.Id, actor.Value,
-                    "operations.aperture.validation.legacy-reservations-released", unused, new { requiredReviewers = 1 });
-            }
-            if (decision == "REJECTED")
-            {
-                stage.Status = "CHANGES_REQUIRED";
-                operation.Status = "APERTURA_REQUIERE_CAMBIOS";
-            }
-            else if (routing is not null)
-            {
-                stage.Status = "COMPLETED";
-                stage.CompletedAtUtc = DateTimeOffset.UtcNow;
-                operation.Status = "APERTURA_VALIDADA";
-                var eligibility = http.RequestServices.GetService<IOperationsAssignmentEligibility>();
-                var routingError = await OperationsRoutingExecutionStore.StartOpeningAsync(db, operation, routing, actor.Value, ct, eligibility);
-                if (routingError is not null)
-                    return Results.Conflict(new { code = routingError, routing.Plan.ReviewReasons });
-            }
-            stage.Version++;
-            operation.Version++;
-            operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
-            OperationsAuditWriter.Case(db, caseId, stage.Id, actor.Value,
-                "operations.aperture.validation.reviewed",
-                new { validationId, status = "PENDING" },
-                new { validationId, decision, slot = validation.Slot, approved, assignedReviewerId = validation.UserId,
-                    decisionActorId = actor.Value, reviewAuthority = assigned ? "ASSIGNED" : admin ? "SYSTEM_ADMIN" : leadership ? "CASE_LEADERSHIP" : "TEAM_SUPERVISOR" });
-            if (approved)
-                db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.validated.v1",
-                    JsonSerializer.Serialize(new { caseId, stageId = stage.Id, actorId = actor.Value,
-                        operation.CompanyId, version = operation.Version })));
-            db.OutboxMessages.Add(OperationsOutboxFactory.Create(
-                "operations.aperture.validation.reviewed.v1",
-                JsonSerializer.Serialize(new { caseId, stageId = stage.Id, operation.CompanyId,
-                    version = operation.Version, status = operation.Status })));
-            await db.SaveChangesAsync(ct);
-            if (approved)
-            {
-                await OperationsChecklistSynchronizer.ReconcileAsync(db, caseId, ct);
-                await db.SaveChangesAsync(ct);
-            }
-            await tx.CommitAsync(ct);
-            var routingAssigned = approved && await db.RoutingExecutionStages.AnyAsync(s =>
-                s.CaseId == caseId && (s.Status == "READY" || s.Status == "IN_PROGRESS") && s.AssigneeId.HasValue, ct);
-            return Results.Ok(new { validation.Id, validation.Status,
-                assigned = routingAssigned,
-                stageStatus = stage.Status, operationStatus = operation.Status,
-                approved, bothApproved = approved, requiredReviewers = 1, originStageId = (Guid?)null, originAssigned = false,
-                originAssigneeId = (Guid?)null, duplicate = false });
-        });
+        api.MapPost("/cases/{caseId:guid}/aperture-validations/{validationId:guid}/decision", DecideAsync);
 
         api.MapPatch("/teams/{teamId:guid}/active", async (
             Guid teamId, SetTeamActiveRequest input, HttpContext http,

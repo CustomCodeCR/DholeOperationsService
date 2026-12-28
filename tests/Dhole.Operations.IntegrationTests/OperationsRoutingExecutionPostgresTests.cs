@@ -1,3 +1,6 @@
+using System.Net;
+using System.Net.Http.Json;
+using Dhole.Operations.Api.Integrations;
 using System.Security.Claims;
 using System.Text.Json;
 using Dhole.Operations.Api.Endpoints;
@@ -21,6 +24,140 @@ public sealed class OperationsRoutingExecutionPostgresTests
     private sealed class EligibleOperators : IOperationsAssignmentEligibility
     {
         public Task<bool> IsEligibleAsync(Guid userId, CancellationToken ct) => Task.FromResult(true);
+    }
+
+    private sealed class ApprovalCatalog(OperationsItineraryPolicy.Location[] points, Guid service, Guid equipment)
+        : HttpMessageHandler, IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => new(this, disposeHandler: false);
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            object? body = request.RequestUri?.AbsolutePath switch
+            {
+                "/api/config/operations/route-locations/resolve" => points,
+                "/api/config/catalog-items/select" when request.RequestUri.Query.Contains("pricing-services") =>
+                    new[] { new { id = service, code = "DOCUMENTATION", value = "Documentación", isActive = true } },
+                "/api/config/catalog-items/select" when request.RequestUri.Query.Contains("container-types") =>
+                    new[] { new { id = equipment, code = "40HC", value = "40HC", isActive = true } },
+                _ => null
+            };
+            return Task.FromResult(body is null ? new HttpResponseMessage(HttpStatusCode.Forbidden) :
+                new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(body) });
+        }
+    }
+
+    [TestMethod]
+    [DataRow("MANUAL", "FCL")]
+    [DataRow("AUTOMATIC", "LCL")]
+    public async Task ApprovalRejectsMissingReviewThenTransfersOnceWithoutOptionalData(string apertureType, string modality)
+    {
+        var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
+        if (string.IsNullOrWhiteSpace(connection)) Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
+        await using var db = new OperationsDbContext(new DbContextOptionsBuilder<OperationsDbContext>().UseNpgsql(connection!).Options);
+        var ct = CancellationToken.None;
+        await db.Database.MigrateAsync(ct);
+
+        var reviewer = Guid.NewGuid();
+        var operatorId = Guid.NewGuid();
+        var service = Guid.NewGuid();
+        var equipment = Guid.NewGuid();
+        var pol = new OperationsItineraryPolicy.Location(Guid.NewGuid(), "Shanghai", "CN", "CY");
+        var poe = new OperationsItineraryPolicy.Location(Guid.NewGuid(), "Balboa", "PA", "CY");
+        var pod = new OperationsItineraryPolicy.Location(Guid.NewGuid(), "San José", "CR", "SD");
+        var operation = new OperationsCase
+        {
+            CompanyId = Guid.NewGuid(), CreatedBy = reviewer, AccountId = Guid.NewGuid(), ExecutiveUserId = reviewer,
+            Idtra = "QA" + Guid.NewGuid().ToString("N")[..24], ApertureType = apertureType, ModalityCode = modality,
+            OriginCountryCode = "CN", DestinationCountryCode = "CR", Status = "PENDING_VALIDATION",
+            OpeningDataJson = JsonSerializer.Serialize(new
+            {
+                source = apertureType == "MANUAL" ? "MANUAL" : "PRICING",
+                openingValidationVersion = apertureType == "MANUAL" ? 10 : 0,
+                shipmentType = modality, transportType = "MARITIME", operationDirection = "IMPORT", incoterm = "FOB",
+                cargoDescription = "Carga de prueba", pol = pol.Label, polCatalogId = pol.Id, polTerminalType = pol.TerminalType,
+                poe = poe.Label, poeCatalogId = poe.Id, poeTerminalType = poe.TerminalType,
+                pod = pod.Label, podCatalogId = pod.Id, podTerminalType = pod.TerminalType,
+                equipment = modality == "FCL" ? new[] { new { quantity = 1, equipmentType = "40HC", equipmentCatalogId = equipment, equipmentCatalogCode = "40HC" } } : [],
+                services = new[] { service }, serviceSelections = new[] { new { id = service, code = "DOCUMENTATION", label = "Documentación" } },
+                carrierReference = "Proveedor histórico pendiente", providerSelections = Array.Empty<object>()
+            })
+        };
+        var apertures = new OperationsTeam { CompanyId = operation.CompanyId, DepartmentCode = "APERTURAS",
+            Name = "Aperturas", Members = [new() { UserId = reviewer, IsAvailable = true }] };
+        var origin = new OperationsTeam { CompanyId = operation.CompanyId, DepartmentCode = "COORDINACION_ORIGEN",
+            Name = modality == "FCL" ? OperationsOriginRouting.FclTeam : OperationsOriginRouting.LclAirTeam,
+            Members = [new() { UserId = operatorId, IsAvailable = true, CapacityPoints = 100 }] };
+        var opening = new OperationsCaseStage { CaseId = operation.Id, TeamId = apertures.Id,
+            DepartmentCode = "APERTURAS", Status = "PENDING_VALIDATION" };
+        var legacy = new OperationsCaseStage { CaseId = operation.Id, TeamId = origin.Id,
+            DepartmentCode = origin.DepartmentCode, Status = "PENDING" };
+        var validation = new OperationsApertureValidation { CaseStageId = opening.Id, UserId = reviewer, TeamId = apertures.Id, Slot = 1 };
+        db.AddRange(operation, apertures, origin, opening, legacy, validation,
+            new OperationsTeam { CompanyId = operation.CompanyId, DepartmentCode = "PANAMA", Name = "Operaciones Panamá" },
+            new OperationsTeam { CompanyId = operation.CompanyId, DepartmentCode = "COSTA_RICA", Name = "Operaciones Costa Rica" },
+            new OperationsCaseTask { CaseId = operation.Id, CaseStageId = legacy.Id, Title = "Regla anterior",
+                RuleCode = "OBSOLETE_ORIGIN_TEST_RULE", CreatedBy = Guid.Empty, Status = "SKIPPED" });
+        if (apertureType == "AUTOMATIC")
+        {
+            var quote = Guid.NewGuid();
+            var option = Guid.NewGuid();
+            operation.SourceQuoteId = quote;
+            operation.SourceQuoteOptionId = option;
+            var accepted = new QuotedRoutingScope(1, "FOB", null, "IMPORT", modality, "MARITIME",
+                new(pol.Id, pol.Label, "", "CN"), new(poe.Id, poe.Label, "", "PA"), new(pod.Id, pod.Label, "", "CR"),
+                null, null, null, null, [], [], false, false, false, false, false, false, false, []);
+            db.AddRange(new OperationsAcceptedQuoteSnapshot { CaseId = operation.Id, QuoteId = quote, AcceptedOptionId = option,
+                    EventId = Guid.NewGuid(), CommercialRevision = 1, SnapshotJson = JsonSerializer.Serialize(
+                        new { commercialRoutingScope = accepted }, new JsonSerializerOptions(JsonSerializerDefaults.Web)) },
+                new OperationsCaseQuoteLink { CaseId = operation.Id, QuoteId = quote, QuoteOptionId = option,
+                    Status = "ACCEPTED", IsPrimary = true, SnapshotVersion = 1 });
+        }
+        var rules = OperationsChecklistPolicy.Rules("APERTURAS", modality, "CR", operation.OpeningDataJson, []);
+        var tasks = rules.Select(r => new OperationsCaseTask { CaseId = operation.Id, CaseStageId = opening.Id,
+            RuleCode = r.Code, Title = r.Title, Status = r.Code == "OPENING_REVIEW" ? "PENDING" : "COMPLETED" }).ToArray();
+        db.AddRange(tasks);
+        await db.SaveChangesAsync(ct);
+
+        using var factory = new ApprovalCatalog([pol, poe, pod], service, equipment);
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            { ["Config:ApiBaseUrl"] = "http://config.test" }).Build();
+        using var services = new ServiceCollection().AddSingleton<IOperationsAssignmentEligibility>(new EligibleOperators()).BuildServiceProvider();
+        var http = new DefaultHttpContext { RequestServices = services, User = new ClaimsPrincipal(new ClaimsIdentity([
+            new Claim(ClaimTypes.NameIdentifier, reviewer.ToString()), new Claim("company_id", operation.CompanyId.ToString()),
+            new Claim("scope", "operations.case.read operations.aperture.validation.review")
+        ], "test")) };
+        http.Request.Headers.Authorization = "Bearer test";
+        var decision = new OperationsTeamValidationEndpoints.ReviewDecisionRequest("APPROVED", null, operation.Version);
+        Task<IResult> Approve() => OperationsTeamValidationEndpoints.DecideAsync(operation.Id, validation.Id, decision,
+            http, db, new OperationsCaseAccess(db), new OperationsItineraryCatalog(factory, config),
+            new OperationsOpeningCatalogValidator(factory, config), ct);
+        Assert.AreEqual(409, ((IStatusCodeHttpResult)await Approve()).StatusCode);
+        Assert.AreEqual("PENDING", validation.Status);
+        Assert.IsFalse(await db.RoutingExecutionStages.AnyAsync(s => s.CaseId == operation.Id, ct));
+
+        db.ChangeTracker.Clear();
+        var review = await db.CaseTasks.SingleAsync(t => t.CaseStageId == opening.Id && t.RuleCode == "OPENING_REVIEW", ct);
+        review.Status = "COMPLETED";
+        review.CompletedBy = reviewer;
+        review.CompletedAtUtc = DateTimeOffset.UtcNow;
+        review.CompletionSource = "MANUAL";
+        await db.SaveChangesAsync(ct);
+        var result = await Approve();
+        Assert.AreEqual(200, ((IStatusCodeHttpResult)result).StatusCode,
+            JsonSerializer.Serialize(((IValueHttpResult)result).Value));
+        db.ChangeTracker.Clear();
+        var retry = await Approve();
+        Assert.AreEqual(200, ((IStatusCodeHttpResult)retry).StatusCode);
+        Assert.AreEqual("COMPLETED", await db.CaseStages.Where(s => s.Id == opening.Id).Select(s => s.Status).SingleAsync(ct));
+        var routed = await db.RoutingExecutionStages.Where(s => s.CaseId == operation.Id && s.Status != "SUPERSEDED")
+            .OrderBy(s => s.Sequence).ToArrayAsync(ct);
+        CollectionAssert.AreEqual(new[] { "ORIGIN", "HUB", "DESTINATION" }, routed.Select(s => s.Kind).ToArray());
+        Assert.AreEqual("READY", routed[0].Status);
+        Assert.AreEqual(operatorId, routed[0].AssigneeId);
+        Assert.IsNotEmpty(JsonSerializer.Deserialize<RoutingExecutionCheck[]>(routed[0].ChecklistJson)!);
+        Assert.AreEqual(1, await db.CaseAuditEntries.CountAsync(a => a.CaseId == operation.Id &&
+            a.ActorUserId == reviewer && a.ActionCode == "operations.aperture.validation.reviewed", ct));
     }
 
     [TestMethod]

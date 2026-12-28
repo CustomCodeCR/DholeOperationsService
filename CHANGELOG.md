@@ -1,3 +1,7 @@
+## [1.45.8] - 2026-12-28
+
+- Corrige la evaluación de Aperturas para ubicaciones verificadas y referencias opcionales, resuelve el corredor FOB LCL por Panamá y conserva la respuesta idempotente después de transferir.
+
 ## [1.45.7] - 2026-12-28
 
 - Restablece la revisión manual de Aperturas, valida las acciones sobre la etapa real y recupera las asociaciones verificables del checklist sin aprobar expedientes.
