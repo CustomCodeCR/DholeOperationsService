@@ -45,7 +45,7 @@ public sealed class OperationsOpeningCatalogValidator(IHttpClientFactory factory
     }
 
     public async Task<Resolution> ValidateAsync(string openingData, string authorization, CancellationToken ct,
-        QuotedRoutingScope? verifiedLegacyRoute = null)
+        QuotedRoutingScope? verifiedRoute = null)
     {
         if (!Uri.TryCreate(configuration["Config:ApiBaseUrl"], UriKind.Absolute, out var baseUrl) ||
             (baseUrl.Scheme != Uri.UriSchemeHttp && baseUrl.Scheme != Uri.UriSchemeHttps) ||
@@ -109,6 +109,9 @@ public sealed class OperationsOpeningCatalogValidator(IHttpClientFactory factory
                     foreach (var row in providers.EnumerateArray())
                     {
                         var field = Text(row, "field");
+                        if (verifiedRoute is not null &&
+                            (field == "carrierReference" || field == "agentReference" && !linkedWarehouseRequired))
+                            continue;
                         var group = Text(row, "group");
                         if (!seen.Add(field) || !((field == "carrierReference" && group == "carriers" && terminal == "CY" && (revision.GetInt32() < 5 || shipment == "FCL")) ||
                             (field == "agentReference" && group == "agents")) ||
@@ -117,7 +120,8 @@ public sealed class OperationsOpeningCatalogValidator(IHttpClientFactory factory
                         selections.Add(new(group, field, Text(row, "id"), Text(row, "code"), Text(row, "label"), null));
                     }
                     foreach (var field in new[] { "carrierReference", "agentReference" })
-                        if (Text(data, field).Length > 0 && !seen.Contains(field))
+                        if ((verifiedRoute is null || field == "agentReference" && linkedWarehouseRequired) &&
+                            Text(data, field).Length > 0 && !seen.Contains(field))
                             return new("APERTURE_CATALOG_INVALID", 409, [field]);
                 }
             }
@@ -127,11 +131,22 @@ public sealed class OperationsOpeningCatalogValidator(IHttpClientFactory factory
                 Guid.TryParse(Text(data, "agentId"), out var submittedAgent) && selectedAgent == submittedAgent))
                 return new("APERTURE_CATALOG_INVALID", 409, ["agentReference"]);
 
-            // The routing catalog can uniquely verify historical labels without stored IDs.
-            if (!pricingParity && verifiedLegacyRoute is not null)
-                selections.RemoveAll(selection => selection.Id.Length == 0 &&
-                    (selection.Field is "pol" or "poe" ||
-                     selection.Field == "pod" && (verifiedLegacyRoute.Pod is not null || selection.Label.Length == 0)));
+            // Approval has already verified the persisted route against the active location catalog.
+            if (verifiedRoute is not null)
+                selections.RemoveAll(selection =>
+                {
+                    var point = selection.Field switch
+                    {
+                        "pol" => verifiedRoute.Pol,
+                        "poe" => verifiedRoute.Poe,
+                        "pod" => verifiedRoute.Pod,
+                        _ => null
+                    };
+                    return point is not null && (Guid.TryParse(selection.Id, out var id) && id == point.Id ||
+                        !pricingParity && selection.Id.Length == 0) ||
+                        !pricingParity && selection.Field == "pod" && point is null &&
+                        selection.Id.Length == 0 && selection.Label.Length == 0;
+                });
 
             var invalidIdentity = selections.Where(x => !Guid.TryParse(x.Id, out var id) || id == Guid.Empty || string.IsNullOrWhiteSpace(x.Code) || x.Code.Length > 200)
                 .Select(x => x.Field).Distinct().ToArray();

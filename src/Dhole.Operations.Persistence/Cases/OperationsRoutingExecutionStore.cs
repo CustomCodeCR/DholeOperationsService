@@ -210,7 +210,7 @@ public static class OperationsRoutingExecutionStore
             reconcile && await db.CaseAuditEntries.AnyAsync(a => a.CaseStageId.HasValue && legacyIds.Contains(a.CaseStageId.Value) &&
                 (a.ActionCode.Contains("manual") && a.ActionCode.Contains("assign")) &&
                 !preservedStageIds.Contains(a.CaseStageId), ct) ||
-            await HasProgressAsync(db, operation.Id, legacy, ct))
+            await HasProgressAsync(db, operation.Id, legacy, ct, ignorePristineSkippedRules: true))
             return ("ROUTING_LEGACY_PROGRESS_REVIEW_REQUIRED", legacy, assignments, preserveOperator);
         foreach (var assignment in assignments)
         {
@@ -225,7 +225,7 @@ public static class OperationsRoutingExecutionStore
     }
 
     internal static async Task<bool> HasProgressAsync(OperationsDbContext db, Guid caseId,
-        IReadOnlyCollection<OperationsCaseStage> stages, CancellationToken ct)
+        IReadOnlyCollection<OperationsCaseStage> stages, CancellationToken ct, bool ignorePristineSkippedRules = false)
     {
         var ids = stages.Select(s => s.Id).ToArray();
         if (ids.Length == 0) return false;
@@ -237,7 +237,10 @@ public static class OperationsRoutingExecutionStore
             await db.OriginProgress.AnyAsync(p => ids.Contains(p.CaseStageId) &&
                 (p.Version > 1 || p.ActualDepartureAtUtc.HasValue || p.EvidenceStorageFileId.HasValue), ct) ||
             await db.CaseTasks.AnyAsync(t => t.CaseStageId.HasValue && ids.Contains(t.CaseStageId.Value) &&
-                (t.RuleCode == null || t.Status != "PENDING" || t.AssignedUserId.HasValue), ct) ||
+                (t.RuleCode == null || t.Status != "PENDING" || t.AssignedUserId.HasValue) &&
+                !(ignorePristineSkippedRules && t.RuleCode != null && t.Status == "SKIPPED" &&
+                    t.CreatedBy == Guid.Empty && t.CompletedAtUtc == null && t.CompletedBy == null &&
+                    t.AssignedUserId == null && (t.Details == null || t.Details == "")), ct) ||
             await db.CaseMilestones.AnyAsync(m => m.CaseStageId.HasValue && ids.Contains(m.CaseStageId.Value) && m.ActualAtUtc.HasValue, ct) ||
             await db.Documents.AnyAsync(d => d.CaseId == caseId && d.OwnerStageId.HasValue && ids.Contains(d.OwnerStageId.Value), ct) ||
             await db.InternalNotes.AnyAsync(n => n.CaseId == caseId && n.CaseStageId.HasValue && ids.Contains(n.CaseStageId.Value), ct) ||

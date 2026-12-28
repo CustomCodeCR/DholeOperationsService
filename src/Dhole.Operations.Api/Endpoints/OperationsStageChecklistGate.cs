@@ -38,6 +38,7 @@ internal static class OperationsStageChecklistGate
             (t.CaseStageId == stage.Id && (t.OwnerTeamId == null || t.OwnerTeamId == stage.TeamId) ||
              t.CaseStageId == null && t.OwnerTeamId == stage.TeamId)).ToArrayAsync(ct);
         var pending = OperationsStageChecklistPolicy.Pending(rules, tasks, transitionRule);
+        if (stage.DepartmentCode == "APERTURAS") return pending;
         if (stage.DepartmentCode == "TRANSITO" && rules.Any(r => r.Code == "TRANSIT_2027_ORIGIN_REVIEW"))
         {
             // Gate and tracking read the same persisted confirmation; a stale derived row cannot override it.

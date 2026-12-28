@@ -56,7 +56,7 @@ public static class OperationsDynamicRoutingPlan
         var hubCountries = OperationsItineraryPolicy.StandardHubCountries(commercialMode, pol.CountryCode, poe.CountryCode, pod.CountryCode);
         var standardHub = opening && !Same(poe, pod) && poe.CountryCode != pod.CountryCode && hubCountries is { Length: >= 3 };
         // The standard FOB corridor establishes operational responsibility, independently of contracted delivery.
-        var operationalHub = standardHub && commercialMode == "FCL" && scope is
+        var operationalHub = standardHub && commercialMode is ("FCL" or "LCL") && scope is
             { TransportType: "MARITIME", Incoterm: "FOB", OperationType: "IMPORT" } &&
             poe.CountryCode == "PA" && pod.CountryCode == "CR";
         var tracksMainLeg = scope.TracksTransit || operationalHub;
@@ -248,8 +248,8 @@ public static class OperationsDynamicRoutingPlan
                 if (leg.TransportCode == "ROAD" && PanamaRoad(from.CountryCode,to.CountryCode) &&
                     from.CountryCode != "CR" && to.CountryCode != "CR") review.Add("PANAMA_CR_HUB_REQUIRED");
                 var regionalLeg = leg.TransportCode == "ROAD" && RoadRegional(from.CountryCode,to.CountryCode);
-                var transversePanamaArrival = verifiedStandardHub && commercialMode == "FCL" &&
-                    (scope.International || operationalHub) && poe.CountryCode == "PA" && pod.CountryCode == "CR" &&
+                var transversePanamaArrival = verifiedStandardHub &&
+                    (operationalHub || commercialMode == "FCL" && scope.International) && poe.CountryCode == "PA" && pod.CountryCode == "CR" &&
                     leg.TransportCode == "MARITIME" && Same(to, poe);
                 if (!localFinalLeg && !transversePanamaArrival &&
                     (regionalLeg || !(panamaDirect || verifiedStandardHub && leg.TransportCode == "ROAD")))
