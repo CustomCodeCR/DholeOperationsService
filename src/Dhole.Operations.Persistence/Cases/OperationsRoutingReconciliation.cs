@@ -88,21 +88,21 @@ public static class OperationsRoutingReconciliation
             savedPlan?.ReviewReasons.Contains("ONWARD_SCOPE_UNRESOLVED") == true &&
             saved.All(row => row.Status == "PENDING" && row.AssigneeId == null))
         {
-            const string finding = "RUTA_INCOMPLETA";
-            if (!apply) return Result(finding, finding, ["ONWARD_SCOPE_UNRESOLVED"]);
+            const string openingFinding = "RUTA_INCOMPLETA";
+            if (!apply) return Result(openingFinding, openingFinding, ["ONWARD_SCOPE_UNRESOLVED"]);
             if (!await OperationsRoutingExecutionStore.TeamsValidAsync(db, operation.CompanyId, planned.Plan.ParticipatingTeamIds, ct))
-                return Result(finding, "REVISION_POR_PROGRESO", ["ROUTING_TEAM_REVIEW_REQUIRED"]);
+                return Result(openingFinding, "REVISION_POR_PROGRESO", ["ROUTING_TEAM_REVIEW_REQUIRED"]);
             operation.Version++;
             operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
-            var error = await OperationsRoutingExecutionStore.SaveOpeningPlanAsync(db, operation, planned, actor, ct, reconcile: true);
-            if (error is not null) return Result(finding, "REVISION_POR_PROGRESO", [error]);
+            var preparationError = await OperationsRoutingExecutionStore.SaveOpeningPlanAsync(db, operation, planned, actor, ct, reconcile: true);
+            if (preparationError is not null) return Result(openingFinding, "REVISION_POR_PROGRESO", [preparationError]);
             OperationsAuditWriter.Case(db, id, null, actor, AuditAction, null,
-                new { finding, reason = "ONWARD_SCOPE_RESOLVED", operation.Version });
+                new { finding = openingFinding, reason = "ONWARD_SCOPE_RESOLVED", operation.Version });
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
                 JsonSerializer.Serialize(new { caseId = id, version = operation.Version, companyId = operation.CompanyId })));
             await db.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
-            return Result(finding, "CORRECTO", [], true, expected);
+            return Result(openingFinding, "CORRECTO", [], true, expected);
         }
         var missingDestination = route?.State is "ACTIVE" or "PREPARED" && legacy.Length == 0 &&
             savedPlan is not null && saved.Length > 0 && saved.Length + 1 == proposed.Length &&
