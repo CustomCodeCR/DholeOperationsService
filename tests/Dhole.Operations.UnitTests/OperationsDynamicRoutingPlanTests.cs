@@ -49,6 +49,40 @@ public sealed class OperationsDynamicRoutingPlanTests
     }
 
     [TestMethod]
+    [DataRow("MANUAL", "FOB", true)]
+    [DataRow("AUTOMATIC", "FOB", true)]
+    [DataRow("MANUAL", "FAS", false)]
+    public void PanamaFclImportResolvesOperationalHandoffWithoutInventingDelivery(string apertureType, string term, bool expected)
+    {
+        var s = new Scenario();
+        s.Pools();
+        var pol = s.Point("CN");
+        var poe = s.Point("PA");
+        var pod = s.Point("CR", "SD");
+        s.Case.ApertureType = apertureType;
+        s.Case.ModalityCode = "FCL";
+        s.Case.OpeningDataJson = JsonSerializer.Serialize(new {
+            incoterm = term, operationDirection = "IMPORT",
+            polCatalogId = pol.Id, poeCatalogId = poe.Id, podCatalogId = pod.Id
+        });
+        var scope = OperationsCommercialRoutingScope.FromOpening(s.Case, []);
+        Assert.IsFalse(scope.Commercial!.Delivery);
+        Assert.IsFalse(scope.Commercial.Inland);
+        Assert.IsEmpty(scope.Commercial.ServiceCodes);
+        var plan = OperationsDynamicRoutingPlan.Build(s.Case, scope, [], s.Locations, s.Teams, [], s.Services, opening: true);
+        if (!expected)
+        {
+            CollectionAssert.Contains(plan.ReviewReasons, "ONWARD_SCOPE_UNRESOLVED");
+            return;
+        }
+        Assert.IsFalse(plan.RequiresReview, string.Join(",", plan.ReviewReasons));
+        CollectionAssert.AreEqual(new[] { "ORIGIN", "HUB", "DESTINATION" }, plan.Stages.Select(stage => stage.Kind).ToArray());
+        CollectionAssert.AreEqual(new[] { "MARITIME", "ROAD" }, plan.Segments.Select(leg => leg.Transport).ToArray());
+        Assert.AreEqual(pod.Id, plan.Stages[^1].LocationId);
+        Assert.IsTrue(plan.Stages.All(stage => stage.TeamId.HasValue && stage.HubServiceLineId is null));
+    }
+
+    [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
     public void MaritimeFclArrivalMaterializesLocalDestinationWithoutAddingAnInlandLeg(bool hasOceanLeg)

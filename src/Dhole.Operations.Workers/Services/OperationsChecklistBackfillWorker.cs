@@ -60,15 +60,17 @@ public sealed class OperationsChecklistBackfillWorker(IServiceScopeFactory scope
                     (operation.Status == "PENDING_VALIDATION" || operation.Status == "ACTIVE" ||
                      operation.Status == "OPEN" || operation.Status == "APERTURA_VALIDADA")
                 orderby operation.Idtra == "IDTRA13137" descending, operation.Idtra
-                select new { route.CaseId, route.PlanJson, operation.Version,
+                select new { route.CaseId, route.State, route.PlanJson, operation.Version, operation.Status,
                     Count = db.RoutingExecutionStages.Count(s => s.CaseId == route.CaseId && s.Status != "SUPERSEDED") })
                 .ToArrayAsync(ct);
             foreach (var route in routes)
             {
                 try
                 {
-                    if (JsonSerializer.Deserialize<DynamicRoutingPlan>(route.PlanJson) is not { RequiresReview: false } plan ||
-                        route.Count >= plan.Stages.Length) continue;
+                    if (JsonSerializer.Deserialize<DynamicRoutingPlan>(route.PlanJson) is not { } plan) continue;
+                    var openingBlocked = route.State == "PREPARED" && route.Status == "PENDING_VALIDATION" &&
+                        plan.ReviewReasons.Contains("ONWARD_SCOPE_UNRESOLVED");
+                    if (!openingBlocked && (plan.RequiresReview || route.Count >= plan.Stages.Length)) continue;
                     using var item = scopes.CreateScope();
                     var resolver = item.ServiceProvider.GetRequiredService<IOperationsRouteCountryResolver>();
                     var context = item.ServiceProvider.GetRequiredService<OperationsDbContext>();

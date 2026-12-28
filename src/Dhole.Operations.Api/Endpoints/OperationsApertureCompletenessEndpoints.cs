@@ -95,7 +95,12 @@ public static class OperationsApertureCompletenessEndpoints
                 .Select(x => x.FieldCode).ToArray();
             var facts = await ReadFactsAsync(db, id, record.Idtra, record.ApertureType == "MANUAL", ct);
             object? routing = null;
-            if (configuration.GetValue<bool>("OperationsRoutingExecution:Enabled"))
+            if (record.Status == "PENDING_VALIDATION")
+            {
+                routing = OperationsOpeningRouting.Project(await OperationsOpeningRouting.ResolveAsync(db, catalog, record,
+                    http.Request.Headers.Authorization.ToString(), ct));
+            }
+            else if (configuration.GetValue<bool>("OperationsRoutingExecution:Enabled"))
             {
                 var execution = await db.RoutingExecutions.AsNoTracking().SingleOrDefaultAsync(r => r.CaseId == id, ct);
                 var owner = await db.RoutingExecutionStages.AsNoTracking().Where(s => s.CaseId == id &&
