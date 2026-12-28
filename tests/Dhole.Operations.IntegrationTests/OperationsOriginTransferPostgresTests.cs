@@ -661,14 +661,14 @@ public sealed class OperationsOriginTransferPostgresTests
     }
     [TestMethod]
     [DataRow("DOCUMENTACION")]
-    [DataRow("DESTINO_GT")]
+    [DataRow("PANAMA")]
     public async Task WorkflowKeepsResponsibleTeamWhileUnstaffedAndRecoversWithoutDuplicateAssignments(string department)
     {
         await using var db = Db();
         await db.Database.MigrateAsync();
         var company = Guid.NewGuid(); var actor = Guid.NewGuid(); var operatorId = Guid.NewGuid(); var supervisorId = Guid.NewGuid();
         var created = await new CreateManualCaseHandler(new OperationsCaseStore(db)).HandleAsync(
-            new CreateManualCaseCommand(company, Guid.NewGuid(), Guid.NewGuid(), "FCL", 1, 2m, actor, "CR", "GT"),
+            new CreateManualCaseCommand(company, Guid.NewGuid(), Guid.NewGuid(), "FCL", 1, 2m, actor, "CR", "PA"),
             CancellationToken.None);
         var operation = await db.Cases.SingleAsync(x => x.Id == created.Id);
         operation.Status = "ACTIVE";
@@ -730,10 +730,10 @@ public sealed class OperationsOriginTransferPostgresTests
 
     [TestMethod]
     [DataRow("DOCUMENTACION", "Documentación", "missing")]
-    [DataRow("DESTINO_GT", "Operaciones Guatemala", "missing")]
+    [DataRow("PANAMA", "Operaciones Panamá", "missing")]
     [DataRow("DOCUMENTACION", "Documentación", "disabled")]
-    [DataRow("DESTINO_GT", "Operaciones Guatemala", "nonmatching")]
-    [DataRow("DESTINO_GT", "Operaciones Guatemala", "ambiguous")]
+    [DataRow("PANAMA", "Operaciones Panamá", "nonmatching")]
+    [DataRow("PANAMA", "Operaciones Panamá", "ambiguous")]
     [DataRow("DOCUMENTACION", "Custom", "missing")]
     public async Task WorkflowCatalogRecoveryRespectsExplicitRulesAndTenant(string department, string teamName, string ruleState)
     {
@@ -741,7 +741,7 @@ public sealed class OperationsOriginTransferPostgresTests
         await db.Database.MigrateAsync();
         var company = Guid.NewGuid(); var actor = Guid.NewGuid(); var operatorId = Guid.NewGuid();
         var created = await new CreateManualCaseHandler(new OperationsCaseStore(db)).HandleAsync(
-            new CreateManualCaseCommand(company, Guid.NewGuid(), Guid.NewGuid(), "FCL", 1, 2m, actor, "CR", "GT"),
+            new CreateManualCaseCommand(company, Guid.NewGuid(), Guid.NewGuid(), "FCL", 1, 2m, actor, "CR", "PA"),
             CancellationToken.None);
         var operation = await db.Cases.SingleAsync(x => x.Id == created.Id);
         operation.Status = "ACTIVE";

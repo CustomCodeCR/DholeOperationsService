@@ -1429,7 +1429,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             var teams = await db.Teams.AsNoTracking().Include(t => t.Members)
                 .Where(t => t.CompanyId == operation.CompanyId && t.DepartmentCode == department &&
                     t.Name == name && t.IsActive).ToArrayAsync(ct);
-            if (department == "COORDINACION_ORIGEN" || pools.Count == 0)
+            if (department == "COORDINACION_ORIGEN")
             {
                 pools.Clear();
                 if (teams is [var team]) pools.Add((team, 0));
@@ -1442,11 +1442,6 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         if (coverage is { Department: not "COORDINACION_ORIGEN" } && stage.TeamId.HasValue &&
             pools.Any(pool => pool.Team.Id == stage.TeamId.Value))
             pools = pools.Where(pool => pool.Team.Id == stage.TeamId.Value).ToList();
-        var targets = pools.Select(pool => pool.Team).DistinctBy(team => team.Id).Take(2).ToArray();
-        var repairingRegional = mandatoryCoverage && targets.Length == 1 &&
-            (stage.TeamId.HasValue && stage.TeamId != targets[0].Id || activeAssignment is not null &&
-             (activeAssignment.TeamId != targets[0].Id || !targets[0].Members.Any(m => m.UserId == activeAssignment.UserId)));
-        if (activeAssignment is not null && !repairingRegional) return null;
         if (terrestrialOrigin && stage.TeamId.HasValue && !mandatoryCoverage)
             pools = pools.Where(pool => pool.Team.Id == stage.TeamId.Value).ToList();
         var workflowStage = stage.DepartmentCode is "DOCUMENTACION" or "FINANZAS" ||
@@ -1470,7 +1465,8 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             OperationsDestinationCommonPolicy.RegionalCrDepartment => "Regional · Costa Rica parcial",
             _ => null
         };
-        if (!mandatoryCoverage && workflowStage && pools.Count == 0 && standardWorkflowTeam is not null &&
+        if (coverage is not { Department: "COORDINACION_ORIGEN" } && !regionalRoad &&
+            workflowStage && pools.Count == 0 && standardWorkflowTeam is not null &&
             !await db.AssignmentRules.AnyAsync(r => r.Team.CompanyId == operation.CompanyId &&
                 r.DepartmentCode == stage.DepartmentCode, ct))
         {
@@ -1478,9 +1474,14 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                 .Where(t => t.CompanyId == operation.CompanyId && t.DepartmentCode == stage.DepartmentCode && t.IsActive)
                 .ToListAsync(ct);
             if (teams.Count == 1 && teams[0].Name == standardWorkflowTeam &&
-                (!stage.TeamId.HasValue || stage.TeamId.Value == teams[0].Id))
+                (mandatoryCoverage || !stage.TeamId.HasValue || stage.TeamId.Value == teams[0].Id))
                 pools.Add((teams[0], 100));
         }
+        var targets = pools.Select(pool => pool.Team).DistinctBy(team => team.Id).Take(2).ToArray();
+        var repairingRegional = mandatoryCoverage && targets.Length == 1 &&
+            (stage.TeamId.HasValue && stage.TeamId != targets[0].Id || activeAssignment is not null &&
+             (activeAssignment.TeamId != targets[0].Id || !targets[0].Members.Any(m => m.UserId == activeAssignment.UserId)));
+        if (activeAssignment is not null && !repairingRegional) return null;
         // A previously designated workflow owner is not silently replaced by another pool.
         if (workflowStage && stage.TeamId.HasValue && !mandatoryCoverage)
             pools = pools.Where(pool => pool.Team.Id == stage.TeamId.Value).ToList();

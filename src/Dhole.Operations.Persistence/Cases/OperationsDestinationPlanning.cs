@@ -111,8 +111,9 @@ public static class OperationsDestinationPlanning
         var final = legs.Where(l => l.ToCountryCode == country).MaxBy(l => l.Sequence);
         var modality = final?.TransportCode == "ROAD" && operation.ModalityCode is ("FCL" or "LCL")
             ? operation.ModalityCode == "FCL" ? "FTL" : "LTL" : operation.ModalityCode;
+        var entry = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson))["entryCountryCode"]?.ToString();
         return OperationsOriginRouting.StageCoverage("DESTINATION", modality, country,
-            final?.FromCountryCode ?? operation.OriginCountryCode, country);
+            final?.FromCountryCode ?? (country == "CR" && entry == "PA" ? entry : operation.OriginCountryCode), country);
     }
 
     private static async Task<Guid?> ResolveTeamAsync(OperationsDbContext db, OperationsCase operation,

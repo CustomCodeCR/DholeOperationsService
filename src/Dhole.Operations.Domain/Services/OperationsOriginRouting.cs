@@ -107,6 +107,8 @@ public static class OperationsOriginRouting
     public static (string Department, string Team)? StageCoverage(
         string kind, string? modality, string? country, string? from, string? to)
     {
+        if (kind == "TRANSIT" && IsCostaRicaRegionalRoadExport(modality ?? "", from, to))
+            return ("COORDINACION_ORIGEN", CentralAmericaTeam);
         if (modality is not ("FTL" or "LTL" or "FCL" or "LCL" or "AIR") ||
             kind is not ("ORIGIN" or "DESTINATION" or "HUB" or "REGIONAL")) return null;
         const string originDepartment = "COORDINACION_ORIGEN";
