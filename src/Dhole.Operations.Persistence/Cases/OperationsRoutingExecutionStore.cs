@@ -186,7 +186,7 @@ public static class OperationsRoutingExecutionStore
                 new { status = previousStatus, stage.TeamId, assignmentIds = assignments.Where(a => a.CaseStageId == stage.Id).Select(a => a.Id) },
                 new { stage.Status, replacementTeamId = routing.Plan.Stages[0].TeamId });
         }
-        var error = await SaveOpeningPlanAsync(db, operation, routing, actor, ct);
+        var error = await SaveOpeningPlanAsync(db, operation, routing, actor, ct, reconcile: true);
         if (error is not null) return error;
         // An unchanged prepared plan can return without flushing the legacy state.
         await db.SaveChangesAsync(ct);

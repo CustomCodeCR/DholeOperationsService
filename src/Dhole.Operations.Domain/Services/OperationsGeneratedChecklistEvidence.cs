@@ -10,7 +10,7 @@ namespace Dhole.Operations.Domain.Services;
 public static class OperationsGeneratedChecklistEvidence
 {
     public static readonly string[] Actions = [
-        "operations.aperture.validation.reviewed", "operations.origin.details.updated",
+        "operations.aperture.validation.reviewed", "operations.aperture.validation.policy-reconciled", "operations.origin.details.updated",
         "operations.origin.route.updated", "operations.origin.status.changed",
         "operations.itinerary.estimates.updated", "operations.origin.planning.updated", "operations.document.registered",
         "operations.document.reviewed", "operations.checklist.completion.changed", "operations.transit.tracking.recorded", "operations.tracking-number.updated"
@@ -78,7 +78,7 @@ public static class OperationsGeneratedChecklistEvidence
             "ORIGIN_2027_USA_PRO" => new[] { "proNumber", "roadWaybillNumber", "tracking" }
                 .Any(key => (Details(key) || key == "tracking" && action == "operations.tracking-number.updated" && Changed(key)) && Present(opening[key]) && Same(key)),
             "OPENING_REVIEW" => stageStatus == "COMPLETED" &&
-                action == "operations.aperture.validation.reviewed" && True(after["approved"]),
+                (action is "operations.aperture.validation.reviewed" or "operations.aperture.validation.policy-reconciled") && True(after["approved"]),
             "EQUIPMENT" => FtlEquipmentRecorded(),
             "CONSOLIDATION" => Road() && OperationsFtlChecklistPolicy.ConsolidationReady(opening) &&
                 ((Details("whs", "warehouseEntryNumber", "warehouseEntryDate", "warehouseReceivedPackageCount", "warehouseReceptionNotes", "consolidationType", "externalConsolidationReference", "actualConsolidationDate") &&

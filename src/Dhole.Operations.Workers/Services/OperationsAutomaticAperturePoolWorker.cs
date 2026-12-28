@@ -20,17 +20,17 @@ public sealed class OperationsAutomaticAperturePoolWorker(IServiceScopeFactory s
                 using (var scan = scopes.CreateScope())
                 {
                     var db = scan.ServiceProvider.GetRequiredService<OperationsDbContext>();
-                    ids = await db.CaseStages.AsNoTracking()
-                        .Where(s => s.DepartmentCode == "APERTURAS" &&
-                            (s.Status == "PENDING" || s.Status == "PENDING_VALIDATION") &&
-                            s.Case.Status == "PENDING_VALIDATION" && s.Case.ApertureType == "AUTOMATIC" &&
-                            (!db.ApertureValidations.Any(v => v.CaseStageId == s.Id) ||
-                             (db.ApertureValidations.Any(v => v.CaseStageId == s.Id && v.Status == "APPROVED") &&
-                              !db.ApertureValidations.Any(v => v.CaseStageId == s.Id && v.Status == "REJECTED")) ||
-                             db.ApertureValidations.Count(v => v.CaseStageId == s.Id && v.Status == "PENDING" &&
-                                 v.ReviewedAtUtc == null && v.Comment == null) == 2))
-                        .OrderBy(s => s.Case.CreatedAtUtc).ThenBy(s => s.Id)
-                        .Select(s => s.CaseId).ToArrayAsync(stoppingToken);
+                    ids = await db.Cases.AsNoTracking()
+                        .Where(c => (c.Status == "PENDING_VALIDATION" ||
+                            c.ApertureType == "MANUAL" && (c.Status == "DRAFT" || c.Status == "OPEN")) &&
+                            !db.RoutingExecutions.Any(r => r.CaseId == c.Id && r.State != "PREPARED") &&
+                            !db.CaseStages.Any(s => s.CaseId == c.Id && s.DepartmentCode == "APERTURAS" &&
+                                (s.Status == "COMPLETED" || s.Status == "CANCELLED" || s.Status == "CHANGES_REQUIRED" ||
+                                 s.Status == "PENDING_VALIDATION" && s.TeamId != null && s.StartedAtUtc != null &&
+                                 db.ApertureValidations.Any(v => v.CaseStageId == s.Id && v.Status == "PENDING") &&
+                                 !db.ApertureValidations.Any(v => v.CaseStageId == s.Id && v.Status == "APPROVED"))))
+                        .OrderByDescending(c => c.Idtra == "IDTRA13137").ThenBy(c => c.CreatedAtUtc).ThenBy(c => c.Id)
+                        .Select(c => c.Id).ToArrayAsync(stoppingToken);
                 }
                 var assigned = 0;
                 foreach (var id in ids)
@@ -44,7 +44,6 @@ public sealed class OperationsAutomaticAperturePoolWorker(IServiceScopeFactory s
                             scope.ServiceProvider.GetRequiredService<IOperationsRouteCountryResolver>()))
                             assigned++;
                     }
-                    catch (HttpRequestException) { throw; } // retry whole cycle on Auth failure, fail closed
                     catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { throw; }
                     catch (Exception ex) { logger.LogError(ex, "Automatic Aperturas assignment failed for {CaseId}", id); }
                 }

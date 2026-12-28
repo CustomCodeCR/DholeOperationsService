@@ -927,6 +927,8 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
             Assert.IsFalse(await OperationsAutomaticAperturePool.TryAssignAsync(db, case1,
                 new ReviewerEligibility(false), ct));
             Assert.AreEqual(0, await db.ApertureValidations.CountAsync(v => v.CaseStage.CaseId == case1, ct));
+            Assert.IsTrue(await db.CaseStages.AnyAsync(s => s.CaseId == case1 && s.DepartmentCode == "APERTURAS" &&
+                s.TeamId != null && s.StartedAtUtc != null, ct));
         }
         async Task<bool> Assign(Guid id)
         {
