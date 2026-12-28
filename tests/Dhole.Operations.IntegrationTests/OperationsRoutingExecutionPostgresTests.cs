@@ -50,7 +50,7 @@ public sealed class OperationsRoutingExecutionPostgresTests
     [TestMethod]
     [DataRow("MANUAL", "FCL")]
     [DataRow("AUTOMATIC", "LCL")]
-    public async Task ApprovalRejectsMissingReviewThenTransfersOnceWithoutOptionalData(string apertureType, string modality)
+    public async Task ApprovalRejectsMissingDocumentsThenCompletesReviewAndTransfersOnce(string apertureType, string modality)
     {
         var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
         if (string.IsNullOrWhiteSpace(connection)) Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
@@ -115,7 +115,7 @@ public sealed class OperationsRoutingExecutionPostgresTests
         }
         var rules = OperationsChecklistPolicy.Rules("APERTURAS", modality, "CR", operation.OpeningDataJson, []);
         var tasks = rules.Select(r => new OperationsCaseTask { CaseId = operation.Id, CaseStageId = opening.Id,
-            RuleCode = r.Code, Title = r.Title, Status = r.Code == "OPENING_REVIEW" ? "PENDING" : "COMPLETED" }).ToArray();
+            RuleCode = r.Code, Title = r.Title, Status = r.Code is "OPENING_REVIEW" or "OPENING_2027_INITIAL_DOCS" ? "PENDING" : "COMPLETED" }).ToArray();
         db.AddRange(tasks);
         await db.SaveChangesAsync(ct);
 
@@ -137,11 +137,11 @@ public sealed class OperationsRoutingExecutionPostgresTests
         Assert.IsFalse(await db.RoutingExecutionStages.AnyAsync(s => s.CaseId == operation.Id, ct));
 
         db.ChangeTracker.Clear();
-        var review = await db.CaseTasks.SingleAsync(t => t.CaseStageId == opening.Id && t.RuleCode == "OPENING_REVIEW", ct);
-        review.Status = "COMPLETED";
-        review.CompletedBy = reviewer;
-        review.CompletedAtUtc = DateTimeOffset.UtcNow;
-        review.CompletionSource = "MANUAL";
+        var documents = await db.CaseTasks.SingleAsync(t => t.CaseStageId == opening.Id && t.RuleCode == "OPENING_2027_INITIAL_DOCS", ct);
+        documents.Status = "COMPLETED";
+        documents.CompletedBy = reviewer;
+        documents.CompletedAtUtc = DateTimeOffset.UtcNow;
+        documents.CompletionSource = "MANUAL";
         await db.SaveChangesAsync(ct);
         var result = await Approve();
         Assert.AreEqual(200, ((IStatusCodeHttpResult)result).StatusCode,
@@ -150,6 +150,10 @@ public sealed class OperationsRoutingExecutionPostgresTests
         var retry = await Approve();
         Assert.AreEqual(200, ((IStatusCodeHttpResult)retry).StatusCode);
         Assert.AreEqual("COMPLETED", await db.CaseStages.Where(s => s.Id == opening.Id).Select(s => s.Status).SingleAsync(ct));
+        var review = await db.CaseTasks.SingleAsync(t => t.CaseStageId == opening.Id && t.RuleCode == "OPENING_REVIEW", ct);
+        Assert.AreEqual("COMPLETED", review.Status);
+        Assert.AreEqual(reviewer, review.CompletedBy);
+        Assert.AreEqual("AUTOMATIC", review.CompletionSource);
         var routed = await db.RoutingExecutionStages.Where(s => s.CaseId == operation.Id && s.Status != "SUPERSEDED")
             .OrderBy(s => s.Sequence).ToArrayAsync(ct);
         CollectionAssert.AreEqual(new[] { "ORIGIN", "HUB", "DESTINATION" }, routed.Select(s => s.Kind).ToArray());
