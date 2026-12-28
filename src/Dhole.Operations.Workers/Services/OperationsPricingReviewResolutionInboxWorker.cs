@@ -768,9 +768,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                 "RESOLVED_MODIFIED", OperationsOutboxFactory.QuoteReviewEvidence(discrepancy, accepted));
             return;
         }
-        if (decision.Version <= discrepancy.LatestPricingVersion ||
-            decision.AmendmentVersion > discrepancy.AmendmentVersion) return;
-        if (discrepancy.Status is "RESOLVED_MODIFIED" or "RESOLVED_NO_PRICE_CHANGE" or "REJECTED") return;
+        if (!discrepancy.CanApplyAcceptedRevision(decision.Version, decision.AmendmentVersion)) return;
         var snapshot = await OperationsCostRevisionReference.LoadAsync(db, operation.Id, ct);
         if (snapshot?.CommercialRevision > revision) return;
         if (snapshot?.CommercialRevision == revision && discrepancy.ReconciledRevision != revision &&
@@ -1007,7 +1005,7 @@ public sealed class OperationsPricingReviewResolutionInboxWorker(
                     : await RefreshEvidenceAsync(db, operation, discrepancy, updated, remaining, decision.DecidedBy, ct);
             }
         }
-        discrepancy.LatestPricingVersion = decision.Version;
+        discrepancy.LatestPricingVersion = Math.Max(discrepancy.LatestPricingVersion, decision.Version);
         discrepancy.PricingRequestId = decision.PricingReviewId;
         discrepancy.DecisionReason = reason;
         discrepancy.Status = closed ? "RESOLVED_MODIFIED" : "REVIEWING";
