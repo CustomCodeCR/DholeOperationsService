@@ -183,7 +183,7 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
                          ((s.DepartmentCode != "APERTURAS" || c.ApertureType != "AUTOMATIC") &&
                           db.StageAssignments.Any(a => a.CaseStageId == s.Id &&
                              a.TeamId == m.TeamId && a.UserId == actor.Value && a.ReleasedAtUtc == null)) ||
-                         (s.DepartmentCode == "APERTURAS" && c.ApertureType == "AUTOMATIC" &&
+                         (s.DepartmentCode == "APERTURAS" &&
                           db.ApertureValidations.Any(v => v.CaseStageId == s.Id &&
                              v.TeamId == m.TeamId && v.UserId == actor.Value &&
                              ((s.Status == "PENDING_VALIDATION" && v.Status == "PENDING" &&
@@ -416,7 +416,7 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
         var actor = UserId(user);
         if (actor is null || !HasScope(user, "operations.origin.departure.confirm")) return false;
         if (await CanEditAssignedStageAsync(stageId, user, ct))
-            return await db.CaseStages.AsNoTracking().AnyAsync(s => s.Id == stageId &&
+            return await db.StageInstances.AsNoTracking().AnyAsync(s => s.Id == stageId &&
                 s.DepartmentCode == "COORDINACION_ORIGEN" && (s.Status == "READY" || s.Status == "IN_PROGRESS"), ct);
         // Only explicit, active company-wide leadership memberships qualify. This grants
         // departure confirmation, not general edits or cross-company access.
@@ -477,7 +477,7 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
                     a.CaseStageId == s.Id && a.TeamId == m.TeamId &&
                     a.UserId == actor.Value && a.ReleasedAtUtc == null) ||
                   (mayReviewAperture && s.DepartmentCode == "APERTURAS" &&
-                   s.Case.ApertureType == "AUTOMATIC" && s.Case.Status == "PENDING_VALIDATION" &&
+                   s.Case.Status == "PENDING_VALIDATION" &&
                    s.Status == "PENDING_VALIDATION" &&
                    db.ApertureValidations.Any(v => v.CaseStageId == s.Id && v.TeamId == m.TeamId &&
                        v.UserId == actor.Value && v.Status == "PENDING" &&

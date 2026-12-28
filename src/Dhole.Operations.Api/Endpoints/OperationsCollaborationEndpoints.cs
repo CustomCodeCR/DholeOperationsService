@@ -308,8 +308,12 @@ public static class OperationsCollaborationEndpoints
                     : "REGISTERED_STAGE";
                 var applicable = OperationsChecklistPolicy.Rules(department,operation.ModalityCode,
                     operation.DestinationCountryCode,operation.OpeningDataJson,services,operation.OriginCountryCode,OperationsPanamaHandoffPolicy.ChecklistTransports(department, itineraryLegs), OriginTeam(liveStages.FirstOrDefault()?.TeamId));
-                plans.Add(new(department,state,OperationsChecklistPolicy.UnregisteredRules(openCase,
-                    stages.Select(s => s.Status).ToArray(),existingCodes,applicable)));
+                var unregistered = OperationsChecklistPolicy.UnregisteredRules(openCase,
+                    stages.Select(s => s.Status).ToArray(),existingCodes,applicable);
+                if (department == "APERTURAS" && state == "REGISTERED_STAGE" &&
+                    (unregistered.Length > 0 || applicable.Length == 0))
+                    state = "INITIALIZATION_REQUIRED";
+                plans.Add(new(department,state,unregistered));
             }
             // Case-level totals are available to case readers; protected task titles, IDs,
             // evidence and write permissions still use the original filtered response.
@@ -661,7 +665,7 @@ public static class OperationsCollaborationEndpoints
             if (!stage.HasValue || task.Version != input.ExpectedVersion || task.Status is not ("PENDING" or "IN_PROGRESS" or "COMPLETED")) return Results.Conflict();
             var operation = await db.Cases.AsNoTracking().SingleAsync(c => c.Id == id, ct);
             var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
-            if (task.RuleCode == "TRANSIT_2027_ORIGIN_REVIEW" || OperationsTransitTrackingPolicy.FactManaged(task.RuleCode) || OperationsDestinationCommonPolicy.IsRule(task.RuleCode))
+            if (task.RuleCode is "OPENING_REVIEW" or "TRANSIT_2027_ORIGIN_REVIEW" || OperationsTransitTrackingPolicy.FactManaged(task.RuleCode) || OperationsDestinationCommonPolicy.IsRule(task.RuleCode))
                 return Results.Conflict(new { code = "OPERATIONS_CHECKLIST_AUTOMATIC_EVIDENCE_REQUIRED" });
             var fclOrigin = OperationsMaritimeChecklistPolicy.Applies(operation.ModalityCode, opening) && await db.CaseStages.AsNoTracking().AnyAsync(s => s.Id == stage.Value && s.DepartmentCode == "COORDINACION_ORIGEN", ct);
             if (fclOrigin && OperationsMaritimeChecklistPolicy.FactAutomatic(task.RuleCode, operation.ModalityCode, opening))

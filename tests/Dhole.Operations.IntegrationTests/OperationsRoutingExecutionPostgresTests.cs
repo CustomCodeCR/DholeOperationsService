@@ -397,6 +397,13 @@ public sealed class OperationsRoutingExecutionPostgresTests
         var stages = await db.RoutingExecutionStages.Where(s => s.CaseId == created.Id).OrderBy(s => s.Sequence).ToArrayAsync();
         CollectionAssert.AreEqual(new[] { "TRANSIT", "HUB", "DESTINATION" }, stages.Select(s => s.Kind).ToArray());
         CollectionAssert.AreEqual(new[] { team.Id, panama.Id, costaRica.Id }, stages.Select(s => s.TeamId).ToArray());
+        Assert.IsTrue(stages.All(s => s.Status == "PENDING" && s.AssigneeId is null));
+        Assert.IsTrue(await db.CaseStages.AnyAsync(s => s.Id == created.InitialStageId && s.Status == "PENDING"));
+        await using var tx = await db.Database.BeginTransactionAsync();
+        var manual = await db.Cases.SingleAsync(c => c.Id == created.Id);
+        Assert.IsNull(await OperationsRoutingExecutionStore.ActivateAsync(db, manual, actor, CancellationToken.None, new EligibleOperators()));
+        await db.SaveChangesAsync();
+        await tx.CommitAsync();
         var persisted = stages[0];
         Assert.AreEqual("READY", persisted.Status);
         Assert.AreEqual(weightedOperator, persisted.AssigneeId);

@@ -32,6 +32,8 @@ public sealed class OperationsManualDirectOriginTests
         Assert.AreEqual("PREPARED", persisted.State);
         CollectionAssert.AreEqual(routing.Plan.ReviewReasons, JsonSerializer.Deserialize<DynamicRoutingPlan>(persisted.PlanJson)!.ReviewReasons);
         Assert.IsFalse(await db.ApertureValidations.AnyAsync(v => v.CaseStage.CaseId == result.Id));
+        Assert.AreEqual(1, await db.CaseTasks.CountAsync(t => t.CaseStageId == result.InitialStageId &&
+            t.RuleCode == "OPENING_REVIEW"));
     }
     [TestMethod]
     public async Task ManualOpeningReservesQuoteLinkWithExistingIdtra()
