@@ -1,3 +1,7 @@
+## [1.45.5] - 2026-12-28
+
+- Resuelve el corredor operativo FOB FCL vía Panamá y recupera planes bloqueados antes de la aprobación.
+
 ## [1.45.3] - 2026-12-28
 
 - Reevalúa recepción, reserva y cutoffs aéreos con hechos operativos. Simplifica la verificación documental y retira el peso cobrable del checklist.
