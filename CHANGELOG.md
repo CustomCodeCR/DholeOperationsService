@@ -1,3 +1,7 @@
+## [1.44.9] - 2026-12-27
+
+- Concilia la aceptación comercial aunque Redis entregue primero una decisión posterior de Pricing.
+
 ## [1.44.8] - 2026-12-27
 
 - Planifica el destino local desde la llegada marítima y excluye del borrador los conceptos ya conciliados.
