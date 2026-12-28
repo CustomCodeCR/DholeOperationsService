@@ -30,7 +30,7 @@ internal static class OperationsRouteSummary
         var saved = await db.RoutingExecutions.AsNoTracking().Where(r => r.CaseId == operation.Id)
             .Select(r => r.PlanJson).SingleOrDefaultAsync(ct);
         var plan = saved is null ? null : JsonSerializer.Deserialize<DynamicRoutingPlan>(saved);
-        if (plan is null || plan.Stages.Length == 0)
+        if (plan is null || plan.Stages.Length == 0 || legs.Any(leg => !plan.Segments.Any(s => s.Id == leg.Id)))
         {
             // Rebuild the read model for historical cases without changing stage ownership or operational records.
             var resolved = await Persistence.Cases.OperationsOpeningRouting.ResolveAsync(db, operation,
@@ -38,7 +38,9 @@ internal static class OperationsRouteSummary
                 historical: true, resolveIncoterms: services.GetRequiredService<OperationsIncotermCatalog>().ResolveRoutingAsync,
                 visibleItinerary: legs);
             if (resolved.Plan.ReviewReasons.All(reason => reason == "PHYSICAL_LEG_PROVISIONAL" ||
-                reason.StartsWith("TEAM_COVERAGE_UNRESOLVED:", StringComparison.Ordinal)))
+                reason.StartsWith("TEAM_COVERAGE_UNRESOLVED:", StringComparison.Ordinal)) &&
+                (plan is null || plan.Stages.Length == 0 || plan.Stages.All(stage => resolved.Plan.Stages.Any(p => p.Id == stage.Id)) &&
+                    resolved.Plan.Segments.Length > plan.Segments.Length))
                 plan = resolved.Plan;
         }
 
