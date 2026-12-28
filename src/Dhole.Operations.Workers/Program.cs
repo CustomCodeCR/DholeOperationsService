@@ -49,6 +49,7 @@ builder.Services.AddHostedService<OperationsPricingAcceptanceInboxWorker>();
 builder.Services.AddHostedService<OperationsHistoricalQuoteBindingWorker>();
 builder.Services.AddHostedService<OperationsConsolidationScheduleWorker>();
 builder.Services.AddHostedService<OperationsPricingReviewResolutionInboxWorker>();
+builder.Services.AddHostedService<OperationsLclReviewRecoveryWorker>();
 Dhole.WorkerHealth.WorkerReadiness.Install(builder.Services, "operations-workers");
 Dhole.WorkerHealth.WorkerReadiness.Require("outbox", 180);
 Dhole.WorkerHealth.WorkerReadiness.Require("redis-stream", 180);

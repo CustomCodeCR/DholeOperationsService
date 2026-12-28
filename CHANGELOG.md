@@ -1,3 +1,7 @@
+## [1.45.2] - 2026-12-28
+
+- Reconcilia el volumen LCL de solicitudes comerciales activas con la carga confirmada y publica la evidencia de la misma solicitud.
+
 ## [1.45.1] - 2026-12-28
 
 - Registra la migración de solicitantes en el preflight de staging y verifica su aplicación.

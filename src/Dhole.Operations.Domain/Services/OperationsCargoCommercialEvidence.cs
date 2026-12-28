@@ -8,7 +8,7 @@ namespace Dhole.Operations.Domain.Services;
 public static class OperationsCargoCommercialEvidence
 {
     public record Profile(long? Packages, decimal? GrossKg, decimal? VolumeCbm,
-        string? Dimensions, string? Stackability, decimal? ChargeableKg, long? OverweightUnits, decimal? ChargeableVolumeCbm = null);
+        string? Dimensions, string? Stackability, decimal? ChargeableKg, long? OverweightUnits, decimal? ChargeableVolumeCbm = null, decimal? ReservedExtraCbm = null);
 
     private static string N(decimal n) => n.ToString("0.######", CultureInfo.InvariantCulture);
     private static JsonElement Get(JsonElement row, string name) =>
@@ -127,7 +127,8 @@ public static class OperationsCargoCommercialEvidence
     public static Profile Actual(OperationsCargoDetail.Detail detail, IReadOnlySet<Guid> equipmentIds, decimal? overweightThreshold, OperationsCargoOverrides? measurements = null, decimal? kgPerCbm = null)
     {
         var rows = OperationsCargoDetail.Validate(detail,equipmentIds);
-        var totals = (measurements ?? new()).Apply(OperationsCargoDetail.Sum(rows,detail.Modality,detail.AirFactor),detail.Modality,detail.AirFactor,kgPerCbm);
+        var raw = OperationsCargoDetail.Sum(rows, detail.Modality, detail.AirFactor);
+        var totals = (measurements ?? new()).Apply(raw, detail.Modality, detail.AirFactor, kgPerCbm);
         var sizes = rows.Select(row =>
         {
             var s = row.Line.Size;
@@ -141,6 +142,6 @@ public static class OperationsCargoCommercialEvidence
             if (weights.All(w => w.HasValue)) overweight = weights.LongCount(w => w > overweightThreshold);
         }
         return new(rows.Length > 0 ? totals.Packages : null,totals.GrossKg,totals.VolumeCbm,
-            DimensionsOf(sizes,false),DimensionsOf(sizes,true),totals.ChargeableKg,overweight,totals.ChargeableVolumeCbm);
+            DimensionsOf(sizes,false),DimensionsOf(sizes,true),totals.ChargeableKg,overweight,totals.ChargeableVolumeCbm, Math.Max(0m, (raw.ChargeableVolumeCbm - raw.VolumeCbm) ?? 0m));
     }
 }

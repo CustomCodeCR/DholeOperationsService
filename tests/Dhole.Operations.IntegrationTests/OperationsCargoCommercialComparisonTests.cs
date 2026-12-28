@@ -14,6 +14,30 @@ public sealed class OperationsCargoCommercialComparisonTests
         equipment.HasValue ? null : new(100,100,100,"CM"),equipment.HasValue ? null : true);
 
     [TestMethod]
+    [DataRow(1350, 1350)]
+    [DataRow(1100, 1120)]
+    public void LclReviewUsesConfirmedVolumeAndClearsInheritedChargeableVolume(int physicalMilliCbm, int chargeableMilliCbm)
+    {
+        var physical = physicalMilliCbm / 1000m;
+        var operation = new OperationsCase { ModalityCode = "LCL", OpeningDataJson = JsonSerializer.Serialize(new
+        {
+            actualWeightKg = 560m, volumeCbm = physical, cargoLengthCm = 100m,
+            cargoMeasurementOverrides = new OperationsCargoOverrides(ChargeableVolumeCbm: 1.280m)
+        }) };
+        var snapshot = new OperationsAcceptedQuoteSnapshot { SnapshotJson = """
+            {"shipmentMode":"LCL","cargo":{"weightKg":560,"volumeCbm":1.280,"chargeableVolumeCbm":1.280,
+            "kgPerCbm":500,"measurementOverrides":{"chargeableVolumeCbm":1.280}}}
+            """ };
+        var result = OperationsQuoteComparison.Compare(operation, snapshot);
+        var volume = result.Differences.Single(row => row.Field == "volumeValue").CargoVolumes;
+        Assert.AreEqual(physical, volume!.PhysicalCbm);
+        Assert.AreEqual(chargeableMilliCbm / 1000m, volume.ChargeableCbm);
+        Assert.AreEqual(560m, volume.PhysicalWeightKg);
+        Assert.AreEqual(0m, volume.ReservedExtraCbm);
+        Assert.IsFalse(result.Differences.Any(row => row.Field == "cargoChargeableCbm"));
+    }
+
+    [TestMethod]
     [DataRow("LCL")]
     [DataRow("LTL")]
     [DataRow("AIR")]
