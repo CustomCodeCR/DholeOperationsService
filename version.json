@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "1.44.9",
-  "ecosystemVersion": "7.46.9",
-  "releaseId": "DH-20261227-PRICING-DASHBOARD-7469",
+  "version": "1.44.11",
+  "ecosystemVersion": "7.46.11",
+  "releaseId": "DH-20261228-CARGO-ROUTE-74611",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261227-PRICING-DASHBOARD-7469"
+  "businessReleaseId": "DH-20261228-CARGO-ROUTE-74611"
 }
