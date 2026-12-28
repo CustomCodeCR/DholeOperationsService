@@ -1,3 +1,7 @@
+## [1.45.1] - 2026-12-28
+
+- Registra la migración de solicitantes en el preflight de staging y verifica su aplicación.
+
 ## [1.45.0] - 2026-12-28
 
 - Registra al usuario autenticado, su equipo y la fecha de envío en cada solicitud comercial. Recupera la identidad histórica verificable.

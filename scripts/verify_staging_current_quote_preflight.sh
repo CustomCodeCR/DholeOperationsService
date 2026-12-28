@@ -24,6 +24,9 @@ for migration in "${expected[@]}"; do
       202612271900_OperationsRecoverAutomaticCommercialRequests)
         echo "Approved commercial recovery outbox migration pending: $migration."
         ;;
+      202612282100_OperationsReviewRequester)
+        echo "Approved requester snapshot and outbox migration pending: $migration."
+        ;;
       *)
         echo "::error::Unexpected pending Operations migration: $migration; refusing deployment."
         exit 1
