@@ -11,7 +11,9 @@ using Dhole.Operations.Domain.Services;
 using Dhole.Operations.Persistence;
 using Dhole.Operations.Persistence.Cases;
 using OpeningRouting = Dhole.Operations.Persistence.Cases.OperationsOpeningRouting;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -48,9 +50,13 @@ public sealed class OperationsRoutingExecutionPostgresTests
     }
 
     [TestMethod]
-    [DataRow("MANUAL", "FCL")]
-    [DataRow("AUTOMATIC", "LCL")]
-    public async Task ApprovalRejectsMissingDocumentsThenCompletesReviewAndTransfersOnce(string apertureType, string modality)
+    [DataRow("MANUAL", "FCL", false, false)]
+    [DataRow("AUTOMATIC", "LCL", false, false)]
+    [DataRow("AUTOMATIC", "FCL", false, true)]
+    [DataRow("AUTOMATIC", "FCL", true, false)]
+    [DataRow("AUTOMATIC", "FCL", true, true)]
+    public async Task ApprovalRejectsMissingDocumentsThenCompletesReviewAndTransfersOnce(
+        string apertureType, string modality, bool onwardWarning, bool serviceWarning)
     {
         var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
         if (string.IsNullOrWhiteSpace(connection)) Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
@@ -63,7 +69,9 @@ public sealed class OperationsRoutingExecutionPostgresTests
         var service = Guid.NewGuid();
         var equipment = Guid.NewGuid();
         var pol = new OperationsItineraryPolicy.Location(Guid.NewGuid(), "Shanghai", "CN", "CY");
-        var poe = new OperationsItineraryPolicy.Location(Guid.NewGuid(), "Balboa", "PA", "CY");
+        var poe = onwardWarning
+            ? new OperationsItineraryPolicy.Location(Guid.NewGuid(), "Los Angeles", "US", "CY")
+            : new OperationsItineraryPolicy.Location(Guid.NewGuid(), "Balboa", "PA", "CY");
         var pod = new OperationsItineraryPolicy.Location(Guid.NewGuid(), "San José", "CR", "SD");
         var operation = new OperationsCase
         {
@@ -96,6 +104,7 @@ public sealed class OperationsRoutingExecutionPostgresTests
         db.AddRange(operation, apertures, origin, opening, legacy, validation,
             new OperationsTeam { CompanyId = operation.CompanyId, DepartmentCode = "PANAMA", Name = "Operaciones Panamá" },
             new OperationsTeam { CompanyId = operation.CompanyId, DepartmentCode = "COSTA_RICA", Name = "Operaciones Costa Rica" },
+            new OperationsTeam { CompanyId = operation.CompanyId, DepartmentCode = "TRANSITO", Name = "Tránsito" },
             new OperationsCaseTask { CaseId = operation.Id, CaseStageId = legacy.Id, Title = "Regla anterior",
                 RuleCode = "OBSOLETE_ORIGIN_TEST_RULE", CreatedBy = Guid.Empty, Status = "SKIPPED" });
         if (apertureType == "AUTOMATIC")
@@ -105,8 +114,9 @@ public sealed class OperationsRoutingExecutionPostgresTests
             operation.SourceQuoteId = quote;
             operation.SourceQuoteOptionId = option;
             var accepted = new QuotedRoutingScope(1, "FOB", null, "IMPORT", modality, "MARITIME",
-                new(pol.Id, pol.Label, "", "CN"), new(poe.Id, poe.Label, "", "PA"), new(pod.Id, pod.Label, "", "CR"),
-                null, null, null, null, [], [], false, false, false, false, false, false, false, []);
+                new(pol.Id, pol.Label, "", "CN"), new(poe.Id, poe.Label, "", poe.CountryCode), new(pod.Id, pod.Label, "", "CR"),
+                null, null, null, null, [], [], false, false, onwardWarning, false, false, false, false,
+                serviceWarning ? ["SERVICE_LOCATION_UNRESOLVED"] : []);
             db.AddRange(new OperationsAcceptedQuoteSnapshot { CaseId = operation.Id, QuoteId = quote, AcceptedOptionId = option,
                     EventId = Guid.NewGuid(), CommercialRevision = 1, SnapshotJson = JsonSerializer.Serialize(
                         new { commercialRoutingScope = accepted }, new JsonSerializerOptions(JsonSerializerDefaults.Web)) },
@@ -120,20 +130,34 @@ public sealed class OperationsRoutingExecutionPostgresTests
         await db.SaveChangesAsync(ct);
 
         using var factory = new ApprovalCatalog([pol, poe, pod], service, equipment);
-        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
-            { ["Config:ApiBaseUrl"] = "http://config.test" }).Build();
-        using var services = new ServiceCollection().AddSingleton<IOperationsAssignmentEligibility>(new EligibleOperators()).BuildServiceProvider();
-        var http = new DefaultHttpContext { RequestServices = services, User = new ClaimsPrincipal(new ClaimsIdentity([
+        var reviewerUser = new ClaimsPrincipal(new ClaimsIdentity([
             new Claim(ClaimTypes.NameIdentifier, reviewer.ToString()), new Claim("company_id", operation.CompanyId.ToString()),
             new Claim("scope", "operations.case.read operations.aperture.validation.review")
-        ], "test")) };
-        http.Request.Headers.Authorization = "Bearer test";
-        var decision = new OperationsTeamValidationEndpoints.ReviewDecisionRequest("APPROVED", null, operation.Version);
-        Task<IResult> Approve() => OperationsTeamValidationEndpoints.DecideAsync(operation.Id, validation.Id, decision,
-            http, db, new OperationsCaseAccess(db), new OperationsItineraryCatalog(factory, config),
-            new OperationsOpeningCatalogValidator(factory, config), ct);
-        Assert.AreEqual(409, ((IStatusCodeHttpResult)await Approve()).StatusCode);
-        Assert.AreEqual("PENDING", validation.Status);
+        ], "test"));
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Configuration["Config:ApiBaseUrl"] = "http://config.test";
+        builder.Services.AddDbContext<OperationsDbContext>(o => o.UseNpgsql(connection!));
+        builder.Services.AddScoped<OperationsCaseAccess>();
+        builder.Services.AddScoped<OperationsItineraryCatalog>();
+        builder.Services.AddScoped<OperationsOpeningCatalogValidator>();
+        builder.Services.AddScoped<OperationsAuthUserVerifier>();
+        builder.Services.AddSingleton<IHttpClientFactory>(factory);
+        builder.Services.AddSingleton<IOperationsAssignmentEligibility, EligibleOperators>();
+        builder.Services.AddAuthorization();
+        await using var app = builder.Build();
+        app.Use((context, next) => { context.User = reviewerUser; return next(context); });
+        app.UseAuthorization();
+        app.MapOperationsTeamValidationEndpoints();
+        await app.StartAsync(ct);
+        using var client = app.GetTestClient();
+        client.DefaultRequestHeaders.Authorization = new("Bearer", "test");
+        var path = $"/api/operations/cases/{operation.Id}/aperture-validations";
+        Task<HttpResponseMessage> Approve(long version) => client.PostAsJsonAsync($"{path}/{validation.Id}/decision",
+            new OperationsTeamValidationEndpoints.ReviewDecisionRequest("APPROVED", null, version), ct);
+        using var blocked = await Approve(operation.Version);
+        Assert.AreEqual(HttpStatusCode.Conflict, blocked.StatusCode);
+        Assert.AreEqual("PENDING", await db.ApertureValidations.Where(v => v.Id == validation.Id).Select(v => v.Status).SingleAsync(ct));
         Assert.IsFalse(await db.RoutingExecutionStages.AnyAsync(s => s.CaseId == operation.Id, ct));
 
         db.ChangeTracker.Clear();
@@ -143,12 +167,20 @@ public sealed class OperationsRoutingExecutionPostgresTests
         documents.CompletedAtUtc = DateTimeOffset.UtcNow;
         documents.CompletionSource = "MANUAL";
         await db.SaveChangesAsync(ct);
-        var result = await Approve();
-        Assert.AreEqual(200, ((IStatusCodeHttpResult)result).StatusCode,
-            JsonSerializer.Serialize(((IValueHttpResult)result).Value));
+        var validationPair = await client.GetFromJsonAsync<JsonElement>(path, ct);
+        var readiness = validationPair.GetProperty("approval");
+        Assert.IsTrue(readiness.GetProperty("canApprove").GetBoolean(), readiness.ToString());
+        Assert.AreEqual(origin.Id, readiness.GetProperty("receiver").GetProperty("teamId").GetGuid());
+        var expectedWarnings = new List<string>();
+        if (onwardWarning) expectedWarnings.Add("ONWARD_SCOPE_UNRESOLVED");
+        if (serviceWarning) expectedWarnings.Add("SERVICE_LOCATION_UNRESOLVED");
+        CollectionAssert.AreEquivalent(expectedWarnings, readiness.GetProperty("warnings").Deserialize<string[]>()!);
+        var expectedVersion = validationPair.GetProperty("caseVersion").GetInt64();
+        using var result = await Approve(expectedVersion);
+        Assert.AreEqual(HttpStatusCode.OK, result.StatusCode, await result.Content.ReadAsStringAsync(ct));
         db.ChangeTracker.Clear();
-        var retry = await Approve();
-        Assert.AreEqual(200, ((IStatusCodeHttpResult)retry).StatusCode);
+        using var retry = await Approve(expectedVersion);
+        Assert.AreEqual(HttpStatusCode.OK, retry.StatusCode);
         Assert.AreEqual("COMPLETED", await db.CaseStages.Where(s => s.Id == opening.Id).Select(s => s.Status).SingleAsync(ct));
         var review = await db.CaseTasks.SingleAsync(t => t.CaseStageId == opening.Id && t.RuleCode == "OPENING_REVIEW", ct);
         Assert.AreEqual("COMPLETED", review.Status);
@@ -156,12 +188,32 @@ public sealed class OperationsRoutingExecutionPostgresTests
         Assert.AreEqual("AUTOMATIC", review.CompletionSource);
         var routed = await db.RoutingExecutionStages.Where(s => s.CaseId == operation.Id && s.Status != "SUPERSEDED")
             .OrderBy(s => s.Sequence).ToArrayAsync(ct);
-        CollectionAssert.AreEqual(new[] { "ORIGIN", "HUB", "DESTINATION" }, routed.Select(s => s.Kind).ToArray());
+        string[] expectedStages = onwardWarning || serviceWarning ? ["ORIGIN"] : ["ORIGIN", "HUB", "DESTINATION"];
+        CollectionAssert.AreEqual(expectedStages, routed.Select(s => s.Kind).ToArray());
         Assert.AreEqual("READY", routed[0].Status);
+        Assert.AreEqual(origin.Id, routed[0].TeamId);
         Assert.AreEqual(operatorId, routed[0].AssigneeId);
         Assert.IsNotEmpty(JsonSerializer.Deserialize<RoutingExecutionCheck[]>(routed[0].ChecklistJson)!);
         Assert.AreEqual(1, await db.CaseAuditEntries.CountAsync(a => a.CaseId == operation.Id &&
             a.ActorUserId == reviewer && a.ActionCode == "operations.aperture.validation.reviewed", ct));
+        var route = await db.RoutingExecutions.SingleAsync(r => r.CaseId == operation.Id, ct);
+        var plan = JsonSerializer.Deserialize<DynamicRoutingPlan>(route.PlanJson)!;
+        CollectionAssert.AreEquivalent(expectedWarnings, plan.OpeningWarnings);
+        var casePayload = JsonSerializer.Serialize(new { caseId = operation.Id });
+        Assert.IsTrue(await db.OutboxMessages.AnyAsync(m => m.EventName == "operations.case.validated.v1" &&
+            EF.Functions.JsonContains(m.PayloadJson, casePayload), ct));
+        if (expectedWarnings.Count == 0) return;
+
+        Assert.IsFalse(await db.ItineraryLegs.AnyAsync(leg => leg.CaseId == operation.Id, ct));
+        var http = new DefaultHttpContext { RequestServices = app.Services, User = new ClaimsPrincipal(new ClaimsIdentity([
+            new Claim(ClaimTypes.NameIdentifier, operatorId.ToString()), new Claim("company_id", operation.CompanyId.ToString()),
+            new Claim("scope", "operations.case.read operations.origin.read operations.origin.update operations.workflow.transfer dhole.operations.origin.transfer")
+        ], "test")) };
+        var currentVersion = await db.Cases.Where(c => c.Id == operation.Id).Select(c => c.Version).SingleAsync(ct);
+        var advance = await OperationsRoutingExecutionEndpoints.CommandAsync(operation.Id, routed[0].Id,
+            new(currentVersion, routed[0].Version, Guid.NewGuid(), "ADVANCE"), http, db, new OperationsCaseAccess(db), ct);
+        Assert.AreEqual(409, ((IStatusCodeHttpResult)advance).StatusCode);
+        StringAssert.Contains(JsonSerializer.Serialize(((IValueHttpResult)advance).Value), expectedWarnings[0]);
     }
 
     [TestMethod]

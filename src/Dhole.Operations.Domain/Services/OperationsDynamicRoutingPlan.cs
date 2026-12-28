@@ -27,6 +27,19 @@ public sealed record DynamicRoutingPlan(Guid CaseId, long CaseVersion, DynamicRo
     public bool RequiresReview => ReviewReasons.Length != 0;
     public DynamicRoutingSegment[] Segments { get; init; } = [];
     public RoutingInput? Input { get; init; }
+    public string[] OpeningWarnings { get; init; } = [];
+
+    public DynamicRoutingPlan ForInitialTransfer()
+    {
+        var warnings = ReviewReasons.Where(reason => reason is "SERVICE_LOCATION_UNRESOLVED" or "ONWARD_SCOPE_UNRESOLVED").ToArray();
+        if (warnings.Length == 0) return this;
+        var plan = this with { ReviewReasons = ReviewReasons.Except(warnings).ToArray(), OpeningWarnings = warnings };
+        if (plan.RequiresReview || Stages.FirstOrDefault() is not { TeamId: not null } receiver) return plan;
+
+        // Release the verified receiver. Later stages may depend on the deferred scope.
+        return plan with { Stages = [receiver],
+            Segments = Segments.Where(segment => segment.Id == receiver.LegId).ToArray() };
+    }
 }
 
 /// <summary>Read-only physical plan. Stage identity is instance-based, never the legacy department key.</summary>
