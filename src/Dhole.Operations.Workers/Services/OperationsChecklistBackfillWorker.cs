@@ -20,7 +20,7 @@ public sealed class OperationsChecklistBackfillWorker(IServiceScopeFactory scope
             await RecoverDocumentaryStagesAsync(ct);
             await RecoverDestinationStagesAsync(ct);
             await RecoverRoutingInstancesAsync(ct);
-            if (configuration.GetValue<bool>("OperationsChecklist:Enabled"))
+            if (configuration.GetValue("OperationsChecklist:Enabled", true))
             {
                 try
                 {
@@ -37,7 +37,7 @@ public sealed class OperationsChecklistBackfillWorker(IServiceScopeFactory scope
                             using var itemScope = scopes.CreateScope();
                             var item = itemScope.ServiceProvider.GetRequiredService<OperationsDbContext>();
                             await using var tx = await item.Database.BeginTransactionAsync(ct);
-                            await OperationsChecklistSynchronizer.ReconcileAsync(item,id,ct);
+                            await OperationsChecklistSynchronizer.ReconcileAsync(item, id, ct, allowHandoff: false);
                             await item.SaveChangesAsync(ct); await tx.CommitAsync(ct);
                         }
                         catch (Exception ex) when (!ct.IsCancellationRequested)

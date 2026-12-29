@@ -89,11 +89,35 @@ public sealed class OperationsFtlChecklistPolicyTests
         Assert.IsFalse(OperationsFtlChecklistPolicy.CurrentFacts("ORIGIN_2027_TER_07", data, []));
     }
     [TestMethod]
+    public void FtlEvaluatesEachTrailerAndSeparatesLoadingFromActualDeparture()
+    {
+        var data = JsonNode.Parse("""
+            {"shipmentType":"FTL","actualLoadingDate":"2020-01-01","etm":"2020-01-01","equipmentUnits":[
+                {"equipmentType":"53","containerNumber":"TRA1900","sealNumber":"CR003017816","equipmentLoadedDate":"2020-01-01","packageCount":892,"weightValue":8462,"weightUnit":"KG","volumeValue":12,"volumeUnit":"CBM"},
+                {"equipmentType":"53","containerNumber":"TRA1901","sealNumber":"CR003017817","equipmentLoadedDate":"2020-01-01","packageCount":10,"weightValue":50,"weightUnit":"KG","volumeValue":1,"volumeUnit":"CBM"}
+            ]}
+            """)!.AsObject();
+        Assert.IsTrue(OperationsFtlChecklistPolicy.EquipmentReady(data));
+        Assert.IsTrue(OperationsFtlChecklistPolicy.MeasurementsReady(data));
+        CollectionAssert.AreEqual(new[] { "Confirmar la fecha real de salida" },
+            OperationsFtlChecklistPolicy.MissingFacts("ORIGIN_DEPARTURE", data, [], false));
+        Assert.IsEmpty(OperationsFtlChecklistPolicy.MissingFacts("ORIGIN_DEPARTURE", data, [], true));
+        data["equipmentUnits"]![1]!["sealNumber"] = null;
+        data["equipmentUnits"]![1]!["equipmentLoadedDate"] = null;
+        Assert.IsTrue(OperationsFtlChecklistPolicy.EquipmentReady(data));
+        CollectionAssert.AreEqual(new[] { "TRA1901: registrar fecha real de cargue" },
+            OperationsFtlChecklistPolicy.MissingFacts("ORIGIN_DEPARTURE", data, [], true));
+        data["equipmentUnits"]![1]!["volumeValue"] = null;
+        CollectionAssert.AreEqual(new[] { "TRA1901: registrar volumen positivo (CBM o CFT)" },
+            OperationsFtlChecklistPolicy.MissingFacts("ORIGIN_2027_TER_04", data, [], false));
+    }
+
+    [TestMethod]
     public void RoadCoordinationRequiresActualDatesNotModalEvidence()
     {
         var data = JsonNode.Parse("""{"shipmentType":"FTL","incoterm":"DAP","roadWaybillNumber":"BOL","invoiceReference":"INV","roadDocumentsSentDate":"2020-01-01","roadBorderDate":"2020-01-01"}""")!.AsObject();
         var docs = new[] { "ROAD_WAYBILL", "COMMERCIAL_INVOICE", "PACKING_LIST" }.Select(type => new Dhole.Operations.Domain.Models.OperationsDocument { DocumentTypeCode = type, AccessClass = OperationsDocumentPolicy.Operational, Status = "APPROVED" }).ToArray();
-        Assert.IsTrue(OperationsFtlChecklistPolicy.CurrentFacts("ORIGIN_2027_TER_07", data, docs));
+        Assert.IsTrue(OperationsFtlChecklistPolicy.CurrentFacts("ORIGIN_2027_TER_07", data, []));
         data["roadDocumentsSentDate"] = "2999-01-01";
         Assert.IsFalse(OperationsFtlChecklistPolicy.CurrentFacts("ORIGIN_2027_TER_07", data, docs));
         Assert.IsFalse(OperationsFtlChecklistPolicy.CurrentFacts("ORIGIN_2027_TER_08", data, docs));

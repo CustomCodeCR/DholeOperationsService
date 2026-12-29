@@ -10,7 +10,9 @@ public sealed record RoutingExecutionCheck(string Code, string Title, bool Block
     bool RequiresActual, string? Evidence = null, Guid? CompletedBy = null, DateTimeOffset? CompletedAt = null,
     DateTimeOffset? ActualAt = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
-    bool Automatic = false);
+    bool Automatic = false,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    string[]? MissingFacts = null);
 
 public sealed record OpeningRoutingPlan(DynamicRoutingPlan Plan, QuotedRoutingScope? Commercial,
     OperationsChecklistPolicy.Service[] Services, Guid SnapshotId);
@@ -50,7 +52,7 @@ public static class OperationsRoutingExecutionPolicy
         return current.Select(check => completed.TryGetValue(check.Code, out var earlier) &&
                 earlier.TransitionOnly == check.TransitionOnly && (!check.RequiresActual || earlier.ActualAt.HasValue)
             ? check with { CompletedBy = earlier.CompletedBy, CompletedAt = earlier.CompletedAt,
-                ActualAt = earlier.ActualAt, Evidence = earlier.Evidence }
+                ActualAt = earlier.ActualAt, Evidence = earlier.Evidence, Automatic = earlier.Automatic }
             : check).Concat(completed.Values.Where(c => !current.Any(n => n.Code == c.Code))).ToArray();
     }
 
