@@ -1,3 +1,7 @@
+## [1.45.18] - 2026-12-29
+
+- Autoriza Status Cliente por acceso al trámite y conserva auditoría, concurrencia y Outbox.
+
 ## [1.45.17] - 2026-12-29
 
 - Guarda el detalle físico de contenedores y furgones de forma progresiva, con mediciones por equipo e identidad persistente.
