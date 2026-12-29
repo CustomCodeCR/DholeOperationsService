@@ -26,27 +26,35 @@ public static class OperationsRoutingModification
         var previousPlan = JsonSerializer.Deserialize<DynamicRoutingPlan>(route.PlanJson)!;
         var stages = await db.RoutingExecutionStages.Where(s => s.CaseId == operation.Id && s.Status != "SUPERSEDED")
             .OrderBy(s => s.Sequence).ToArrayAsync(ct);
-        var completed = stages.TakeWhile(s => s.Status == "COMPLETED").ToArray();
-        if (stages.Skip(completed.Length).Any(s => s.Status == "COMPLETED") || plan.Stages.Length < completed.Length)
+        var sequential = stages.Where(s => s.Kind != OperationsDynamicRoutingPlan.Transversal).ToArray();
+        var completed = sequential.TakeWhile(s => s.Status == "COMPLETED").ToArray();
+        var proposedSequence = plan.Stages.Where(s => s.Kind != OperationsDynamicRoutingPlan.Transversal).ToArray();
+        if (sequential.Skip(completed.Length).Any(s => s.Status == "COMPLETED") || proposedSequence.Length < completed.Length)
             return "ROUTING_EXECUTED_PREFIX_IMMUTABLE";
         var definitions = plan.Stages.ToArray();
         for (var index = 0; index < completed.Length; index++)
         {
             var row = completed[index];
             var old = JsonSerializer.Deserialize<DynamicRoutingStage>(row.PlanJson)!;
-            var next = definitions[index];
+            var next = proposedSequence[index];
             if (row.PlanStageId != next.Id || row.Sequence != next.Sequence || old.Transport != next.Transport ||
                 old.Shipment != next.Shipment || old.HubServiceLineId != next.HubServiceLineId)
                 return "ROUTING_EXECUTED_PREFIX_IMMUTABLE";
-            definitions[index] = old;
+            definitions[next.Sequence - 1] = old;
         }
 
-        var active = stages.SingleOrDefault(s => s.Status is "READY" or "IN_PROGRESS");
+        var active = sequential.SingleOrDefault(s => s.Status is "READY" or "IN_PROGRESS");
+        var pending = stages.Except(completed).ToArray();
+        var nextId = proposedSequence.ElementAtOrDefault(completed.Length)?.Id;
         var retained = new Dictionary<Guid, OperationsRoutingExecutionStage>();
-        foreach (var row in stages.Skip(completed.Length))
+        foreach (var row in pending)
         {
             var definition = definitions.FirstOrDefault(d => d.Id == row.PlanStageId);
-            var isActive = route.State == "ACTIVE" && definition?.Sequence == completed.Length + 1;
+            var isActive = route.State == "ACTIVE" && definition?.Id == nextId;
+            if (row.Kind == OperationsDynamicRoutingPlan.Transversal && row.Status != "PENDING" &&
+                (definition is null || definition.Sequence != row.Sequence || definition.TeamId != row.TeamId ||
+                    definition.Department != row.DepartmentCode))
+                return "ROUTING_EXECUTED_PREFIX_IMMUTABLE";
             if (row == active && definition is null &&
                 ReadChecks(row).Any(c => c.ActualAt.HasValue))
                 return "ROUTING_EXECUTED_PREFIX_IMMUTABLE";
@@ -55,7 +63,8 @@ public static class OperationsRoutingModification
                 retained.Add(row.PlanStageId, row);
         }
         var protectedLegs = stages
-            .Where(s => s.Status == "COMPLETED" || ReadChecks(s).Any(c => c.ActualAt.HasValue))
+            .Where(s => s.Status == "COMPLETED" || s.Kind == OperationsDynamicRoutingPlan.Transversal && s.Status == "IN_PROGRESS" ||
+                ReadChecks(s).Any(c => c.ActualAt.HasValue))
             .Select(s => JsonSerializer.Deserialize<DynamicRoutingStage>(s.PlanJson)?.LegId).OfType<Guid>().ToHashSet();
         if (!previousPlan.Segments.Where(s => protectedLegs.Contains(s.Id))
             .SequenceEqual(plan.Segments.Where(s => protectedLegs.Contains(s.Id))))
@@ -64,20 +73,21 @@ public static class OperationsRoutingModification
         object Describe(OperationsRoutingExecutionStage stage) =>
             new { stage.Id, stage.PlanStageId, stage.Sequence, stage.Kind, stage.DepartmentCode, stage.TeamId, stage.AssigneeId, stage.Status };
         var before = stages.Select(Describe).ToArray();
-        var retired = stages.Skip(completed.Length).Where(s => !retained.ContainsKey(s.PlanStageId)).ToArray();
+        var retired = pending.Where(s => !retained.ContainsKey(s.PlanStageId)).ToArray();
         foreach (var row in retired) { row.Status = "SUPERSEDED"; row.Version++; }
         if (retired.Length > 0) await db.SaveChangesAsync(ct);
 
         var changedTeams = retired.Select(s => s.TeamId).OfType<Guid>().ToHashSet();
         var now = DateTimeOffset.UtcNow;
         var live = new List<OperationsRoutingExecutionStage>(completed);
-        for (var index = completed.Length; index < definitions.Length; index++)
+        for (var index = 0; index < definitions.Length; index++)
         {
             var definition = definitions[index];
-            var previous = definitions[Math.Max(0, index - 1)];
+            if (completed.Any(s => s.PlanStageId == definition.Id)) continue;
+            var previous = definitions.Take(index).LastOrDefault(s => s.Kind != OperationsDynamicRoutingPlan.Transversal);
             if (definition.Kind != OperationsDynamicRoutingPlan.Transversal)
-                definition = definition with { PreviousStageId = index == 0 ? null : previous.Id,
-                    RequiresTeamTransfer = index != 0 && previous.TeamId != definition.TeamId };
+                definition = definition with { PreviousStageId = previous?.Id,
+                    RequiresTeamTransfer = previous is not null && previous.TeamId != definition.TeamId };
             definitions[index] = definition;
             var added = !retained.TryGetValue(definition.Id, out var row);
             if (row is null)
@@ -87,13 +97,19 @@ public static class OperationsRoutingModification
                     TeamId = definition.TeamId };
                 db.Set<OperationsCaseStage>().Add(row);
             }
+            if (!added && row.Kind == OperationsDynamicRoutingPlan.Transversal && row.Status != "PENDING")
+            {
+                definitions[index] = JsonSerializer.Deserialize<DynamicRoutingStage>(row.PlanJson)!;
+                live.Add(row);
+                continue;
+            }
             var details = JsonSerializer.Serialize(definition);
             var checks = JsonSerializer.Serialize(OperationsRoutingExecutionPolicy.ReconcileChecklist(ReadChecks(row),
                 OperationsRoutingExecutionPolicy.Checklist(definition, routing.Commercial, routing.Services)));
             var changed = added || !JsonNode.DeepEquals(JsonNode.Parse(row.PlanJson), JsonNode.Parse(details)) ||
                 !JsonNode.DeepEquals(JsonNode.Parse(row.ChecklistJson), JsonNode.Parse(checks));
 
-            if (route.State == "ACTIVE" && index == completed.Length && definition.Kind != OperationsDynamicRoutingPlan.Transversal)
+            if (route.State == "ACTIVE" && definition.Id == nextId)
             {
                 var assignee = row.AssigneeId;
                 if (row != active)

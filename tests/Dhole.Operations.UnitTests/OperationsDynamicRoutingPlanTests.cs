@@ -198,9 +198,10 @@ public sealed class OperationsDynamicRoutingPlanTests
     [DataRow("CIF", "IMPORT", "FCL", "MULTIMODAL", "CN,PA,CR", "TRANSIT,HUB,DESTINATION")]
     [DataRow("CIF", "IMPORT", "LCL", "MULTIMODAL", "CN,PA,CR,HN", "TRANSIT,HUB,HUB,REGIONAL")]
     [DataRow("CPT", "EXPORT", "FCL", "MARITIME", "CR,CN", "ORIGIN,TRANSIT")]
-    [DataRow("CPT", "EXPORT", "FTL", "ROAD", "CR,GT", "REGIONAL")]
-    [DataRow("CPT", "TRANSITDOMESTIC", "FTL", "ROAD", "HN,NI", "REGIONAL")]
-    [DataRow("CPT", "TRANSITDOMESTIC", "LTL", "ROAD", "HN,NI", "REGIONAL")]
+    [DataRow("EXW", "EXPORT", "FTL", "ROAD", "CR,GT", "ORIGIN,TRANSVERSAL,DESTINATION")]
+    [DataRow("CPT", "EXPORT", "FTL", "ROAD", "CR,GT", "ORIGIN,TRANSVERSAL,DESTINATION")]
+    [DataRow("CPT", "TRANSITDOMESTIC", "FTL", "ROAD", "HN,NI", "ORIGIN,TRANSVERSAL,DESTINATION")]
+    [DataRow("CPT", "TRANSITDOMESTIC", "LTL", "ROAD", "HN,NI", "ORIGIN,TRANSVERSAL,DESTINATION")]
     [DataRow("CPT", "IMPORT", "FTL", "ROAD", "PA,CR", "ORIGIN,DESTINATION")]
     [DataRow("CPT", "IMPORT", "LTL", "ROAD", "PA,CR", "ORIGIN,DESTINATION")]
     [DataRow("EXW", "IMPORT", "AIR", "AIR", "US,CR", "ORIGIN,TRANSIT,DESTINATION")]
@@ -383,6 +384,17 @@ public sealed class OperationsDynamicRoutingPlanTests
         Assert.IsFalse(result.RequiresReview);
         Assert.IsTrue(result.Stages.All(x=>x.TeamName==OperationsOriginRouting.CentralAmericaTeam && !x.RequiresTeamTransfer));
         Assert.HasCount(1,result.ParticipatingTeamIds);
+        CollectionAssert.AreEqual(new[] { "ORIGIN", "TRANSVERSAL", "DESTINATION" }, result.Stages.Select(stage => stage.Kind).ToArray());
+        var origin = result.Stages[0];
+        var transit = result.Stages[1];
+        var destination = result.Stages[2];
+        Assert.AreEqual(cr.Id, origin.LocationId);
+        Assert.AreEqual(other.Id, destination.LocationId);
+        Assert.AreEqual(origin.Id, destination.PreviousStageId);
+        Assert.IsNull(transit.PreviousStageId);
+        Assert.AreEqual(s.Legs.Single().Id, transit.LegId);
+        Assert.HasCount(3, result.Stages.Select(stage => stage.Id).Distinct().ToArray());
+        Assert.HasCount(1, result.Segments);
     }
 
     [TestMethod]
