@@ -1130,7 +1130,7 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         Assert.AreEqual(count, confirmed.GetArrayLength());
         Assert.IsTrue(confirmed.EnumerateArray().All(row => row.GetProperty("confirmed").GetBoolean()));
         var rows = await db.Cases.AsNoTracking().Where(c => c.SourceQuoteId == input.QuoteId).ToArrayAsync(ct);
-        Assert.AreEqual(count, rows.Length);
+        Assert.HasCount(count, rows);
         Assert.IsTrue(rows.All(c => c.ApertureType == "MANUAL" && c.Status == "DRAFT" && c.OpeningDataJson.Contains("Manual preserved")));
         Assert.AreEqual(count, await db.AcceptedQuoteSnapshots.CountAsync(s => s.QuoteId == input.QuoteId, ct));
         var version = rows.Single(c => c.Id == first.Id).Version;
