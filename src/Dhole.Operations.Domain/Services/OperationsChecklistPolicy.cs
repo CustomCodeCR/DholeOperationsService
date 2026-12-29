@@ -142,14 +142,14 @@ public static class OperationsChecklistPolicy
                 }
                 // Delivery receipt belongs to the delivery stage, not an unexecuted Origin handoff.
             }
+            if (country == "US" && (road || serviceRows.Any(s => OperationsOpeningDraftPolicy.IsPickupService(s.Code, s.Name))))
+            {
+                Add("USA_PRO", "USA-02 · Registrar PRO, BOL terrestre o tracking");
+                Add("USA_TRACKING", "USA-03 · Revisar seguimiento diario de pickups");
+                if (serviceRows.Any(s => OperationsOpeningDraftPolicy.IsDeliveryService(s.Code,s.Name))) Add("USA_POD", "USA-04 · Validar fecha real y comprobante de entrega local");
+            }
             if (coverage == OperationsOriginRouting.UnitedStatesTeam)
             {
-                if (pickup || road)
-                {
-                    Add("USA_PRO", "USA-02 · Registrar PRO, BOL terrestre o tracking");
-                    Add("USA_TRACKING", "USA-03 · Revisar seguimiento diario de pickups");
-                    if (serviceRows.Any(s => OperationsOpeningDraftPolicy.IsDeliveryService(s.Code,s.Name))) Add("USA_POD", "USA-04 · Validar fecha real y comprobante de entrega local");
-                }
                 if (shipment is "LCL" or "LTL" || (air && !string.IsNullOrWhiteSpace(Text("warehouseId"))))
                     Add("USA_RECEIPT", "USA-05 · Validar warehouse receipt y recepción efectiva");
                 // Consolidation and warehouse facts are already required for LCL/LTL, including USA.

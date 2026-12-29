@@ -48,8 +48,8 @@ public sealed record OperationsCargoOverrides(decimal? PhysicalVolumeCbm = null,
         decimal airFactor, decimal? kgPerCbm = null)
     {
         if (!Applies(mode)) return totals;
-        var physicalVolume = PhysicalVolumeCbm ?? totals.VolumeCbm;
-        var physicalWeight = PhysicalWeightKg ?? totals.GrossKg;
+        var physicalVolume = totals.Packages > 0 ? totals.VolumeCbm : PhysicalVolumeCbm ?? totals.VolumeCbm;
+        var physicalWeight = totals.Packages > 0 ? totals.GrossKg : PhysicalWeightKg ?? totals.GrossKg;
         var volumetric = mode == "AIR" ? physicalVolume * 1_000_000m / airFactor : null;
         var billableWeight = ChargeableWeightKg ?? (mode != "AIR" ? physicalWeight :
             volumetric.HasValue && physicalWeight.HasValue ? Math.Max(volumetric.Value, physicalWeight.Value) : null);
