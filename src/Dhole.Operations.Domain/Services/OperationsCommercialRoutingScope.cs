@@ -161,18 +161,10 @@ public static class OperationsCommercialRoutingScope
         // A POD in another country is a commercial destination, not proof of a contracted physical leg.
         if (poe.Id != pod.Id && !sameCountry && !onward) review.Add("ONWARD_SCOPE_UNRESOLVED");
         var road = mode is "FTL" or "LTL";
-        var regional = OperationsOriginRouting.IsRegionalRoad(mode, origin, destination);
         string? OriginTeam(RoutingScopePoint from, RoutingScopePoint to) =>
-            road && from.Country == "CR" && to.Country == "PA"
-                ? OperationsOriginRouting.CostaRicaOriginTeam
-                : OperationsOriginRouting.TeamName2027(mode, from.Country, to.Country);
-        string? DestinationTeam(string? country) => regional ? OperationsOriginRouting.CentralAmericaTeam : country switch
-        {
-            "CR" => "Operaciones Costa Rica", "PA" => "Operaciones Panamá",
-            "GT" => "Operaciones Guatemala", "HN" => "Operaciones Honduras", "NI" => "Operaciones Nicaragua",
-            "SV" => "Operaciones El Salvador", "CO" => "Operaciones Colombia", "CW" => "Operaciones Curazao",
-            _ => null
-        };
+            OperationsOriginRouting.TeamName2027(mode, from.Country, to.Country);
+        string? DestinationTeam(string? country) =>
+            OperationsOriginRouting.StageCoverage("DESTINATION", mode, country, origin, destination)?.Team;
         void Add(string kind, RoutingScopePoint from, RoutingScopePoint to, string? team)
         {
             if (team is null) review.Add("TEAM_COVERAGE_UNRESOLVED:" + kind);
@@ -189,10 +181,9 @@ public static class OperationsCommercialRoutingScope
         if (onward)
         {
             // Entry is an operational handoff only with evidence of contracted onward service.
-            Add("HUB", poe, poe, DestinationTeam(entry));
+            Add("HUB", poe, poe, OperationsOriginRouting.StageCoverage("HUB", mode, entry, origin, entry)?.Team);
             if (OperationsOriginRouting.IsCentralAmericanRoad("FTL", entry, destination))
-                Add("REGIONAL", poe, pod, entry == "PA" ? OperationsOriginRouting.PanamaOriginTeam :
-                    destination == "PA" ? OperationsOriginRouting.CostaRicaOriginTeam : OperationsOriginRouting.CentralAmericaTeam);
+                Add("REGIONAL", poe, pod, OperationsOriginRouting.TeamName2027("FTL", entry, destination));
             else review.Add("ONWARD_SEGMENT_MODE_UNRESOLVED");
         }
         if (scope.Destination)

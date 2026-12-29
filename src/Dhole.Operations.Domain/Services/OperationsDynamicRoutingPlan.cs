@@ -177,7 +177,7 @@ public static class OperationsDynamicRoutingPlan
             if (transport == "ROAD")
             {
                 if (RoadRegional(from,to)) return Regional();
-                if (from == to && from is ("PA" or "CR")) return Local(from);
+                if (from == to && (from == "PA" || from == "CR" && kind != "ORIGIN")) return Local(from);
                 if (PanamaRoad(from,to)) return Local(kind == "DESTINATION" ? to : from);
             }
             if (kind == "DESTINATION") return Local(to);
@@ -191,8 +191,13 @@ public static class OperationsDynamicRoutingPlan
         void Add(string kind, OperationsItineraryPolicy.Location point, string transport, string? mode, string from, string to,
             OperationsItineraryLeg? leg, bool dates, Guid? hubService = null)
         {
-            var (department,name) = Ownership(kind,transport,mode,from,to);
-            var departmentTeams = eligible.Where(t => t.DepartmentCode == department).ToArray();
+            var roadExportOrigin = kind == "ORIGIN" && commercialMode is ("FTL" or "LTL") &&
+                pol.CountryCode == "CR" && pod.CountryCode != "CR";
+            var coverage = OperationsOriginRouting.StageCoverage(kind, roadExportOrigin ? commercialMode : mode,
+                point.CountryCode, from, roadExportOrigin ? pod.CountryCode : to);
+            var (department,name) = coverage is { } owner ? (owner.Department, owner.Team) : Ownership(kind,transport,mode,from,to);
+            var departmentTeams = eligible.Where(t => t.DepartmentCode == department &&
+                (coverage is null || department != Origin || string.Equals(t.Name, name, StringComparison.OrdinalIgnoreCase))).ToArray();
             var preferred = departmentTeams.Where(t => string.Equals(t.Name, name, StringComparison.OrdinalIgnoreCase)).ToArray();
             var eligibleIds = departmentTeams.Select(t => t.Id).ToHashSet();
             var matching = rules.Where(r => r.IsActive && r.DepartmentCode == department && eligibleIds.Contains(r.TeamId) &&

@@ -97,6 +97,36 @@ if sys.argv[3]=='dhole' and unresolved:
     sys.exit(2)
 PY
 }
+report_organigrama_case() {
+  docker exec -i "$container" psql -X -q -A -t -v ON_ERROR_STOP=1 -U "$user" -d "$db" <<'SQL'
+BEGIN READ ONLY;
+WITH target AS (
+    SELECT id, modality_code, opening_data_json FROM operations.operations_cases
+    WHERE sequence_number = 13142 OR upper(regexp_replace(idtra, '[^a-zA-Z0-9]', '', 'g')) IN ('IDTRA13142', 'IDTRA99913142')
+), stages AS (
+    SELECT s.kind, s.department_code, s.status, t.name, t.department_code AS owner_department,
+           m.user_id AS operator_id
+    FROM target c
+    JOIN operations.operations_case_stages s ON s.case_id = c.id
+    LEFT JOIN operations.operations_teams t ON t.id = s.team_id AND t.is_active
+    LEFT JOIN operations.operations_stage_assignments a ON a.case_stage_id = s.id
+        AND a.released_at_utc IS NULL AND a.team_id = s.team_id
+    LEFT JOIN operations.operations_team_members m ON m.team_id = t.id
+        AND m.user_id = coalesce(s.assignee_id, a.user_id)
+    WHERE s.status NOT IN ('SUPERSEDED', 'SKIPPED', 'CANCELLED')
+)
+SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM target) THEN 'IDTRA13142 ausente'
+    WHEN EXISTS (SELECT 1 FROM target WHERE modality_code = 'FTL' AND
+        (upper(opening_data_json->>'incoterm') = 'FCA' OR upper(opening_data_json->>'incotermCode') = 'FCA'))
+    AND EXISTS (SELECT 1 FROM stages WHERE (kind = 'ORIGIN' OR kind IS NULL AND department_code = 'COORDINACION_ORIGEN')
+        AND name = 'Origen · Centroamérica' AND operator_id IS NOT NULL)
+    AND EXISTS (SELECT 1 FROM stages WHERE (kind = 'DESTINATION' OR kind IS NULL AND department_code = 'PANAMA')
+        AND owner_department = 'PANAMA')
+    THEN 'IDTRA13142 verificado: FTL/FCA, Origen Regional con operativo y Destino Panamá'
+    ELSE 'IDTRA13142 pendiente de verificación' END;
+COMMIT;
+SQL
+}
 case "${1:?before or after}" in
  before)
    for attempt in 1 2 3; do
@@ -121,6 +151,14 @@ case "${1:?before or after}" in
    done
    test -f "$current" || { echo "::error::No successful post-deploy database snapshot"; exit 1; }
    result=0; report || result=$?
+   if [[ "$(jq -r .releaseId version.json)" == DH-20261228-ORGANIGRAMA-OPERATIVO-74712 ]]; then
+     for attempt in 1 2 3 4; do
+       case_report="$(report_organigrama_case)"
+       [[ "$case_report" == 'IDTRA13142 pendiente de verificación' && "$attempt" != 4 ]] || break
+       sleep 15
+     done
+     echo "$case_report"
+   fi
    rm -f "$baseline" "$current"
    exit "$result";;
  *) exit 1;;

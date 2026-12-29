@@ -70,7 +70,7 @@ public sealed class OperationsCommercialRoutingScopeTests
     [DataRow("CPT", "Fcl", "MARITIME", "CR", "CN", OperationsOriginRouting.CostaRicaOriginTeam)]
     [DataRow("CPT", "AirConsol", "AIR", "CR", "HN", OperationsOriginRouting.CostaRicaOriginTeam)]
     [DataRow("CPT", "Ftl", "ROAD", "CR", "HN", OperationsOriginRouting.CentralAmericaTeam)]
-    [DataRow("CPT", "Ltl", "ROAD", "CR", "PA", OperationsOriginRouting.CostaRicaOriginTeam)]
+    [DataRow("CPT", "Ltl", "ROAD", "CR", "PA", OperationsOriginRouting.CentralAmericaTeam)]
     public void OriginUsesCoverageAndTransportNotIncotermAlone(string term, string mode, string transport,
         string from, string to, string expectedTeam)
     {
