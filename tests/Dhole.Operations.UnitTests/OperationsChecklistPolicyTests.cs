@@ -69,19 +69,20 @@ public sealed class OperationsChecklistPolicyTests
     [TestMethod]
     public void OriginChecklistDistinguishesUsaFclAirAndMexicoRoad()
     {
-        string[] Codes(string shipment, string country, string json) =>
-            OperationsChecklistPolicy.Rules("COORDINACION_ORIGEN",shipment,"CR",json,[],country).Select(r => r.Code).ToArray();
+        string[] Codes(string shipment, string country, string json, params OperationsChecklistPolicy.Service[] services) =>
+            OperationsChecklistPolicy.Rules("COORDINACION_ORIGEN",shipment,"CR",json,services,country).Select(r => r.Code).ToArray();
         var fcl = Codes("FCL","CN","{\"transportType\":\"MARITIME\"}");
         CollectionAssert.Contains(fcl,"ORIGIN_2027_VGM");
         CollectionAssert.DoesNotContain(fcl,"ORIGIN_2027_FLIGHT");
         CollectionAssert.DoesNotContain(fcl,"PICKUP");
-        var usa = Codes("LCL","US","{\"transportType\":\"MARITIME\",\"incoterm\":\"EXW\"}");
+        var usa = Codes("LCL","US","{\"transportType\":\"MARITIME\",\"incoterm\":\"EXW\"}", new OperationsChecklistPolicy.Service("PICKUP", "Recolección"));
         CollectionAssert.Contains(usa,"ORIGIN_2027_USA_RECEIPT");
         CollectionAssert.Contains(usa,"ORIGIN_2027_USA_PRO");
         CollectionAssert.DoesNotContain(usa,"ORIGIN_2027_VGM");
         var air = Codes("AIR","US","{\"transportType\":\"AIR\"}");
         CollectionAssert.Contains(air,"ORIGIN_2027_FLIGHT");
         CollectionAssert.DoesNotContain(air,"ORIGIN_BOOKING");
+        CollectionAssert.DoesNotContain(air,"ORIGIN_2027_USA_PRO");
         CollectionAssert.DoesNotContain(air,"ORIGIN_2027_VGM");
         var ltl = Codes("LTL","MX","{\"transportType\":\"ROAD\",\"incoterm\":\"FCA\"}");
         CollectionAssert.Contains(ltl,"ORIGIN_2027_ROAD_CARRIER");
@@ -155,7 +156,7 @@ public sealed class OperationsChecklistPolicyTests
         CollectionAssert.Contains(own, "ORIGIN_2027_ORIGIN_DOCUMENTS");
         var usa = Codes("LCL", """{"incoterm":"EXW"}""", OperationsOriginRouting.UnitedStatesTeam);
         CollectionAssert.DoesNotContain(usa, "PICKUP");
-        CollectionAssert.Contains(usa, "ORIGIN_2027_USA_PRO");
+        CollectionAssert.DoesNotContain(usa, "ORIGIN_2027_USA_PRO");
         CollectionAssert.DoesNotContain(usa, "ORIGIN_2027_USA_POD");
         var fca = Codes("LCL", """{"incoterm":"FCA"}""", OperationsOriginRouting.UnitedStatesTeam);
         CollectionAssert.DoesNotContain(fca, "ORIGIN_2027_USA_PRO");

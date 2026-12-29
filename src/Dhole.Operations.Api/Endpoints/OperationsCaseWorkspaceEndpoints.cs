@@ -68,6 +68,51 @@ public static class OperationsCaseWorkspaceEndpoints
         return true;
     }
 
+    private static async Task<OperationsOriginProfile.Profile> ResolveOriginProfileAsync(OperationsDbContext db,
+        OperationsCase operation, JsonObject data, bool usTeam, bool caldera, CancellationToken ct)
+    {
+        var shipment = data["shipmentType"]?.ToString() ?? operation.ModalityCode;
+        var transport = OperationsOriginTransport.Normalize(data["transportType"]?.ToString(), operation.ModalityCode);
+        var legs = await db.ItineraryLegs.AsNoTracking().Where(l => l.CaseId == operation.Id && l.Status != "CANCELLED")
+            .OrderBy(l => l.Sequence).ToArrayAsync(ct);
+        var (departure, arrival) = OperationsItineraryCalendarPolicy.OriginLegs(data, legs);
+        var originLeg = arrival ?? departure;
+        if (string.IsNullOrWhiteSpace(data["transportType"]?.ToString()) && originLeg is not null && transport != "MULTIMODAL")
+            transport = originLeg.TransportCode;
+        if (originLeg is null && string.IsNullOrWhiteSpace(data["transportType"]?.ToString()) && shipment == "LCL")
+        {
+            var quote = await db.AcceptedQuoteSnapshots.AsNoTracking()
+                .Where(x => x.CaseId == operation.Id && x.QuoteId == operation.SourceQuoteId && x.AcceptedOptionId == operation.SourceQuoteOptionId)
+                .OrderByDescending(x => x.CommercialRevision).Select(x => x.SnapshotJson).FirstOrDefaultAsync(ct);
+            if (OperationsCommercialSnapshotReader.Transport(quote) == "AIR") transport = "AIR";
+        }
+        var usRoadLeg = legs.Any(l => l.TransportCode == "ROAD" && (l.FromCountryCode == "US" || l.ToCountryCode == "US"));
+        if (transport == "MULTIMODAL")
+        {
+            var planJson = await db.RoutingExecutions.AsNoTracking().Where(r => r.CaseId == operation.Id)
+                .Select(r => r.PlanJson).SingleOrDefaultAsync(ct);
+            var plan = planJson is null ? null : JsonSerializer.Deserialize<DynamicRoutingPlan>(planJson);
+            if (plan?.Segments.FirstOrDefault() is { } segment)
+            {
+                transport = segment.Transport;
+                shipment = segment.Shipment ?? shipment;
+                usRoadLeg = plan.Segments.Any(l => l.Transport == "ROAD" && (l.FromCountry == "US" || l.ToCountry == "US"));
+            }
+            else if (originLeg is not null) transport = originLeg.TransportCode;
+            if (transport == "AIR") shipment = "AIR";
+        }
+        var pickup = false;
+        if (operation.OriginCountryCode == "US")
+        {
+            var services = await db.CaseServiceLines.AsNoTracking().Where(s => s.CaseId == operation.Id)
+                .Select(s => new { s.ServiceCode, s.ServiceName }).ToArrayAsync(ct);
+            pickup = services.Any(s => OperationsOpeningDraftPolicy.IsPickupService(s.ServiceCode, s.ServiceName));
+        }
+        var usRoad = usRoadLeg || pickup || transport == "ROAD" &&
+            (operation.OriginCountryCode == "US" || operation.DestinationCountryCode == "US");
+        return OperationsOriginProfile.Resolve(shipment, transport, usTeam, caldera, unitedStatesRoad: usRoad);
+    }
+
     internal static IQueryable<OperationsCaseStage> OriginStages(OperationsDbContext db, Guid caseId, Guid? stageId)
     {
         var execution = db.RoutingExecutions.Where(r => r.CaseId == caseId && r.State != "PREPARED");
@@ -414,6 +459,7 @@ public static class OperationsCaseWorkspaceEndpoints
             var commercialReference = documentOnly ? null : await OperationsCostRevisionReference.LoadAsync(db, id, ct);
             var commercialData = OperationsCommercialSnapshotReader.Summary(commercialReference?.SnapshotJson);
             var cargoOperation = documentOnly ? null : await db.Cases.AsNoTracking().SingleOrDefaultAsync(c => c.Id == id, ct);
+            var cargoHasLines = OperationsCargoDetail.Read(cargoOperation?.CargoDetailJson) is { Lines.Length: > 0 };
             var cargoTotals = cargoOperation is null ? null : OperationsCargoDetailEndpoints.WorkspaceTotals(cargoOperation);
             var quoteDocumentStorageIds = OperationsQuoteDocumentReferences.Read(snapshotJson)
                 .Concat(acceptedSnapshot?.RecoveredDocumentStorageIds ?? []).Distinct().ToArray();
@@ -458,7 +504,7 @@ public static class OperationsCaseWorkspaceEndpoints
             var people = await labels.ReadAsync(validators.Select(v => v.UserId)
                 .Concat(stages.Where(s => s.AssignedUserId.HasValue).Select(s => s.AssignedUserId!.Value))
                 .Concat(stages.SelectMany(s => s.SupervisorUserIds)), ct);
-            return Results.Ok(new { caseId = id, caseVersion = currentCase.Version, currentStageId, stages, assignmentTeams, summaryStages = routeSummary?.Stages, summaryLegs = routeSummary?.Legs ?? [], validators, quotes, milestones, tasks, commercialData, cargoTotals, quoteDocumentStorageIds, people, relatedCases });
+            return Results.Ok(new { caseId = id, caseVersion = currentCase.Version, currentStageId, stages, assignmentTeams, summaryStages = routeSummary?.Stages, summaryLegs = routeSummary?.Legs ?? [], validators, quotes, milestones, tasks, commercialData, cargoTotals, cargoHasLines, quoteDocumentStorageIds, people, relatedCases });
         });
 
         // Provisional read-only Origin cost contract. The legacy contract remains
@@ -945,9 +991,7 @@ public static class OperationsCaseWorkspaceEndpoints
             var usTeam = team is not null && (configuration.GetSection("Operations:OriginProfiles:UnitedStatesTeamIds")
                 .GetChildren().Any(x => Guid.TryParse(x.Value, out var teamId) && teamId == team.Id) ||
                 team.Name == OperationsOriginRouting.UnitedStatesTeam);
-            var airPreview = bool.TryParse(configuration["Operations:OriginProfiles:AirPreviewEnabled"], out var enabled) && enabled;
-            var profile = OperationsOriginProfile.Resolve(operation.ModalityCode, data["transportType"]?.ToString(),
-                usTeam, OperationsOriginProfile.IsCaldera(data, portIds), airPreview);
+            var profile = await ResolveOriginProfileAsync(db, operation, data, usTeam, OperationsOriginProfile.IsCaldera(data, portIds), ct);
             var duration = OperationsOriginTransitDuration.Calculate(data["etm"]?.ToString(), data["eta"]?.ToString());
             return Results.Ok(new { caseId = id, version = operation.Version, profile, estimatedTransit = duration });
         });
@@ -1444,8 +1488,7 @@ public static class OperationsCaseWorkspaceEndpoints
                 var ports = configuration.GetSection("Operations:OriginProfiles:CalderaCatalogIds")
                     .GetChildren().Select(x => x.Value?.Trim()).OfType<string>()
                     .Where(x => x.Length > 0).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                var profile = OperationsOriginProfile.Resolve(operation.ModalityCode, data["transportType"]?.ToString(),
-                    us, OperationsOriginProfile.IsCaldera(data, ports));
+                var profile = await ResolveOriginProfileAsync(db, operation, data, us, OperationsOriginProfile.IsCaldera(data, ports), ct);
                 if (input.OriginDetails.TryGetValue("carrier", out var requestedCarrier) && requestedCarrier.ValueKind != JsonValueKind.Null && !OperationsOriginTransport.UsesMaritimeCarrier(transportType, shipment, consolidationType))
                     return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_CARRIER_NOT_APPLICABLE" });
                 var oldDetails = OperationsOriginDetails.ProjectDetails(data);

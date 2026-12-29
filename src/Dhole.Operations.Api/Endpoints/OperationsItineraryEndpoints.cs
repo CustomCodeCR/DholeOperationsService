@@ -219,9 +219,14 @@ public static class OperationsItineraryEndpoints
                 (CanEditLeg(leg) || sharedPlanner && registeredLegIds.Contains(leg.Id)) && leg.Status is not ("COMPLETED" or "CANCELLED") &&
                 operation.Status is not ("COMPLETED" or "CANCELLED");
             bool CanEditAirline(OperationsItineraryLeg leg) => !dynamicExecution && leg.TransportCode == "AIR" && CanEditEstimate(leg);
+            var (originDeparture, originArrival) = OperationsItineraryCalendarPolicy.OriginLegs(opening, legs);
+            var originAirLeg = originDeparture?.TransportCode == "AIR" ? originDeparture : originArrival;
+            bool HasOriginAirDetails(OperationsItineraryLeg leg) => leg.TransportCode == "AIR" && leg.Id == originAirLeg?.Id;
             object ProjectLeg(OperationsItineraryLeg x, bool execution) => new {
                     x.Id, x.Sequence, x.TransportCode, x.FromLocationId, x.ToLocationId, x.FromLabel, x.ToLabel,
                     x.FromCountryCode, x.ToCountryCode, x.Status, x.Version,
+                    flight = HasOriginAirDetails(x) ? opening["flight"]?.ToString() : null,
+                    airConnectionAirportName = HasOriginAirDetails(x) ? opening["airConnectionAirportName"]?.ToString() : null,
                     consolidationScheduleId = execution || sharedPlanner ? x.ConsolidationScheduleId : null, consolidationReference = x.ConsolidationReferenceSnapshot,
                     sharedTransport = x.ConsolidationTransportSnapshotJson is null ? (JsonElement?)null : JsonSerializer.Deserialize<JsonElement>(x.ConsolidationTransportSnapshotJson),
                     canLinkConsolidation = (execution || sharedPlanner) && CanLinkConsolidation(x),
@@ -267,6 +272,8 @@ public static class OperationsItineraryEndpoints
                     locationLabel = x.ToLabel, kind = x.DestinationKind, stageId = x.DestinationStageId,
                     stageStatus = stages.Single(s => s.Id == x.DestinationStageId).Status, x.Status, x.Version,
                     x.EstimatedDepartureAtUtc, x.EstimatedDepartureOffsetMinutes, x.EstimatedArrivalAtUtc, x.EstimatedArrivalOffsetMinutes, x.ActualArrivalAtUtc, x.TransportCode, x.DestinationDraftJson,
+                    flight = HasOriginAirDetails(x) ? opening["flight"]?.ToString() : null,
+                    airConnectionAirportName = HasOriginAirDetails(x) ? opening["airConnectionAirportName"]?.ToString() : null,
                     airline = OperationsItineraryAirlines.Read(x, opening, legs),
                     canEditAirline = x.TransportCode == "AIR" && editableDestinations.Contains(x.DestinationStageId!.Value) &&
                         operation.Status is not ("COMPLETED" or "CANCELLED"),
@@ -280,7 +287,7 @@ public static class OperationsItineraryEndpoints
                 return new { x.legId, x.Sequence, x.countryCode, x.locationId, x.locationLabel, x.kind, x.stageId, x.stageStatus,
                     configurationState = profile?.State ?? "CONFIG_UNAVAILABLE", profileId = profile?.ProfileId,
                     profileVersion = profile?.Version, fields = profile?.Fields ?? Array.Empty<string>(),
-                    legStatus = x.Status, legVersion = x.Version, x.EstimatedDepartureAtUtc, x.EstimatedDepartureOffsetMinutes, x.EstimatedArrivalAtUtc, x.EstimatedArrivalOffsetMinutes, x.ActualArrivalAtUtc, x.TransportCode, x.airline, x.canEditAirline, x.sharedTransport, x.destinationCompleted, x.completedFields,
+                    legStatus = x.Status, legVersion = x.Version, x.EstimatedDepartureAtUtc, x.EstimatedDepartureOffsetMinutes, x.EstimatedArrivalAtUtc, x.EstimatedArrivalOffsetMinutes, x.ActualArrivalAtUtc, x.TransportCode, x.flight, x.airConnectionAirportName, x.airline, x.canEditAirline, x.sharedTransport, x.destinationCompleted, x.completedFields,
                     draftFields = x.destinationCompleted ? new Dictionary<string,string>() : CurrentDraft(x.DestinationDraftJson, profile?.ProfileId, profile?.Version),
                     canComplete = workflowEnabled && editableDestinations.Contains(x.stageId!.Value) && Has(http, "operations.destination.update") &&
                         x.stageStatus is ("READY" or "IN_PROGRESS") && x.Status == "COMPLETED" && !x.destinationCompleted &&
@@ -323,6 +330,8 @@ public static class OperationsItineraryEndpoints
                 CanReadRoutingLeg(x)).Select(x => new {
                 x.Id, x.Sequence, x.TransportCode, x.FromLabel, x.ToLabel,
                 x.FromCountryCode, x.ToCountryCode, x.Status,
+                flight = HasOriginAirDetails(x) ? opening["flight"]?.ToString() : null,
+                airConnectionAirportName = HasOriginAirDetails(x) ? opening["airConnectionAirportName"]?.ToString() : null,
                 fromLocationId = canRevisePlan ? (Guid?)x.FromLocationId : null,
                 toLocationId = canRevisePlan ? (Guid?)x.ToLocationId : null,
                 destinationServiceLineId = canRevisePlan ? x.DestinationServiceLineId : null,

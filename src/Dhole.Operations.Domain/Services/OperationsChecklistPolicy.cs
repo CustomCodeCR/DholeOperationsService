@@ -142,14 +142,14 @@ public static class OperationsChecklistPolicy
                 }
                 // Delivery receipt belongs to the delivery stage, not an unexecuted Origin handoff.
             }
+            if (country == "US" && (road || serviceRows.Any(s => OperationsOpeningDraftPolicy.IsPickupService(s.Code, s.Name))))
+            {
+                Add("USA_PRO", "USA-02 · Registrar PRO, BOL terrestre o tracking");
+                Add("USA_TRACKING", "USA-03 · Revisar seguimiento diario de pickups");
+                if (serviceRows.Any(s => OperationsOpeningDraftPolicy.IsDeliveryService(s.Code,s.Name))) Add("USA_POD", "USA-04 · Validar fecha real y comprobante de entrega local");
+            }
             if (coverage == OperationsOriginRouting.UnitedStatesTeam)
             {
-                if (pickup || road)
-                {
-                    Add("USA_PRO", "USA-02 · Registrar PRO, BOL terrestre o tracking");
-                    Add("USA_TRACKING", "USA-03 · Revisar seguimiento diario de pickups");
-                    if (serviceRows.Any(s => OperationsOpeningDraftPolicy.IsDeliveryService(s.Code,s.Name))) Add("USA_POD", "USA-04 · Validar fecha real y comprobante de entrega local");
-                }
                 if (shipment is "LCL" or "LTL" || (air && !string.IsNullOrWhiteSpace(Text("warehouseId"))))
                     Add("USA_RECEIPT", "USA-05 · Validar warehouse receipt y recepción efectiva");
                 // Consolidation and warehouse facts are already required for LCL/LTL, including USA.
@@ -157,7 +157,7 @@ public static class OperationsChecklistPolicy
             if (coverage == OperationsOriginRouting.LclAirTeam)
             {
                 // LCL/FCL capacity comparison belongs to Pricing, not a mandatory Origin activity.
-                if (shipment is "LCL" or "LTL") Add("LCL_CHARGEABLE_WEIGHT", sea && shipment == "LCL" ? "Confirmar peso real y equivalencias CBM/CFT" : "Validar peso cobrable y equivalencias CBM/CFT");
+                if (shipment is "LCL" or "LTL") Add("LCL_CHARGEABLE_WEIGHT", "Confirmar peso real y equivalencias CBM/CFT");
             }
             if (!air && Flag("isImo",true)) Add("DG_ACCEPTANCE", "Validar MSDS y aceptación DG/IMO del proveedor");
             if (!air && Flag("isImo",true)) rules.Add(new("IMO", "Verificar requisitos y documentación de carga IMO"));
