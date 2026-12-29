@@ -415,7 +415,10 @@ public static class OperationsDocumentEndpoints
                 var gcf = await db.GcfReferences.AsNoTracking()
                     .Where(r => r.OwnerKey == gcfOwner && r.RetiredAtUtc == null)
                     .Select(r => r.Code).SingleOrDefaultAsync(ct);
-                var draft = await HouseBillOperationalProjection.ReadAsync(operation.OpeningDataJson, operation.OriginCountryCode,
+                var opening = operation.ModalityCode == "FCL"
+                    ? OperationsCargoDetail.OperationalFacts(operation.Id, operation.OpeningDataJson, operation.CargoDetailJson, operation.ModalityCode).ToJsonString()
+                    : operation.OpeningDataJson;
+                var draft = await HouseBillOperationalProjection.ReadAsync(opening, operation.OriginCountryCode,
                     operation.DestinationCountryCode, operation.ModalityCode, true, operation.Idtra, gcf, http, ct);
                 // The document owner can read only the customer-facing freight
                 // for this case; internal costs and margins retain their own scopes.

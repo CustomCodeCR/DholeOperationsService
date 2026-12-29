@@ -284,7 +284,7 @@ public static class OperationsCollaborationEndpoints
                 .ToDictionary(s => s.Id, s => s.TeamId);
             if (openCase && airStages.Count > 0)
             {
-                var opening = OperationsCargoDetail.OperationalFacts(operation.Id, operation.OpeningDataJson, operation.CargoDetailJson);
+                var opening = OperationsCargoDetail.OperationalFacts(operation.Id, operation.OpeningDataJson, operation.CargoDetailJson, operation.ModalityCode);
                 if (OperationsAirChecklistPolicy.Applies(operation.ModalityCode, opening))
                 {
                     OperationsAirChecklistPolicy.FillItineraryDates(opening, itineraryLegs);
