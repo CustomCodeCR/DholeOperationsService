@@ -71,6 +71,34 @@ public sealed class OperationsOpeningCatalogValidationTests
         Assert.AreEqual(label, result.Label);
     }
 
+    [TestMethod]
+    [DataRow(403, "", "LOCATION_CATALOG_ACCESS_DENIED")]
+    [DataRow(409, """{"errors":[{"role":"pol","reason":"LOCATION_NOT_FOUND"}]}""", "LOCATION_NOT_FOUND:POL")]
+    [DataRow(503, "", "LOCATION_CATALOG_UNAVAILABLE")]
+    [DataRow(200, "invalid JSON", "LOCATION_CATALOG_INVALID_RESPONSE")]
+    public async Task DistinguishesOpeningRouteCatalogFailures(int status, string response, string expected)
+    {
+        using var client = new HttpClient(new RouteHandler((HttpStatusCode)status, response));
+        var catalog = new OperationsItineraryCatalog(new Factory(client), Config());
+
+        var failure = await Assert.ThrowsExactlyAsync<Dhole.Operations.Domain.Services.OperationsRouteLocationException>(
+            () => catalog.ResolveAsync([Guid.Parse(OriginId)], "Bearer test", CancellationToken.None, opening: true));
+        Assert.AreEqual(expected, failure.Message);
+    }
+
+    private sealed class RouteHandler(HttpStatusCode status, string response) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Assert.AreEqual("/api/config/operations/route-locations/resolve", request.RequestUri!.AbsolutePath);
+            Assert.AreEqual("Bearer test", request.Headers.Authorization?.ToString());
+            return Task.FromResult(new HttpResponseMessage(status)
+            {
+                Content = new StringContent(response, Encoding.UTF8, "application/json")
+            });
+        }
+    }
+
     private sealed class Factory(HttpClient client) : IHttpClientFactory
     {
         public HttpClient CreateClient(string name) => client;

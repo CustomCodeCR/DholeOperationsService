@@ -1,3 +1,7 @@
+## [1.45.27] - 2026-12-29
+
+- Distingue fallos de autorización, comunicación, timeout y contrato del resolver de ubicaciones al evaluar Aperturas.
+
 ## [1.45.26] - 2026-12-29
 
 - Resuelve la modalidad operativa al validar los campos de Origen, incluido el aeropuerto opcional del catálogo.
