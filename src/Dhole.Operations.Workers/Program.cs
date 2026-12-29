@@ -4,8 +4,9 @@ using Dhole.Operations.Persistence.DependencyInjection;
 using Dhole.Operations.Workers.Services;
 
 var reconcileRouting = args is ["--reconcile-routing-staging", "diagnose" or "apply"];
+var recoverRoadOwnership = args is ["--recover-road-ownership"];
 var recoverWeights = args is ["--recover-equipment-review-staging", _, _];
-var builder = Host.CreateApplicationBuilder(reconcileRouting || recoverWeights ? [] : args);
+var builder = Host.CreateApplicationBuilder(reconcileRouting || recoverWeights || recoverRoadOwnership ? [] : args);
 builder.Services.AddOperationsApplication();
 builder.Services.AddHttpClient<Dhole.Operations.Application.Cases.IOperationsAssignmentEligibility, Dhole.Operations.Infrastructure.OperationsAssignmentEligibility>(client => client.Timeout = TimeSpan.FromSeconds(8));
 builder.Services.AddOperationsPersistence(builder.Configuration);
@@ -13,6 +14,14 @@ builder.Services.AddHttpClient("crm-pricing-acceptance", client => client.Timeou
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddOperationsInfrastructure(builder.Configuration);
 builder.Services.AddSingleton<Dhole.Operations.Infrastructure.OperationsIncotermCatalog>();
+if (recoverRoadOwnership)
+{
+    using var host = builder.Build();
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+    await OperationsRoadOwnershipRecovery.RunAsync(host.Services.GetRequiredService<IServiceScopeFactory>(),
+        host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("OperationsRoadOwnershipRecovery"), timeout.Token);
+    return;
+}
 if (reconcileRouting)
 {
     if (Environment.GetEnvironmentVariable("DHOLE_ROUTING_RECONCILIATION_STAGING") != "1" ||
