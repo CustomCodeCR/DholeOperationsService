@@ -119,8 +119,8 @@ public static class OperationsOriginRouting
         if (country == "CR")
         {
             if (kind == "ORIGIN")
-                return road ? IsCentralAmericanRoad(modality, country, to) ? (originDepartment, CentralAmericaTeam) : null
-                    : (originDepartment, CostaRicaOriginTeam);
+                return !road ? (originDepartment, CostaRicaOriginTeam)
+                    : TeamName2027(modality, country, to) is { } team ? (originDepartment, team) : null;
             if (road && from != "PA" && IsRegionalRoad(modality, from, to) && kind != "HUB")
                 return (originDepartment, CentralAmericaTeam);
             return ("COSTA_RICA", "Operaciones Costa Rica");
@@ -148,7 +148,7 @@ public static class OperationsOriginRouting
         if (origin == "PA") return PanamaOriginTeam;
         if (origin == "CR")
             return !land ? CostaRicaOriginTeam :
-                destination != "CR" && RegionalLandCountries.Contains(destination) ? CentralAmericaTeam : null;
+                destination != "CR" ? CentralAmericaTeam : null;
         if (RegionalInternationalCountries.Contains(origin))
             return !land || (RegionalLandCountries.Contains(origin) && RegionalLandCountries.Contains(destination))
                 ? CentralAmericaTeam : null;

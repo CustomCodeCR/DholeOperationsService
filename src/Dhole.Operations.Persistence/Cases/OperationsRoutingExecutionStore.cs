@@ -115,10 +115,10 @@ public static class OperationsRoutingExecutionStore
         if (stage.Kind == "ORIGIN") leg = plan.Segments.FirstOrDefault(l => l.FromLocationId == stage.LocationId);
         var from = leg?.FromCountry ?? operation.OriginCountryCode;
         var to = leg?.ToCountry ?? operation.DestinationCountryCode;
-        if (stage.Kind == "ORIGIN" && OperationsOriginRouting.IsCentralAmericanRoad(
-            stage.Shipment ?? "", operation.OriginCountryCode, operation.DestinationCountryCode))
-            to = operation.DestinationCountryCode;
-        return OperationsOriginRouting.StageCoverage(stage.Kind, stage.Shipment, stage.Country, from, to);
+        var roadExportOrigin = stage.Kind == "ORIGIN" && stage.Country == "CR" &&
+            operation.ModalityCode is ("FTL" or "LTL") && operation.DestinationCountryCode is not (null or "CR");
+        return OperationsOriginRouting.StageCoverage(stage.Kind, roadExportOrigin ? operation.ModalityCode : stage.Shipment,
+            stage.Country, from, roadExportOrigin ? operation.DestinationCountryCode : to);
     }
 
     public static async Task RepairCoverageAsync(OperationsDbContext db, Guid caseId,

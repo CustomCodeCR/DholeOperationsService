@@ -191,9 +191,10 @@ public static class OperationsDynamicRoutingPlan
         void Add(string kind, OperationsItineraryPolicy.Location point, string transport, string? mode, string from, string to,
             OperationsItineraryLeg? leg, bool dates, Guid? hubService = null)
         {
-            var coverage = OperationsOriginRouting.StageCoverage(kind, mode, point.CountryCode,
-                from, kind == "ORIGIN" && OperationsOriginRouting.IsCentralAmericanRoad(commercialMode, pol.CountryCode, pod.CountryCode)
-                    ? pod.CountryCode : to);
+            var roadExportOrigin = kind == "ORIGIN" && commercialMode is ("FTL" or "LTL") &&
+                pol.CountryCode == "CR" && pod.CountryCode != "CR";
+            var coverage = OperationsOriginRouting.StageCoverage(kind, roadExportOrigin ? commercialMode : mode,
+                point.CountryCode, from, roadExportOrigin ? pod.CountryCode : to);
             var (department,name) = coverage is { } owner ? (owner.Department, owner.Team) : Ownership(kind,transport,mode,from,to);
             var departmentTeams = eligible.Where(t => t.DepartmentCode == department &&
                 (coverage is null || department != Origin || string.Equals(t.Name, name, StringComparison.OrdinalIgnoreCase))).ToArray();

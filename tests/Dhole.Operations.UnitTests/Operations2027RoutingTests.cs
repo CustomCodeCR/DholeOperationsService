@@ -17,6 +17,8 @@ public sealed class Operations2027RoutingTests
     [DataRow("FTL", "CR", "GT", OperationsOriginRouting.CentralAmericaTeam)]
     [DataRow("FTL", "CR", "PA", OperationsOriginRouting.CentralAmericaTeam)]
     [DataRow("LTL", "CR", "PA", OperationsOriginRouting.CentralAmericaTeam)]
+    [DataRow("FTL", "CR", "MX", OperationsOriginRouting.CentralAmericaTeam)]
+    [DataRow("LTL", "CR", "CR", null)]
     [DataRow("FTL", "CR", "BZ", OperationsOriginRouting.CentralAmericaTeam)]
     [DataRow("LCL", "PA", "CR", OperationsOriginRouting.PanamaOriginTeam)]
     [DataRow("AIR", "CO", "CR", OperationsOriginRouting.CentralAmericaTeam)]
