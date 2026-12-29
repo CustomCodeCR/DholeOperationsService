@@ -71,7 +71,7 @@ internal static class OperationsRouteSummary
                 legacy.Where(s => s.DepartmentCode == p.Department).ToArray() is [var only]) live = only;
             return new Stage(live?.Id ?? p.Id, p.Kind, p.Department, p.LocationLabel,
                 live?.TeamId is Guid team ? teams.GetValueOrDefault(team) ?? p.TeamName : p.TeamName,
-                p.Kind == OperationsDynamicRoutingPlan.Transversal && live is not null &&
+                p.Kind == OperationsDynamicRoutingPlan.Transversal && p.LegId is null && live is not null &&
                     operation.Status is ("ACTIVE" or "OPEN" or "APERTURA_VALIDADA") ? "TRANSVERSAL" : live?.Status ?? "PENDING", live?.StartedAtUtc, live?.CompletedAtUtc);
         }).ToArray();
 
@@ -87,11 +87,23 @@ internal static class OperationsRouteSummary
         }
         var projected = plan.Segments.Where(s => !cancelled.Contains(s.Id)).OrderBy(s => s.Sequence).Select(segment =>
         {
-            if (legs.FirstOrDefault(l => l.Id == segment.Id) is { } leg) return Project(leg, segment.Sequence);
-            var stage = plan.Stages.FirstOrDefault(p => p.LegId == segment.Id && p.Kind is "TRANSIT" or "REGIONAL");
+            var stage = plan.Stages.FirstOrDefault(p => p.LegId == segment.Id &&
+                p.Kind is ("TRANSIT" or "REGIONAL" or OperationsDynamicRoutingPlan.Transversal));
+            var live = stage is null ? null : instances.GetValueOrDefault(stage.Id);
+            if (live is not null) stage = JsonSerializer.Deserialize<DynamicRoutingStage>(live.PlanJson) ?? stage;
+            if (legs.FirstOrDefault(l => l.Id == segment.Id) is { } leg)
+            {
+                var projectedLeg = Project(leg, segment.Sequence);
+                return stage?.Kind == OperationsDynamicRoutingPlan.Transversal ? projectedLeg with
+                {
+                    Status = stage.ActualEnd.HasValue ? "COMPLETED" : stage.ActualStart.HasValue && leg.Status == "DRAFT" ? "IN_PROGRESS" : leg.Status,
+                    ActualDepartureAtUtc = leg.ActualDepartureAtUtc ?? stage.ActualStart,
+                    ActualArrivalAtUtc = leg.ActualArrivalAtUtc ?? stage.ActualEnd
+                } : projectedLeg;
+            }
             return new Leg(segment.Id, segment.Sequence, null, null, "NONE",
                 locations.GetValueOrDefault(segment.FromLocationId, segment.FromCountry),
-                locations.GetValueOrDefault(segment.ToLocationId, segment.ToCountry), "PENDING", segment.Transport,
+                locations.GetValueOrDefault(segment.ToLocationId, segment.ToCountry), stage?.ActualEnd is not null ? "COMPLETED" : live?.Status ?? "PENDING", segment.Transport,
                 stage?.EstimatedStart ?? stage?.PlannedStart, stage?.EstimatedEnd ?? stage?.PlannedEnd,
                 stage?.EstimatedStartOffsetMinutes, stage?.EstimatedEndOffsetMinutes, stage?.ActualStart, stage?.ActualEnd);
         }).ToArray();

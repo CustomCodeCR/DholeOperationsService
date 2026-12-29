@@ -96,6 +96,7 @@ public static class OperationsCaseListFilters
                 ) flags
                 CROSS JOIN LATERAL (
                     SELECT CASE
+                        WHEN s.is_routing_stage AND s.kind = 'TRANSVERSAL' THEN 6
                         WHEN s.is_routing_stage AND execution.state = 'ACTIVE' AND s.status IN ('READY', 'IN_PROGRESS') THEN -1
                         WHEN s.is_routing_stage AND execution.state = 'COMPLETED' AND s.status = 'COMPLETED' THEN 5
                         WHEN s.is_routing_stage OR s.status IN ('SKIPPED', 'CANCELLED') THEN 6

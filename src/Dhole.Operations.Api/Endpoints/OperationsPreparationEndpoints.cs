@@ -259,6 +259,8 @@ public static class OperationsPreparationEndpoints
             progress.EvidenceStorageFileId = dateOnly ? null : input.EvidenceStorageFileId;
             progress.UpdatedAtUtc = DateTimeOffset.UtcNow;
             progress.Version++;
+            if (stage is OperationsRoutingExecutionStage origin)
+                await OperationsRoutingExecutionStore.StartTransversalTransitAsync(db, origin, progress.ActualDepartureAtUtc.Value, ct);
             if (!routed && !unifiedOrigin)
             {
                 // Preserve the previous workflow until business approval and validation.

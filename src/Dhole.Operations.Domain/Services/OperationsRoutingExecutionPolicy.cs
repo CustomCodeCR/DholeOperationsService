@@ -89,13 +89,14 @@ public static class OperationsRoutingExecutionPolicy
     public static RoutingExecutionCheck[] Checklist(DynamicRoutingStage stage, QuotedRoutingScope commercial,
         IEnumerable<OperationsChecklistPolicy.Service> services)
     {
-        if (stage.Kind == OperationsDynamicRoutingPlan.Transversal) return [];
+        var transversal = stage.Kind == OperationsDynamicRoutingPlan.Transversal;
+        if (transversal && stage.LegId is null) return [];
         var data = new JsonObject { ["shipmentType"] = stage.Shipment, ["transportType"] = stage.Transport,
             ["incoterm"] = commercial.Pickup ? commercial.Incoterm : null };
         var selected = services.Where(s => commercial.Pickup || !OperationsOpeningDraftPolicy.IsPickupService(s.Code,s.Name)).ToArray();
         var departure = stage.Kind == "ORIGIN" || (stage.Kind == "REGIONAL" && stage.Sequence == 1 && (commercial.Origin || commercial.International));
         var department = departure ? "COORDINACION_ORIGEN" :
-            stage.Kind is "TRANSIT" or "REGIONAL" ? "TRANSITO" : OperationsItineraryPolicy.DestinationDepartment(stage.Country);
+            (transversal || stage.Kind is "TRANSIT" or "REGIONAL") ? "TRANSITO" : OperationsItineraryPolicy.DestinationDepartment(stage.Country);
         var rules = OperationsChecklistPolicy.Rules(department,stage.Shipment ?? commercial.ShipmentMode,
             stage.Country,data.ToJsonString(),selected,commercial.Pol.Country,[stage.Transport],stage.TeamName)
             .Where(r => r.Code is not ("TRANSIT_2027_DESTINATION_HANDOVER" or "ORIGIN_2027_HANDOVER") && !OperationsChecklistPolicy.IsRetiredRule(r.Code))
@@ -105,7 +106,7 @@ public static class OperationsRoutingExecutionPolicy
                 ("TRANSIT_2027_HANDOVER" or "TRANSIT_2027_ORIGIN_REVIEW" or "TRANSIT_2027_BIMODAL_BOOKING"))
             .Select(r => new RoutingExecutionCheck(r.Code,r.Title,OperationsChecklistPolicy.IsBlockingRule(r.Code),
                 false,r.Code == "ORIGIN_DEPARTURE")).ToList();
-        if (stage.Kind is "TRANSIT" or "REGIONAL")
+        if (transversal || stage.Kind is "TRANSIT" or "REGIONAL")
         {
             if (!rules.Any(r => r.Code == "TRANSIT_TRACKING"))
                 rules.Add(new("TRANSIT_TRACKING","Verificar seguimiento y novedades del tránsito",true,false,false));
@@ -114,7 +115,7 @@ public static class OperationsRoutingExecutionPolicy
         if (stage.Kind is "HUB" or "DESTINATION")
             rules.Add(new(LocalExecution,stage.Kind == "HUB" ? "Confirmar atención del HUB y condiciones de conexión" :
                 "Confirmar atención operativa en destino",true,false,false));
-        rules.Add(new(Handoff,"Completar etapa y avanzar al siguiente responsable",false,true,false));
+        if (!transversal) rules.Add(new(Handoff,"Completar etapa y avanzar al siguiente responsable",false,true,false));
         return rules.DistinctBy(r => r.Code).ToArray();
     }
     public static string[] Pending(IEnumerable<RoutingExecutionCheck> checks) =>
@@ -122,12 +123,14 @@ public static class OperationsRoutingExecutionPolicy
     public static bool PrefixPreserved(IEnumerable<OperationsRoutingExecutionStage> current, DynamicRoutingPlan proposal, bool reconcile = false)
     {
         // Never discard a completed or activated instance, its owner, or its checklist evidence.
-        var prefix = current.Where(s => s.Status is "COMPLETED" or "READY" or "IN_PROGRESS").OrderBy(s => s.Sequence).ToArray();
+        var prefix = current.Where(s => s.Status is ("COMPLETED" or "READY" or "IN_PROGRESS")).OrderBy(s => s.Sequence).ToArray();
         return prefix.Select((s, i) => (s, i)).All(pair => {
             var (s, i) = pair;
             var old = JsonSerializer.Deserialize<DynamicRoutingStage>(s.PlanJson);
             return old is not null && proposal.Stages.Any(p => p.Sequence == s.Sequence && p.Id == s.PlanStageId &&
-                (!reconcile || p.Sequence == i + 1) &&
+                (!reconcile || p.Kind == OperationsDynamicRoutingPlan.Transversal ||
+                    proposal.Stages.Count(x => x.Kind != OperationsDynamicRoutingPlan.Transversal && x.Sequence <= p.Sequence) ==
+                    prefix.Take(i + 1).Count(x => x.Kind != OperationsDynamicRoutingPlan.Transversal)) &&
                 (reconcile && s.Status != "COMPLETED" || p.TeamId == s.TeamId && p.Department == s.DepartmentCode) &&
                 p.Kind == s.Kind && p.Transport == old.Transport &&
                 p.Shipment == old.Shipment && p.LocationId == old.LocationId && p.HubServiceLineId == old.HubServiceLineId);
