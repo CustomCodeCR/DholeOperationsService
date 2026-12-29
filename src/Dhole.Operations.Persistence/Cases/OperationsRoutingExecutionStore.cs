@@ -123,7 +123,8 @@ public static class OperationsRoutingExecutionStore
     }
 
     public static async Task RepairCoverageAsync(OperationsDbContext db, Guid caseId,
-        IOperationsAssignmentEligibility eligibility, CancellationToken ct, bool roadOwnershipOnly = false)
+        IOperationsAssignmentEligibility eligibility, CancellationToken ct, bool roadOwnershipOnly = false,
+        Guid? requiredOriginOperator = null)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         await OperationsChecklistSynchronizer.LockAsync(db, caseId, ct);
@@ -151,8 +152,11 @@ public static class OperationsRoutingExecutionStore
             if (roadOwnershipOnly && !(definition.Kind == "ORIGIN" && definition.Country == "CR" ||
                 definition.Kind is ("DESTINATION" or "REGIONAL") && definition.Country is ("CR" or "PA") ||
                 definition.Kind == "HUB" && definition.Country == "PA")) continue;
+            var required = definition is { Kind: "ORIGIN", Country: "CR" } ? requiredOriginOperator : null;
+            if (requiredOriginOperator.HasValue && !required.HasValue) continue;
             var needsOperator = row.Status is "READY" or "IN_PROGRESS" ||
                 roadOwnershipOnly && row.Kind == "ORIGIN" && row.Status == "COMPLETED" && row.AssigneeId.HasValue;
+            if (required.HasValue && !needsOperator) return;
             if (StageCoverage(operation, plan, definition) is not { } coverage ||
                 coverage.Department != "COORDINACION_ORIGEN" && row.DepartmentCode == coverage.Department &&
                     teams.Any(t => t.Id == row.TeamId && t.DepartmentCode == coverage.Department) &&
@@ -161,14 +165,19 @@ public static class OperationsRoutingExecutionStore
                     is not [var team] || row.TeamId == team.Id && row.DepartmentCode == coverage.Department &&
                     definition.TeamId == team.Id && definition.Department == coverage.Department &&
                     (!roadOwnershipOnly || !needsOperator || row.AssigneeId is Guid current &&
-                        team.Members.Any(m => m.UserId == current))) continue;
+                        team.Members.Any(m => m.UserId == current) && (!required.HasValue || current == required))) continue;
+            if (required is Guid candidate && (coverage.Team != OperationsOriginRouting.CentralAmericaTeam ||
+                !team.Members.Any(m => m.UserId == candidate && m.IsAvailable) ||
+                !await eligibility.IsEligibleAsync(candidate, ct)))
+                throw new InvalidOperationException("The requested operator is not eligible in the Regional pool.");
 
             var before = new { row.TeamId, row.DepartmentCode, row.AssigneeId };
             row.TeamId = team.Id;
             row.DepartmentCode = coverage.Department;
             if (needsOperator)
             {
-                row.AssigneeId = await AssignOperatorAsync(db, operation, row, eligibility, ct, before.AssigneeId);
+                // This command repairs the requested case with its verified Regional operator.
+                row.AssigneeId = required ?? await AssignOperatorAsync(db, operation, row, eligibility, ct, before.AssigneeId);
                 if (row.AssigneeId is null && (roadOwnershipOnly ||
                     await PendingOperatorReasonAsync(db, caseId, row.Id, ct) == "AUTH_UNAVAILABLE"))
                     return;
