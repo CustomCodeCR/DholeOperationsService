@@ -414,7 +414,7 @@ public static class OperationsCaseWorkspaceEndpoints
             var commercialReference = documentOnly ? null : await OperationsCostRevisionReference.LoadAsync(db, id, ct);
             var commercialData = OperationsCommercialSnapshotReader.Summary(commercialReference?.SnapshotJson);
             var cargoOperation = documentOnly ? null : await db.Cases.AsNoTracking().SingleOrDefaultAsync(c => c.Id == id, ct);
-            var cargoTotals = cargoOperation is null ? null : OperationsCargoDetailEndpoints.ConfirmedTotals(cargoOperation);
+            var cargoTotals = cargoOperation is null ? null : OperationsCargoDetailEndpoints.WorkspaceTotals(cargoOperation);
             var quoteDocumentStorageIds = OperationsQuoteDocumentReferences.Read(snapshotJson)
                 .Concat(acceptedSnapshot?.RecoveredDocumentStorageIds ?? []).Distinct().ToArray();
             // Related IDTRAs share a confirmed QUO, customer and company.

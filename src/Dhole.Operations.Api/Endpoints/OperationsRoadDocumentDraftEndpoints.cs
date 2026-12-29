@@ -62,6 +62,25 @@ public static class OperationsRoadDocumentDraftEndpoints
     private static bool ValidAmount(decimal? amount) =>
         amount is null || (amount.Value is >= 0 and <= 1000000000m && decimal.Round(amount.Value, 2) == amount.Value);
 
+    private static string RoadOpening(OperationsCase operation) => operation.ModalityCode == "FTL"
+        ? OperationsCargoDetail.OperationalFacts(operation.Id, operation.OpeningDataJson, operation.CargoDetailJson, operation.ModalityCode).ToJsonString()
+        : operation.OpeningDataJson;
+
+    private static OperationsCargoDetail.CalculatedLine[]? FullCargoLines(OperationsCase operation)
+    {
+        var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
+        var modality = OperationsCargoDetail.Modality(operation.ModalityCode, opening);
+        if (!OperationsCargoDetail.IsFull(modality)) return null;
+        var detail = OperationsCargoDetail.Read(operation.CargoDetailJson);
+        if (detail is null || detail.Modality != modality) return [];
+        try
+        {
+            var ids = OperationsCargoDetail.EquipmentFor(operation.Id, opening).Select(e => e.Id).ToHashSet();
+            return OperationsCargoDetail.Validate(detail, ids);
+        }
+        catch (ArgumentException) { return []; }
+    }
+
     internal static async Task<RoadCargo> ReadCargo(Guid id, OperationsCase operation, DraftPayload draft,
         OperationsDbContext db, CancellationToken ct)
     {
@@ -81,9 +100,12 @@ public static class OperationsRoadDocumentDraftEndpoints
             received.Contains("PACKING_LIST"), received.Contains("LOADING_ORDER"));
         var issuer = draft.Issuer == "Panama" ? RoadDocumentIssuer.Panama : RoadDocumentIssuer.Own;
         RoadFreightPayment? payment = draft.Payment switch { "Collect" => RoadFreightPayment.Collect, "Prepaid" => RoadFreightPayment.Prepaid, _ => null };
+        var operational = FullCargoLines(operation);
+        var lines = operational?.Select(row => new RoadCargoLine(row.Line.Quantity, row.Line.CommercialDescription ?? "",
+            decimal.Round(row.GrossKg ?? 0, 3))).ToArray() ?? draft.Lines ?? [];
         return new RoadCargo(id, gcf, operation.DestinationCountryCode ?? "", issuer,
             draft.ExternalOrManualCp, payment, draft.Currency ?? "USD",
-            draft.InternationalFreight, draft.Insurance, documents, draft.Lines ?? []);
+            draft.InternationalFreight, draft.Insurance, documents, lines);
     }
 
     internal static DraftPayload ReadDraft(OperationsRoadDocumentDraft? saved) =>
@@ -117,10 +139,13 @@ public static class OperationsRoadDocumentDraftEndpoints
     {
         var draft = ReadDraft(saved);
         var cargo = await ReadCargo(id, operation, draft, db, ct);
+        var operational = FullCargoLines(operation);
         return new { caseId = id, caseVersion = operation.Version, draftVersion = saved?.Version ?? 0,
             canEdit, gcf = cargo.Gcf, cpNumber = cargo.CpNumber, draft, documents = cargo.Documents,
-            inheritedFields = await RoadDocumentPartyProjection.ReadAsync(operation.OpeningDataJson, operation.OriginCountryCode, operation.DestinationCountryCode, operation.ModalityCode, http, ct),
+            inheritedFields = await RoadDocumentPartyProjection.ReadAsync(RoadOpening(operation), operation.OriginCountryCode, operation.DestinationCountryCode, operation.ModalityCode, http, ct),
             commercialSuggestion = await CommercialSuggestion(operation, http, db, ct),
+            operationalCargoLines = operational?.Select(row => new { id = row.Line.Id, packages = row.Line.Quantity,
+                description = row.Line.CommercialDescription, grossWeightKg = row.GrossKg }),
             totalPackages = cargo.TotalPackages, totalGrossWeightKg = cargo.TotalGrossWeightKg,
             totalFreightAndInsurance = cargo.TotalFreightAndInsurance,
             inputBlockers = RoadDocumentRules.Validate(cargo),
@@ -130,7 +155,7 @@ public static class OperationsRoadDocumentDraftEndpoints
 
     internal static async Task<(RoadTransportPrintData Transport, RoadCargoPrintData Print)> PreviewPrintData(OperationsCase operation, DraftPayload draft, RoadCargo cargo, DateTimeOffset? draftUpdatedAt, HttpContext http, CancellationToken ct)
     {
-    var fields = await RoadDocumentPartyProjection.ReadAsync(operation.OpeningDataJson, operation.OriginCountryCode,
+    var fields = await RoadDocumentPartyProjection.ReadAsync(RoadOpening(operation), operation.OriginCountryCode,
         operation.DestinationCountryCode, operation.ModalityCode, http, ct);
     string Field(string key)
     {
@@ -287,10 +312,11 @@ public static class OperationsRoadDocumentDraftEndpoints
             var next = input.Draft! with {
                 ExternalOrManualCp = string.IsNullOrWhiteSpace(input.Draft!.ExternalOrManualCp) ? null : input.Draft.ExternalOrManualCp.Trim(),
                 ReviewedFields = input.Draft.ReviewedFields ?? before?.ReviewedFields,
-                OcrSourceVersionIds = input.Draft.OcrSourceVersionIds ?? before?.OcrSourceVersionIds
+                OcrSourceVersionIds = input.Draft.OcrSourceVersionIds ?? before?.OcrSourceVersionIds,
+                Lines = FullCargoLines(operation) is not null ? before?.Lines ?? [] : input.Draft.Lines
             };
             // Keep historic values for audit, but never accept new overrides for a source-owned field.
-            var inherited = RoadDocumentSharedFields.Read(operation.OpeningDataJson, operation.OriginCountryCode, operation.DestinationCountryCode, operation.ModalityCode);
+            var inherited = RoadDocumentSharedFields.Read(RoadOpening(operation), operation.OriginCountryCode, operation.DestinationCountryCode, operation.ModalityCode);
             if (next.ReviewedFields is not null)
             {
                 var additional = next.ReviewedFields.Where(x => !inherited.ContainsKey(x.Key))

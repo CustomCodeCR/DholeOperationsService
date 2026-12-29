@@ -92,19 +92,20 @@ public static class OperationsDocumentCargo
             var u = units is not null && e.Position < units.Count ? units[e.Position] as JsonObject : null;
             var group = e.Position < planned.Length ? planned[e.Position] : null;
             return new Equipment(e.Id, e.Position, e.Number, Text(u?["sealNumber"]),
-                Text(group?["equipmentType"]), Text(group?["equipmentCatalogCode"]), Text(u?["vehiclePlate"]));
+                e.Type, Text(u?["equipmentCatalogCode"]) ?? Text(group?["equipmentCatalogCode"]), e.TrailerRegistration ?? e.VehiclePlate);
         }).ToArray() : [];
         var detail = OperationsCargoDetail.Read(c.CargoDetailJson);
+        var facts = OperationsCargoDetail.OperationalFacts(c.Id, c.OpeningDataJson, c.CargoDetailJson, modality);
         var blockers = new List<string>();
         if (string.IsNullOrWhiteSpace(c.DestinationCountryCode)) blockers.Add("COUNTRY_REQUIRED");
         if (detail is null || detail.Lines.Length == 0)
         {
-            var packages = OperationsCargoMeasurements.Positive(opening["packageCount"]);
+            var packages = OperationsCargoMeasurements.Positive(facts["packageCount"]);
             long? count = packages.HasValue && decimal.Truncate(packages.Value) == packages ? (long)packages.Value : null;
             blockers.Add("DETAILED_CARGO_REQUIRED");
             return new(c.Id, c.Idtra, c.DestinationCountryCode, modality, false, null, equipment, [],
-                new(count, OperationsCargoMeasurements.Positive(opening["actualWeightKg"]), null,
-                    OperationsCargoMeasurements.Positive(opening["volumeCbm"]), null, null),
+                new(count, OperationsCargoMeasurements.Positive(facts["actualWeightKg"]), null,
+                    OperationsCargoMeasurements.Positive(facts["volumeCbm"]), null, null),
                 OperationsCargoMeasurements.Positive(opening["estimatedWeightKg"]), Text(opening["cargoDescription"]),
                 LegacyMeasurement(opening, "actualWeightValue", "actualWeightUnit", ["KG", "LB"]),
                 LegacyMeasurement(opening, "volumeValue", "volumeUnit", ["CBM", "CFT"]), blockers.ToArray());
@@ -120,9 +121,13 @@ public static class OperationsDocumentCargo
             blockers.Add("MANDATORY_CARGO_FIELDS");
         if (OperationsCargoDetail.IsFull(modality) && (equipment.Length == 0 || equipment.Any(e => string.IsNullOrWhiteSpace(e.Number) && string.IsNullOrWhiteSpace(e.VehiclePlate))))
             blockers.Add("EQUIPMENT_NUMBER_REQUIRED");
+        var totals = From(OperationsCargoDetail.Sum(lines, modality, detail.AirFactor));
+        if (OperationsCargoDetail.IsFull(modality))
+            totals = totals with { Packages = long.TryParse(facts["packageCount"]?.ToString(), out var packages) ? packages : null,
+                GrossKg = facts["actualWeightKg"]?.GetValue<decimal?>(), VolumeCbm = facts["volumeCbm"]?.GetValue<decimal?>() };
         return new(c.Id, c.Idtra, c.DestinationCountryCode, modality, confirmed,
             modality == "AIR" ? detail.AirFactor : null, equipment, lines,
-            From(OperationsCargoDetail.Sum(lines, modality, detail.AirFactor)), null, null, null, null, blockers.ToArray());
+            totals, null, null, null, null, blockers.ToArray());
     }
 
     public static Projection Build(string kind, Guid? consolidationId, string? country, IEnumerable<OperationsCase> source)

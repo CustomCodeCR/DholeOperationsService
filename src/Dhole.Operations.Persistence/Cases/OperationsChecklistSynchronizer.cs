@@ -42,7 +42,7 @@ public static class OperationsChecklistSynchronizer
              OperationsGeneratedChecklistEvidence.Actions.Contains(a.ActionCode)))
             .OrderByDescending(a => a.OccurredAtUtc).ToArrayAsync(ct);
         System.Text.Json.Nodes.JsonObject opening;
-        try { opening = OperationsCargoDetail.OperationalFacts(operation.Id,operation.OpeningDataJson,operation.CargoDetailJson); }
+        try { opening = OperationsCargoDetail.OperationalFacts(operation.Id,operation.OpeningDataJson,operation.CargoDetailJson,operation.ModalityCode); }
         catch (Exception ex) when (ex is JsonException or ArgumentException) { return; }
         var changed = false;
         // Keep generated opening work attached to its real instance when the review pool changes.

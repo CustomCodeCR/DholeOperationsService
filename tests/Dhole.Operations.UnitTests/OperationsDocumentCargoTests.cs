@@ -94,6 +94,7 @@ public sealed class OperationsDocumentCargoTests
         Assert.AreEqual("M2", p.Shipments[0].Equipment[1].Seal);
         Assert.AreEqual("40HC", p.Shipments[0].Equipment[1].Type);
         Assert.AreEqual(ids[1].Id.ToString("D"), p.ByEquipment.Single().Key);
-        Assert.AreEqual(4m, p.Totals.VolumeCbm);
+        Assert.AreEqual(4m, p.ByEquipment.Single().Totals.VolumeCbm);
+        Assert.IsNull(p.Totals.VolumeCbm);
     }
 }
