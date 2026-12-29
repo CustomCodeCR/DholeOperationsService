@@ -243,6 +243,8 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
             if (!Guid.TryParse(actor,out _)) return Task.FromResult(AuthenticateResult.Fail("Missing actor"));
             var claims=new List<Claim>{new("sub",actor),new("name","QA"),new("full_name","Ana Mora")};
             if(!Request.Headers.ContainsKey("X-QA-No-Role"))claims.Add(new("role","SuperAdmin"));
+            if (Guid.TryParse(Request.Headers["X-QA-Company"].ToString(), out var company))
+                claims.Add(new("company_id", company.ToString()));
             return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(new ClaimsIdentity(claims,Scheme.Name)),Scheme.Name)));
         }
     }
@@ -1043,6 +1045,123 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         // A delayed acceptance event for the same parent must not allocate another case.
         var delayed = await store.CreateAcceptedQuoteAsync(input with { SourceEventId = Guid.NewGuid() }, ct);
         Assert.AreEqual(created.Id, delayed.Id);
+    }
+
+    [TestMethod]
+    [DataRow(10)]
+    [DataRow(31)]
+    public async Task AcceptedQuoteIndividualLinksPersistAndPublishWithoutChangingSiblings(int count)
+    {
+        await using var db = Db();
+        await db.Database.MigrateAsync();
+        var ct = CancellationToken.None;
+        var input = Quote(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+            Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), []);
+        var store = new OperationsCaseStore(db);
+        var cases = new List<CaseCreatedResult>();
+        for (var i = 0; i < count; i++)
+            cases.Add(await store.CreateManualAsync(new CreateManualCaseCommand(input.CompanyId,
+                input.AccountId, input.ExecutiveUserId, "FCL", 1, 1m, input.ActorUserId, "CN", "CR",
+                "{\"cargoDescription\":\"Manual preserved\"}"), ct));
+        var next = await OperationsCaseStore.ReadNextIdtraAsync(db, ct);
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Services.AddDbContext<OperationsDbContext>(options =>
+            options.UseNpgsql(Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES")));
+        builder.Services.AddScoped<OperationsCaseAccess>();
+        builder.Services.AddScoped<OperationsAssignedUserLabels>();
+        builder.Services.AddScoped<OperationsOpeningCatalogValidator>();
+        builder.Services.AddHttpClient();
+        builder.Services.AddAuthentication("test").AddScheme<AuthenticationSchemeOptions, RecoveryTestAuth>("test", _ => {});
+        builder.Services.AddAuthorization();
+        await using var app = builder.Build();
+        app.UseAuthentication();
+        app.UseAuthorization();
+        app.MapOperationsCommercialReviewEndpoints();
+        await app.StartAsync(ct);
+        using var client = app.GetTestClient();
+        client.DefaultRequestHeaders.Authorization = new("Bearer", input.ActorUserId.ToString());
+        client.DefaultRequestHeaders.Add("X-QA-Company", input.CompanyId.ToString());
+        var path = $"/api/operations/pricing/idtra-candidates?rateId={input.AcceptedOptionId}&accountId={input.AccountId}&modality=FCL";
+        var first = cases[0];
+        var number = first.Idtra["IDTRA".Length..];
+        foreach (var reference in new[] { first.Idtra, "IDTRA999." + number, number })
+        {
+            var lookup = await client.GetFromJsonAsync<JsonElement>(path + "&verify=true&q=" + reference, ct);
+            Assert.AreEqual("IDTRA_UNLINKED", lookup.GetProperty("state").GetString());
+            Assert.AreEqual(first.Id, lookup.GetProperty("candidate").GetProperty("id").GetGuid());
+        }
+        var rejected = await client.GetFromJsonAsync<JsonElement>(path.Replace("FCL", "LCL") + "&verify=true&q=" + number, ct);
+        Assert.AreEqual("QUOTE_MODALITY_MISMATCH", rejected.GetProperty("state").GetString());
+        var customer = await client.GetFromJsonAsync<JsonElement>(path.Replace(input.AccountId.ToString(), Guid.NewGuid().ToString()) +
+            "&verify=true&q=" + number, ct);
+        Assert.AreEqual("QUOTE_CUSTOMER_MISMATCH", customer.GetProperty("state").GetString());
+
+        async Task<Guid> RequestLink(CaseCreatedResult item)
+        {
+            using var response = await client.PostAsJsonAsync($"/api/operations/cases/{item.Id}/quote-links",
+                new { rateId = input.AcceptedOptionId, expectedVersion = 1 }, ct);
+            Assert.AreEqual(HttpStatusCode.Accepted, response.StatusCode, await response.Content.ReadAsStringAsync(ct));
+            return (await response.Content.ReadFromJsonAsync<JsonElement>(ct)).GetProperty("requestId").GetGuid();
+        }
+
+        async Task Confirm(CaseCreatedResult item, Guid requestId, bool retry = false)
+        {
+            var payload = System.Text.Json.Nodes.JsonNode.Parse(input.CommercialSnapshotJson)!.AsObject();
+            payload["manualCaseId"] = item.Id;
+            payload["quoteLinkRequestId"] = requestId;
+            payload["historicalIdtra"] = item.Idtra;
+            payload["historicalIdtras"] = JsonSerializer.SerializeToNode(new[] { item.Idtra });
+            var accepted = input with { SourceEventId = Guid.NewGuid(), CommercialSnapshotJson = payload.ToJsonString() };
+            await using var consumerDb = Db();
+            var consumer = new OperationsCaseStore(consumerDb);
+            Assert.AreEqual(item.Id, (await consumer.CreateAcceptedQuoteAsync(accepted, ct)).Id);
+            if (retry) Assert.AreEqual(item.Id, (await consumer.CreateAcceptedQuoteAsync(accepted, ct)).Id);
+        }
+
+        var firstRequest = await RequestLink(first);
+        var pending = await client.GetFromJsonAsync<JsonElement>(path + "&currentOnly=true&manage=true", ct);
+        Assert.IsTrue(pending[0].GetProperty("linkPending").GetBoolean());
+        Assert.IsFalse(pending[0].GetProperty("confirmed").GetBoolean());
+        await Confirm(first, firstRequest, retry: true);
+        var others = await Task.WhenAll(cases.Skip(1).Select(RequestLink));
+        for (var i = 1; i < cases.Count; i++) await Confirm(cases[i], others[i - 1]);
+        var confirmed = await client.GetFromJsonAsync<JsonElement>(path + "&currentOnly=true&manage=true", ct);
+        Assert.AreEqual(count, confirmed.GetArrayLength());
+        Assert.IsTrue(confirmed.EnumerateArray().All(row => row.GetProperty("confirmed").GetBoolean()));
+        var rows = await db.Cases.AsNoTracking().Where(c => c.SourceQuoteId == input.QuoteId).ToArrayAsync(ct);
+        Assert.HasCount(count, rows);
+        Assert.IsTrue(rows.All(c => c.ApertureType == "MANUAL" && c.Status == "DRAFT" && c.OpeningDataJson.Contains("Manual preserved")));
+        Assert.AreEqual(count, await db.AcceptedQuoteSnapshots.CountAsync(s => s.QuoteId == input.QuoteId, ct));
+        var version = rows.Single(c => c.Id == first.Id).Version;
+        var linkPath = $"/api/operations/cases/{first.Id}/quote-links";
+        using var conflict = await client.PostAsJsonAsync(linkPath, new { rateId = Guid.NewGuid(), expectedVersion = version }, ct);
+        Assert.AreEqual(HttpStatusCode.Conflict, conflict.StatusCode);
+        using var unlink = await client.PostAsJsonAsync(linkPath,
+            new { rateId = input.AcceptedOptionId, expectedVersion = version, individual = true, unlink = true }, ct);
+        Assert.AreEqual(HttpStatusCode.Accepted, unlink.StatusCode, await unlink.Content.ReadAsStringAsync(ct));
+        var unlinkId = (await unlink.Content.ReadFromJsonAsync<JsonElement>(ct)).GetProperty("requestId").GetGuid();
+        db.ChangeTracker.Clear();
+        var change = await db.CaseQuoteLinks.SingleAsync(l => l.Id == unlinkId, ct);
+        await using (var tx = await db.Database.BeginTransactionAsync(ct))
+        {
+            await OperationsQuoteReservationReplacement.ConfirmOperationalAsync(db, change, true, ct, individual: true);
+            await db.SaveChangesAsync(ct);
+            await OperationsQuoteBindingSnapshot.EnqueueAsync(db, input.AcceptedOptionId, input.CompanyId,
+                input.AccountId, input.ActorUserId, 0, false, ct, individual: true);
+            await db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+        }
+        Assert.AreEqual(count - 1, await db.Cases.CountAsync(c => c.SourceQuoteId == input.QuoteId, ct));
+        Assert.AreEqual(count, await db.AcceptedQuoteSnapshots.CountAsync(s => s.QuoteId == input.QuoteId, ct));
+        Assert.AreEqual(next, await OperationsCaseStore.ReadNextIdtraAsync(db, ct));
+        var latest = await db.OutboxMessages.AsNoTracking()
+            .Where(message => message.EventName == "operations.quote-binding.confirmed.v1" &&
+                message.CorrelationId == "operations-quote-binding:" + input.AcceptedOptionId.ToString("D"))
+            .Select(message => EF.Property<string>(message, "PayloadJson")).ToArrayAsync(ct);
+        Assert.IsTrue(latest.Select(payload => JsonSerializer.Deserialize<JsonElement>(payload)).Any(payload =>
+            payload.GetProperty("links").GetArrayLength() == count &&
+            payload.GetProperty("complete").GetBoolean()));
     }
 
     [TestMethod]

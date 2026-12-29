@@ -313,28 +313,32 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             x.Name.Length is < 1 or > 200 || x.Quantity <= 0))
             throw new InvalidOperationException("Accepted quotation has an invalid equipment combination.");
 
-        var costs = ArrayProperty(accepted, "costLines").Select(element => new
-        {
-            RateDetailId = GuidProperty(element, "rateDetailId"),
-            SourceCostId = GuidProperty(element, "sourceCostId"),
-            Description = StringProperty(element, "description"),
-            CostCode = StringProperty(element, "costType"),
-            CurrencyCode = StringProperty(element, "currencyCode").ToUpperInvariant(),
-            Quantity = OptionalDecimalProperty(element, "commercialQuantity") ?? DecimalProperty(element, "quantity"),
-            UnitCost = OptionalDecimalProperty(element, "commercialUnitCost") ?? DecimalProperty(element, "unitCost"),
-            UnitSale = OptionalDecimalProperty(element, "commercialUnitSale") ?? DecimalProperty(element, "unitSale"),
-            SupplierName = StringProperty(element, "supplierName")
-        }).ToArray();
+        static IEnumerable<(Guid RateDetailId, Guid SourceCostId, string Description, string CostCode,
+            string CurrencyCode, decimal Quantity, decimal UnitCost, decimal UnitSale, string SupplierName)> ReadCosts(JsonElement quote) =>
+            ArrayProperty(quote, "costLines").Select(element => (
+            RateDetailId: GuidProperty(element, "rateDetailId"),
+            SourceCostId: GuidProperty(element, "sourceCostId"),
+            Description: StringProperty(element, "description"),
+            CostCode: StringProperty(element, "costType"),
+            CurrencyCode: StringProperty(element, "currencyCode").ToUpperInvariant(),
+            Quantity: OptionalDecimalProperty(element, "commercialQuantity") ?? DecimalProperty(element, "quantity"),
+            UnitCost: OptionalDecimalProperty(element, "commercialUnitCost") ?? DecimalProperty(element, "unitCost"),
+            UnitSale: OptionalDecimalProperty(element, "commercialUnitSale") ?? DecimalProperty(element, "unitSale"),
+            SupplierName: StringProperty(element, "supplierName")
+            ));
+        var costs = ReadCosts(accepted).ToArray();
         // Pricing is the authority for accepted historical commercial data. A
         // malformed legacy row must not prevent materializing the operational case.
         // Preserve every row verbatim in the immutable snapshot. Only rows that
         // fit the local financial schema are projected; exceptions remain visible
         // as a reconciliation task and cannot be treated as settled costs.
-        var rejectedCosts = costs.Where(x => x.RateDetailId == Guid.Empty ||
+        static bool InvalidCost((Guid RateDetailId, Guid SourceCostId, string Description, string CostCode,
+            string CurrencyCode, decimal Quantity, decimal UnitCost, decimal UnitSale, string SupplierName) x) => x.RateDetailId == Guid.Empty ||
             x.Description.Length is < 1 or > 500 ||
             x.CurrencyCode.Length != 3 || !x.CurrencyCode.All(char.IsAsciiLetterUpper) ||
             x.Quantity < 0 || x.UnitCost < 0 || x.UnitSale < 0 ||
-            x.CostCode.Length is < 1 or > 60).ToArray();
+            x.CostCode.Length is < 1 or > 60;
+        var rejectedCosts = costs.Where(InvalidCost).ToArray();
         var projectableCosts = costs.Except(rejectedCosts).ToArray();
 
         // Serialize under a shared business key, not just EventId: two distinct
@@ -367,7 +371,8 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             return new AcceptedQuoteCaseCreatedResult(Guid.Empty, "", true);
         }
         if (!explicitManualEvent && await db.CaseQuoteLinks.AsNoTracking().AnyAsync(l =>
-            l.QuoteOptionId == input.AcceptedOptionId && (l.Status == "REPLACED_OPERATIONAL" || l.Status == "UNLINKED_OPERATIONAL"), ct))
+            l.QuoteOptionId == input.AcceptedOptionId && (l.Status == "REPLACED_OPERATIONAL" || l.Status == "UNLINKED_OPERATIONAL" ||
+                l.Status == "UNLINKED_INDIVIDUAL" && (!historicalNumber.HasValue || l.Case.SequenceNumber == historicalNumber.Value)), ct))
         {
             if (!processed) { AddPricingInboxReceipt(input.SourceEventId, "pricing.quote.accepted.v1"); await db.SaveChangesAsync(ct); }
             var current = await db.Cases.AsNoTracking().FirstOrDefaultAsync(c => c.SourceQuoteOptionId == input.AcceptedOptionId, ct);
@@ -382,7 +387,8 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                 (l.Status == "PENDING_OPERATIONAL" && historicalNumber.HasValue && !multi && l.Case.SequenceNumber != historicalNumber)), ct))
             throw new InvalidOperationException("Operational IDTRA change pending; retry acceptance after reconciliation.");
         if (!explicitManualEvent && historicalNumber.HasValue && !multi &&
-            await db.Cases.AsNoTracking().AnyAsync(c => c.SourceQuoteId == input.QuoteId && c.SequenceNumber != historicalNumber.Value, ct))
+            await db.Cases.AsNoTracking().AnyAsync(c => c.SourceQuoteId == input.QuoteId, ct) &&
+            !await db.Cases.AsNoTracking().AnyAsync(c => c.SourceQuoteId == input.QuoteId && c.SequenceNumber == historicalNumber.Value, ct))
             throw new InvalidOperationException("Existing QUO IDTRA conflicts with supplied reservation.");
         // An acceptance can arrive before Pricing has processed a previously
         // committed link request. The verified acceptance and reservation must
@@ -443,7 +449,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                 if (current.SourceQuoteId.HasValue || current.Status is "CANCELLED" or "COMPLETED" ||
                     OperationsPricingIdtraMode.ForCase(current) != acceptedMode)
                     throw new InvalidOperationException("Historical IDTRA does not match the active manual case.");
-                var reservation = await db.CaseQuoteLinks.SingleOrDefaultAsync(l => l.CaseId == current.Id && (l.Status == "PENDING_LINK" || l.Status == "PENDING_REPLACEMENT" || l.Status == "PENDING_OPERATIONAL"), ct);
+                var reservation = await db.CaseQuoteLinks.SingleOrDefaultAsync(l => l.CaseId == current.Id && (l.Status == "PENDING_ACCEPTED_LINK" || l.Status == "PENDING_LINK" || l.Status == "PENDING_REPLACEMENT" || l.Status == "PENDING_OPERATIONAL"), ct);
                 if (reservation is not null)
                     throw new InvalidOperationException("Historical IDTRA already has a pending quote link.");
                 historicalIdtra = current.Idtra;
@@ -480,6 +486,13 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             await transaction.CommitAsync(ct);
                 return new AcceptedQuoteCaseCreatedResult(target.Id, target.Idtra, true);
             }
+            if (pending.Status == "REPLACED" && explicitManualEvent)
+            {
+                AddPricingInboxReceipt(input.SourceEventId, "pricing.quote.linked.v1");
+                await db.SaveChangesAsync(ct);
+                await transaction.CommitAsync(ct);
+                return new AcceptedQuoteCaseCreatedResult(target.Id, target.Idtra, true);
+            }
             if (pending.Status == "ACCEPTED" && target.SourceQuoteId == input.QuoteId && target.SourceQuoteOptionId == input.AcceptedOptionId)
             {
                 if (target.Status != "CANCELLED") await AdvanceAcceptedQuoteAsync(target, pending, input, ct);
@@ -490,7 +503,11 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             await transaction.CommitAsync(ct);
                 return new AcceptedQuoteCaseCreatedResult(target.Id, target.Idtra, true);
             }
-            if (processed || pending.Status is not ("PENDING_LINK" or "PENDING_REPLACEMENT" or "PENDING_OPERATIONAL") || target.SourceQuoteId.HasValue || target.Status is "CANCELLED" or "COMPLETED")
+            var individual = pending.Status == "PENDING_ACCEPTED_LINK";
+            var repairing = individual && target.SourceQuoteId == input.QuoteId && target.SourceQuoteOptionId == input.AcceptedOptionId &&
+                !await db.CaseQuoteLinks.AnyAsync(l => l.CaseId == target.Id && l.IsPrimary, ct);
+            if (processed || pending.Status is not ("PENDING_LINK" or "PENDING_REPLACEMENT" or "PENDING_OPERATIONAL" or "PENDING_ACCEPTED_LINK") ||
+                !repairing && (target.SourceQuoteId.HasValue || target.Status is "CANCELLED" or "COMPLETED"))
                 throw new InvalidOperationException("Manual quote link is no longer reserved.");
             if (pending.Status == "PENDING_REPLACEMENT")
                 await OperationsQuoteReservationReplacement.ConfirmAsync(db, pending, ct);
@@ -504,8 +521,14 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             pending.QuoteNumber = input.QuoteNumber;
             pending.IsPrimary = true;
             pending.Status = "ACCEPTED";
-            pending.SnapshotVersion = input.CommercialRevision;
-            if (!await db.AcceptedQuoteSnapshots.AnyAsync(x => x.CaseId == target.Id, ct))
+            var previousSnapshot = await db.AcceptedQuoteSnapshots.SingleOrDefaultAsync(x => x.CaseId == target.Id, ct);
+            if (previousSnapshot is not null && (previousSnapshot.QuoteId != input.QuoteId ||
+                previousSnapshot.AcceptedOptionId != input.AcceptedOptionId))
+                throw new InvalidOperationException("Manual case retains another commercial snapshot.");
+            if (repairing && previousSnapshot is null)
+                throw new InvalidOperationException("Cannot repair a primary link without its accepted snapshot.");
+            pending.SnapshotVersion = previousSnapshot?.CommercialRevision ?? input.CommercialRevision;
+            if (previousSnapshot is null)
                 db.AcceptedQuoteSnapshots.Add(new OperationsAcceptedQuoteSnapshot {
                 CaseId = target.Id, EventId = input.SourceEventId, QuoteId = input.QuoteId,
                 AcceptedOptionId = input.AcceptedOptionId, CommercialRevision = input.CommercialRevision,
@@ -514,7 +537,27 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             // Retain manual opening data, operational assignments, documents and
             // services. Commercial cost lines are a separate immutable snapshot.
             var uniqueCostIds = new HashSet<Guid>();
-            foreach (var item in projectableCosts)
+            if (repairing)
+            {
+                using var evidence = JsonDocument.Parse(previousSnapshot!.SnapshotJson);
+                pending.QuoteNumber = StringProperty(evidence.RootElement, "quoteNumber");
+                projectableCosts = ReadCosts(evidence.RootElement).Where(x => !InvalidCost(x)).ToArray();
+            }
+            else if (previousSnapshot is not null)
+            {
+                var previousLink = await db.CaseQuoteLinks.Where(l => l.CaseId == target.Id &&
+                    l.QuoteId == input.QuoteId && l.QuoteOptionId == input.AcceptedOptionId &&
+                    (l.Status == "UNLINKED_OPERATIONAL" || l.Status == "UNLINKED_INDIVIDUAL"))
+                    .OrderByDescending(l => l.LinkedAtUtc).Select(l => l.Id).FirstOrDefaultAsync(ct);
+                var priorCosts = await db.CaseQuoteCosts.AsNoTracking().Where(c => c.QuoteLinkId == previousLink).ToArrayAsync(ct);
+                foreach (var cost in priorCosts)
+                    db.CaseQuoteCosts.Add(new OperationsCaseQuoteCost {
+                        QuoteLinkId = pending.Id, SourceCostId = cost.SourceCostId, Description = cost.Description,
+                        CostCode = cost.CostCode, CurrencyCode = cost.CurrencyCode, SupplierName = cost.SupplierName,
+                        CostAmount = cost.CostAmount, SaleAmount = cost.SaleAmount
+                    });
+            }
+            foreach (var item in previousSnapshot is null || repairing ? projectableCosts : [])
                 db.CaseQuoteCosts.Add(new OperationsCaseQuoteCost {
                     QuoteLinkId = pending.Id,
                     SourceCostId = item.SourceCostId != Guid.Empty && uniqueCostIds.Add(item.SourceCostId) ? item.SourceCostId : null,
@@ -523,13 +566,14 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                     CostAmount = item.UnitCost * item.Quantity, SaleAmount = item.UnitSale * item.Quantity
                 });
             AddPricingInboxReceipt(input.SourceEventId, explicitManualEvent ? "pricing.quote.linked.v1" : "pricing.quote.accepted.v1");
-            OperationsAuditWriter.Case(db, target.Id, null, input.ActorUserId, "operations.quote-link.confirmed", null,
+            OperationsAuditWriter.Case(db, target.Id, null, input.ActorUserId,
+                repairing ? "operations.quote-link.recovered" : "operations.quote-link.confirmed", null,
                 new { requestId, input.QuoteId, input.AcceptedOptionId, input.CommercialRevision, target.Idtra,
                     sharedQuote = multi, costsPendingReconciliation = rejectedCosts.Length });
             Enqueue("operations.case.updated.v1", new { caseId = target.Id, version = target.Version, quoteId = input.QuoteId });
             await db.SaveChangesAsync(ct);
             await OperationsQuoteBindingSnapshot.EnqueueAsync(db, input.AcceptedOptionId, input.CompanyId,
-                input.AccountId, input.ActorUserId, Math.Max(1, explicitIds.Count), !processed, ct);
+                input.AccountId, input.ActorUserId, Math.Max(1, explicitIds.Count), !processed && !individual, ct, individual: individual);
             await db.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
             return new AcceptedQuoteCaseCreatedResult(target.Id, target.Idtra, true);
