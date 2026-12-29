@@ -429,11 +429,13 @@ public sealed class OperationsCargoDetailHttpPostgresTests
     }
 
     [TestMethod]
-    public async Task OriginPlanningPersistsReportedTotalsAndNewEquipmentAtomically()
+    [DataRow("FCL","MARITIME","40HC","container-types")]
+    [DataRow("FTL","ROAD","53","land-equipment-sizes")]
+    public async Task OriginPlanningPersistsReportedTotalsAndNewEquipmentAtomically(string shipment, string transport, string size, string catalogGroup)
     {
         var connection=Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
         if (string.IsNullOrWhiteSpace(connection)) Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
-        var actor=Guid.NewGuid(); var catalogId=Guid.NewGuid(); var carrierId=Guid.NewGuid();
+        var actor=Guid.NewGuid(); var catalogId=Guid.NewGuid(); var carrierId=Guid.NewGuid(); var equipmentTypeId=Guid.NewGuid();
         const string reportedCode="3611100000000";
         const string reportedDescription="Llantas (neumáticos) de caucho, para automóviles";
         var exactResponse="[{\"codigo\":\"3611100000000\",\"descripcion\":\"Llantas (neumáticos) de caucho, para automóviles\"}]";
@@ -441,11 +443,11 @@ public sealed class OperationsCargoDetailHttpPostgresTests
         await using var seed=new OperationsDbContext(options);
         await seed.Database.MigrateAsync();
         var created=await new CreateManualCaseHandler(new OperationsCaseStore(seed)).HandleAsync(
-            new CreateManualCaseCommand(Guid.NewGuid(),Guid.NewGuid(),Guid.NewGuid(),"FCL",1,2m,actor,"CN","CR"),CancellationToken.None);
+            new CreateManualCaseCommand(Guid.NewGuid(),Guid.NewGuid(),Guid.NewGuid(),shipment,1,2m,actor,shipment=="FTL" ? "GT" : "CN","CR"),CancellationToken.None);
         var operation=await seed.Cases.SingleAsync(c=>c.Id==created.Id);
         var opening=OperationsCargoMeasurements.Parse(operation.OpeningDataJson);
-        opening["shipmentType"]="FCL";opening["transportType"]="MARITIME";
-        opening["equipment"]=System.Text.Json.Nodes.JsonNode.Parse("""[{"equipmentType":"40HC","quantity":1}]""");
+        opening["shipmentType"]=shipment;opening["transportType"]=transport;
+        opening["equipment"]=System.Text.Json.JsonSerializer.SerializeToNode(new[] { new { equipmentType=size, quantity=1 } });
         operation.OpeningDataJson=opening.ToJsonString();
         operation.Status="ACTIVE";
         operation.Version=12;
@@ -456,6 +458,13 @@ public sealed class OperationsCargoDetailHttpPostgresTests
             seed.Set<Dhole.Operations.Domain.Models.OperationsCaseStage>().Add(stage);
         }
         stage.Status="READY";
+        if (shipment=="FTL")
+        {
+            var team = new Dhole.Operations.Domain.Models.OperationsTeam { CompanyId=operation.CompanyId,
+                DepartmentCode="COORDINACION_ORIGEN", Name="Centroamérica" };
+            seed.Teams.Add(team);
+            stage.TeamId=team.Id;
+        }
         await seed.SaveChangesAsync();
 
         var builder=WebApplication.CreateBuilder();
@@ -472,7 +481,7 @@ public sealed class OperationsCargoDetailHttpPostgresTests
         builder.Services.AddSingleton<IOperationsAssignmentEligibility,TestEligibility>();
         builder.Services.AddAuthentication("test").AddScheme<AuthenticationSchemeOptions,TestAuth>("test",_=>{});
         builder.Services.AddAuthorization();
-        builder.Services.AddHttpClient("config-operations-opening").ConfigurePrimaryHttpMessageHandler(()=>new CatalogStub(catalogId,false,carrier:carrierId));
+        builder.Services.AddHttpClient("config-operations-opening").ConfigurePrimaryHttpMessageHandler(()=>new CatalogStub(catalogId,false,carrier:carrierId,equipment:(catalogGroup,equipmentTypeId,size)));
         builder.Services.AddHttpClient("pricing-hbl-freight",client=>client.BaseAddress=new Uri("http://pricing.test/"))
             .ConfigurePrimaryHttpMessageHandler(()=>new CatalogStub(catalogId,true,exact:()=>exactResponse));
         await using var app=builder.Build();
@@ -485,15 +494,26 @@ public sealed class OperationsCargoDetailHttpPostgresTests
         var path=$"/api/operations/cases/{operation.Id}/origin/planning";
         var version=operation.Version;
         var originalId=EquipmentFor(operation.Id,opening)[0].Id;
+        if (shipment=="FTL")
+        {
+            using var duplicateEditors=await client.PostAsJsonAsync(path,new
+            {
+                expectedVersion=version, originDetails=new {equipment=new[]{new {containerNumber="FIRST"}}},
+                cargo=new {expectedVersion=version,lines=Array.Empty<Line>(),stage="COORDINACION_ORIGEN",
+                    equipment=new[]{new EquipmentEdit(originalId,equipmentTypeId,"FIRST",null,null,null,null,null)}}
+            });
+            Assert.AreEqual(HttpStatusCode.BadRequest,duplicateEditors.StatusCode);
+            StringAssert.Contains(await duplicateEditors.Content.ReadAsStringAsync(),"OPERATIONS_ORIGIN_EQUIPMENT_INVALID");
+        }
         var line=new Line(Guid.NewGuid(),originalId,reportedCode,"NO CONFIAR",reportedDescription,catalogId,"PALLET","Pallet",589,
             new(15895,"KG",true),null,new(58,"CBM",true),null,null);
-        using var first=await client.PostAsJsonAsync(path,new {expectedVersion=version,carrierId,cargo=new {expectedVersion=version,teamId=(Guid?)null,lines=new[]{line},confirm=false,stage="COORDINACION_ORIGEN"}});
+        using var first=await client.PostAsJsonAsync(path,new {expectedVersion=version,carrierId=shipment=="FCL" ? carrierId : (Guid?)null,cargo=new {expectedVersion=version,teamId=(Guid?)null,lines=new[]{line},confirm=false,stage="COORDINACION_ORIGEN"}});
         Assert.AreEqual(HttpStatusCode.OK,first.StatusCode,await first.Content.ReadAsStringAsync());
         version=(await first.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("version").GetInt64();
         // A malformed upstream response must return 503 and roll back both carrier and cargo.
         exactResponse="null";
         var changed=line with {Id=Guid.NewGuid()};
-        using var malformed=await client.PostAsJsonAsync(path,new {expectedVersion=version,carrierId,cargo=new {expectedVersion=version,lines=new[]{changed},confirm=false,stage="COORDINACION_ORIGEN"}});
+        using var malformed=await client.PostAsJsonAsync(path,new {expectedVersion=version,carrierId=shipment=="FCL" ? carrierId : (Guid?)null,cargo=new {expectedVersion=version,lines=new[]{changed},confirm=false,stage="COORDINACION_ORIGEN"}});
         Assert.AreEqual(HttpStatusCode.ServiceUnavailable,malformed.StatusCode,await malformed.Content.ReadAsStringAsync());
         await using (var check=new OperationsDbContext(options))
         {
@@ -504,15 +524,32 @@ public sealed class OperationsCargoDetailHttpPostgresTests
         exactResponse="[{\"codigo\":\"3611100000000\",\"descripcion\":\"Llantas (neumáticos) de caucho, para automóviles\"}]";
         var newId=Guid.NewGuid();
         var newLine=line with {Id=Guid.NewGuid(),EquipmentId=newId,Quantity=1,Gross=new(10,"KG",true),Net=null,Volume=new(1,"CBM",true)};
-        EquipmentEdit[] equipment=[new(originalId,catalogId,"FIRST","A","2026-01-01",null,true,false),
-            new(newId,catalogId,"SECOND","B","2026-01-01",null,false,true)];
+        EquipmentEdit[] equipment=[new(originalId,equipmentTypeId,"FIRST","A","2026-01-01",null,true,false),
+            new(newId,equipmentTypeId,null,null,null,null,false,true)];
+        using var progressive=await client.PostAsJsonAsync(path,new {expectedVersion=version,cargo=new {expectedVersion=version,teamId=(Guid?)null,lines=new[]{line},confirm=false,stage="COORDINACION_ORIGEN",equipment}});
+        Assert.AreEqual(HttpStatusCode.OK,progressive.StatusCode,await progressive.Content.ReadAsStringAsync());
+        version=(await progressive.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("version").GetInt64();
+        equipment[1]=equipment[1] with {Number="SECOND",Seal="B",Measurements=new()
+        {
+            ["weightValue"]="10", ["weightUnit"]="KG", ["volumeValue"]="1", ["volumeUnit"]="CBM",
+            ["packageCount"]="1", ["cargoDescription"]="Llantas"
+        }};
         using var second=await client.PostAsJsonAsync(path,new {expectedVersion=version,cargo=new {expectedVersion=version,teamId=(Guid?)null,lines=new[]{line,newLine},confirm=false,stage="COORDINACION_ORIGEN",equipment}});
         Assert.AreEqual(HttpStatusCode.OK,second.StatusCode,await second.Content.ReadAsStringAsync());
         await using var verify=new OperationsDbContext(options);
         var saved=await verify.Cases.AsNoTracking().SingleAsync(x=>x.Id==operation.Id);
         var real=EquipmentFor(saved.Id,OperationsCargoMeasurements.Parse(saved.OpeningDataJson));
         CollectionAssert.AreEquivalent(new[]{originalId,newId},real.Select(e=>e.Id).ToArray());
+        Assert.AreEqual(size,real[1].Type);
+        Assert.AreEqual("10",real[1].Historical?["weightValue"]?.ToString());
         Assert.IsTrue(real[0].Imo);Assert.IsFalse(real[0].Overweight);Assert.IsFalse(real[1].Imo);Assert.IsTrue(real[1].Overweight);
+        if (shipment=="FTL")
+        {
+            var checks=await verify.CaseTasks.AsNoTracking().Where(t=>t.CaseStageId==stage.Id).ToArrayAsync();
+            Assert.AreEqual("COMPLETED",checks.Single(t=>t.RuleCode=="EQUIPMENT").Status);
+            Assert.IsFalse(checks.Single(t=>t.RuleCode=="ORIGIN_2027_TER_04").IsBlocking);
+            Assert.IsFalse(checks.Single(t=>t.RuleCode=="ORIGIN_DEPARTURE").IsBlocking);
+        }
         var detail=Read(saved.CargoDetailJson)!;
         Assert.IsNull(detail.ConfirmedAtUtc);
         Assert.HasCount(2,detail.Lines);
@@ -522,7 +559,7 @@ public sealed class OperationsCargoDetailHttpPostgresTests
         Assert.AreEqual(589,result.Line.Quantity);
         Assert.IsNull(result.NetKg);
         Assert.AreEqual(reportedDescription,result.Line.CabysDescription);
-        Assert.AreEqual(carrierId.ToString("D"),OperationsCargoMeasurements.Parse(saved.OpeningDataJson)["carrierId"]?.ToString());
+        if (shipment=="FCL") Assert.AreEqual(carrierId.ToString("D"),OperationsCargoMeasurements.Parse(saved.OpeningDataJson)["carrierId"]?.ToString());
         using var conflict=await client.PostAsJsonAsync(path,new {expectedVersion=version,cargo=new {expectedVersion=version,lines=Array.Empty<Line>(),confirm=false,stage="COORDINACION_ORIGEN"}});
         Assert.AreEqual(HttpStatusCode.Conflict,conflict.StatusCode);
     }
@@ -547,11 +584,13 @@ public sealed class OperationsCargoDetailHttpPostgresTests
             return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(identity), Scheme.Name)));
         }
     }
-    private sealed class CatalogStub(Guid package, bool pricing, Func<string>? exact=null, Guid? carrier=null) : HttpMessageHandler
+    private sealed class CatalogStub(Guid package, bool pricing, Func<string>? exact=null, Guid? carrier=null, (string Group, Guid Id, string Size)? equipment=null) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
             Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = pricing
                 ? (exact is not null && request.RequestUri!.Query.Contains("codigo=") ? new StringContent(exact(),System.Text.Encoding.UTF8,"application/json") : JsonContent.Create(new { cabys = new[] { new { codigo = Cabys, descripcion = "Descripción oficial" } } }))
-                : JsonContent.Create(new[] { new { id = package, isActive = true, value = "Caja", label = "Caja", code = "BOX" } }.Concat(carrier.HasValue ? new[] { new { id = carrier.Value, isActive = true, value = "Naviera QA", label = "Naviera QA", code = "CARRIER_QA" } } : [])) });
+                : equipment is { } item && request.RequestUri!.Query.Contains("catalogGroupSlug=" + item.Group, StringComparison.Ordinal)
+                    ? JsonContent.Create(new[] { new { id = item.Id, isActive = true, value = item.Size, label = item.Size, code = item.Size } })
+                    : JsonContent.Create(new[] { new { id = package, isActive = true, value = "Caja", label = "Caja", code = "BOX" } }.Concat(carrier.HasValue ? new[] { new { id = carrier.Value, isActive = true, value = "Naviera QA", label = "Naviera QA", code = "CARRIER_QA" } } : [])) });
     }
 }

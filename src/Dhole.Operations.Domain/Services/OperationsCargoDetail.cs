@@ -34,7 +34,7 @@ public static class OperationsCargoDetail
     public record Equipment(Guid Id, int Position, string? Number, Guid? CatalogId = null, string? Type = null,
         string? Seal = null, string? LoadedDate = null, string? VehiclePlate = null, bool? Imo = null, bool? Overweight = null, JsonObject? Historical = null, string? Size = null);
     public record EquipmentEdit(Guid Id, Guid? CatalogId, string? Number, string? Seal, string? LoadedDate,
-        string? VehiclePlate, bool? Imo, bool? Overweight);
+        string? VehiclePlate, bool? Imo, bool? Overweight, Dictionary<string, string>? Measurements = null);
     public record Detail(string Modality, decimal AirFactor, Line[] Lines, DateTimeOffset? ConfirmedAtUtc = null, Guid? ConfirmedBy = null);
 
     // Before an IDTRA exists, equipment IDs belong only to a draft. Map those IDs to
@@ -58,7 +58,7 @@ public static class OperationsCargoDetail
     }
 
     public static string Modality(string modality, JsonObject opening) =>
-        (opening["shipmentType"]?.ToString() ?? modality).ToUpperInvariant() switch
+        (opening["shipmentType"]?.ToString() ?? modality).Trim().ToUpperInvariant() switch
         { "AEREO" or "AÉREO" or "AIR" or "AIRCONSOL" => "AIR",
           "LCL" when OperationsOriginTransport.Normalize(opening["transportType"]?.ToString(), "LCL") == "AIR" => "AIR",
           var m => m };
@@ -86,7 +86,7 @@ public static class OperationsCargoDetail
     public static Equipment[] EquipmentFor(Guid caseId, JsonObject opening)
     {
         var units = opening["equipmentUnits"] as JsonArray;
-        var count = OperationsOriginDetails.ExpectedEquipmentCount(opening) ?? units?.Count ?? 0;
+        var count = Math.Max(OperationsOriginDetails.ExpectedEquipmentCount(opening) ?? 0, units?.Count ?? 0);
         var planned = (opening["equipment"] as JsonArray ?? new JsonArray()).OfType<JsonObject>()
             .SelectMany(group => int.TryParse(group["quantity"]?.ToString(), out var quantity) && quantity is > 0 and <= 100
                 ? Enumerable.Repeat(group, quantity) : Enumerable.Empty<JsonObject>()).ToArray();

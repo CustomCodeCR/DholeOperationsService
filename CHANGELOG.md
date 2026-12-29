@@ -1,3 +1,8 @@
+## [1.45.17] - 2026-12-29
+
+- Guarda el detalle físico de contenedores y furgones de forma progresiva, con mediciones por equipo e identidad persistente.
+- Recupera el checklist terrestre de Origen y sincroniza las actividades aplicables y sus evidencias.
+
 ## [1.45.16] - 2026-12-29
 
 - Conserva todas las etapas verificadas al aprobar y recupera instancias faltantes con control de concurrencia, auditoría y Outbox.

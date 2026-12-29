@@ -1649,7 +1649,7 @@ public static class OperationsCaseWorkspaceEndpoints
                 before.eta?.ToString(), data["eta"]?.ToString(), "Origen", ct);
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
                 JsonSerializer.Serialize(new { caseId = id, stageId = stage.Id, version = operation.Version })));
-            if (cargoChanged)
+            if (cargoChanged || input.Cargo?.Equipment is not null)
                 db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.cargo.changed.v1",
                     JsonSerializer.Serialize(new { caseId = id, version = operation.Version })));
             try

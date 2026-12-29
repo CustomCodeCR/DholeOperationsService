@@ -98,9 +98,9 @@ public static class OperationsRoutingExecutionPolicy
             stage.Kind is "TRANSIT" or "REGIONAL" ? "TRANSITO" : OperationsItineraryPolicy.DestinationDepartment(stage.Country);
         var rules = OperationsChecklistPolicy.Rules(department,stage.Shipment ?? commercial.ShipmentMode,
             stage.Country,data.ToJsonString(),selected,commercial.Pol.Country,[stage.Transport],stage.TeamName)
-            .Where(r => r.Code != "TRANSIT_2027_DESTINATION_HANDOVER" && !OperationsChecklistPolicy.IsRetiredRule(r.Code))
+            .Where(r => r.Code is not ("TRANSIT_2027_DESTINATION_HANDOVER" or "ORIGIN_2027_HANDOVER") && !OperationsChecklistPolicy.IsRetiredRule(r.Code))
             .Where(r => !departure || commercial.International || r.Code is not
-                ("ORIGIN_BOOKING" or "ORIGIN_2027_SPACE" or "ORIGIN_2027_FREE_DAYS" or "ORIGIN_2027_FLIGHT" or "ORIGIN_2027_ROAD_CARRIER"))
+                ("ORIGIN_BOOKING" or "ORIGIN_2027_SPACE" or "ORIGIN_2027_FREE_DAYS" or "ORIGIN_2027_FLIGHT"))
             .Where(r => commercial.Origin || commercial.International || r.Code is not
                 ("TRANSIT_2027_HANDOVER" or "TRANSIT_2027_ORIGIN_REVIEW" or "TRANSIT_2027_BIMODAL_BOOKING"))
             .Select(r => new RoutingExecutionCheck(r.Code,r.Title,OperationsChecklistPolicy.IsBlockingRule(r.Code),
