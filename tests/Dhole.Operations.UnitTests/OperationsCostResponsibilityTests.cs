@@ -77,6 +77,11 @@ public sealed class OperationsCostResponsibilityTests
             null, "USD", null, 1, 30, 30, null, "AgentCharge", "PerShipment", null, null, null, null);
 
         Assert.AreEqual(origin.Id, OperationsCostResponsibility.Resolve(agent, [origin, transit], [first, second])!.Stage.Id);
+        var hub = transit with { Kind = "HUB", LocationId = second.ToLocationId };
+        Assert.AreEqual(origin.Id, OperationsCostResponsibility.Resolve(agent with
+        {
+            CostDetailType = "Freight", FromLocationId = connection, ToLocationId = second.ToLocationId
+        }, [origin, hub], [first, second])!.Stage.Id);
         Assert.AreEqual(origin.Id, OperationsCostResponsibility.Resolve(agent with
         {
             CostDetailType = "Freight", FromLocationId = connection, ToLocationId = second.ToLocationId

@@ -72,6 +72,11 @@ public sealed class OperationsRoutingExecutionPostgresTests
         var eligibility = new EligibleOperators();
         Task<OpeningRoutingPlan> Resolve(OperationsCase _, CancellationToken __) => Task.FromResult(
             new OpeningRoutingPlan(proposed, commercial, [], Guid.Empty));
+        var diagnosis = await OperationsRoutingReconciliation.ReconcileAsync(db, operation.Id, actor, false, Resolve, eligibility, ct);
+        Assert.IsFalse(diagnosis?.Changed);
+        CollectionAssert.Contains(diagnosis!.Reasons, OperationsRoutingReconciliation.RegionalDirectStageSplit);
+        Assert.AreEqual("REGIONAL", row.Kind);
+
         var recovered = await OperationsRoutingReconciliation.ReconcileAsync(db, operation.Id, actor, true, Resolve, eligibility, ct);
         Assert.IsTrue(recovered?.Changed);
         Assert.AreEqual("ORIGIN", row.Kind);
@@ -84,6 +89,11 @@ public sealed class OperationsRoutingExecutionPostgresTests
         CollectionAssert.AreEqual(new[] { "ORIGIN", "TRANSVERSAL", "DESTINATION" }, stages.Select(s => s.Kind).ToArray());
         Assert.AreEqual("IN_PROGRESS", stages[1].Status);
         Assert.AreEqual("PENDING", stages[2].Status);
+        Assert.AreEqual(pol.Id, JsonSerializer.Deserialize<DynamicRoutingStage>(row.PlanJson)!.LocationId);
+        Assert.AreEqual(poe.Id, JsonSerializer.Deserialize<DynamicRoutingStage>(stages[2].PlanJson)!.LocationId);
+        Assert.AreEqual(team.Id, stages[2].TeamId);
+        Assert.AreEqual(1, await db.OutboxMessages.CountAsync(m => m.EventName == "operations.case.updated.v1" &&
+            EF.Functions.JsonContains(m.PayloadJson, JsonSerializer.Serialize(new { caseId = operation.Id, version = operation.Version })), ct));
         using var services = new ServiceCollection().AddSingleton<IOperationsAssignmentEligibility>(eligibility).BuildServiceProvider();
         var http = new DefaultHttpContext { RequestServices = services, User = new ClaimsPrincipal(new ClaimsIdentity([
             new Claim(ClaimTypes.NameIdentifier, actor.ToString()), new Claim("company_id", operation.CompanyId.ToString()),

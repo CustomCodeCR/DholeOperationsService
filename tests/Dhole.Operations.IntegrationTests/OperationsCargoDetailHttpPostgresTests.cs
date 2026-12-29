@@ -429,9 +429,11 @@ public sealed class OperationsCargoDetailHttpPostgresTests
     }
 
     [TestMethod]
-    [DataRow("FCL","MARITIME","40HC","container-types")]
-    [DataRow("FTL","ROAD","53","land-equipment-sizes")]
-    public async Task OriginPlanningPersistsReportedTotalsAndNewEquipmentAtomically(string shipment, string transport, string size, string catalogGroup)
+    [DataRow("FCL","MARITIME","40HC","container-types", false)]
+    [DataRow("FTL","ROAD","53","land-equipment-sizes", false)]
+    [DataRow("FTL","ROAD","53","land-equipment-sizes", true)]
+    public async Task OriginPlanningPersistsReportedTotalsAndNewEquipmentAtomically(
+        string shipment, string transport, string size, string catalogGroup, bool dynamic)
     {
         var connection=Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
         if (string.IsNullOrWhiteSpace(connection)) Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
@@ -448,6 +450,11 @@ public sealed class OperationsCargoDetailHttpPostgresTests
         var opening=OperationsCargoMeasurements.Parse(operation.OpeningDataJson);
         opening["shipmentType"]=shipment;opening["transportType"]=transport;
         opening["equipment"]=System.Text.Json.JsonSerializer.SerializeToNode(new[] { new { equipmentType=size, quantity=1 } });
+        if (dynamic)
+        {
+            opening["polCatalogId"] = Guid.NewGuid().ToString();
+            opening["poeCatalogId"] = Guid.NewGuid().ToString();
+        }
         operation.OpeningDataJson=opening.ToJsonString();
         operation.Status="ACTIVE";
         operation.Version=12;
@@ -464,6 +471,24 @@ public sealed class OperationsCargoDetailHttpPostgresTests
                 DepartmentCode="COORDINACION_ORIGEN", Name="Centroamérica" };
             seed.Teams.Add(team);
             stage.TeamId=team.Id;
+        }
+        var originInstance = new OperationsRoutingExecutionStage
+        {
+            CaseId = operation.Id, Kind = "ORIGIN", DepartmentCode = "COORDINACION_ORIGEN",
+            Sequence = 1, Status = "READY", TeamId = stage.TeamId, PlanStageId = Guid.NewGuid()
+        };
+        var otherInstance = new OperationsRoutingExecutionStage
+        {
+            CaseId = operation.Id, Kind = "DESTINATION", DepartmentCode = "COSTA_RICA",
+            Sequence = 2, Status = "PENDING", TeamId = stage.TeamId, PlanStageId = Guid.NewGuid()
+        };
+        if (dynamic)
+        {
+            stage.Status = "SKIPPED";
+            seed.AddRange(originInstance, otherInstance, new OperationsRoutingExecution
+            {
+                CaseId = operation.Id, State = "ACTIVE"
+            });
         }
         await seed.SaveChangesAsync();
 
@@ -493,6 +518,52 @@ public sealed class OperationsCargoDetailHttpPostgresTests
         client.DefaultRequestHeaders.Authorization=new("Bearer",actor.ToString());
         var path=$"/api/operations/cases/{operation.Id}/origin/planning";
         var version=operation.Version;
+        if (dynamic)
+        {
+            client.DefaultRequestHeaders.Add("X-QA-Role", "Supervisor Operaciones");
+            client.DefaultRequestHeaders.Add("X-QA-Company", operation.CompanyId.ToString());
+            client.DefaultRequestHeaders.Add("X-QA-Scopes",
+                "operations.case.read operations.case.edit-all operations.origin.read operations.origin.update dhole.operations.origin.edit-planning");
+            var planning = new
+            {
+                expectedVersion = version,
+                originDetails = new
+                {
+                    driver = "Conductor QA", passport = "QA1234", driverLicense = "QA456",
+                    driverNationality = "CR", tractorPlate = "QA123", trailerPlate = "QA456",
+                    roadCarrier = carrierId, roadRouteConfirmed = false
+                }
+            };
+            foreach (var wrong in new[] { otherInstance.Id, stage.Id, Guid.NewGuid() })
+            {
+                using var rejected = await client.PostAsJsonAsync(path + $"?stageId={wrong}", planning);
+                Assert.AreEqual(HttpStatusCode.NotFound, rejected.StatusCode, await rejected.Content.ReadAsStringAsync());
+            }
+            path += $"?stageId={originInstance.Id}";
+            using var planned = await client.PostAsJsonAsync(path, planning);
+            Assert.AreEqual(HttpStatusCode.OK, planned.StatusCode, await planned.Content.ReadAsStringAsync());
+            version = (await planned.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("version").GetInt64();
+            using var stale = await client.PostAsJsonAsync(path, planning);
+            Assert.AreEqual(HttpStatusCode.Conflict, stale.StatusCode);
+            var persisted = await seed.Cases.AsNoTracking().SingleAsync(c => c.Id == operation.Id);
+            var details = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(persisted.OpeningDataJson));
+            Assert.AreEqual("Conductor QA", details["driver"]?.ToString());
+            Assert.IsFalse(details["roadRouteConfirmed"]!.GetValue<bool>());
+            Assert.AreEqual(carrierId.ToString(), details["roadCarrierId"]?.ToString());
+            var cargoPath = $"/api/operations/cases/{operation.Id}/cargo-detail?stage=COORDINACION_ORIGEN&stageId={originInstance.Id}";
+            var cargo = await client.GetFromJsonAsync<JsonElement>(cargoPath);
+            Assert.IsTrue(cargo.GetProperty("canEdit").GetBoolean());
+
+            var scopes = client.DefaultRequestHeaders.GetValues("X-QA-Scopes").Single();
+            client.DefaultRequestHeaders.Remove("X-QA-Scopes");
+            client.DefaultRequestHeaders.Add("X-QA-Scopes", scopes.Replace("operations.origin.update ", ""));
+            var readOnly = await client.GetFromJsonAsync<JsonElement>(cargoPath);
+            Assert.IsFalse(readOnly.GetProperty("canEdit").GetBoolean());
+            using var denied = await client.PostAsJsonAsync(path, planning);
+            Assert.AreEqual(HttpStatusCode.Forbidden, denied.StatusCode);
+            client.DefaultRequestHeaders.Remove("X-QA-Scopes");
+            client.DefaultRequestHeaders.Add("X-QA-Scopes", scopes);
+        }
         var originalId=EquipmentFor(operation.Id,opening)[0].Id;
         if (shipment=="FTL")
         {
@@ -543,7 +614,7 @@ public sealed class OperationsCargoDetailHttpPostgresTests
         Assert.AreEqual(size,real[1].Type);
         Assert.AreEqual("10",real[1].Historical?["weightValue"]?.ToString());
         Assert.IsTrue(real[0].Imo);Assert.IsFalse(real[0].Overweight);Assert.IsFalse(real[1].Imo);Assert.IsTrue(real[1].Overweight);
-        if (shipment=="FTL")
+        if (shipment=="FTL" && !dynamic)
         {
             var checks=await verify.CaseTasks.AsNoTracking().Where(t=>t.CaseStageId==stage.Id).ToArrayAsync();
             Assert.AreEqual("COMPLETED",checks.Single(t=>t.RuleCode=="EQUIPMENT").Status);
@@ -577,7 +648,8 @@ public sealed class OperationsCargoDetailHttpPostgresTests
             var actor = Request.Headers.Authorization.ToString().Replace("Bearer ", "");
             if (!Guid.TryParse(actor, out _)) return Task.FromResult(AuthenticateResult.Fail("Missing actor"));
             var claims = new List<Claim> { new("sub", actor), new("name", "QA") };
-            if (!Request.Headers.ContainsKey("X-QA-No-Role")) claims.Add(new("role", "SuperAdmin"));
+            if (Request.Headers.TryGetValue("X-QA-Role", out var role)) claims.Add(new("role", role.ToString()));
+            else if (!Request.Headers.ContainsKey("X-QA-No-Role")) claims.Add(new("role", "SuperAdmin"));
             if (Request.Headers.TryGetValue("X-QA-Company", out var company)) claims.Add(new("company_id", company.ToString()));
             if (Request.Headers.TryGetValue("X-QA-Scopes", out var scopes)) claims.Add(new("scope", scopes.ToString()));
             var identity = new ClaimsIdentity(claims, Scheme.Name);
@@ -589,6 +661,8 @@ public sealed class OperationsCargoDetailHttpPostgresTests
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
             Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = pricing
                 ? (exact is not null && request.RequestUri!.Query.Contains("codigo=") ? new StringContent(exact(),System.Text.Encoding.UTF8,"application/json") : JsonContent.Create(new { cabys = new[] { new { codigo = Cabys, descripcion = "Descripción oficial" } } }))
+                : request.RequestUri?.AbsolutePath == "/api/config/srm/operations-road-supplier-coverage"
+                    ? JsonContent.Create(new[] { new { supplierId = carrier, transportMode = "land", supplierName = "Transportista QA" } })
                 : equipment is { } item && request.RequestUri!.Query.Contains("catalogGroupSlug=" + item.Group, StringComparison.Ordinal)
                     ? JsonContent.Create(new[] { new { id = item.Id, isActive = true, value = item.Size, label = item.Size, code = item.Size } })
                     : JsonContent.Create(new[] { new { id = package, isActive = true, value = "Caja", label = "Caja", code = "BOX" } }.Concat(carrier.HasValue ? new[] { new { id = carrier.Value, isActive = true, value = "Naviera QA", label = "Naviera QA", code = "CARRIER_QA" } } : [])) });

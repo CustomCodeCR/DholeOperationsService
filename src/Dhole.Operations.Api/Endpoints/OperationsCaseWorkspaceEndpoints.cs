@@ -70,10 +70,13 @@ public static class OperationsCaseWorkspaceEndpoints
 
     internal static IQueryable<OperationsCaseStage> OriginStages(OperationsDbContext db, Guid caseId, Guid? stageId)
     {
-        return stageId is Guid instance
-            ? db.RoutingExecutionStages.Where(s => s.Id == instance && s.CaseId == caseId &&
-                s.Kind == "ORIGIN" && s.DepartmentCode == "COORDINACION_ORIGEN" && s.Status != "SUPERSEDED")
-            : db.CaseStages.Where(s => s.CaseId == caseId && s.DepartmentCode == "COORDINACION_ORIGEN");
+        var execution = db.RoutingExecutions.Where(r => r.CaseId == caseId && r.State != "PREPARED");
+        return db.Set<OperationsCaseStage>().Where(s => s.CaseId == caseId &&
+            (!stageId.HasValue || s.Id == stageId.Value) &&
+            (s is OperationsRoutingExecutionStage
+                ? ((OperationsRoutingExecutionStage)s).Kind == "ORIGIN" &&
+                    s.Status != "SUPERSEDED" && s.Status != "SKIPPED" && (stageId.HasValue || execution.Any())
+                : s.DepartmentCode == "COORDINACION_ORIGEN" && !execution.Any()));
     }
 
     private static readonly string[] DepartmentTabs =
@@ -960,12 +963,12 @@ public static class OperationsCaseWorkspaceEndpoints
             }
             var operation = await db.Cases.SingleOrDefaultAsync(x => x.Id == id, ct);
             var stage = await OriginStages(db, id, stageId).SingleOrDefaultAsync(ct);
-            if (input.GeneralEdit && (stage is null || stage.Status == "SKIPPED"))
+            if (input.GeneralEdit && stageId is null && (stage is null || stage.Status == "SKIPPED"))
                 stage = await db.RoutingExecutionStages.Where(s => s.CaseId == id && s.Status != "SUPERSEDED" &&
                     (s.Kind == "ORIGIN" || s.Status == "READY" || s.Status == "IN_PROGRESS"))
                     .OrderByDescending(s => s.Kind == "ORIGIN").ThenBy(s => s.Sequence).FirstOrDefaultAsync(ct) ?? stage;
             if (operation is null || stage is null) return Results.NotFound();
-            if (operation.Status is "CANCELLED" or "COMPLETED") return Results.Forbid();
+            if (operation.Status is "CANCELLED" or "COMPLETED" or "CLOSED") return Results.Forbid();
             var dynamicStage = stage is OperationsRoutingExecutionStage;
             if (dynamicStage && (input.AssignmentStageId.HasValue || input.OriginTeamId.HasValue ||
                 input.OriginUserId.HasValue || input.RouteCorrectionReason is not null)) return Results.Forbid();
