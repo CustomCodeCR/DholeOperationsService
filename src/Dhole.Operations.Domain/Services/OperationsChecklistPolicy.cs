@@ -14,33 +14,20 @@ public static class OperationsChecklistPolicy
     public sealed record Service(string Code, string Name);
     public sealed record Rule(string Code, string Title, string? Trigger = null);
     public const string OptionalTransitArrivalNotice = "TRANSIT_2027_ARRIVAL_NOTICE";
-    // Keep the document activity on the checklist, but never make it a transition prerequisite.
-    // Retired by business policy. Historical task rows and operational facts remain intact.
+    // Recovered activities use their original codes and remain outside the transfer gate.
+    public static bool IsRecoveredOriginRule(string? code) => code is "ORIGIN_DEPARTURE" or "CONSOLIDATION" or
+        "ORIGIN_2027_NOMINATION" or "ORIGIN_2027_CONTACT" or "ORIGIN_2027_INSTRUCTIONS" or
+        "ORIGIN_2027_PREALERT" or "ORIGIN_2027_HANDOVER" or "ORIGIN_2027_WAREHOUSE" or
+        "ORIGIN_2027_CONSOLIDATION_CLOSE" or "ORIGIN_2027_STACKABILITY" or "ORIGIN_2027_ROAD_CARRIER" or
+        "ORIGIN_2027_TER_01" or "ORIGIN_2027_TER_03" or "ORIGIN_2027_TER_04" or
+        "ORIGIN_2027_TER_07" or "ORIGIN_2027_TER_08";
+
     public static string[] RetiredRuleCodes => [
-        "ORIGIN_WEIGHT",
-        "ORIGIN_PLANNING",
-        "ORIGIN_DEPARTURE",
-        "CONSOLIDATION",
-        "PICKUP",
-        "ORIGIN_2027_CHARGEABLE_WEIGHT",
-        "ORIGIN_2027_NOMINATION",
-        "ORIGIN_2027_CONTACT",
-        "ORIGIN_2027_INSTRUCTIONS",
-        "ORIGIN_2027_COSTS",
-        "ORIGIN_2027_PREALERT",
-        "ORIGIN_2027_HANDOVER",
-        "ORIGIN_2027_WAREHOUSE",
-        "ORIGIN_2027_CONSOLIDATION_CLOSE",
-        "ORIGIN_2027_STACKABILITY",
-        "ORIGIN_2027_ROAD_CARRIER",
-        "ORIGIN_2027_TER_01",
-        "ORIGIN_2027_TER_03",
-        "ORIGIN_2027_TER_04",
-        "ORIGIN_2027_TER_07",
-        "ORIGIN_2027_TER_08"
+        "ORIGIN_WEIGHT", "ORIGIN_PLANNING", "PICKUP", "ORIGIN_2027_CHARGEABLE_WEIGHT", "ORIGIN_2027_COSTS"
     ];
     public static bool IsRetiredRule(string? code) => code is not null && RetiredRuleCodes.Contains(code, StringComparer.Ordinal);
-    public static bool IsBlockingRule(string? code) => code != OptionalTransitArrivalNotice && !IsRetiredRule(code);
+    public static bool IsBlockingRule(string? code) =>
+        code != OptionalTransitArrivalNotice && !IsRetiredRule(code) && !IsRecoveredOriginRule(code);
     public static bool SupportsTrigger(string? trigger) => trigger is null or Weight or Planning or Booking or Departure;
     public static Rule[] Rules(string department, string shipment, string? destinationCountry, string openingJson, IEnumerable<Service> services, string? originCountry = null, IReadOnlyCollection<string>? itineraryTransports = null, string? assignedOriginTeam = null)
     {
@@ -96,7 +83,7 @@ public static class OperationsChecklistPolicy
             if (!road) Add("MEASUREMENTS", air ? "AER-03 · Validar información de carga" : sea ? "Confirmar bultos, peso y volumen reales" : "Validar información de carga");
             if (sea) Add("ORIGIN_DOCUMENTS", shipment == "LCL" ? "Registrar referencias HBL y MBL aplicables" : "Registrar referencia de conocimiento marítimo (BL)");
             else if (air) Add("ORIGIN_DOCUMENTS", "AER-07 · Verificar guías aéreas y documentos de embarque");
-            Add("PREALERT", "Enviar prealerta a Documentación y equipo correspondiente");
+            Add("PREALERT", "Registrar prealerta para envío a Documentación y equipo correspondiente");
             Add("HANDOVER", OperationsTransportOwnership.DirectNonMaritime(transport, legModes)
                 ? "Confirmar llegada real y coordinar transferencia a Destino"
                 : "Comunicar novedades y coordinar transferencia a Tránsito");
@@ -233,7 +220,8 @@ public static class OperationsChecklistPolicy
             rules.Add((shipment is "FTL" or "LTL") && HasMode("ROAD")
                 ? new("DESTINATION_FTL_TER_12", "TER-12 · Registrar entrega real y comprobante de entrega")
                 : new("DELIVERY", "Coordinar y confirmar entrega contratada"));
-        return rules.Where(r => !IsRetiredRule(r.Code)).ToArray();
+        return rules.Where(r => !IsRetiredRule(r.Code) &&
+            (!IsRecoveredOriginRule(r.Code) || transport == "ROAD" && shipment is ("FTL" or "LTL"))).ToArray();
     }
     // Preview only: this does not create a task, assign a stage or grant a write permission.
     // A future department may not have any stage yet. Completed/skipped stages must not

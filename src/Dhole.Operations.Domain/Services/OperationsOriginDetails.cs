@@ -162,34 +162,7 @@ public static class OperationsOriginDetails
         }
         if (patch.ContainsKey("volumeValue") || patch.ContainsKey("volumeUnit")) NormalizeSharedVolume(details);
         if ((profile.Code is "FCL" or "FTL") && patch.ContainsKey("equipment") && details["equipmentUnits"] is JsonArray equipment)
-        {
-            var weight = EquipmentTotal(equipment, "weightValue", "weightUnit", "KG", "LB", 0.45359237m);
-            var volume = EquipmentTotal(equipment, "volumeValue", "volumeUnit", "CBM", "CFT", 0.028316846592m);
-            var previous = ReadShared(opening)["equipmentUnits"] as JsonArray;
-            if (profile.Code == "FCL" && patch.ContainsKey("equipment"))
-            {
-                // A legacy aggregate is not a physical allocation. Preserve it until
-                // the operator records complete per-container counts and descriptions.
-                var packages = EquipmentPackages(equipment);
-                if (packages.HasValue) details["packageCount"] = packages.Value;
-                else if (EquipmentPackages(previous).HasValue) details["packageCount"] = null;
-                var description = EquipmentDescription(equipment);
-                if (description is not null) details["cargoDescription"] = description;
-                else if (EquipmentDescription(previous) is not null) details["cargoDescription"] = null;
-            }
-            if (weight is > 0m)
-                OperationsCargoMeasurements.ConfirmWeight(details, weight.Value, "KG");
-            else if (patch.ContainsKey("equipment") && EquipmentTotal(previous, "weightValue", "weightUnit", "KG", "LB", 0.45359237m) is > 0m)
-                foreach (var field in new[] { "actualWeightValue", "actualWeightUnit", "actualWeightKg" }) details[field] = null;
-            if (volume is > 0m)
-            {
-                details["volumeValue"] = volume.Value;
-                details["volumeUnit"] = "CBM";
-                details["volumeCbm"] = volume.Value;
-            }
-            else if (patch.ContainsKey("equipment") && EquipmentTotal(previous, "volumeValue", "volumeUnit", "CBM", "CFT", 0.028316846592m) is > 0m)
-                foreach (var field in new[] { "volumeValue", "volumeUnit", "volumeCbm" }) details[field] = null;
-        }
+            RecalculateEquipmentTotals(details, equipment, ReadShared(opening)["equipmentUnits"] as JsonArray, profile.Code == "FCL");
         // Only commit the complete validated patch; rejected patches leave the case untouched.
         opening.Clear();
         foreach (var (key, value) in details) opening[key] = value?.DeepClone();
@@ -287,6 +260,42 @@ public static class OperationsOriginDetails
             total += (int)count;
         }
         return total;
+    }
+
+    public static bool TryEquipmentMeasurements(Dictionary<string, string> fields, out JsonObject measurements)
+    {
+        measurements = new JsonObject();
+        if (fields.Keys.Any(key => key is not ("weightValue" or "weightUnit" or "volumeValue" or "volumeUnit" or
+                "packageCount" or "packageType" or "cargoDescription")) ||
+            !TryEquipment(JsonSerializer.SerializeToElement(new[] { fields }), false, out var rows))
+            return false;
+        measurements = rows![0]!.AsObject();
+        return true;
+    }
+
+    public static void RecalculateEquipmentTotals(JsonObject opening, JsonArray units, JsonArray? previous, bool cargo = true)
+    {
+        var weight = EquipmentTotal(units, "weightValue", "weightUnit", "KG", "LB", 0.45359237m);
+        if (weight is > 0m)
+            OperationsCargoMeasurements.ConfirmWeight(opening, weight.Value, "KG");
+        else if (EquipmentTotal(previous, "weightValue", "weightUnit", "KG", "LB", 0.45359237m) is > 0m)
+            foreach (var field in new[] { "actualWeightValue", "actualWeightUnit", "actualWeightKg" }) opening[field] = null;
+
+        var volume = EquipmentTotal(units, "volumeValue", "volumeUnit", "CBM", "CFT", 0.028316846592m);
+        if (volume is > 0m)
+        {
+            opening["volumeValue"] = volume.Value;
+            opening["volumeUnit"] = "CBM";
+            opening["volumeCbm"] = volume.Value;
+        }
+        else if (EquipmentTotal(previous, "volumeValue", "volumeUnit", "CBM", "CFT", 0.028316846592m) is > 0m)
+            foreach (var field in new[] { "volumeValue", "volumeUnit", "volumeCbm" }) opening[field] = null;
+
+        if (!cargo) return;
+        if (EquipmentPackages(units) is int packages) opening["packageCount"] = packages;
+        else if (EquipmentPackages(previous).HasValue) opening["packageCount"] = null;
+        if (EquipmentDescription(units) is string description) opening["cargoDescription"] = description;
+        else if (EquipmentDescription(previous) is not null) opening["cargoDescription"] = null;
     }
 
     private static decimal? EquipmentTotal(JsonArray? units, string valueKey, string unitKey, string baseUnit, string alternativeUnit, decimal factor)

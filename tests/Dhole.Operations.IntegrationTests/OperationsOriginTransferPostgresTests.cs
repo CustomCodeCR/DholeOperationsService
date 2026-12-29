@@ -578,7 +578,7 @@ public sealed class OperationsOriginTransferPostgresTests
         await using (var verify = Db())
         {
             Assert.AreEqual("IN_PROGRESS", await verify.CaseStages.Where(x => x.Id == origin.Id).Select(x => x.Status).SingleAsync());
-            Assert.IsFalse(await verify.CaseTasks.AnyAsync(x => x.CaseStageId == origin.Id && x.RuleCode == "ORIGIN_DEPARTURE"));
+            Assert.IsFalse(await verify.CaseTasks.AnyAsync(x => x.CaseStageId == origin.Id && x.RuleCode == "ORIGIN_DEPARTURE" && x.IsBlocking));
             Assert.IsTrue(await verify.OriginProgress.AnyAsync(x => x.CaseStageId == origin.Id && x.ActualDepartureAtUtc != null));
             if (mode == "AIR")
             {

@@ -26,7 +26,7 @@ public static class OperationsChecklistSynchronizer
             s.Status != "SKIPPED" && s.Status != "CANCELLED").ToArrayAsync(ct);
         var stages = allStages.Where(s => s.TeamId.HasValue || s.DepartmentCode is "DOCUMENTACION" or "APERTURAS" ||
             OperationsItineraryPolicy.DestinationCountry(s.DepartmentCode) != null).ToArray();
-        var routingStages = await db.RoutingExecutionStages.AsNoTracking().Where(s => s.CaseId == caseId).ToArrayAsync(ct);
+        var routingStages = await db.RoutingExecutionStages.Where(s => s.CaseId == caseId).ToArrayAsync(ct);
         var routedStageIds = routingStages.Select(s => s.Id).ToHashSet();
         var routedOwners = routingStages.Where(s => OperationsStageChecklistPolicy.IsActive(s.Status));
         if (allowHandoff && await OperationsRoutingExecutionStore.HasPlanAsync(db, caseId, ct)) allowHandoff = false;
@@ -94,6 +94,28 @@ public static class OperationsChecklistSynchronizer
         var teamNames = await db.Teams.AsNoTracking().Where(t => t.CompanyId == operation.CompanyId).ToDictionaryAsync(t => t.Id, t => t.Name, ct);
         var documents = await db.Documents.AsNoTracking().Where(d => d.Status != "REMOVED" && (d.CaseId == caseId || db.DocumentCaseLinks.Any(l => l.DocumentId == d.Id && l.CaseId == caseId && l.Case.CompanyId == d.Case.CompanyId)) &&
             d.AccessClass == OperationsDocumentPolicy.Operational).ToArrayAsync(ct);
+        if (!documentationOnly && OperationsFtlChecklistPolicy.Applies(operation.ModalityCode, opening))
+            foreach (var stage in routingStages.Where(s => s.DepartmentCode == "COORDINACION_ORIGEN" &&
+                s.Status is "PENDING" or "READY" or "IN_PROGRESS"))
+            {
+                var plan = JsonSerializer.Deserialize<DynamicRoutingStage>(stage.PlanJson);
+                if (plan?.Transport != "ROAD" || plan.Shipment is not ("FTL" or "LTL")) continue;
+                var rules = OperationsChecklistPolicy.Rules(stage.DepartmentCode, plan.Shipment, plan.Country,
+                    opening.ToJsonString(), serviceRows, operation.OriginCountryCode, [plan.Transport], plan.TeamName);
+                var recovered = rules.Where(r => OperationsChecklistPolicy.IsRecoveredOriginRule(r.Code) &&
+                    r.Code != "ORIGIN_2027_HANDOVER").ToDictionary(r => r.Code);
+                var checks = JsonSerializer.Deserialize<RoutingExecutionCheck[]>(stage.ChecklistJson) ?? [];
+                var next = checks.Where(c => !OperationsChecklistPolicy.IsRecoveredOriginRule(c.Code) ||
+                        c.CompletedBy.HasValue || recovered.ContainsKey(c.Code))
+                    .Select(c => OperationsChecklistPolicy.IsRecoveredOriginRule(c.Code) ? c with { Blocking = false } : c)
+                    .Concat(recovered.Values.Where(r => !checks.Any(c => c.Code == r.Code))
+                        .Select(r => new RoutingExecutionCheck(r.Code, r.Title, false, false, r.Code == "ORIGIN_DEPARTURE")))
+                    .ToArray();
+                if (next.SequenceEqual(checks)) continue;
+                stage.ChecklistJson = JsonSerializer.Serialize(next);
+                stage.Version++;
+                changed = true;
+            }
         foreach (var stage in stages.Where(s => !documentationOnly || s.DepartmentCode == "DOCUMENTACION"))
         {
             var rules = OperationsChecklistPolicy.Rules(stage.DepartmentCode,operation.ModalityCode,operation.DestinationCountryCode,operation.OpeningDataJson,serviceRows,operation.OriginCountryCode,OperationsPanamaHandoffPolicy.ChecklistTransports(stage.DepartmentCode, itinerary), stage.TeamId is Guid owner && teamNames.TryGetValue(owner, out var teamName) ? teamName : null);
@@ -130,7 +152,7 @@ public static class OperationsChecklistSynchronizer
                 }
                 // If the underlying condition disappears, cancel only untouched generated activities.
                 // Do not silently remove completed work or a user-edited activity.
-                foreach (var task in tasks.Where(t => t.CaseStageId == stage.Id && t.RuleCode != null && (stage.DepartmentCode == "COORDINACION_ORIGEN" && t.CreatedBy == Guid.Empty && t.Status is ("PENDING" or "IN_PROGRESS" or "COMPLETED") ||
+                foreach (var task in tasks.Where(t => t.CaseStageId == stage.Id && t.RuleCode != null && (stage.DepartmentCode == "COORDINACION_ORIGEN" && t.CreatedBy == Guid.Empty && t.Status is ("PENDING" or "IN_PROGRESS") ||
                     (OperationsDestinationCommonPolicy.IsRule(t.RuleCode) || stage.DepartmentCode == "TRANSITO") && t.CreatedBy == Guid.Empty && t.Status is ("PENDING" or "IN_PROGRESS") || t.Status == "PENDING" && t.Version == 1) &&
                     !rules.Any(r => r.Code == t.RuleCode)).ToArray())
                 {
@@ -203,7 +225,8 @@ public static class OperationsChecklistSynchronizer
                     {
                         task.Status = "COMPLETED"; task.CompletedBy = null; task.CompletedAtUtc = now; task.CompletionSource = "AUTOMATIC";
                     }
-                    else if (!valid && task.Status == "COMPLETED")
+                    else if (!valid && task.Status == "COMPLETED" && (!OperationsChecklistPolicy.IsRecoveredOriginRule(task.RuleCode) ||
+                        task.CompletionSource == "AUTOMATIC"))
                     {
                         task.Status = "PENDING"; task.CompletedBy = null; task.CompletedAtUtc = null; task.CompletionSource = null;
                     }
@@ -378,7 +401,7 @@ public static class OperationsChecklistSynchronizer
                     }
                     var valid = maritimeOrigin ? OperationsMaritimeChecklistPolicy.CurrentFacts(task.RuleCode, operation.ModalityCode, opening, now, shippingOrder, departed, prealertRegistered, transferred) : task.RuleCode switch
                     {
-                        "ORIGIN_DEPARTURE" => departed && (!roadOrigin || OperationsFtlChecklistPolicy.DepartureReady(opening)),
+                        "ORIGIN_DEPARTURE" => departed && (!roadOrigin || OperationsFtlChecklistPolicy.DepartureCommandReady(operation.ModalityCode, opening)),
                         "ORIGIN_2027_PREALERT" => prealertRegistered,
                         "ORIGIN_2027_HANDOVER" => transferred,
                         _ => roadOrigin && OperationsFtlChecklistPolicy.CurrentFacts(task.RuleCode, opening, stageDocuments)
@@ -390,7 +413,8 @@ public static class OperationsChecklistSynchronizer
                         OperationsAuditWriter.Case(db, caseId, stage.Id, Guid.Empty, "operations.checklist.automatically-completed", null,
                             new { task.Id, task.RuleCode, source = factsSource });
                     }
-                    else if (!valid && task.Status == "COMPLETED")
+                    else if (!valid && task.Status == "COMPLETED" && (!OperationsChecklistPolicy.IsRecoveredOriginRule(task.RuleCode) ||
+                        task.CompletionSource == "AUTOMATIC"))
                     {
                         task.Status = "PENDING"; task.CompletedBy = null; task.CompletedAtUtc = null; task.CompletionSource = null;
                         task.Version++; task.UpdatedAtUtc = now; changed = true;
@@ -402,7 +426,7 @@ public static class OperationsChecklistSynchronizer
                 var originTasks = tasks.Where(t => t.CaseStageId == stage.Id && (t.OwnerTeamId == null || t.OwnerTeamId == stage.TeamId) || t.CaseStageId == null && t.OwnerTeamId == stage.TeamId).ToArray();
                 if (allowHandoff && (!airOrigin || allowAirHandoff) && departed && prealertRegistered && !transferred && stage.Status is ("READY" or "IN_PROGRESS") && departureActor is Guid actor && actor != Guid.Empty &&
                     OperationsFclChecklistPolicy.HandoffReady(rules, originTasks) &&
-                    (!roadOrigin || rules.All(r => OperationsFtlChecklistPolicy.CurrentFacts(r.Code, opening, stageDocuments))) &&
+                    (!roadOrigin || rules.Where(r => OperationsChecklistPolicy.IsBlockingRule(r.Code)).All(r => OperationsFtlChecklistPolicy.CurrentFacts(r.Code, opening, stageDocuments))) &&
                     (!airOrigin || rules.All(r => OperationsAirChecklistPolicy.CurrentFacts(r.Code, opening, documents, serviceRows))))
                 {
                     if (await OperationsTransitCommercialGate.BlockerAsync(db, operation,
@@ -479,7 +503,8 @@ public static class OperationsChecklistSynchronizer
             }
             if (stage.Status != "COMPLETED" && OperationsFtlChecklistPolicy.Applies(operation.ModalityCode, opening))
                 foreach (var row in tasks.Where(t => t.CaseStageId == stage.Id && t.Status == "COMPLETED" &&
-                    rules.Any(r => r.Code == t.RuleCode) && !OperationsFtlChecklistPolicy.CurrentFacts(t.RuleCode, opening, stageDocuments)))
+                    rules.Any(r => r.Code == t.RuleCode) && (!OperationsChecklistPolicy.IsRecoveredOriginRule(t.RuleCode) || t.CompletionSource == "AUTOMATIC") &&
+                    !OperationsFtlChecklistPolicy.CurrentFacts(t.RuleCode, opening, stageDocuments)))
                 {
                     row.Status = "PENDING"; row.CompletedBy = null; row.CompletedAtUtc = null; row.CompletionSource = null;
                     row.Version++; row.UpdatedAtUtc = DateTimeOffset.UtcNow; changed = true;
@@ -514,7 +539,7 @@ public static class OperationsChecklistSynchronizer
                 if (task.AutomaticTrigger == OperationsChecklistPolicy.Weight && OperationsCargoMeasurements.Positive(opening["actualWeightKg"]) is null) continue;
                 if (task.AutomaticTrigger == OperationsChecklistPolicy.Planning &&
                     OperationsOriginTransitDuration.Calculate(opening["etm"]?.ToString(),opening["eta"]?.ToString()).State != "CALCULATED") continue;
-                if (task.AutomaticTrigger == OperationsChecklistPolicy.Departure && OperationsFtlChecklistPolicy.Applies(operation.ModalityCode, opening) && !OperationsFtlChecklistPolicy.DepartureReady(opening)) continue;
+                if (task.AutomaticTrigger == OperationsChecklistPolicy.Departure && OperationsFtlChecklistPolicy.Applies(operation.ModalityCode, opening) && !OperationsFtlChecklistPolicy.DepartureCommandReady(operation.ModalityCode, opening)) continue;
                 if (task.AutomaticTrigger == OperationsChecklistPolicy.Departure &&
                     !await db.OriginProgress.AnyAsync(p => p.CaseStageId == stage.Id && p.ActualDepartureAtUtc != null && (p.EvidenceStorageFileId != null || p.DepartureSource == "MANUAL_DATE"),ct)) continue;
                 var source = evidence.FirstOrDefault(a => a.CaseStageId == stage.Id &&
