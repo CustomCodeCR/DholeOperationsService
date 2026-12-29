@@ -363,7 +363,8 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
         if (await db.InboxMessages.AnyAsync(x => x.ConsumerService == "operations-pricing-quote" && x.EventId == eventId, ct))
         { await tx.CommitAsync(ct); return; }
         var link = await db.CaseQuoteLinks.SingleAsync(x => x.Id == requestId && x.CaseId == caseId && x.QuoteOptionId == rateId, ct);
-        if (link.Status is "PENDING_LINK" or "PENDING_REPLACEMENT" or "PENDING_OPERATIONAL" or "PENDING_OPERATIONAL_UNLINK")
+        if (link.Status is "PENDING_LINK" or "PENDING_REPLACEMENT" or "PENDING_OPERATIONAL" or "PENDING_OPERATIONAL_UNLINK" or
+            "PENDING_ACCEPTED_LINK" or "PENDING_INDIVIDUAL_UNLINK")
         {
             var operation = await db.Cases.SingleAsync(x => x.Id == caseId, ct);
             link.Status = "LINK_REJECTED";
@@ -396,12 +397,18 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
         var optionKey = "accepted-quote-option:" + rateId.ToString("N");
         await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({optionKey}, 0));", ct);
+        var caseKey = "operations-quote-link:" + caseId.ToString("N");
+        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({caseKey}, 0));", ct);
         if (await db.InboxMessages.AnyAsync(x => x.ConsumerService == "operations-pricing-quote" && x.EventId == eventId, ct))
         { await tx.CommitAsync(ct); return; }
         var link = await db.CaseQuoteLinks.SingleAsync(x => x.Id == requestId && x.CaseId == caseId && x.QuoteOptionId == rateId, ct);
         if (link.Status == "PENDING_REPLACEMENT")
             await OperationsQuoteReservationReplacement.ConfirmAsync(db, link, ct);
-        if (link.Status is "PENDING_OPERATIONAL" or "PENDING_OPERATIONAL_UNLINK")
+        var individual = unlink && link.Status == "PENDING_INDIVIDUAL_UNLINK" &&
+            root.TryGetProperty("individual", out var kind) && kind.ValueKind == JsonValueKind.True;
+        if (individual)
+            await OperationsQuoteReservationReplacement.ConfirmOperationalAsync(db, link, true, ct, individual: true);
+        else if (link.Status is "PENDING_OPERATIONAL" or "PENDING_OPERATIONAL_UNLINK")
             await OperationsQuoteReservationReplacement.ConfirmOperationalAsync(db, link, unlink, ct);
         var eventName = unlink ? "pricing.quote-link.unlinked.v1" : "pricing.quote-link.reserved.v1";
         var receipt = new InboxMessage {
@@ -414,7 +421,7 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
         await db.SaveChangesAsync(ct);
         var target = await db.Cases.AsNoTracking().SingleAsync(c => c.Id == caseId, ct);
         await OperationsQuoteBindingSnapshot.EnqueueAsync(db, rateId, target.CompanyId,
-            target.AccountId, link.LinkedBy, 1, false, ct);
+            target.AccountId, link.LinkedBy, 1, false, ct, individual: individual);
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
     }

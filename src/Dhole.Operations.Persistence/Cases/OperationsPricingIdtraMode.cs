@@ -13,9 +13,14 @@ public static class OperationsPricingIdtraMode
         var code => code
     };
 
-    public static string ForCase(OperationsCase operation) =>
-        Canonical(OperationsOriginTransport.ComparableShipment(operation.ModalityCode,
-            OperationsCargoMeasurements.Parse(operation.OpeningDataJson)["transportType"]?.ToString()) ?? "");
+    public static string ForCase(OperationsCase operation)
+    {
+        var transport = OperationsCargoMeasurements.Parse(operation.OpeningDataJson)["transportType"]?.ToString();
+        var shipment = OperationsOriginTransport.ComparableShipment(operation.ModalityCode, transport) ?? "";
+        var transportCode = OperationsOriginTransport.Normalize(transport, shipment);
+        return transportCode == "MULTIMODAL" ? transportCode :
+            OperationsOriginTransport.IsValid(transportCode, shipment) ? shipment : "";
+    }
 
     public static IQueryable<OperationsCase> Filter(IQueryable<OperationsCase> cases, string mode)
     {
