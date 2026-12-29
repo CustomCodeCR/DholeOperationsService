@@ -1,3 +1,7 @@
+## [1.45.28] - 2026-12-29
+
+- Persiste y reconcilia el checklist operativo con los datos actuales de cada etapa y furgón. Registra el motivo de las actividades terrestres pendientes.
+
 ## [1.45.27] - 2026-12-29
 
 - Distingue fallos de autorización, comunicación, timeout y contrato del resolver de ubicaciones al evaluar Aperturas.

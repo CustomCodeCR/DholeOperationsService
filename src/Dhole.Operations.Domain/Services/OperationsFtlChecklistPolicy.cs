@@ -46,14 +46,49 @@ public static class OperationsFtlChecklistPolicy
         Present(data["roadCarrierReference"]) && Date(data["plannedPickupDate"]) &&
         (Address(data, "pickupAddress", "pickupLocations") || (!PickupContracted(data) && Present(data["pol"])));
 
-    public static bool EquipmentReady(JsonObject data)
+    private static IEnumerable<string> EquipmentIssues(JsonObject data, bool measurements)
     {
-        if (OperationsOriginDetails.ExpectedEquipmentCount(data) is not int count ||
-            data["equipmentUnits"] is not JsonArray units || units.Count != count ||
-            data["equipment"] is not JsonArray groups || !groups.All(g => g is JsonObject row && Id(row["equipmentCatalogId"]))) return false;
-        var refs = units.Select(row => row is JsonObject unit ? Text(unit["containerNumber"]) : "").ToArray();
-        return refs.All(r => r.Length > 0) && refs.Distinct(StringComparer.OrdinalIgnoreCase).Count() == count;
+        var equipment = OperationsCargoDetail.EquipmentFor(Guid.Empty, data);
+        if (equipment.Length == 0)
+            yield return "Registrar los furgones de la operación";
+        var planned = OperationsOriginDetails.ExpectedEquipmentCount(data);
+        if (planned.HasValue && (data["equipmentUnits"] as JsonArray)?.Count != planned)
+            yield return $"Registrar los {planned} furgones planificados";
+        var units = data["equipmentUnits"] as JsonArray;
+        var references = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in equipment)
+        {
+            var reference = item.Number?.Trim();
+            var label = string.IsNullOrWhiteSpace(reference) ? $"Furgón {item.Position + 1}" : reference;
+            if (measurements)
+            {
+                var row = units is not null && item.Position < units.Count ? units[item.Position] as JsonObject : null;
+                JsonNode? Measurement(string key, JsonNode? historical) =>
+                    row?.ContainsKey(key) == true ? row[key] :
+                    equipment.Length == 1 && !item.CargoReconciled ? historical : null;
+                var weight = Measurement("weightValue", data["actualWeightKg"]);
+                var weightUnit = Measurement("weightUnit", JsonValue.Create("KG"));
+                if (!Positive(weight) || Text(weightUnit) is not ("KG" or "LB"))
+                    yield return $"{label}: registrar peso positivo (KG o LB)";
+                if (!Positive(Measurement("volumeValue", data["volumeValue"])) ||
+                    Text(Measurement("volumeUnit", data["volumeUnit"])) is not ("CBM" or "CFT"))
+                    yield return $"{label}: registrar volumen positivo (CBM o CFT)";
+                if (!Count(Measurement("packageCount", data["packageCount"])))
+                    yield return $"{label}: registrar cantidad de bultos";
+                if (item.Imo == true && !Present(Measurement("cargoDescription", data["cargoDescription"])))
+                    yield return $"{label}: registrar descripción de la mercancía peligrosa";
+                continue;
+            }
+            if ((!item.CatalogId.HasValue || item.CatalogId == Guid.Empty) && string.IsNullOrWhiteSpace(item.Type))
+                yield return $"{label}: registrar tipo de equipo";
+            if (string.IsNullOrWhiteSpace(reference)) yield return $"{label}: registrar referencia";
+            else if (!references.Add(reference)) yield return $"{label}: la referencia está duplicada";
+            if (string.IsNullOrWhiteSpace(item.Seal)) yield return $"{label}: registrar marchamo";
+            if (!PastDate(JsonValue.Create(item.LoadedDate))) yield return $"{label}: registrar fecha real de cargue";
+        }
     }
+
+    public static bool EquipmentReady(JsonObject data) => !EquipmentIssues(data, false).Any();
 
     private static bool IsLtl(JsonObject data) => Text(data["shipmentType"]).Equals("LTL", StringComparison.OrdinalIgnoreCase);
     private static bool Boolean(JsonNode? node) => node is JsonValue value && value.TryGetValue<bool>(out _);
@@ -75,13 +110,8 @@ public static class OperationsFtlChecklistPolicy
             (Text(data["volumeUnit"]) is "CBM" or "CFT") && Count(data["packageCount"]) &&
             Present(data["cargoDescription"]) && Boolean(data["stackable"]) && Boolean(data["isImo"]);
     }
-    public static bool MeasurementsReady(JsonObject data) => IsLtl(data) ? LtlMeasurementsReady(data) : EquipmentReady(data) &&
-        data["equipmentUnits"] is JsonArray units && units.All(u => u is JsonObject row &&
-            Positive(row["weightValue"]) && (Text(row["weightUnit"]) is "KG" or "LB") &&
-            Positive(row["volumeValue"]) && (Text(row["volumeUnit"]) is "CBM" or "CFT") &&
-            int.TryParse(Text(row["packageCount"]), out var packages) && packages > 0 &&
-            Present(row["cargoDescription"]) &&
-            (Text(row["dangerousGoods"]) is "true" or "false") && (Text(row["overweight"]) is "true" or "false"));
+    public static bool MeasurementsReady(JsonObject data) => IsLtl(data)
+        ? LtlMeasurementsReady(data) : !EquipmentIssues(data, true).Any();
 
     public static bool DepartureReady(JsonObject data) =>
         IsLtl(data) ? ConsolidationReady(data) : Date(data["actualLoadingDate"]);
@@ -114,6 +144,50 @@ public static class OperationsFtlChecklistPolicy
 
     public static bool AutomaticOnly(string? code) => code is "ORIGIN_2027_PREALERT" or "ORIGIN_2027_HANDOVER" || CoordinationAutomatic(code);
 
+    private static IEnumerable<string> LoadingIssues(JsonObject data)
+    {
+        if (IsLtl(data)) yield break;
+        var equipment = OperationsCargoDetail.EquipmentFor(Guid.Empty, data);
+        if (equipment.Length == 0 && !PastDate(data["actualLoadingDate"]))
+            yield return "Registrar la fecha real de cargue";
+        foreach (var item in equipment.Where(e => !PastDate(JsonValue.Create(e.LoadedDate))))
+            yield return $"{(string.IsNullOrWhiteSpace(item.Number) ? $"Furgón {item.Position + 1}" : item.Number)}: registrar fecha real de cargue";
+    }
+
+    public static string[] MissingFacts(string? code, JsonObject data, IReadOnlyCollection<OperationsDocument> docs,
+        bool departed, bool prealertRegistered = false)
+    {
+        bool HasTransportReference() => Present(data["roadWaybillNumber"]) || Present(data["cartaPorteReference"]) ||
+            Present(data["proNumber"]) || DocumentReady(docs, "ROAD_WAYBILL");
+        return code switch
+        {
+            "EQUIPMENT" => EquipmentIssues(data, false).ToArray(),
+            "ORIGIN_2027_TER_04" when !IsLtl(data) => EquipmentIssues(data, true).ToArray(),
+            "ORIGIN_2027_TER_07" => PastDate(data["roadDocumentsSentDate"]) ? [] :
+                ["Registrar la fecha real de envío de documentos e instrucciones"],
+            "ORIGIN_2027_TER_08" => new[]
+            {
+                PastDate(data["roadBorderDate"]) ? null : "Registrar la fecha de coordinación documental fronteriza",
+                !ExportCoordinationRequired(data) || PastDate(data["roadExportConfirmedDate"]) ? null : "Registrar la fecha de confirmación de gestión de exportación",
+                HasTransportReference() ? null : "Registrar la referencia del documento de transporte terrestre",
+                Present(data["invoiceReference"]) || DocumentReady(docs, "COMMERCIAL_INVOICE") ? null : "Registrar la referencia de la factura"
+            }.OfType<string>().ToArray(),
+            "ORIGIN_DEPARTURE" => LoadingIssues(data)
+                .Concat(departed ? [] : new[] { "Confirmar la fecha real de salida" }).ToArray(),
+            "ORIGIN_2027_PREALERT" => prealertRegistered ? [] : ["Registrar el envío de la prealerta"],
+            _ => CurrentFacts(code, data, docs) ? [] : code switch
+            {
+                "ORIGIN_2027_TER_01" => ["Completar origen, destino y direcciones contratadas, y confirmar la ruta"],
+                "ORIGIN_2027_ROAD_CARRIER" => ["Completar transportista, referencia y fecha de reserva, y confirmar capacidad"],
+                "ORIGIN_2027_TER_03" => ["Completar transportista, fecha y lugar de recolección"],
+                "ORIGIN_2027_TER_04" => ["Completar peso, volumen, bultos, descripción, estibabilidad y condición IMO"],
+                "ORIGIN_2027_STACKABILITY" => ["Registrar la estibabilidad"],
+                "ORIGIN_2027_CUTOFF" => ["Registrar una fecha límite de carga o documentos"],
+                _ => ["Completar los datos aplicables de recepción en bodega y consolidación"]
+            }
+        };
+    }
+
     public static bool CurrentFacts(string? code, JsonObject data, IReadOnlyCollection<OperationsDocument> docs) => code switch
     {
         "ORIGIN_2027_CUTOFF" => OperationsOriginDetails.HasCargoCutoff(data) || OperationsOriginDetails.ValidCutoffInstant(Text(data["cutoffSiAt"])) || OperationsOriginDetails.ValidCutoffInstant(Text(data["sharedScheduleDocumentCutoffAt"])),
@@ -126,10 +200,7 @@ public static class OperationsFtlChecklistPolicy
         "ORIGIN_2027_WAREHOUSE" => Id(data["warehouseId"]) && Date(data["warehouseEntryDate"]) &&
             Count(data["warehouseReceivedPackageCount"]),
         "ORIGIN_2027_STACKABILITY" => Boolean(data["stackable"]),
-        "ORIGIN_2027_TER_08" => PastDate(data["roadBorderDate"]) && (!ExportCoordinationRequired(data) || PastDate(data["roadExportConfirmedDate"])),
-        "ORIGIN_2027_TER_07" => PastDate(data["roadDocumentsSentDate"]) && Present(data["roadWaybillNumber"]) && Present(data["invoiceReference"]) &&
-            DocumentReady(docs, "ROAD_WAYBILL") && DocumentReady(docs, "COMMERCIAL_INVOICE") && DocumentReady(docs, "PACKING_LIST") &&
-            (!IsLtl(data) || (Present(data["warehouseReceiptReference"]) && DocumentReady(docs, "WAREHOUSE_RECEIPT"))),
+        "ORIGIN_2027_TER_08" or "ORIGIN_2027_TER_07" => MissingFacts(code, data, docs, false).Length == 0,
         "ORIGIN_DEPARTURE" => DepartureReady(data),
         "DESTINATION_FTL_TER_12" => DocumentReady(docs, "PROOF_OF_DELIVERY"),
         _ => true
