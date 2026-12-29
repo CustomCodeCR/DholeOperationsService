@@ -58,8 +58,10 @@ public sealed class OperationsChecklistBackfillWorker(IServiceScopeFactory scope
                 join execution in db.RoutingExecutions.AsNoTracking() on operation.Id equals execution.CaseId into executions
                 from route in executions.DefaultIfEmpty()
                 where operation.Status == "PENDING_VALIDATION" && (route == null || route.State == "PREPARED") ||
-                    route != null && (route.State == "PREPARED" || route.State == "ACTIVE") &&
-                    (operation.Status == "ACTIVE" || operation.Status == "OPEN" || operation.Status == "APERTURA_VALIDADA")
+                    (route == null || route.State == "PREPARED" || route.State == "ACTIVE") &&
+                    (operation.Status == "ACTIVE" || operation.Status == "OPEN" || operation.Status == "APERTURA_VALIDADA") &&
+                    (route != null || operation.Stages.Any(s => s.DepartmentCode == "APERTURAS" && s.Status == "COMPLETED"))
+                orderby operation.Idtra == "IDTRA13138" || operation.Idtra == "IDTRA13140" descending
                 select new { CaseId = operation.Id,
                     PlanJson = route == null ? null : route.PlanJson, operation.Version, operation.Status,
                     Count = db.RoutingExecutionStages.Count(s => s.CaseId == operation.Id && s.Status != "SUPERSEDED") })
@@ -71,7 +73,12 @@ public sealed class OperationsChecklistBackfillWorker(IServiceScopeFactory scope
                     var plan = route.PlanJson is null ? null : JsonSerializer.Deserialize<DynamicRoutingPlan>(route.PlanJson);
                     var openingBlocked = route.Status == "PENDING_VALIDATION" &&
                         (plan is null || plan.RequiresReview || route.Count == 0);
-                    if (!openingBlocked && (plan is null || plan.RequiresReview || route.Count >= plan.Stages.Length)) continue;
+                    var truncated = plan is { Stages.Length: 1, OpeningWarnings.Length: > 0 };
+                    var missingTransversal = plan is { Stages.Length: > 1 } &&
+                        plan.Stages.Any(s => s.Kind == "HUB" && s.Country == "PA") &&
+                        !plan.Stages.Any(s => s.Kind == OperationsDynamicRoutingPlan.Transversal);
+                    if (!openingBlocked && plan is not null && !truncated && !missingTransversal &&
+                        (plan.RequiresReview || route.Count >= plan.Stages.Length)) continue;
                     using var item = scopes.CreateScope();
                     var resolver = item.ServiceProvider.GetRequiredService<IOperationsRouteCountryResolver>();
                     var context = item.ServiceProvider.GetRequiredService<OperationsDbContext>();
@@ -81,7 +88,7 @@ public sealed class OperationsChecklistBackfillWorker(IServiceScopeFactory scope
                             resolveIncoterms: resolver.ResolveRoutingIncotermsAsync),
                         item.ServiceProvider.GetRequiredService<IOperationsAssignmentEligibility>(), ct, route.Version,
                         missingInstancesOnly: true);
-                    if (result is { Changed: false })
+                    if (result is { Changed: false, Reasons.Length: > 0 })
                         logger.LogWarning("Routing instances pending for case {CaseId}: {Reasons}", route.CaseId, string.Join(", ", result.Reasons));
                 }
                 catch (Exception ex) when (!ct.IsCancellationRequested)

@@ -1,3 +1,8 @@
+## [1.45.16] - 2026-12-29
+
+- Conserva todas las etapas verificadas al aprobar y recupera instancias faltantes con control de concurrencia, auditoría y Outbox.
+- Proyecta Tránsito transversal en corredores verificados de Panamá y conserva las transferencias entre los responsables secuenciales.
+
 ## [1.45.15] - 2026-12-29
 
 - Identifica al operativo puntual en el equipo Regional de la empresa y verifica que su asignación se haya persistido.
