@@ -72,6 +72,31 @@ public static class OperationsRoutingExecutionEndpoints
         catch (DbUpdateException e) when(e.InnerException is PostgresException p && p.SqlState is "23505" or "40001" or "40P01")
         { return Results.Conflict(new {code="OPERATIONS_CASE_VERSION_CONFLICT"}); }
     }
+    internal sealed record NavigationStage(OperationsRoutingExecutionStage Stage, bool CanReadWorkspace, bool CanEdit)
+    {
+        public string Tab => Stage.Kind switch
+        {
+            "ORIGIN" => "COORDINACION_ORIGEN",
+            "DESTINATION" or "HUB" => "DESTINO",
+            _ => "TRANSITO"
+        };
+    }
+
+    internal static async Task<NavigationStage[]> ReadNavigationAsync(Guid caseId, OperationsDbContext db,
+        OperationsCaseAccess access, HttpContext http, CancellationToken ct)
+    {
+        var result = new List<NavigationStage>();
+        var stages = await db.RoutingExecutionStages.AsNoTracking().Where(s => s.CaseId == caseId &&
+            s.Status != "SUPERSEDED" && s.Status != "SKIPPED").OrderBy(s => s.Sequence).ToArrayAsync(ct);
+        foreach (var stage in stages)
+        {
+            var canRead = await access.CanAccessRoutingStageAsync(stage, http.User, false, ct);
+            if (!canRead && !await access.CanAccessRoutingStageAsync(stage, http.User, false, ct, navigationOnly: true)) continue;
+            result.Add(new(stage, canRead, canRead && await access.CanAccessRoutingStageAsync(stage, http.User, true, ct)));
+        }
+        return result.ToArray();
+    }
+
     internal static void Map(IEndpointRouteBuilder api)
     {
         api.MapGet("/cases/{id:guid}/routing-execution",async (Guid id,HttpContext http,OperationsDbContext db,OperationsCaseAccess access,CancellationToken ct)=>
@@ -81,20 +106,17 @@ public static class OperationsRoutingExecutionEndpoints
             var route=await db.RoutingExecutions.AsNoTracking().SingleOrDefaultAsync(r=>r.CaseId==id,ct);
             if (operation is null || route is null) return Results.NotFound();
             http.Response.Headers.CacheControl="private, no-store";
-            var stages=await db.RoutingExecutionStages.AsNoTracking().Where(s=>s.CaseId==id && s.Status!="SUPERSEDED").OrderBy(s=>s.Sequence).ToArrayAsync(ct);
+            var stages = await ReadNavigationAsync(id, db, access, http, ct);
             var visible = new List<object>();
             var requiresReview = !await OperationsRoutingExecutionStore.CurrentAsync(db,operation,route,ct);
             OperationsDestinationCommonEndpoints.CaseData? destination = null;
-            foreach (var stage in stages)
+            foreach (var (stage, canReadWorkspace, canEdit) in stages)
             {
-                var canReadWorkspace = await access.CanAccessRoutingStageAsync(stage,http.User,false,ct);
-                if (!canReadWorkspace && !await access.CanAccessRoutingStageAsync(stage,http.User,false,ct,navigationOnly:true)) continue;
                 if (canReadWorkspace && stage.Kind is ("DESTINATION" or "HUB") && stage.Status != "COMPLETED")
                     destination ??= await OperationsDestinationCommonEndpoints.ReadData(db, id, ct);
                 var checks = canReadWorkspace ? await ChecksWithOperationalEvidenceAsync(db, operation, stage, ct) : [];
                 if (canReadWorkspace && destination is not null)
                     checks = WithDestinationChecks(operation, stage, checks, destination);
-                var canEdit = canReadWorkspace && await access.CanAccessRoutingStageAsync(stage,http.User,true,ct);
                 var executable = canEdit && (route.State == "ACTIVE" || stage.Kind == OperationsDynamicRoutingPlan.Transversal && route.State == "COMPLETED") && !requiresReview && stage.TeamId is Guid team &&
                     await OperationsRoutingExecutionStore.TeamsValidAsync(db, operation.CompanyId, [team], ct);
                 var canAssign = executable && await CanAssignAsync(db, stage, http, access, ct);

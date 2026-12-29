@@ -8,7 +8,7 @@ mode="${1:?diagnose or apply}"
 release="$(jq -r .releaseId version.json)"
 regional_only=0
 case "$release" in
-  DH-20261229-OPERATIONS-STAGE-RESOLUTION-74722) destination_only=0; regional_only=1 ;;
+  DH-20261229-OPERATIONS-STAGE-RESOLUTION-74722|DH-20261229-OPERATIONS-INDEPENDENT-STAGES-74723) destination_only=0; regional_only=1 ;;
   DH-20261225-OPERATIONS-P0-RECOVERY-VERIFICATION-73816) destination_only=0 ;;
   DH-20261227-DESTINATION-COMMERCIAL-7467) destination_only=1 ;;
   DH-20261227-OPERATIONS-RECONCILIATION-7468)
