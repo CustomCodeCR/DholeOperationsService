@@ -134,28 +134,27 @@ public static class OperationsOriginProfile
         F("localDeliveryReceiptReference", "DOCUMENTS", "REFERENCE"),
         F("pickupTrackingUpdatedDate", "COORDINATION", "DATE")
     ];
-    private static Profile WithUnitedStates(string mode, bool usTeam, IReadOnlyList<Field> fields)
+    private static Profile WithUnitedStates(string mode, bool usTeam, bool usRoad, IReadOnlyList<Field> fields)
     {
-        if (!usTeam) return new(mode, false, false, fields);
-        var all = fields.Concat(UnitedStates);
-        if (mode is "FCL" or "LCL")
+        var all = usRoad ? fields.Concat(UnitedStates) : fields;
+        if (usRoad && mode is ("FCL" or "LCL"))
             all = all.Append(F("localPickupCarrier", "COORDINATION", "TEXT"));
-        if (mode == "AIR")
+        if (usTeam && mode == "AIR")
             all = all.Concat(Lcl.Where(f => f.Code is "warehouseReceiptReference" or "warehouseReceivedPackageCount" or
                 "warehouseReceptionNotes" or "estimatedWarehouseEntryDate" or "warehouseEntryNumber"));
-        return new(mode, true, false, all.DistinctBy(f => f.Code).ToArray());
+        return new(mode, usTeam || usRoad, false, all.DistinctBy(f => f.Code).ToArray());
     }
 
     // The persisted modality code is the existing Operations taxonomy. Explicit
     // incompatible transport codes and multimodal cases never imply a maritime profile.
     public static Profile Resolve(string? modality, string? transport, bool usTeam, bool caldera,
-        bool airPreviewEnabled = false)
+        bool airPreviewEnabled = false, bool? unitedStatesRoad = null)
     {
         var mode = modality?.Trim().ToUpperInvariant();
-        var transportCode = transport?.Trim().ToUpperInvariant();
-        var maritime = string.IsNullOrEmpty(transportCode) || transportCode is "MARITIME" or "SEA" or "OCEAN";
-        var air = string.IsNullOrEmpty(transportCode) || transportCode is "AIR";
-        if (mode is "FCL" or "LCL" && maritime)
+        var transportCode = OperationsOriginTransport.Normalize(string.IsNullOrWhiteSpace(transport) ? null : transport,
+            string.IsNullOrWhiteSpace(transport) ? mode : null);
+        var usRoad = unitedStatesRoad ?? usTeam;
+        if (mode is "FCL" or "LCL" && transportCode == "MARITIME")
         {
             List<Field> fields = [.. Dates, .. Maritime, .. CommonCargo, .. Parties];
             fields.AddRange(mode == "FCL" ? Fcl : Lcl);
@@ -165,14 +164,14 @@ public static class OperationsOriginProfile
                 // Maritime carrier remains separate from local pickup carrier.
                 fields.Add(F("carrier", "COORDINATION", "PROVIDER"));
             }
-            return WithUnitedStates(mode, usTeam, fields);
+            return WithUnitedStates(mode, usTeam, usRoad, fields);
         }
-        if (mode == "FTL" && (string.IsNullOrEmpty(transportCode) || transportCode is "ROAD" or "LAND" or "TERRESTRE"))
-            return WithUnitedStates("FTL", usTeam, [.. Dates, .. CommonCargo, .. Parties, .. Ftl]);
-        if (mode == "LTL" && (string.IsNullOrEmpty(transportCode) || transportCode is "ROAD" or "LAND" or "TERRESTRE"))
-            return WithUnitedStates("LTL", usTeam, [.. Dates, .. CommonCargo, .. Parties, .. Ltl]);
-        if (mode is "AIR" or "AIRCONSOL" && air)
-            return WithUnitedStates("AIR", usTeam, [.. Dates, .. CommonCargo, .. Parties, .. Air]);
+        if (mode == "FTL" && transportCode == "ROAD")
+            return WithUnitedStates("FTL", usTeam, usRoad, [.. Dates, .. CommonCargo, .. Parties, .. Ftl]);
+        if (mode == "LTL" && transportCode == "ROAD")
+            return WithUnitedStates("LTL", usTeam, usRoad, [.. Dates, .. CommonCargo, .. Parties, .. Ltl]);
+        if (transportCode == "AIR" && mode is ("AIR" or "AIRCONSOL" or "LCL" or "AEREO" or "AÉREO"))
+            return WithUnitedStates("AIR", usTeam, usRoad, [.. Dates, .. CommonCargo, .. Parties, .. Air]);
         return new("UNRESOLVED", usTeam, true, []);
     }
 
