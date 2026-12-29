@@ -111,6 +111,9 @@ public static class OperationsRoutingExecutionStore
     public static (string Department, string Team)? StageCoverage(
         OperationsCase operation, DynamicRoutingPlan plan, DynamicRoutingStage stage)
     {
+        if (stage.Kind is ("DESTINATION" or OperationsDynamicRoutingPlan.Transversal) &&
+            plan.Stages is [{ Kind: "ORIGIN" }, { Kind: OperationsDynamicRoutingPlan.Transversal, LegId: not null }, { Kind: "DESTINATION" }])
+            return null; // The Regional team owns stages in separate functional departments.
         var leg = stage.LegId is Guid legId ? plan.Segments.FirstOrDefault(l => l.Id == legId) : null;
         if (stage.Kind == "ORIGIN") leg = plan.Segments.FirstOrDefault(l => l.FromLocationId == stage.LocationId);
         var from = leg?.FromCountry ?? operation.OriginCountryCode;
@@ -235,7 +238,8 @@ public static class OperationsRoutingExecutionStore
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         await OperationsChecklistSynchronizer.LockAsync(db, caseId, ct);
         var route = await db.RoutingExecutions.SingleOrDefaultAsync(r => r.CaseId == caseId && r.State == "ACTIVE", ct);
-        var stage = await db.RoutingExecutionStages.SingleOrDefaultAsync(s => s.CaseId == caseId && (s.Status == "READY" || s.Status == "IN_PROGRESS") && s.AssigneeId == null, ct);
+        var stage = await db.RoutingExecutionStages.SingleOrDefaultAsync(s => s.CaseId == caseId && s.Kind != OperationsDynamicRoutingPlan.Transversal &&
+            (s.Status == "READY" || s.Status == "IN_PROGRESS") && s.AssigneeId == null, ct);
         var operation = await db.Cases.SingleOrDefaultAsync(c => c.Id == caseId && c.Status != "CANCELLED" && c.Status != "COMPLETED", ct);
         if (route is null || stage is null || operation is null || !await CurrentAsync(db, operation, route, ct)) return;
         stage.AssigneeId = await AssignOperatorAsync(db, operation, stage, eligibility, ct);
@@ -493,7 +497,7 @@ public static class OperationsRoutingExecutionStore
             .OrderBy(s => s.Sequence).ToArrayAsync(ct);
         if (stages.Length == 0 || stages.Any(s => s.Status != "PENDING") ||
             !await TeamsValidAsync(db,operation.CompanyId,stages.Select(s=>s.TeamId!.Value),ct)) return "ROUTING_TEAM_REVIEW_REQUIRED";
-        var first = stages[0]; first.Status = "READY"; first.StartedAtUtc = DateTimeOffset.UtcNow; first.Version++;
+        var first = stages.First(s => s.Kind != OperationsDynamicRoutingPlan.Transversal); first.Status = "READY"; first.StartedAtUtc = DateTimeOffset.UtcNow; first.Version++;
         first.AssigneeId = await AssignOperatorAsync(db, operation, first, eligibility, ct, preserveOperator);
         route.State = "ACTIVE"; route.Version++;
         OperationsAuditWriter.Case(db,operation.Id,null,actor,"operations.routing.activated",null,
@@ -502,6 +506,22 @@ public static class OperationsRoutingExecutionStore
             JsonSerializer.Serialize(new { caseId = operation.Id, version = operation.Version+1, companyId = operation.CompanyId })));
         return null;
     }
+    public static async Task StartTransversalTransitAsync(OperationsDbContext db, OperationsRoutingExecutionStage origin,
+        DateTimeOffset departure, CancellationToken ct)
+    {
+        var candidates = await db.RoutingExecutionStages.Where(s => s.CaseId == origin.CaseId &&
+            s.Kind == OperationsDynamicRoutingPlan.Transversal && s.Status == "PENDING").ToArrayAsync(ct);
+        foreach (var stage in candidates)
+        {
+            if (JsonSerializer.Deserialize<DynamicRoutingStage>(stage.PlanJson) is not { LegId: not null } plan) continue;
+            stage.Status = "IN_PROGRESS";
+            stage.StartedAtUtc = departure;
+            if (stage.TeamId == origin.TeamId) stage.AssigneeId ??= origin.AssigneeId;
+            stage.PlanJson = JsonSerializer.Serialize(plan with { ActualStart = departure });
+            stage.Version++;
+        }
+    }
+
     public static async Task<Guid?> QueueFinanceAsync(OperationsDbContext db, OperationsCase operation, Guid actor, CancellationToken ct)
     {
         var route = await db.RoutingExecutions.Where(r => r.CaseId == operation.Id).Select(r => r.State).SingleOrDefaultAsync(ct);

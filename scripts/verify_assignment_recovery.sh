@@ -31,6 +31,7 @@ WITH cargo AS (
  JOIN operations.operations_case_stages s ON s.case_id=c.id
  LEFT JOIN operations.operations_stage_assignments a ON a.case_stage_id=s.id AND a.released_at_utc IS NULL
  WHERE c.status IN ('ACTIVE','OPEN','APERTURA_VALIDADA')
+ AND s.kind IS DISTINCT FROM 'TRANSVERSAL'
  AND s.status IN ('PENDING','READY','IN_PROGRESS')
  AND (s.department_code IN ('COORDINACION_ORIGEN','TRANSITO','PANAMA','COSTA_RICA') OR s.department_code LIKE 'DESTINO_%')
  AND NOT EXISTS (SELECT 1 FROM operations.operations_case_stages o WHERE o.case_id=c.id

@@ -71,7 +71,8 @@ public static class OperationsItineraryEndpoints
             .ToDictionary(g => g.Key, g =>
             {
                 var ordered = g.OrderBy(x => x.Stage.Sequence).Select(x => x.Stage).ToArray();
-                return (ordered.FirstOrDefault(x => x.Status is "READY" or "IN_PROGRESS") ??
+                return (ordered.FirstOrDefault(x => x.Kind == OperationsDynamicRoutingPlan.Transversal) ??
+                    ordered.FirstOrDefault(x => x.Status is "READY" or "IN_PROGRESS") ??
                     ordered.LastOrDefault(x => x.Status == "COMPLETED") ?? ordered[0], ordered[0]);
             });
 
@@ -119,6 +120,15 @@ public static class OperationsItineraryEndpoints
                     (s.Status is "READY" or "IN_PROGRESS")))
                     if (await access.CanEditAssignedStageAsync(stage.Id, http.User, ct)) editableTransit.Add(stage.Id);
             var legs = await db.ItineraryLegs.AsNoTracking().Where(x => x.CaseId == id && x.Status != "CANCELLED").OrderBy(x => x.Sequence).ToArrayAsync(ct);
+            foreach (var leg in legs)
+            {
+                if (!routed.TryGetValue(leg.Id, out var match) || match.Dates.Kind != OperationsDynamicRoutingPlan.Transversal ||
+                    JsonSerializer.Deserialize<DynamicRoutingStage>(match.Dates.PlanJson) is not { } facts) continue;
+                leg.ActualDepartureAtUtc ??= facts.ActualStart;
+                leg.ActualArrivalAtUtc ??= facts.ActualEnd;
+                if (leg.ActualArrivalAtUtc.HasValue) leg.Status = "COMPLETED";
+                else if (leg.ActualDepartureAtUtc.HasValue && leg.Status == "DRAFT") leg.Status = "IN_PROGRESS";
+            }
             var registeredLegIds = legs.Select(l => l.Id).ToHashSet();
             var transversal = stages.OfType<OperationsRoutingExecutionStage>().FirstOrDefault(s =>
                 s.Kind == OperationsDynamicRoutingPlan.Transversal && authorized.Contains(s.Id));
@@ -151,7 +161,7 @@ public static class OperationsItineraryEndpoints
                                 FromCountryCode = seg.FromCountry, ToCountryCode = seg.ToCountry,
                                 FromLabel = Label(seg.FromLocationId, seg.FromCountry), ToLabel = Label(seg.ToLocationId, seg.ToCountry),
                                 TransitStageId = owner?.Id ?? (originSegments.Contains(seg.Id) ? origin!.Id : transversal!.Id), Version = dates?.Version ?? 0,
-                                Status = owner?.Status switch { "COMPLETED" => "COMPLETED", "IN_PROGRESS" => "IN_PROGRESS", _ => "DRAFT" },
+                                Status = facts?.ActualEnd is not null ? "COMPLETED" : owner?.Status switch { "COMPLETED" => "COMPLETED", "IN_PROGRESS" => "IN_PROGRESS", _ => "DRAFT" },
                                 PlannedDepartureAtUtc = facts?.PlannedStart, PlannedArrivalAtUtc = facts?.PlannedEnd,
                                 EstimatedDepartureAtUtc = facts?.EstimatedStart, EstimatedArrivalAtUtc = facts?.EstimatedEnd,
                                 ActualDepartureAtUtc = facts?.ActualStart, ActualArrivalAtUtc = facts?.ActualEnd,

@@ -57,7 +57,8 @@ public static class OperationsRoutingReconciliation
         var legacyIds = legacy.Select(s => s.Id).ToArray();
         var assignments = await db.StageAssignments.AsNoTracking().Where(a => legacyIds.Contains(a.CaseStageId) &&
             a.ReleasedAtUtc == null).ToArrayAsync(ct);
-        var executing = saved.Where(s => s.Status is "READY" or "IN_PROGRESS").ToArray();
+        var executing = saved.Where(s => s.Kind != OperationsDynamicRoutingPlan.Transversal &&
+            s.Status is ("READY" or "IN_PROGRESS")).ToArray();
         var legacyOwner = OperationsResponsibilityPolicy.Select(legacy.Select(l =>
             new OperationsResponsibilityPolicy.Stage(l.Id, l.DepartmentCode, l.Status, l.StartedAtUtc)));
         var stage = executing.FirstOrDefault() ?? (OperationsCaseStage?)saved.LastOrDefault(s => s.Status == "COMPLETED") ??
@@ -86,6 +87,76 @@ public static class OperationsRoutingReconciliation
                 planned.Plan.ReviewReasons.Length > 0 ? planned.Plan.ReviewReasons : ["ROUTING_NO_OPERATIONAL_STAGE"]);
 
         var savedPlan = route is null ? null : JsonSerializer.Deserialize<DynamicRoutingPlan>(route.PlanJson);
+        if (!missingInstancesOnly && !destinationOnly && legacy.Length == 0 &&
+            route?.State is ("ACTIVE" or "PREPARED") &&
+            saved is [{ Kind: "REGIONAL", Status: "READY" or "IN_PROGRESS" or "PENDING" } regional] &&
+            savedPlan?.Stages is [{ Kind: "REGIONAL" } previous] &&
+            proposed is [{ Kind: "ORIGIN" } origin, { Kind: OperationsDynamicRoutingPlan.Transversal } transit,
+                { Kind: "DESTINATION" } destination] &&
+            previous.Id == regional.PlanStageId && previous.LegId == transit.LegId &&
+            regional.TeamId == origin.TeamId && regional.DepartmentCode == origin.Department &&
+            savedPlan.Segments.SequenceEqual(planned.Plan.Segments) &&
+            await OperationsRoutingExecutionStore.CurrentAsync(db, operation, route, ct))
+        {
+            const string splitFinding = "RUTA_INCOMPLETA";
+            if (!apply) return Result(splitFinding, splitFinding, ["REGIONAL_DIRECT_STAGE_SPLIT"]);
+            if (!await OperationsRoutingExecutionStore.TeamsValidAsync(db, operation.CompanyId, planned.Plan.ParticipatingTeamIds, ct))
+                return Result(splitFinding, "REVISION_POR_PROGRESO", ["ROUTING_TEAM_REVIEW_REQUIRED"]);
+
+            var oldDefinition = JsonSerializer.Deserialize<DynamicRoutingStage>(regional.PlanJson)!;
+            var oldChecks = JsonSerializer.Deserialize<RoutingExecutionCheck[]>(regional.ChecklistJson) ?? [];
+            var originChecks = OperationsRoutingExecutionPolicy.Checklist(origin, planned.Commercial, planned.Services);
+            var transitChecks = OperationsRoutingExecutionPolicy.Checklist(transit, planned.Commercial, planned.Services);
+            var departure = await db.OriginProgress.Where(p => p.CaseStageId == regional.Id)
+                .Select(p => p.ActualDepartureAtUtc).SingleOrDefaultAsync(ct) ?? oldDefinition.ActualStart ?? transit.ActualStart;
+            transit = transit with
+            {
+                ActualStart = departure, ActualEnd = oldDefinition.ActualEnd ?? transit.ActualEnd,
+                EstimatedStart = oldDefinition.EstimatedStart ?? transit.EstimatedStart,
+                EstimatedEnd = oldDefinition.EstimatedEnd ?? transit.EstimatedEnd,
+                EstimatedStartOffsetMinutes = oldDefinition.EstimatedStartOffsetMinutes ?? transit.EstimatedStartOffsetMinutes,
+                EstimatedEndOffsetMinutes = oldDefinition.EstimatedEndOffsetMinutes ?? transit.EstimatedEndOffsetMinutes
+            };
+
+            // Keep the original row so documents, assignments, tasks and audit entries retain their foreign keys.
+            regional.Kind = origin.Kind;
+            regional.PlanStageId = origin.Id;
+            regional.PlanJson = JsonSerializer.Serialize(origin);
+            regional.ChecklistJson = JsonSerializer.Serialize(OperationsRoutingExecutionPolicy.ReconcileChecklist(
+                oldChecks.Where(c => originChecks.Any(n => n.Code == c.Code)).ToArray(), originChecks)
+                .Concat(oldChecks.Where(c => !originChecks.Any(n => n.Code == c.Code))
+                    .Select(c => c with { Blocking = false })));
+            regional.Version++;
+            db.Set<OperationsCaseStage>().Add(new OperationsRoutingExecutionStage
+            {
+                CaseId = id, PlanStageId = transit.Id, Sequence = transit.Sequence, DepartmentCode = transit.Department,
+                Kind = transit.Kind, TeamId = transit.TeamId, AssigneeId = regional.AssigneeId,
+                Status = departure.HasValue ? "IN_PROGRESS" : "PENDING", StartedAtUtc = departure,
+                PlanJson = JsonSerializer.Serialize(transit),
+                ChecklistJson = JsonSerializer.Serialize(OperationsRoutingExecutionPolicy.ReconcileChecklist(
+                    oldChecks.Where(c => transitChecks.Any(n => n.Code == c.Code)).ToArray(), transitChecks)),
+                TransitTrackingJson = regional.TransitTrackingJson
+            });
+            OperationsRoutingExecutionStore.AddStages(db, operation, [destination], planned.Commercial, planned.Services);
+            operation.Version++;
+            operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
+            route.Version++;
+            route.PlanJson = JsonSerializer.Serialize(planned.Plan with { CaseVersion = operation.Version, Stages = [origin, transit, destination] });
+            OperationsAuditWriter.Case(db, id, regional.Id, actor, AuditAction, previous,
+                new { finding = splitFinding, reason = "REGIONAL_DIRECT_STAGE_SPLIT", origin.Id, transitId = transit.Id, destinationId = destination.Id });
+            db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
+                JsonSerializer.Serialize(new { caseId = id, version = operation.Version, companyId = operation.CompanyId })));
+            await db.SaveChangesAsync(ct);
+            await transaction.CommitAsync(ct);
+            return Result(splitFinding, "CORRECTO", [], true, before);
+        }
+        if (!missingInstancesOnly && legacy.Length == 0 && route is not null &&
+            proposed is [{ Kind: "ORIGIN" }, { Kind: OperationsDynamicRoutingPlan.Transversal, LegId: not null }, { Kind: "DESTINATION" }] &&
+            saved.Length == proposed.Length && saved.Zip(proposed).All(pair =>
+                pair.First.PlanStageId == pair.Second.Id && pair.First.Sequence == pair.Second.Sequence &&
+                pair.First.Kind == pair.Second.Kind && pair.First.TeamId == pair.Second.TeamId) &&
+            await OperationsRoutingExecutionStore.CurrentAsync(db, operation, route, ct))
+            return Result("CORRECTO", "CORRECTO", []);
         if (missingInstancesOnly && operation.Status == "PENDING_VALIDATION" &&
             (route is null || route.State == "PREPARED") &&
             (savedPlan is null || savedPlan.RequiresReview || saved.Length == 0) &&
@@ -312,7 +383,8 @@ public static class OperationsRoutingReconciliation
         var regionalHub = OperationsRegionalHubPolicy.IsRoute(legs, routing.Commercial!.ShipmentMode);
         var now = DateTimeOffset.UtcNow;
         Guid LegOwner(OperationsItineraryLeg leg) => OperationsPanamaHandoffPolicy.EffectiveOwnerStageId(leg, legs, regionalHub, now);
-        var directRegional = legs.Length == 0 && proposed is [{ Kind: "REGIONAL" }] &&
+        var directRegional = legs.Length == 0 && proposed is
+            [{ Kind: "ORIGIN" }, { Kind: OperationsDynamicRoutingPlan.Transversal, LegId: not null }, { Kind: "DESTINATION" }] &&
             routing.Plan.Segments is [{ Transport: "ROAD", Provisional: false }] &&
             routing.Commercial.Pol.Id != Guid.Empty;
         var mapped = new Dictionary<int, (OperationsCaseStage Legacy, DynamicRoutingStage Stage, string Checklist, string? Destination, string Status)>();
@@ -323,9 +395,9 @@ public static class OperationsRoutingReconciliation
             var ownsLeg = legs.Where(l => LegOwner(l) == row.Id || l.DestinationStageId == row.Id).ToArray();
             var matches = proposed.Where(p =>
                 p.Kind is ("TRANSIT" or "REGIONAL") && ownsLeg.Any(l => LegOwner(l) == row.Id && l.Id == p.LegId) ||
-                directRegional && row.Id == current.Id && p.Kind == "REGIONAL" ||
                 p.Kind is ("HUB" or "DESTINATION") && ownsLeg.Any(l => l.DestinationStageId == row.Id && l.Id == p.LegId) ||
-                p.Kind == "ORIGIN" && row.DepartmentCode == p.Department && ownsLeg.Length == 0 && p.LocationId == routing.Commercial!.Pol.Id
+                p.Kind == "ORIGIN" && row.DepartmentCode == p.Department && ownsLeg.Length == 0 &&
+                    (p.LocationId == routing.Commercial!.Pol.Id || directRegional && row.Id == current.Id)
             ).Where(p => p.Department == row.DepartmentCode).ToArray();
             if (!used && (row.Status is not ("PENDING" or "WAITING_ARRIVAL") || row.StartedAtUtc.HasValue || row.CompletedAtUtc.HasValue))
                 return (null, "LEGACY_CONCURRENT_OR_FINISHED_WORKSPACE:" + row.Id);
@@ -424,6 +496,10 @@ public static class OperationsRoutingReconciliation
         route ??= await db.RoutingExecutions.SingleAsync(s => s.CaseId == operation.Id, ct);
         var owner = await db.RoutingExecutionStages.SingleAsync(s => s.Id == current.Id, ct);
         owner.AssigneeId ??= await OperationsRoutingExecutionStore.AssignOperatorAsync(db, operation, owner, eligibility, ct);
+        var departure = await db.OriginProgress.Where(p => p.CaseStageId == owner.Id)
+            .Select(p => p.ActualDepartureAtUtc).SingleOrDefaultAsync(ct);
+        if (owner.Kind == "ORIGIN" && departure.HasValue)
+            await OperationsRoutingExecutionStore.StartTransversalTransitAsync(db, owner, departure.Value, ct);
         route.State = "ACTIVE"; route.Version++;
         return (owner, null);
     }
