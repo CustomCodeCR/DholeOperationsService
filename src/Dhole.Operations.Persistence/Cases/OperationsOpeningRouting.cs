@@ -17,6 +17,17 @@ public static class OperationsOpeningRouting
         string? previousOpening = null, string? previousTransport = null, bool modifiedServices = false)
     {
         OpeningRoutingPlan Pending(string reason) => new(new(operation.Id, operation.Version, [], [], [reason]), null, [], Guid.Empty);
+        string? locationError = null;
+        async Task<IReadOnlyDictionary<Guid, OperationsItineraryPolicy.Location>?> ResolveLocations(
+            Guid[] ids, OperationsItineraryPolicy.RouteAnchor[] anchors)
+        {
+            try { return await resolveLocations(ids, anchors, ct); }
+            catch (OperationsRouteLocationException ex) { locationError = ex.Message; return null; }
+        }
+
+        static string? Terminal(string? transport, string role) => role.Equals("POD", StringComparison.OrdinalIgnoreCase)
+            ? "SD" : transport switch { "AIR" => "APT", "MARITIME" => "CY", "ROAD" => "SD", _ => null };
+
         var snapshot = await OperationsRoutingExecutionStore.ReadCurrentSnapshotAsync(db, operation, ct);
         var commercialSnapshot = modifiedServices && snapshot is not null
             ? await OperationsCostRevisionReference.LoadAsync(db, operation.Id, ct) : snapshot;
@@ -167,6 +178,8 @@ public static class OperationsOpeningRouting
         if (resolved.Commercial is null && resolved.ReviewReasons.Contains("INVALID_COMMERCIAL_SCOPE"))
         {
             var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(facts.OpeningDataJson));
+            var transport = firstLeg?.TransportCode ?? OperationsOriginTransport.Normalize(opening["transportType"]?.ToString(),
+                opening["shipmentType"]?.ToString() ?? operation.ModalityCode);
             var missing = new[] { ("pol", operation.OriginCountryCode), ("poe", opening["entryCountryCode"]?.ToString()),
                     ("pod", operation.DestinationCountryCode) }
                 .Where(point => (!string.IsNullOrWhiteSpace(opening[point.Item1]?.ToString()) ||
@@ -174,18 +187,15 @@ public static class OperationsOpeningRouting
                     (!Guid.TryParse(opening[point.Item1 + "CatalogId"]?.ToString(), out var id) || id == Guid.Empty))
                 .Select(point => new OperationsItineraryPolicy.RouteAnchor(Guid.NewGuid(), point.Item1.ToUpperInvariant(),
                     opening[point.Item1]?.ToString().Trim() ?? opening[point.Item1 + "CatalogCode"]!.ToString(),
-                    OperationsOriginRouting.Country(point.Item2, null), opening[point.Item1 + "CatalogCode"]?.ToString())).ToArray();
+                    OperationsOriginRouting.Country(point.Item2, null) ?? point.Item2, opening[point.Item1 + "CatalogCode"]?.ToString(),
+                    Terminal(transport, point.Item1))).ToArray();
             if (missing.Length > 0)
             {
-                var verified = new Dictionary<Guid, OperationsItineraryPolicy.Location>();
-                var unresolved = new List<string>();
-                foreach (var anchor in missing)
-                {
-                    var result = await resolveLocations([anchor.Id], [anchor], ct);
-                    if (result?.GetValueOrDefault(anchor.Id) is { CanonicalId: not null } location) verified.Add(anchor.Id, location);
-                    else unresolved.Add(anchor.Role);
-                }
-                if (unresolved.Count > 0) return Pending("OPENING_LOCATION_IDENTITY_UNVERIFIED:" + string.Join(",", unresolved));
+                var verified = await ResolveLocations(missing.Select(m => m.Id).ToArray(), missing);
+                if (verified is null) return Pending(locationError ?? "LOCATION_CATALOG_UNAVAILABLE");
+                var unresolved = missing.Where(m => verified.GetValueOrDefault(m.Id)?.CanonicalId is null).ToArray();
+                if (unresolved.Length > 0)
+                    return Pending("LOCATION_NOT_FOUND:" + string.Join(",", unresolved.Select(m => m.Role)));
                 resolved = OperationsCommercialRoutingScope.FromOpening(facts, services, accepted,
                     missing.ToDictionary(m => m.Role.ToLowerInvariant(), m => verified[m.Id].CanonicalId!.Value), historicalCosts, verifiedTerm,
                     itineraryMode, firstLeg?.TransportCode, modification: previousOpening is not null || modifiedServices);
@@ -204,10 +214,11 @@ public static class OperationsOpeningRouting
         }
         var anchors = new[] { (scope.Pol, "POL"), (scope.Poe, "POE"), (scope.Pod ?? scope.Poe, "POD") }
             .DistinctBy(x => x.Item1.Id)
-            .Select(x => new OperationsItineraryPolicy.RouteAnchor(x.Item1.Id, x.Item2, x.Item1.Name, x.Item1.Country, x.Item1.Code)).ToArray();
+            .Select(x => new OperationsItineraryPolicy.RouteAnchor(x.Item1.Id, x.Item2, x.Item1.Name,
+                OperationsOriginRouting.Country(x.Item1.Country, null) ?? x.Item1.Country, x.Item1.Code, Terminal(scope.TransportType, x.Item2))).ToArray();
         var ids = anchors.Select(a => a.Id).Concat(legs.SelectMany(l => new[] { l.FromLocationId, l.ToLocationId })).Distinct().ToArray();
-        var locations = await resolveLocations(ids, anchors, ct);
-        if (locations is null) return Pending("LOCATION_CATALOG_UNAVAILABLE");
+        var locations = await ResolveLocations(ids, anchors);
+        if (locations is null) return Pending(locationError ?? "LOCATION_CATALOG_UNAVAILABLE");
         RoutingScopePoint Verified(RoutingScopePoint point) => locations.TryGetValue(point.Id, out var location)
             ? point with { Country = location.CountryCode, Name = location.Label } : point;
         scope = scope with { Pol = Verified(scope.Pol), Poe = Verified(scope.Poe), Pod = scope.Pod is { } pod ? Verified(pod) : null };
