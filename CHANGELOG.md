@@ -1,3 +1,7 @@
+## [1.45.13] - 2026-12-29
+
+- Aplica la prioridad de Origen Regional y recupera los propietarios de expedientes terrestres activos y legacy durante el despliegue.
+
 ## [1.45.12] - 2026-12-28
 
 - Completa la cobertura regional de exportaciones terrestres de Costa Rica y preserva las etapas futuras durante la recuperación.

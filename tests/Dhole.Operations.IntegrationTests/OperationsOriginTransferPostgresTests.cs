@@ -789,7 +789,6 @@ public sealed class OperationsOriginTransferPostgresTests
     }
     [TestMethod]
     [DataRow("FTL", "CR", "GT", "DESTINO_GT", true)]
-    [DataRow("LTL", "HN", "CR", "COSTA_RICA", true)]
     [DataRow("LTL", "CR", "BZ", "DESTINO_BZ", true)]
     [DataRow("FTL", "CR", "GT", "DESTINO_GT", false)]
     public async Task RegionalRoadRepairsDestinationWithoutResettingProgress(

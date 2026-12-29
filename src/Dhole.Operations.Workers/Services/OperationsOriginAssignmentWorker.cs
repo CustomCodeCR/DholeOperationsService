@@ -22,12 +22,18 @@ public sealed class OperationsOriginAssignmentWorker(
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        var roadRecoveryAt = DateTimeOffset.MinValue;
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
                 using var scope = scopeFactory.CreateScope();
                 var db = scope.ServiceProvider.GetRequiredService<OperationsDbContext>();
+                if (DateTimeOffset.UtcNow >= roadRecoveryAt)
+                {
+                    await OperationsRoadOwnershipRecovery.RunAsync(scopeFactory, logger, stoppingToken);
+                    roadRecoveryAt = DateTimeOffset.UtcNow.AddMinutes(5);
+                }
                 if (configuration.GetValue<bool>("OperationsRoutingExecution:Enabled"))
                 {
                     var plans = await db.RoutingExecutions.AsNoTracking()
