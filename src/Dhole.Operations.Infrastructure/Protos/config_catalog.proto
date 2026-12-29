@@ -5,6 +5,7 @@ option csharp_namespace = "Dhole.Config.Contracts.Grpc";
 package dhole.config;
 
 service ConfigCatalogGrpc {
+  rpc ResolveRouteLocation (ResolveRouteLocationRequest) returns (ResolveRouteLocationResponse);
   rpc GetCatalogItemById (GetCatalogItemByIdGrpcRequest) returns (CatalogItemGrpcResponse);
   rpc GetCatalogItemBySlug (GetCatalogItemBySlugGrpcRequest) returns (CatalogItemGrpcResponse);
   rpc GetCatalogItemByCode (GetCatalogItemByCodeGrpcRequest) returns (CatalogItemGrpcResponse);
@@ -68,4 +69,21 @@ message CatalogItemGrpcModel {
   string value = 8;
   string metadata_json = 9;
   bool is_active = 10;
+}
+
+message ResolveRouteLocationRequest {
+  string id = 1;
+  string role = 2;
+  string label = 3;
+  string country = 4;
+  string code = 5;
+  string terminal_type = 6;
+}
+
+message ResolveRouteLocationResponse {
+  string canonical_id = 1;
+  string label = 2;
+  string country = 3;
+  string terminal_type = 4;
+  string reason = 5;
 }

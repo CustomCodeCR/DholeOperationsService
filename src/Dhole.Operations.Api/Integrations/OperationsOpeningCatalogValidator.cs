@@ -143,7 +143,7 @@ public sealed class OperationsOpeningCatalogValidator(IHttpClientFactory factory
                         _ => null
                     };
                     return point is not null && (Guid.TryParse(selection.Id, out var id) && id == point.Id ||
-                        !pricingParity && selection.Id.Length == 0) ||
+                        selection.Id.Length == 0 && (selection.Label.Length > 0 || selection.Code.Length > 0)) ||
                         !pricingParity && selection.Field == "pod" && point is null &&
                         selection.Id.Length == 0 && selection.Label.Length == 0;
                 });
@@ -188,7 +188,11 @@ public sealed class OperationsOpeningCatalogValidator(IHttpClientFactory factory
                     (!linkedWarehouseRequired || selection.Field != "whsName" ||
                      (verifiedAgent.HasValue && WarehouseAvailableToAgent(Text(item, "metadataJson"), Text(data, "agentId"), verifiedAgent.Value))));
                 if (matched.ValueKind == JsonValueKind.Undefined)
+                {
+                    if (selection.Field is "pol" or "poe" or "pod" &&
+                        await ReadGeographicCountryAsync(client, baseUrl, bearer, selection, ct) is not null) continue;
                     invalid.Add(selection.Field);
+                }
                 else if (selection.Field == "agentReference")
                     verifiedAgent = matched.Clone();
             }
@@ -398,6 +402,26 @@ public sealed class OperationsOpeningCatalogValidator(IHttpClientFactory factory
         return result;
     }
 
+    private static async Task<string?> ReadGeographicCountryAsync(HttpClient client, Uri baseUrl,
+        AuthenticationHeaderValue bearer, Selection selection, CancellationToken ct)
+    {
+        if (!Guid.TryParse(selection.Id, out var id)) return null;
+        using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(new Uri(baseUrl.AbsoluteUri.TrimEnd('/') + "/"),
+            "api/config/operations/route-locations/resolve"));
+        request.Headers.Authorization = bearer;
+        request.Content = System.Net.Http.Json.JsonContent.Create(new { ids = new[] { id } });
+        using var response = await client.SendAsync(request, ct);
+        if (!response.IsSuccessStatusCode) return null;
+        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
+        if (document.RootElement is not { ValueKind: JsonValueKind.Array } rows || rows.GetArrayLength() != 1) return null;
+        var row = rows[0];
+        return Guid.TryParse(Text(row, "id"), out var verified) && verified == id &&
+            string.Equals(Text(row, "geographicCode"), selection.Code, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(Text(row, "label"), selection.Label, StringComparison.OrdinalIgnoreCase) &&
+            Text(row, "terminalType") == selection.Terminal
+            ? OperationsOriginRouting.Country(Text(row, "countryCode"), null) : null;
+    }
+
     public sealed record OriginRouteSelection(Guid Id, string Code, string Label);
     public sealed record OriginRouteResolution(string? ErrorCode, int StatusCode, string? CountryCode);
     public async Task<OriginRouteResolution> ValidateOriginRouteAsync(string field, OriginRouteSelection selection,
@@ -419,13 +443,16 @@ public sealed class OperationsOpeningCatalogValidator(IHttpClientFactory factory
             using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(new Uri(baseUrl.ToString().TrimEnd('/') + "/"),
                 $"api/config/catalog-items/select?catalogGroupSlug={field}&search={Uri.EscapeDataString(selection.Code.Trim())}"));
             request.Headers.Authorization = bearer;
-            using var response = await factory.CreateClient("config-operations-opening").SendAsync(request, ct);
+            var client = factory.CreateClient("config-operations-opening");
+            using var response = await client.SendAsync(request, ct);
             if (!response.IsSuccessStatusCode) return new("CONFIG_UNAVAILABLE", 503, null);
             using var json = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
             var list = Unwrap(json.RootElement);
             if (list.ValueKind != JsonValueKind.Array) return new("CONFIG_INVALID_CONTRACT", 503, null);
             var item = list.EnumerateArray().FirstOrDefault(row => Matches(row, requested));
-            if (item.ValueKind == JsonValueKind.Undefined) return new("OPERATIONS_ORIGIN_ROUTE_INVALID", 400, null);
+            if (item.ValueKind == JsonValueKind.Undefined)
+                return await ReadGeographicCountryAsync(client, baseUrl, bearer, requested, ct) is { } country
+                    ? new(null, 200, country) : new("OPERATIONS_ORIGIN_ROUTE_INVALID", 400, null);
             var raw = Text(item, "metadataJson");
             using var metadata = JsonDocument.Parse(raw.Length > 0 ? raw : "{}");
             return new(null, 200, OperationsOriginRouting.Country(Text(metadata.RootElement, "countryCode"), selection.Label));

@@ -1,3 +1,7 @@
+## [1.45.25] - 2026-12-29
+
+- Resuelve ubicaciones verificadas antes de asignar el equipo receptor y generar el plan de apertura, con diagnóstico para referencias faltantes o ambiguas.
+
 ## [1.45.24] - 2026-12-29
 
 - Calcula los totales FTL/FCL por las mercancías de cada equipo y conserva las mediciones históricas para conciliación.

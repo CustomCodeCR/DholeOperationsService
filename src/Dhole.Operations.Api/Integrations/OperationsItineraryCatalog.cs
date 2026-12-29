@@ -12,6 +12,9 @@ public sealed class OperationsItineraryCatalog(IHttpClientFactory factory, IConf
         incoterms?.ResolveRoutingAsync(ct, documents) ??
         Task.FromResult<IReadOnlyDictionary<string, string>>(new Dictionary<string, string>());
 
+    private sealed record LocationError(string? Role, string Reason);
+    private sealed record LocationConflict(LocationError[]? Errors);
+
     public sealed record ProfileSelection(string CountryCode, string Kind);
     public sealed record DestinationProfile(string CountryCode, string Kind, string State, Guid? ProfileId, int? Version, string[] Fields);
 
@@ -65,6 +68,17 @@ public sealed class OperationsItineraryCatalog(IHttpClientFactory factory, IConf
         try
         {
             using var response = await factory.CreateClient("config-operations-opening").SendAsync(request, ct);
+            if (response.StatusCode is System.Net.HttpStatusCode.Forbidden or System.Net.HttpStatusCode.Unauthorized)
+                throw new OperationsRouteLocationException("LOCATION_CATALOG_ACCESS_DENIED");
+            if (response.StatusCode == System.Net.HttpStatusCode.Conflict)
+            {
+                var conflict = await response.Content.ReadFromJsonAsync<LocationConflict>(cancellationToken: ct);
+                var error = conflict?.Errors?.FirstOrDefault(e => e.Reason is "LOCATION_NOT_FOUND" or
+                    "LOCATION_AMBIGUOUS" or "LOCATION_REFERENCE_INVALID" or "LOCATION_CATALOG_UNAVAILABLE");
+                var role = error?.Role?.ToUpperInvariant();
+                throw new OperationsRouteLocationException((error?.Reason ?? "LOCATION_REFERENCE_INVALID") +
+                    (role is "POL" or "POE" or "POD" ? ":" + role : ""));
+            }
             if (!response.IsSuccessStatusCode) return null;
             var rows = await response.Content.ReadFromJsonAsync<OperationsItineraryPolicy.Location[]>(cancellationToken: ct);
             if (rows is null || rows.Length != ids.Length || rows.Any(r => r is null ||
