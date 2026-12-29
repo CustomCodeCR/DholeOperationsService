@@ -13,7 +13,7 @@ internal static class OperationsOpeningRouting
         string? previousOpening = null, string? previousTransport = null)
     {
         return await Persistence.Cases.OperationsOpeningRouting.ResolveAsync(db, operation,
-            (ids, anchors, token) => catalog.ResolveAsync(ids, authorization, token, anchors), ct, draft, historical: true,
+            (ids, anchors, token) => catalog.ResolveAsync(ids, authorization, token, anchors, opening: true), ct, draft, historical: true,
             resolveIncoterms: catalog.ResolveIncotermsAsync, proposed: proposed, visibleItinerary: visibleItinerary,
             previousOpening: previousOpening, previousTransport: previousTransport);
     }
