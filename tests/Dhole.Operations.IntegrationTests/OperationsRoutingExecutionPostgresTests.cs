@@ -29,7 +29,11 @@ public sealed class OperationsRoutingExecutionPostgresTests
     }
 
     [TestMethod]
-    public async Task RegionalDirectRecoveryKeepsOriginIdentityAndBypassesTransitOnTransfer()
+    [DataRow("EXW", "GT", "Ciudad de Guatemala", "REGIONAL")]
+    [DataRow("DAP", "HN", "San Pedro Sula", "REGIONAL")]
+    [DataRow("DAP", "HN", "San Pedro Sula", "ORIGIN")]
+    public async Task RegionalDirectRecoveryKeepsOriginIdentityAndBypassesTransitOnTransfer(
+        string incoterm, string country, string destination, string oldKind)
     {
         var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
         if (string.IsNullOrWhiteSpace(connection)) Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
@@ -41,28 +45,36 @@ public sealed class OperationsRoutingExecutionPostgresTests
         var actor = Guid.NewGuid();
         var operation = new OperationsCase { CompanyId = Guid.NewGuid(), AccountId = Guid.NewGuid(), ExecutiveUserId = actor,
             CreatedBy = actor, Idtra = "QA" + Guid.NewGuid().ToString("N")[..24], SeriesCode = "IDTRA", Status = "ACTIVE",
-            ModalityCode = "FTL", OriginCountryCode = "CR", DestinationCountryCode = "GT" };
+            ModalityCode = "FTL", OriginCountryCode = "CR", DestinationCountryCode = country };
         var team = new OperationsTeam { CompanyId = operation.CompanyId, DepartmentCode = "COORDINACION_ORIGEN",
             Name = OperationsOriginRouting.CentralAmericaTeam, Members = [new() { UserId = actor }] };
         var pol = new RoutingScopePoint(Guid.NewGuid(), "Alajuela", "", "CR");
-        var poe = new RoutingScopePoint(Guid.NewGuid(), "Ciudad de Guatemala", "", "GT");
-        var commercial = new QuotedRoutingScope(1, "EXW", null, "EXPORT", "FTL", "ROAD", pol, poe, poe,
-            null, null, null, null, [], [], true, true, true, false, false, false, false, []);
+        var poe = new RoutingScopePoint(Guid.NewGuid(), destination, "", country);
+        var dap = incoterm == "DAP";
+        var commercial = new QuotedRoutingScope(1, incoterm, null, "EXPORT", "FTL", "ROAD", pol, poe, poe,
+            null, null, null, null, [], [], !dap, !dap, !dap, dap, dap, dap, false, []);
+        OperationsItineraryLeg[] legs = dap
+            ? [new() { Id = Guid.NewGuid(), Sequence = 1, CaseId = operation.Id, TransportCode = "ROAD",
+                FromLocationId = pol.Id, ToLocationId = poe.Id, DestinationKind = "FINAL" }]
+            : [];
         var points = new Dictionary<Guid, OperationsItineraryPolicy.Location>
         {
             [pol.Id] = new(pol.Id, pol.Name, "CR", "SD"),
-            [poe.Id] = new(poe.Id, poe.Name, "GT", "SD")
+            [poe.Id] = new(poe.Id, poe.Name, country, "SD")
         };
         var proposed = OperationsDynamicRoutingPlan.Build(operation, OperationsCommercialRoutingScope.Resolve(commercial),
-            [], points, [team], [], new HashSet<Guid>(), opening: true);
+            legs, points, [team], [], new HashSet<Guid>(), opening: true);
         Assert.IsFalse(proposed.RequiresReview, string.Join(",", proposed.ReviewReasons));
-        var original = proposed.Stages[1] with { Id = Guid.NewGuid(), Kind = "REGIONAL", Sequence = 1, Department = team.DepartmentCode };
+        CollectionAssert.AreEqual(new[] { "ORIGIN", "TRANSVERSAL", "DESTINATION" }, proposed.Stages.Select(s => s.Kind).ToArray());
+        var original = oldKind == "REGIONAL"
+            ? proposed.Stages[1] with { Id = Guid.NewGuid(), Kind = oldKind, Sequence = 1, Department = team.DepartmentCode }
+            : proposed.Stages[0];
         var row = new OperationsRoutingExecutionStage { CaseId = operation.Id, PlanStageId = original.Id, Sequence = 1,
             Kind = original.Kind, DepartmentCode = team.DepartmentCode, TeamId = team.Id, AssigneeId = actor,
             Status = "IN_PROGRESS", PlanJson = JsonSerializer.Serialize(original) };
         var route = new OperationsRoutingExecution { CaseId = operation.Id, State = "ACTIVE",
             SnapshotId = Guid.Empty, Fingerprint = OperationsRoutingExecutionPolicy.Fingerprint(operation, Guid.Empty),
-            PlanJson = JsonSerializer.Serialize(proposed with { Stages = [original] }) };
+            PlanJson = JsonSerializer.Serialize(proposed with { Stages = [original], Segments = [proposed.Segments.Single() with { Provisional = dap }] }) };
         var departedAt = DateTimeOffset.UtcNow.AddHours(-1);
         var task = new OperationsCaseTask { CaseId = operation.Id, CaseStageId = row.Id, Title = "Evidencia histórica", Status = "COMPLETED" };
         db.AddRange(operation, team, route, row, task,
@@ -75,8 +87,9 @@ public sealed class OperationsRoutingExecutionPostgresTests
         var diagnosis = await OperationsRoutingReconciliation.ReconcileAsync(db, operation.Id, actor, false, Resolve, eligibility, ct);
         Assert.IsFalse(diagnosis?.Changed);
         CollectionAssert.Contains(diagnosis!.Reasons, OperationsRoutingReconciliation.RegionalDirectStageSplit);
-        Assert.AreEqual("REGIONAL", row.Kind);
+        Assert.AreEqual(oldKind, row.Kind);
 
+        Assert.AreEqual(1, await db.RoutingExecutionStages.CountAsync(s => s.CaseId == operation.Id, ct));
         var recovered = await OperationsRoutingReconciliation.ReconcileAsync(db, operation.Id, actor, true, Resolve, eligibility, ct);
         Assert.IsTrue(recovered?.Changed);
         Assert.AreEqual("ORIGIN", row.Kind);
@@ -97,10 +110,29 @@ public sealed class OperationsRoutingExecutionPostgresTests
         using var services = new ServiceCollection().AddSingleton<IOperationsAssignmentEligibility>(eligibility).BuildServiceProvider();
         var http = new DefaultHttpContext { RequestServices = services, User = new ClaimsPrincipal(new ClaimsIdentity([
             new Claim(ClaimTypes.NameIdentifier, actor.ToString()), new Claim("company_id", operation.CompanyId.ToString()),
-            new Claim("scope", "operations.case.read operations.origin.read operations.origin.update dhole.operations.origin.transfer operations.transit.read operations.transit.update operations.destination.read operations.destination.gt operations.workflow.transfer")
+            new Claim("scope", $"operations.case.read operations.origin.read operations.origin.update dhole.operations.origin.transfer operations.transit.read operations.transit.update operations.destination.read operations.destination.{country.ToLowerInvariant()} operations.workflow.transfer")
         ], "integration-test")) };
         var access = new OperationsCaseAccess(db);
         Assert.IsTrue(await access.CanAccessRoutingStageAsync(stages[2], http.User, false, ct, navigationOnly: true));
+        var navigation = await OperationsRoutingExecutionEndpoints.ReadNavigationAsync(operation.Id, db, access, http, ct);
+        CollectionAssert.AreEqual(new[] { "COORDINACION_ORIGEN", "TRANSITO", "DESTINO" }, navigation.Select(s => s.Tab).ToArray());
+        Assert.IsFalse(navigation[2].CanEdit);
+        ((ClaimsIdentity)http.User.Identity!).RemoveClaim(http.User.FindFirst("scope")!);
+        ((ClaimsIdentity)http.User.Identity!).AddClaim(new Claim("scope", "operations.case.read operations.origin.read"));
+        var restricted = await OperationsRoutingExecutionEndpoints.ReadNavigationAsync(operation.Id, db, access, http, ct);
+        Assert.AreEqual(row.Id, restricted.Single().Stage.Id);
+        ((ClaimsIdentity)http.User.Identity!).RemoveClaim(http.User.FindFirst("scope")!);
+        ((ClaimsIdentity)http.User.Identity!).AddClaim(new Claim("scope",
+            "operations.case.read operations.origin.read operations.origin.update dhole.operations.origin.transfer operations.transit.read operations.transit.update operations.workflow.transfer"));
+        var (costStages, segments) = await OperationsCostResponsibility.LoadAsync(db, operation, ct);
+        foreach (var category in new[] { "AgentCharge", "OriginCharge", "Freight", "Pickup", "DestinationCharge", "Delivery" })
+        {
+            var line = new OperationsCommercialSnapshotReader.SnapshotCost(Guid.NewGuid().ToString(), category,
+                null, null, "USD", null, 1, 30, 30, null, category, "PerShipment", null, null, null, null);
+            var owner = OperationsCostResponsibility.Resolve(line, costStages, segments)?.Stage;
+            Assert.AreEqual(category is "DestinationCharge" or "Delivery" ? stages[2].Id : row.Id, owner?.Id);
+            Assert.AreEqual(team.Id, owner?.TeamId);
+        }
         var forbidden = await OperationsRoutingExecutionEndpoints.CommandAsync(operation.Id, stages[1].Id,
             new(operation.Version, stages[1].Version, Guid.NewGuid(), "ADVANCE"), http, db, access, ct);
         Assert.IsInstanceOfType<Microsoft.AspNetCore.Http.HttpResults.ForbidHttpResult>(forbidden);

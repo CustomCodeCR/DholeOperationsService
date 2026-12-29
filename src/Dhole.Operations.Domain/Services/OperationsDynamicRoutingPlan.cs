@@ -72,9 +72,12 @@ public static class OperationsDynamicRoutingPlan
         var tracksMainLeg = scope.TracksTransit || operationalHub;
         var trackedHub = standardHub && scope.TracksTransit && !scope.International;
         var directRoad = opening && scope.TransportType == "ROAD" && Same(poe, pod);
+        var verifiedDirectDelivery = scope.Delivery && itinerary is [{ TransportCode: "ROAD", DestinationKind: "NONE" or "FINAL" } delivery] &&
+            locations.TryGetValue(delivery.FromLocationId, out var deliveryFrom) && Same(deliveryFrom, pol) &&
+            locations.TryGetValue(delivery.ToLocationId, out var deliveryTo) && Same(deliveryTo, pod);
         var regionalDirect = scope.TransportType == "ROAD" && Same(poe, pod) &&
             OperationsOriginRouting.IsRegionalRoad(commercialMode, pol.CountryCode, pod.CountryCode) &&
-            (scope.International || scope.TracksTransit) && itinerary.Count <= 1;
+            (scope.TracksTransit || verifiedDirectDelivery) && itinerary.Count <= 1;
         var panamaDirect = directRoad && OperationsOriginRouting.IsCentralAmericanRoad(commercialMode, pol.CountryCode, pod.CountryCode) &&
             (pol.CountryCode == "PA" || pod.CountryCode == "PA");
         var legs = itinerary.OrderBy(l => l.Sequence).ToArray();

@@ -88,15 +88,18 @@ public static class OperationsRoutingReconciliation
                 planned.Plan.ReviewReasons.Length > 0 ? planned.Plan.ReviewReasons : ["ROUTING_NO_OPERATIONAL_STAGE"]);
 
         var savedPlan = route is null ? null : JsonSerializer.Deserialize<DynamicRoutingPlan>(route.PlanJson);
-        if (!missingInstancesOnly && !destinationOnly && legacy.Length == 0 &&
+        if (!destinationOnly && legacy.Length == 0 &&
             route?.State is ("ACTIVE" or "PREPARED") &&
-            saved is [{ Kind: "REGIONAL", Sequence: 1, Status: "READY" or "IN_PROGRESS" or "PENDING" } regional] &&
-            savedPlan?.Stages is [{ Kind: "REGIONAL" } previous] &&
+            saved is [{ Kind: "REGIONAL" or "ORIGIN", Sequence: 1, Status: "READY" or "IN_PROGRESS" or "PENDING" } regional] &&
+            savedPlan?.Stages is [var previous] &&
             proposed is [{ Kind: "ORIGIN" } origin, { Kind: OperationsDynamicRoutingPlan.Transversal } transit,
                 { Kind: "DESTINATION" } destination] &&
-            previous.Id == regional.PlanStageId && previous.LegId == transit.LegId &&
+            previous.Id == regional.PlanStageId && previous.Kind == regional.Kind &&
+            (previous.Kind == "REGIONAL" && previous.LegId == transit.LegId ||
+             previous.Kind == "ORIGIN" && previous.LegId is null && previous.LocationId == origin.LocationId) &&
             regional.TeamId == origin.TeamId && regional.DepartmentCode == origin.Department &&
-            savedPlan.Segments.SequenceEqual(planned.Plan.Segments) &&
+            savedPlan.Segments is [var savedSegment] && planned.Plan.Segments is [{ Provisional: false } verifiedSegment] &&
+            (savedSegment with { Provisional = false }) == verifiedSegment &&
             await OperationsRoutingExecutionStore.CurrentAsync(db, operation, route, ct))
         {
             const string splitFinding = "RUTA_INCOMPLETA";
@@ -328,7 +331,10 @@ public static class OperationsRoutingReconciliation
                 owner.Version++;
             }
         }
-        else if (adoptLegacy || legacy.Any(s => s.Status is "IN_PROGRESS" or "COMPLETED" || s.CompletedAtUtc.HasValue) ||
+        else if (adoptLegacy || route is null && saved.Length == 0 &&
+            legacy is [{ DepartmentCode: "COORDINACION_ORIGEN" }] &&
+            proposed is [{ Kind: "ORIGIN" }, { Kind: OperationsDynamicRoutingPlan.Transversal }, { Kind: "DESTINATION" }] ||
+            legacy.Any(s => s.Status is "IN_PROGRESS" or "COMPLETED" || s.CompletedAtUtc.HasValue) ||
             await OperationsRoutingExecutionStore.HasProgressAsync(db, id, legacy, ct))
         {
             (owner, error) = await AdoptLegacyAsync(db, operation, planned, route, legacy, stage, actor, eligibility, ct, preserveOwners: adoptLegacy);

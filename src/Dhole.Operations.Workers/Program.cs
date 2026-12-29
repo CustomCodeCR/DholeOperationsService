@@ -4,9 +4,10 @@ using Dhole.Operations.Persistence.DependencyInjection;
 using Dhole.Operations.Workers.Services;
 
 var reconcileRouting = args is ["--reconcile-routing-staging", "diagnose" or "apply"];
+var reconcileRegionalCase = args is ["--reconcile-regional-case", _, _];
 var recoverRoadOwnership = args is ["--recover-road-ownership"] or ["--recover-road-ownership", _, _];
 var recoverWeights = args is ["--recover-equipment-review-staging", _, _];
-var builder = Host.CreateApplicationBuilder(reconcileRouting || recoverWeights || recoverRoadOwnership ? [] : args);
+var builder = Host.CreateApplicationBuilder(reconcileRouting || reconcileRegionalCase || recoverWeights || recoverRoadOwnership ? [] : args);
 builder.Services.AddOperationsApplication();
 builder.Services.AddHttpClient<Dhole.Operations.Application.Cases.IOperationsAssignmentEligibility, Dhole.Operations.Infrastructure.OperationsAssignmentEligibility>(client => client.Timeout = TimeSpan.FromSeconds(8));
 builder.Services.AddOperationsPersistence(builder.Configuration);
@@ -40,6 +41,18 @@ if (reconcileRouting)
     using var host = builder.Build();
     using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(12));
     await OperationsRoutingReconciliationJob.RunAsync(host.Services, args[1] == "apply", timeout.Token);
+    return;
+}
+if (reconcileRegionalCase)
+{
+    if (Environment.GetEnvironmentVariable("DHOLE_ROUTING_RECONCILIATION_CASE") != "1" ||
+        !builder.Configuration.GetValue<bool>("OperationsRoutingExecution:Enabled") ||
+        !Guid.TryParse(args[1], out var regionalCase) || string.IsNullOrWhiteSpace(args[2]))
+        throw new InvalidOperationException("The regional case reconciliation invocation is invalid.");
+    builder.Logging.ClearProviders();
+    using var host = builder.Build();
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+    await OperationsRoutingReconciliationJob.RecoverRegionalCaseAsync(host.Services, regionalCase, args[2], timeout.Token);
     return;
 }
 if (recoverWeights)
