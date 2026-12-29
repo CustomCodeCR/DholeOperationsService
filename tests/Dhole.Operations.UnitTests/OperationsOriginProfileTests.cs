@@ -8,6 +8,29 @@ public sealed class OperationsOriginProfileTests
     private static string[] Codes(OperationsOriginProfile.Profile profile) => profile.Fields.Select(f => f.Code).ToArray();
 
     [TestMethod]
+    [DataRow("AIR")]
+    [DataRow("Aéreo")]
+    public void LegacyAirLclAcceptsAnOptionalCatalogAirport(string transport)
+    {
+        var profile = OperationsOriginProfile.Resolve("LCL", transport, true, false, unitedStatesRoad: false);
+        Assert.AreEqual("AIR", profile.Code);
+        CollectionAssert.DoesNotContain(Codes(profile), "departureVessel");
+        CollectionAssert.DoesNotContain(Codes(profile), "proNumber");
+        var opening = new System.Text.Json.Nodes.JsonObject();
+        var airportId = Guid.NewGuid();
+        Assert.IsTrue(OperationsOriginDetails.TryApply(opening, profile, new Dictionary<string, System.Text.Json.JsonElement>
+        {
+            ["airConnectionAirport"] = System.Text.Json.JsonSerializer.SerializeToElement(airportId)
+        }, out _));
+        Assert.AreEqual(airportId.ToString(), opening["airConnectionAirport"]?.ToString());
+        Assert.IsTrue(OperationsOriginDetails.TryApply(opening, profile, new Dictionary<string, System.Text.Json.JsonElement>
+        {
+            ["airConnectionAirport"] = System.Text.Json.JsonSerializer.SerializeToElement<object?>(null)
+        }, out _));
+        Assert.IsNull(opening["airConnectionAirport"]);
+    }
+
+    [TestMethod]
     public void FclUsesEquipmentAndOnlyShowsGcfForCaldera()
     {
         var profile = OperationsOriginProfile.Resolve("FCL", "MARITIME", false, false);

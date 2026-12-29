@@ -124,7 +124,12 @@ public static class OperationsCargoDetailEndpoints
             var unchanged = before != null && before.Modality == next.Modality &&
                 before.AirFactor == next.AirFactor && before.Lines.SequenceEqual(next.Lines);
             var physicalLinesChanged = !(before?.Lines ?? []).Select(BillingInputs).SequenceEqual(next.Lines.Select(BillingInputs));
+            if (next.Lines.Length > 0)
+                measurements = measurements with { PhysicalVolumeCbm = previousMeasurements.PhysicalVolumeCbm,
+                    PhysicalWeightKg = previousMeasurements.PhysicalWeightKg };
             measurements = measurements.RecalculateOnPhysicalChange(previousMeasurements, physicalLinesChanged);
+            if (modality is "LCL" or "LTL")
+                measurements = measurements with { ChargeableWeightKg = previousMeasurements.ChargeableWeightKg };
             var measurementsChanged = measurements != previousMeasurements;
             if (unchanged && before != null && input.Equipment is null)
                 next = next with { ConfirmedAtUtc = before.ConfirmedAtUtc, ConfirmedBy = before.ConfirmedBy };

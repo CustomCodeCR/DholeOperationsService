@@ -291,8 +291,8 @@ public static class OperationsCargoDetail
                     throw new ArgumentException("Invalid cargo dimensions.");
                 decimal? factor = s.Unit switch { null or "" => null, "M" => 1m, "CM" => .01m, "MM" => .001m, "IN" => .0254m, "FT" => .3048m,
                     _ => throw new ArgumentException("Invalid dimension unit.") };
-                // Calculate only with complete dimensions; retain the explicit measurement otherwise.
-                if ((!(consolidated || full) || line.Volume is null) && s.Length is decimal length && s.Width is decimal width && s.Height is decimal height && factor is decimal f)
+                // An explicit line volume takes precedence over its dimensions.
+                if (line.Volume is null && s.Length is decimal length && s.Width is decimal width && s.Height is decimal height && factor is decimal f)
                 {
                     var cbm = length * f * (width * f) * (height * f);
                     if (cbm * line.Quantity > 1_000_000_000_000m) throw new ArgumentException("Cargo volume exceeds allowed precision.");

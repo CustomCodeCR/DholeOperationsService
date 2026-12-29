@@ -26,6 +26,10 @@ public static class OperationsCommercialSnapshotReader
         try { using var doc = JsonDocument.Parse(json); return doc.RootElement.Clone(); }
         catch (JsonException) { return default; }
     }
+    public static string Transport(string? json) => Transport(Read(json));
+    private static string Transport(JsonElement quote) =>
+        OperationsOriginTransport.Normalize(OperationsOriginTransport.QuotedTransport(quote), Text(quote, "shipmentMode"));
+
     private static string? LineText(JsonElement e, string camel, string pascal) => Text(e, camel) ?? Text(e, pascal);
     private static decimal? LineNumber(JsonElement e, string camel, string pascal) => Number(e, camel) ?? Number(e, pascal);
     private static bool? LineBool(JsonElement e, string camel, string pascal)
@@ -74,8 +78,8 @@ public static class OperationsCommercialSnapshotReader
         return new {
             incoterm = Text(e, "incoterm"), incotermName = Text(e, "incotermName"),
             provenance = Text(e, "operationType"),
-            shipmentType = OperationsOriginTransport.Normalize(OperationsOriginTransport.QuotedTransport(e), Text(e, "shipmentMode")) == "AIR" ? "AIR" : Text(e, "shipmentMode"),
-            transportType = OperationsOriginTransport.Normalize(OperationsOriginTransport.QuotedTransport(e), Text(e, "shipmentMode")),
+            shipmentType = Transport(e) == "AIR" ? "AIR" : Text(e, "shipmentMode"),
+            transportType = Transport(e),
             pol = Text(route, "polName"), poe = Text(route, "poeName"), pod = Text(route, "podName"),
             polId = Text(route, "polId"), poeId = Text(route, "poeId"), podId = Text(route, "podId"),
             carrierId = Text(providers, "carrierId"), agentId = Text(providers, "agentId"),

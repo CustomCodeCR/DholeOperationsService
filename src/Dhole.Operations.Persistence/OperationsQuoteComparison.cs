@@ -406,6 +406,8 @@ public static class OperationsQuoteComparison
         }
         var detail = OperationsCargoDetail.Read(operation.CargoDetailJson);
         var overrides = OperationsCargoOverrides.Read(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
+        if (detail is { Lines.Length: > 0 })
+            overrides = overrides with { PhysicalVolumeCbm = null, PhysicalWeightKg = null };
         var quotedOverrides = Get(cargo, "measurementOverrides");
         void DiscardInheritedLclOverrides(decimal? physical)
         {

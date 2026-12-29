@@ -1,3 +1,8 @@
+## [1.45.26] - 2026-12-29
+
+- Resuelve la modalidad operativa al validar los campos de Origen, incluido el aeropuerto opcional del catálogo.
+- Usa los totales de las líneas de mercancías y conserva los valores históricos de expedientes sin detalle.
+
 ## [1.45.25] - 2026-12-29
 
 - Resuelve ubicaciones verificadas antes de asignar el equipo receptor y generar el plan de apertura, con diagnóstico para referencias faltantes o ambiguas.

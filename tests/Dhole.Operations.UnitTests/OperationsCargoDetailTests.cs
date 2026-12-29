@@ -23,6 +23,19 @@ public sealed class OperationsCargoDetailTests
         Assert.AreEqual(automatic, new OperationsCargoOverrides().Apply(source, mode, 6000m));
     }
 
+    [TestMethod]
+    public void LineTotalsTakePrecedenceOverHistoricalPhysicalOverrides()
+    {
+        var line = NewLine() with { Volume = new(10m, "CBM", true), Gross = new(99m, "KG", true) };
+        var raw = Sum(Validate(new Detail("AIR", 6000m, [line]), new HashSet<Guid>()), "AIR", 6000m);
+        var totals = new OperationsCargoOverrides(PhysicalVolumeCbm: 8m, PhysicalWeightKg: 80m).Apply(raw, "AIR", 6000m);
+
+        Assert.AreEqual(10m, totals.VolumeCbm);
+        Assert.AreEqual(99m, totals.GrossKg);
+        Assert.AreEqual(3L, totals.Packages);
+        Assert.AreEqual(10_000_000m / 6000m, totals.ChargeableKg);
+    }
+
     private static Line NewLine(Guid? equipment=null) => new(Guid.NewGuid(),equipment,null,null,"Carga",null,"BOX","Caja",
         3,new(350,"KG"),new(300,"KG"),null,new(120,100,150,"CM"),true);
 
