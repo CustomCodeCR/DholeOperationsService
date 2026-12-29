@@ -195,62 +195,23 @@ public static class OperationsRoutingExecutionEndpoints
             ? await db.ItineraryLegs.AsNoTracking().Where(l => l.CaseId == stage.CaseId && l.Id == legId &&
                 l.Status == "COMPLETED" && l.ActualArrivalAtUtc <= now).Select(l => l.ActualArrivalAtUtc).SingleOrDefaultAsync(ct)
             : null;
-        var originFacts = new Dictionary<string, bool>(StringComparer.Ordinal);
-        if (stage.DepartmentCode == "COORDINACION_ORIGEN")
+        if (stage.Kind == "ORIGIN")
         {
-            var opening = OperationsCargoDetail.OperationalFacts(operation.Id, operation.OpeningDataJson, operation.CargoDetailJson, operation.ModalityCode);
-            var modality = plan?.Shipment ?? operation.ModalityCode;
-            var maritime = OperationsMaritimeChecklistPolicy.Applies(modality, opening);
-            var air = OperationsAirChecklistPolicy.Applies(modality, opening);
-            var road = OperationsFtlChecklistPolicy.Applies(modality, opening);
-            var automatic = checks.Where(check => !check.TransitionOnly && (maritime
-                ? OperationsMaritimeChecklistPolicy.FactAutomatic(check.Code, modality, opening)
-                : air ? OperationsAirChecklistPolicy.FactAutomatic(check.Code)
-                : road && (OperationsFtlChecklistPolicy.CoordinationAutomatic(check.Code) ||
-                    check.Code == "ORIGIN_2027_PREALERT"))).ToArray();
-            if (automatic.Length > 0)
-            {
-                var documents = await db.Documents.AsNoTracking().Where(document => document.CaseId == stage.CaseId &&
-                    document.Status != "REMOVED" && document.AccessClass == OperationsDocumentPolicy.Operational).ToArrayAsync(ct);
-                OperationsChecklistPolicy.Service[] services = [];
-                if (air)
-                {
-                    services = await db.CaseServiceLines.AsNoTracking().Where(line => line.CaseId == stage.CaseId)
-                        .Select(line => new OperationsChecklistPolicy.Service(line.ServiceCode, line.ServiceName)).ToArrayAsync(ct);
-                    var legs = await db.ItineraryLegs.AsNoTracking().Where(leg => leg.CaseId == stage.CaseId && leg.Status != "CANCELLED").ToArrayAsync(ct);
-                    OperationsAirChecklistPolicy.FillItineraryDates(opening, legs);
-                }
-                var shippingOrder = OperationsFclChecklistPolicy.HasShippingOrder(documents, stage.Id);
-                var departure = road
-                    ? await db.OriginProgress.AsNoTracking().SingleOrDefaultAsync(p => p.CaseStageId == stage.Id, ct)
-                    : null;
-                var roadDeparted = road && (OperationsFclChecklistPolicy.DepartureConfirmed(departure, now) ||
-                    plan?.LegId is Guid originLeg && await db.ItineraryLegs.AsNoTracking().AnyAsync(
-                        leg => leg.Id == originLeg && leg.CaseId == stage.CaseId && leg.ActualDepartureAtUtc <= now, ct));
-                var roadPrealert = road && automatic.Any(c => c.Code == "ORIGIN_2027_PREALERT") &&
-                    await db.CaseAuditEntries.AsNoTracking().AnyAsync(a => a.CaseStageId == stage.Id &&
-                        (a.ActionCode == "operations.origin.prealert.queued" ||
-                         a.ActionCode == "operations.origin.prealert.dispatch.registered"), ct);
-                foreach (var check in automatic)
-                    originFacts[check.Code] = maritime
-                        ? OperationsMaritimeChecklistPolicy.CurrentFacts(check.Code, modality, opening, now, shippingOrder)
-                        : air ? OperationsAirChecklistPolicy.CurrentFacts(check.Code, opening, documents, services)
-                        : check.Code switch
-                        {
-                            "ORIGIN_DEPARTURE" => roadDeparted && OperationsFtlChecklistPolicy.DepartureCommandReady(modality, opening),
-                            "ORIGIN_2027_PREALERT" => roadPrealert,
-                            _ => OperationsFtlChecklistPolicy.CurrentFacts(check.Code, opening, documents)
-                        };
-            }
+            var opening = OperationsCargoDetail.OperationalFacts(operation.Id, operation.OpeningDataJson,
+                operation.CargoDetailJson, operation.ModalityCode);
+            var documents = await db.Documents.AsNoTracking().Where(d => d.Status != "REMOVED" &&
+                (d.CaseId == operation.Id || db.DocumentCaseLinks.Any(l => l.DocumentId == d.Id &&
+                    l.CaseId == operation.Id && l.Case.CompanyId == d.Case.CompanyId)) &&
+                d.AccessClass == OperationsDocumentPolicy.Operational).ToArrayAsync(ct);
+            var legs = await db.ItineraryLegs.AsNoTracking().Where(l => l.CaseId == stage.CaseId && l.Status != "CANCELLED").ToArrayAsync(ct);
+            var services = await db.CaseServiceLines.AsNoTracking().Where(line => line.CaseId == stage.CaseId)
+                .Select(line => new OperationsChecklistPolicy.Service(line.ServiceCode, line.ServiceName)).ToArrayAsync(ct);
+            checks = await OperationsChecklistSynchronizer.EvaluateRoutingOriginAsync(db, stage, plan, opening,
+                checks, documents, legs, services, ct);
         }
         return checks.Select(check =>
         {
-            if (originFacts.TryGetValue(check.Code, out var complete))
-                return OperationsChecklistPolicy.IsRecoveredOriginRule(check.Code) && check.CompletedBy.HasValue &&
-                    check.CompletedBy != Guid.Empty ? check with { Automatic = true } :
-                check with { Automatic = true, Evidence = null,
-                    CompletedBy = complete ? check.CompletedBy ?? tasks.GetValueOrDefault(check.Code)?.CompletedBy ?? Guid.Empty : null,
-                    CompletedAt = complete ? check.CompletedAt ?? tasks.GetValueOrDefault(check.Code)?.CompletedAtUtc : null };
+            if (stage.Kind == "ORIGIN" && check.Automatic) return check;
             if (check.CompletedBy.HasValue) return check;
             if (check.Code is ("ROUTE_ARRIVAL" or "TRANSIT_TRACKING") && arrival.HasValue)
                 return check with { Automatic = true, CompletedBy = Guid.Empty, CompletedAt = arrival,

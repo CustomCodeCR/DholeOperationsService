@@ -230,7 +230,7 @@ public static class OperationsPreparationEndpoints
                 if (progress.DepartureEventId == input.EventId &&
                     progress.ActualDepartureAtUtc == actualAt.ToUniversalTime() &&
                     progress.EvidenceStorageFileId == (dateOnly ? null : input.EvidenceStorageFileId))
-                    return Results.Ok(new { progress.StatusCode, progress.Version, duplicate = true });
+                    return Results.Ok(new { progress.StatusCode, progress.Version, caseVersion = operation.Version, duplicate = true });
                 return Results.Conflict(new { code = "DEPARTURE_ALREADY_CONFIRMED" });
             }
             if ((progress?.Version ?? 0L) != input.ExpectedVersion)
@@ -293,7 +293,7 @@ public static class OperationsPreparationEndpoints
             }
             if (unifiedOrigin) await AssignQueuedReceiversAsync(id, http, db, ct);
             await tx.CommitAsync(ct);
-            return Results.Ok(new { progress.StatusCode, progress.Version, duplicate = false });
+            return Results.Ok(new { progress.StatusCode, progress.Version, caseVersion = operation.Version, duplicate = false });
         });
 
         api.MapGet("/cases/{id:guid}/internal-notes", async (Guid id, HttpContext http,

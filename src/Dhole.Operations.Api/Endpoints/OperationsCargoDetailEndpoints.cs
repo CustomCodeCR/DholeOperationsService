@@ -131,7 +131,7 @@ public static class OperationsCargoDetailEndpoints
             if (modality is "LCL" or "LTL")
                 measurements = measurements with { ChargeableWeightKg = previousMeasurements.ChargeableWeightKg };
             var measurementsChanged = measurements != previousMeasurements;
-            if (unchanged && before != null && input.Equipment is null)
+            if (unchanged && before != null)
                 next = next with { ConfirmedAtUtc = before.ConfirmedAtUtc, ConfirmedBy = before.ConfirmedBy };
             if (input.Confirm)
             {
@@ -142,7 +142,8 @@ public static class OperationsCargoDetailEndpoints
                     next = next with { ConfirmedAtUtc = DateTimeOffset.UtcNow, ConfirmedBy = actor };
             }
             var json = JsonSerializer.Serialize(next);
-            var linesChanged = json != operation.CargoDetailJson && !(before is null && next.Lines.Length == 0);
+            var linesChanged = (!unchanged || before?.ConfirmedAtUtc != next.ConfirmedAtUtc ||
+                before?.ConfirmedBy != next.ConfirmedBy) && !(before is null && next.Lines.Length == 0);
             var equipmentCargoArchived = IsFull(modality) && linesChanged &&
                 ArchiveEquipmentCargo(operation.Id, opening, (before?.Lines ?? []).Concat(next.Lines));
             if (equipmentCargoArchived)
