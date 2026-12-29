@@ -208,6 +208,14 @@ jobs:
           test "$(docker inspect -f '{{.Image}}' "$worker")" = "$(docker image inspect -f '{{.Id}}' "dhole/operations-workers:latest-${GITHUB_SHA::12}")"
           docker exec "$worker" dotnet /app/Dhole.Operations.Workers.dll --recover-road-ownership
           bash scripts/verify_assignment_recovery.sh recover-operator "$worker"
+      - name: Diagnose and reconcile the reported regional case
+        run: |
+          [[ "$(jq -r .releaseId version.json)" == DH-20261229-OPERATIONS-INDEPENDENT-STAGES-74723 ]] || exit 0
+          [[ -n "${DHOLE_DEPLOY_LEASE_PID:-}" && -f "${DHOLE_DEPLOY_LEASE_READY:-/nonexistent}" ]] && kill -0 "$DHOLE_DEPLOY_LEASE_PID" 2>/dev/null && [[ "$(awk '{print $22}' "/proc/$DHOLE_DEPLOY_LEASE_PID/stat" 2>/dev/null)" == "$DHOLE_DEPLOY_LEASE_START" ]] || { echo "::error::Deployment lease lost; refusing host changes"; exit 1; }
+          worker="$(docker compose --env-file "$DHOLE_ENV_FILE" -f "$COMPOSE_BASE" -f "$COMPOSE_OPERATIONS" -p "$COMPOSE_PROJECT" ps -q operations-workers)"
+          test -n "$worker"
+          test "$(docker inspect -f '{{.Image}}' "$worker")" = "$(docker image inspect -f '{{.Id}}' "dhole/operations-workers:latest-${GITHUB_SHA::12}")"
+          docker exec -e DHOLE_ROUTING_RECONCILIATION_CASE=1 "$worker" dotnet /app/Dhole.Operations.Workers.dll             --reconcile-regional-case a502f116-1ecd-4bb1-a54c-a1e2520af2ad IDTRA13121
       - name: Verify Operations SQL tables and migration history
         run: |
           [[ -n "${DHOLE_DEPLOY_LEASE_PID:-}" && -f "${DHOLE_DEPLOY_LEASE_READY:-/nonexistent}" ]] && kill -0 "$DHOLE_DEPLOY_LEASE_PID" 2>/dev/null && [[ "$(awk '{print $22}' "/proc/$DHOLE_DEPLOY_LEASE_PID/stat" 2>/dev/null)" == "$DHOLE_DEPLOY_LEASE_START" ]] || { echo "::error::Deployment lease lost; refusing host changes"; exit 1; }
