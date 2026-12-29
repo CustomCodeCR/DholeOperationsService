@@ -28,6 +28,83 @@ public sealed class OperationsRoutingExecutionPostgresTests
         public Task<bool> IsEligibleAsync(Guid userId, CancellationToken ct) => Task.FromResult(true);
     }
 
+    [TestMethod]
+    public async Task RegionalDirectRecoveryKeepsOriginIdentityAndBypassesTransitOnTransfer()
+    {
+        var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
+        if (string.IsNullOrWhiteSpace(connection)) Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
+        await using var db = new OperationsDbContext(new DbContextOptionsBuilder<OperationsDbContext>().UseNpgsql(connection!).Options,
+            new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+                { ["Operations:CommercialReconciliation:BlockOperationalTransfer"] = "false" }).Build());
+        await db.Database.MigrateAsync();
+        var ct = CancellationToken.None;
+        var actor = Guid.NewGuid();
+        var operation = new OperationsCase { CompanyId = Guid.NewGuid(), AccountId = Guid.NewGuid(), ExecutiveUserId = actor,
+            CreatedBy = actor, Idtra = "QA" + Guid.NewGuid().ToString("N")[..24], SeriesCode = "IDTRA", Status = "ACTIVE",
+            ModalityCode = "FTL", OriginCountryCode = "CR", DestinationCountryCode = "GT" };
+        var team = new OperationsTeam { CompanyId = operation.CompanyId, DepartmentCode = "COORDINACION_ORIGEN",
+            Name = OperationsOriginRouting.CentralAmericaTeam, Members = [new() { UserId = actor }] };
+        var pol = new RoutingScopePoint(Guid.NewGuid(), "Alajuela", "", "CR");
+        var poe = new RoutingScopePoint(Guid.NewGuid(), "Ciudad de Guatemala", "", "GT");
+        var commercial = new QuotedRoutingScope(1, "EXW", null, "EXPORT", "FTL", "ROAD", pol, poe, poe,
+            null, null, null, null, [], [], true, true, true, false, false, false, false, []);
+        var points = new Dictionary<Guid, OperationsItineraryPolicy.Location>
+        {
+            [pol.Id] = new(pol.Id, pol.Name, "CR", "SD"),
+            [poe.Id] = new(poe.Id, poe.Name, "GT", "SD")
+        };
+        var proposed = OperationsDynamicRoutingPlan.Build(operation, OperationsCommercialRoutingScope.Resolve(commercial),
+            [], points, [team], [], new HashSet<Guid>(), opening: true);
+        Assert.IsFalse(proposed.RequiresReview, string.Join(",", proposed.ReviewReasons));
+        var original = proposed.Stages[1] with { Id = Guid.NewGuid(), Kind = "REGIONAL", Sequence = 1, Department = team.DepartmentCode };
+        var row = new OperationsRoutingExecutionStage { CaseId = operation.Id, PlanStageId = original.Id, Sequence = 1,
+            Kind = original.Kind, DepartmentCode = team.DepartmentCode, TeamId = team.Id, AssigneeId = actor,
+            Status = "IN_PROGRESS", PlanJson = JsonSerializer.Serialize(original) };
+        var route = new OperationsRoutingExecution { CaseId = operation.Id, State = "ACTIVE",
+            SnapshotId = Guid.Empty, Fingerprint = OperationsRoutingExecutionPolicy.Fingerprint(operation, Guid.Empty),
+            PlanJson = JsonSerializer.Serialize(proposed with { Stages = [original] }) };
+        var departedAt = DateTimeOffset.UtcNow.AddHours(-1);
+        var task = new OperationsCaseTask { CaseId = operation.Id, CaseStageId = row.Id, Title = "Evidencia histórica", Status = "COMPLETED" };
+        db.AddRange(operation, team, route, row, task,
+            new OperationsOriginProgress { CaseStageId = row.Id, ActualDepartureAtUtc = departedAt });
+        await db.SaveChangesAsync();
+
+        var eligibility = new EligibleOperators();
+        Task<OpeningRoutingPlan> Resolve(OperationsCase _, CancellationToken __) => Task.FromResult(
+            new OpeningRoutingPlan(proposed, commercial, [], Guid.Empty));
+        var recovered = await OperationsRoutingReconciliation.ReconcileAsync(db, operation.Id, actor, true, Resolve, eligibility, ct);
+        Assert.IsTrue(recovered?.Changed);
+        Assert.AreEqual("ORIGIN", row.Kind);
+        Assert.AreEqual(actor, row.AssigneeId);
+        Assert.AreEqual(row.Id, (await db.CaseTasks.SingleAsync(t => t.Id == task.Id, ct)).CaseStageId);
+        var replay = await OperationsRoutingReconciliation.ReconcileAsync(db, operation.Id, actor, true, Resolve, eligibility, ct);
+        Assert.AreEqual("CORRECTO", replay?.Result);
+        Assert.IsFalse(replay?.Changed);
+        var stages = await db.RoutingExecutionStages.Where(s => s.CaseId == operation.Id).OrderBy(s => s.Sequence).ToArrayAsync(ct);
+        CollectionAssert.AreEqual(new[] { "ORIGIN", "TRANSVERSAL", "DESTINATION" }, stages.Select(s => s.Kind).ToArray());
+        Assert.AreEqual("IN_PROGRESS", stages[1].Status);
+        Assert.AreEqual("PENDING", stages[2].Status);
+        using var services = new ServiceCollection().AddSingleton<IOperationsAssignmentEligibility>(eligibility).BuildServiceProvider();
+        var http = new DefaultHttpContext { RequestServices = services, User = new ClaimsPrincipal(new ClaimsIdentity([
+            new Claim(ClaimTypes.NameIdentifier, actor.ToString()), new Claim("company_id", operation.CompanyId.ToString()),
+            new Claim("scope", "operations.case.read operations.origin.read operations.origin.update dhole.operations.origin.transfer operations.transit.read operations.transit.update operations.destination.read operations.destination.gt operations.workflow.transfer")
+        ], "integration-test")) };
+        var access = new OperationsCaseAccess(db);
+        Assert.IsTrue(await access.CanAccessRoutingStageAsync(stages[2], http.User, false, ct, navigationOnly: true));
+        var forbidden = await OperationsRoutingExecutionEndpoints.CommandAsync(operation.Id, stages[1].Id,
+            new(operation.Version, stages[1].Version, Guid.NewGuid(), "ADVANCE"), http, db, access, ct);
+        Assert.IsInstanceOfType<Microsoft.AspNetCore.Http.HttpResults.ForbidHttpResult>(forbidden);
+
+        row.ChecklistJson = "[]";
+        await db.SaveChangesAsync(ct);
+        var advanced = await OperationsRoutingExecutionEndpoints.CommandAsync(operation.Id, row.Id,
+            new(operation.Version, row.Version, Guid.NewGuid(), "ADVANCE"), http, db, access, ct);
+        Assert.AreEqual(200, ((IStatusCodeHttpResult)advanced).StatusCode);
+        Assert.AreEqual("IN_PROGRESS", stages[1].Status);
+        Assert.AreEqual("READY", stages[2].Status);
+        Assert.AreEqual(actor, stages[2].AssigneeId);
+    }
+
     private sealed class ApprovalCatalog(OperationsItineraryPolicy.Location[] points, Guid service, Guid equipment)
         : HttpMessageHandler, IHttpClientFactory
     {

@@ -54,6 +54,7 @@ public sealed class OperationsOriginAssignmentWorker(
                         { logger.LogWarning(error, "Unable to reconcile route ownership for case {CaseId}", plan.CaseId); }
                     }
                     var unstaffed = await db.RoutingExecutionStages.AsNoTracking().Where(s =>
+                        s.Kind != OperationsDynamicRoutingPlan.Transversal &&
                         (s.Status == "READY" || s.Status == "IN_PROGRESS") && s.AssigneeId == null && db.Cases.Any(c => c.Id == s.CaseId &&
                             c.Status != "CANCELLED" && c.Status != "COMPLETED"))
                         .OrderBy(s => s.StartedAtUtc).Select(s => s.CaseId).ToArrayAsync(stoppingToken);

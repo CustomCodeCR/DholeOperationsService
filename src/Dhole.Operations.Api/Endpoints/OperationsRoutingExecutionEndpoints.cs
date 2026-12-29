@@ -23,7 +23,7 @@ public static class OperationsRoutingExecutionEndpoints
         var actor = OperationsCaseAccess.UserId(http.User);
         if (actor is null || !await access.CanReadAsync(operation.Id,http.User,ct)) return false;
         if (await access.IsCaseLeadershipAsync(operation.Id,http.User,ct)) return operation.Status is not ("CANCELLED" or "COMPLETED");
-        var active = await db.RoutingExecutionStages.AsNoTracking().SingleOrDefaultAsync(s=>s.CaseId==operation.Id && (s.Status=="READY" || s.Status=="IN_PROGRESS"),ct);
+        var active = await db.RoutingExecutionStages.AsNoTracking().SingleOrDefaultAsync(s=>s.CaseId==operation.Id && s.Kind!=OperationsDynamicRoutingPlan.Transversal && (s.Status=="READY" || s.Status=="IN_PROGRESS"),ct);
         if(active is not null && await access.CanAccessRoutingStageAsync(active,http.User,true,ct)) return true;
         return operation.Status == "PENDING_VALIDATION" && Has(http,"operations.aperture.validation.review") &&
             await db.ApertureValidations.AnyAsync(v => v.CaseStage.CaseId == operation.Id && v.Status == "PENDING" &&
@@ -95,7 +95,7 @@ public static class OperationsRoutingExecutionEndpoints
                 if (canReadWorkspace && destination is not null)
                     checks = WithDestinationChecks(operation, stage, checks, destination);
                 var canEdit = canReadWorkspace && await access.CanAccessRoutingStageAsync(stage,http.User,true,ct);
-                var executable = canEdit && route.State == "ACTIVE" && !requiresReview && stage.TeamId is Guid team &&
+                var executable = canEdit && (route.State == "ACTIVE" || stage.Kind == OperationsDynamicRoutingPlan.Transversal && route.State == "COMPLETED") && !requiresReview && stage.TeamId is Guid team &&
                     await OperationsRoutingExecutionStore.TeamsValidAsync(db, operation.CompanyId, [team], ct);
                 var canAssign = executable && await CanAssignAsync(db, stage, http, access, ct);
                 var canTransfer = executable && CanTransfer(http, stage);
@@ -120,7 +120,8 @@ public static class OperationsRoutingExecutionEndpoints
                     catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
                 }
                 visible.Add(new { stage.Id, stage.PlanStageId, stage.Sequence, stage.Kind,
-                    department = stage.DepartmentCode, stage.TeamId, stage.AssigneeId, state = stage.Kind == OperationsDynamicRoutingPlan.Transversal && route.State == "ACTIVE" ? "TRANSVERSAL" : stage.Status, stage.Version,
+                    department = stage.DepartmentCode, stage.TeamId, stage.AssigneeId, state = stage.Kind == OperationsDynamicRoutingPlan.Transversal && route.State == "ACTIVE" &&
+                        JsonSerializer.Deserialize<DynamicRoutingStage>(stage.PlanJson)?.LegId is null ? "TRANSVERSAL" : stage.Status, stage.Version,
                     stage.StartedAtUtc, stage.CompletedAtUtc,
                     assignmentPendingReason = stage.AssigneeId is null && stage.Status is ("READY" or "IN_PROGRESS")
                         ? await OperationsRoutingExecutionStore.PendingOperatorReasonAsync(db, id, stage.Id, ct) : null,
@@ -142,7 +143,7 @@ public static class OperationsRoutingExecutionEndpoints
         stage.ChecklistJson = JsonSerializer.Serialize(checks.Concat(StoredChecks(stage)
             .Where(check => OperationsChecklistPolicy.IsRetiredRule(check.Code))));
     private static bool CanTransfer(HttpContext http, OperationsRoutingExecutionStage stage) =>
-        Has(http, "operations.workflow.transfer") &&
+        stage.Kind != OperationsDynamicRoutingPlan.Transversal && Has(http, "operations.workflow.transfer") &&
         (stage.Kind != "ORIGIN" || Has(http, "dhole.operations.origin.transfer"));
 
     private static async Task<bool> CanAssignAsync(OperationsDbContext db, OperationsRoutingExecutionStage stage,
@@ -168,7 +169,7 @@ public static class OperationsRoutingExecutionEndpoints
         var tasks = completedTasks.DistinctBy(t => t.RuleCode).ToDictionary(t => t.RuleCode!);
         var plan = JsonSerializer.Deserialize<DynamicRoutingStage>(stage.PlanJson);
         var now = DateTimeOffset.UtcNow;
-        var arrival = plan?.LegId is Guid legId && stage.Kind is ("TRANSIT" or "REGIONAL")
+        var arrival = plan?.LegId is Guid legId && stage.Kind is ("TRANSIT" or "REGIONAL" or OperationsDynamicRoutingPlan.Transversal)
             ? await db.ItineraryLegs.AsNoTracking().Where(l => l.CaseId == stage.CaseId && l.Id == legId &&
                 l.Status == "COMPLETED" && l.ActualArrivalAtUtc <= now).Select(l => l.ActualArrivalAtUtc).SingleOrDefaultAsync(ct)
             : null;
@@ -232,7 +233,8 @@ public static class OperationsRoutingExecutionEndpoints
             if (check.Code is ("ROUTE_ARRIVAL" or "TRANSIT_TRACKING") && arrival.HasValue)
                 return check with { Automatic = true, CompletedBy = Guid.Empty, CompletedAt = arrival,
                     ActualAt = check.RequiresActual ? arrival : null, Evidence = "ITINERARY_ACTUAL_ARRIVAL" };
-            if (check.Code == "ROUTE_ARRIVAL") return check with { Automatic = true };
+            if (check.Code == "ROUTE_ARRIVAL" && stage.Kind != OperationsDynamicRoutingPlan.Transversal)
+                return check with { Automatic = true };
             return tasks.TryGetValue(check.Code, out var task)
                 ? check with { Automatic = task.CompletionSource == "AUTOMATIC", CompletedBy = task.CompletedBy ?? Guid.Empty, CompletedAt = task.CompletedAtUtc,
                     Evidence = "OPERATIONAL_CHECKLIST:" + task.Id.ToString("D") }
@@ -309,7 +311,8 @@ public static class OperationsRoutingExecutionEndpoints
             if(input.Action=="CHECK" && input.Completed && ReadChecks(stage).Any(c=>c.Code==input.RuleCode && c.CompletedBy==actor &&
                 c.Evidence==input.Evidence?.Trim() && c.ActualAt==input.ActualAt))
                 return Results.Ok(new {caseId=id,caseVersion=operation.Version,stageVersion=stage.Version,duplicate=true});
-            if(operation.Status is "CANCELLED" or "COMPLETED" || route.State!="ACTIVE" || stage.Status is not ("READY" or "IN_PROGRESS"))
+            if(operation.Status is "CANCELLED" or "COMPLETED" ||
+                (route.State != "ACTIVE" && !(route.State == "COMPLETED" && stage.Kind == OperationsDynamicRoutingPlan.Transversal)) || stage.Status is not ("READY" or "IN_PROGRESS"))
                 return Results.Conflict(new {code="ROUTING_STAGE_NOT_ACTIVE"});
             if(!await access.CanAccessRoutingStageAsync(stage,http.User,true,ct)) return Results.Forbid();
             if(operation.Version!=input.ExpectedCaseVersion || stage.Version!=input.ExpectedStageVersion)
@@ -339,7 +342,7 @@ public static class OperationsRoutingExecutionEndpoints
                 var airDocuments = input.RuleCode == OperationsAirChecklistPolicy.DocumentReview &&
                     stage.DepartmentCode == "COORDINACION_ORIGEN" &&
                     OperationsAirChecklistPolicy.Applies(operation.ModalityCode, OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson)));
-                if(index<0 || effective[index].Automatic || checks[index].TransitionOnly || checks[index].Code == OperationsRoutingExecutionPolicy.LocalExecution ||
+                if(index<0 || effective.Any(check => check.Code == input.RuleCode && check.Automatic) || checks[index].TransitionOnly || checks[index].Code == OperationsRoutingExecutionPolicy.LocalExecution ||
                     stage.Kind is ("HUB" or "DESTINATION") && checks[index].Code is ("DELIVERY" or "DESTINATION_FTL_TER_12") ||
                     input.Completed && !airDocuments && (string.IsNullOrWhiteSpace(input.Evidence) ||
                     checks[index].RequiresActual && (input.ActualAt is null || input.ActualAt>now)))
@@ -348,6 +351,13 @@ public static class OperationsRoutingExecutionEndpoints
                     return Results.Conflict(new {code="ROUTING_CHECK_ALREADY_COMPLETED"});
                 if (!input.Completed && (checks[index].CompletedBy is null || checks[index].CompletedBy == Guid.Empty))
                     return Results.Conflict(new {code="ROUTING_CHECK_NOT_MANUALLY_COMPLETED"});
+                if (stage.Kind == OperationsDynamicRoutingPlan.Transversal && checks[index].Code == "ROUTE_ARRIVAL")
+                {
+                    var plan = JsonSerializer.Deserialize<DynamicRoutingStage>(stage.PlanJson)!;
+                    if (input.Completed && input.ActualAt < plan.ActualStart)
+                        return Results.BadRequest(new { code = "OPERATIONS_ARRIVAL_BEFORE_DEPARTURE" });
+                    stage.PlanJson = JsonSerializer.Serialize(plan with { ActualEnd = input.Completed ? input.ActualAt : null });
+                }
                 previousCheck = checks[index];
                 checks[index] = input.Completed
                     ? checks[index] with { Evidence=airDocuments ? null : input.Evidence!.Trim(),CompletedBy=actor,CompletedAt=now,ActualAt=airDocuments ? null : input.ActualAt }
@@ -367,8 +377,10 @@ public static class OperationsRoutingExecutionEndpoints
                         OperationsTransitCommercialGate.CostAssignmentRequired or "OPERATIONS_MANAGEMENT_VALIDATION_PENDING"
                         ? Results.Conflict(new { code = pending[0] })
                         : Results.Conflict(new { code = "OPERATIONS_STAGE_CHECKLIST_INCOMPLETE", pendingCodes = pending });
-                var next=await db.RoutingExecutionStages.SingleOrDefaultAsync(s=>s.CaseId==id && s.Sequence==stage.Sequence+1 && s.Status=="PENDING" && s.Kind!=OperationsDynamicRoutingPlan.Transversal,ct);
-                if(next is null && await db.RoutingExecutionStages.AnyAsync(s=>s.CaseId==id && s.Sequence>stage.Sequence && s.Status=="PENDING" && s.Kind!=OperationsDynamicRoutingPlan.Transversal,ct))
+                var next = await db.RoutingExecutionStages.Where(s => s.CaseId == id && s.Sequence > stage.Sequence &&
+                    s.Status != "SUPERSEDED" && s.Kind != OperationsDynamicRoutingPlan.Transversal)
+                    .OrderBy(s => s.Sequence).FirstOrDefaultAsync(ct);
+                if (next is not null && next.Status != "PENDING")
                     return Results.Conflict(new {code="ROUTING_SEQUENCE_INVALID"});
                 if(next is not null && (next.TeamId is not Guid nextTeam ||
                     !await OperationsRoutingExecutionStore.TeamsValidAsync(db,operation.CompanyId,[nextTeam],ct)))

@@ -180,8 +180,8 @@ public static class OperationsDestinationCommonPolicy
             var plan = System.Text.Json.JsonSerializer.Deserialize<DynamicRoutingStage>(dynamicStage.PlanJson);
             if (plan is null || plan.Country != country) return [];
             var predecessor = stages.OfType<OperationsRoutingExecutionStage>()
-                .FirstOrDefault(s => plan.LegId.HasValue && s.Sequence == dynamicStage.Sequence - 1 &&
-                    s.PlanStageId == plan.PreviousStageId &&
+                .FirstOrDefault(s => plan.LegId.HasValue && s.Status != "SUPERSEDED" && s.Sequence == dynamicStage.Sequence - 1 &&
+                    (s.PlanStageId == plan.PreviousStageId || s.Kind == OperationsDynamicRoutingPlan.Transversal) &&
                     JsonSerializer.Deserialize<DynamicRoutingStage>(s.PlanJson)?.LegId == plan.LegId);
             var inboundTracking = TransitTracking.Read(predecessor?.TransitTrackingJson);
             var leg = active.FirstOrDefault(l => l.Id == plan.LegId);
