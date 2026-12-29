@@ -6,7 +6,8 @@ using Dhole.Operations.Infrastructure;
 
 namespace Dhole.Operations.Api.Integrations;
 
-public sealed class OperationsItineraryCatalog(IHttpClientFactory factory, IConfiguration configuration, OperationsIncotermCatalog? incoterms = null)
+public sealed class OperationsItineraryCatalog(IHttpClientFactory factory, IConfiguration configuration, OperationsIncotermCatalog? incoterms = null,
+    ILogger<OperationsItineraryCatalog>? logger = null)
 {
     internal Task<IReadOnlyDictionary<string, string>> ResolveIncotermsAsync(CancellationToken ct, string?[] documents) =>
         incoterms?.ResolveRoutingAsync(ct, documents) ??
@@ -52,14 +53,15 @@ public sealed class OperationsItineraryCatalog(IHttpClientFactory factory, IConf
     }
 
     public async Task<IReadOnlyDictionary<Guid, OperationsItineraryPolicy.Location>?> ResolveAsync(
-        Guid[] ids, string authorization, CancellationToken ct, OperationsItineraryPolicy.RouteAnchor[]? anchors = null)
+        Guid[] ids, string authorization, CancellationToken ct, OperationsItineraryPolicy.RouteAnchor[]? anchors = null, bool opening = false)
     {
         if (!Uri.TryCreate(configuration["Config:ApiBaseUrl"], UriKind.Absolute, out var baseUri) ||
             baseUri.Scheme is not ("http" or "https") || !string.IsNullOrEmpty(baseUri.UserInfo) ||
-            !string.IsNullOrEmpty(baseUri.Query) || !string.IsNullOrEmpty(baseUri.Fragment) ||
-            !AuthenticationHeaderValue.TryParse(authorization, out var bearer) ||
+            !string.IsNullOrEmpty(baseUri.Query) || !string.IsNullOrEmpty(baseUri.Fragment))
+            return Failure("LOCATION_CATALOG_CONFIGURATION_INVALID");
+        if (!AuthenticationHeaderValue.TryParse(authorization, out var bearer) ||
             !string.Equals(bearer.Scheme, "Bearer", StringComparison.OrdinalIgnoreCase) ||
-            string.IsNullOrWhiteSpace(bearer.Parameter)) return null;
+            string.IsNullOrWhiteSpace(bearer.Parameter)) return Failure("LOCATION_CATALOG_ACCESS_DENIED");
         using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(new Uri(baseUri.AbsoluteUri.TrimEnd('/') + "/"),
             "api/config/operations/route-locations/resolve"));
         request.Headers.Authorization = bearer;
@@ -79,17 +81,31 @@ public sealed class OperationsItineraryCatalog(IHttpClientFactory factory, IConf
                 throw new OperationsRouteLocationException((error?.Reason ?? "LOCATION_REFERENCE_INVALID") +
                     (role is "POL" or "POE" or "POD" ? ":" + role : ""));
             }
-            if (!response.IsSuccessStatusCode) return null;
+            if (!response.IsSuccessStatusCode)
+            {
+                logger?.LogWarning("Config route-locations/resolve returned HTTP {StatusCode}.", (int)response.StatusCode);
+                return Failure(response.StatusCode == System.Net.HttpStatusCode.BadRequest
+                    ? "LOCATION_REFERENCE_INVALID" : "LOCATION_CATALOG_UNAVAILABLE");
+            }
             var rows = await response.Content.ReadFromJsonAsync<OperationsItineraryPolicy.Location[]>(cancellationToken: ct);
             if (rows is null || rows.Length != ids.Length || rows.Any(r => r is null ||
                 !ids.Contains(r.Id) || !OperationsItineraryPolicy.Country(r.CountryCode) ||
                 string.IsNullOrWhiteSpace(r.Label) || r.Label.Length > 250 ||
                 r.TerminalType is not ("CY" or "APT" or "SD") || r.CanonicalId == Guid.Empty ||
-                r.CanonicalId.HasValue && !(anchors ?? []).Any(a => a.Id == r.Id)) || rows.Select(r => r.Id).Distinct().Count() != ids.Length) return null;
+                r.CanonicalId.HasValue && !(anchors ?? []).Any(a => a.Id == r.Id)) || rows.Select(r => r.Id).Distinct().Count() != ids.Length) return Failure("LOCATION_CATALOG_INVALID_RESPONSE");
             return rows.ToDictionary(r => r.Id);
         }
-        catch (HttpRequestException) { return null; }
-        catch (JsonException) { return null; }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return null; }
+        catch (HttpRequestException ex) when (!ct.IsCancellationRequested)
+        { return Failure("LOCATION_CATALOG_COMMUNICATION_FAILED", ex); }
+        catch (JsonException ex) { return Failure("LOCATION_CATALOG_INVALID_RESPONSE", ex); }
+        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
+        { return Failure("LOCATION_CATALOG_TIMEOUT", ex); }
+
+        IReadOnlyDictionary<Guid, OperationsItineraryPolicy.Location>? Failure(string reason, Exception? exception = null)
+        {
+            logger?.LogWarning(exception, "Config route-locations/resolve failed: {Reason}.", reason);
+            if (opening) throw new OperationsRouteLocationException(reason);
+            return null;
+        }
     }
 }
