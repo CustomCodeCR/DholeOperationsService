@@ -1113,8 +1113,10 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
             payload["historicalIdtra"] = item.Idtra;
             payload["historicalIdtras"] = JsonSerializer.SerializeToNode(new[] { item.Idtra });
             var accepted = input with { SourceEventId = Guid.NewGuid(), CommercialSnapshotJson = payload.ToJsonString() };
-            Assert.AreEqual(item.Id, (await store.CreateAcceptedQuoteAsync(accepted, ct)).Id);
-            if (retry) Assert.AreEqual(item.Id, (await store.CreateAcceptedQuoteAsync(accepted, ct)).Id);
+            await using var consumerDb = Db();
+            var consumer = new OperationsCaseStore(consumerDb);
+            Assert.AreEqual(item.Id, (await consumer.CreateAcceptedQuoteAsync(accepted, ct)).Id);
+            if (retry) Assert.AreEqual(item.Id, (await consumer.CreateAcceptedQuoteAsync(accepted, ct)).Id);
         }
 
         var firstRequest = await RequestLink(first);
