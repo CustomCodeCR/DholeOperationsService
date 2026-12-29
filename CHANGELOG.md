@@ -1,3 +1,8 @@
+## [1.45.24] - 2026-12-29
+
+- Calcula los totales FTL/FCL por las mercancías de cada equipo y conserva las mediciones históricas para conciliación.
+- Proyecta la carga operativa en checklist, Carta Porte y BL mediante los contratos y permisos vigentes.
+
 ## [1.45.23] - 2026-12-29
 
 - Ejecuta la recuperación puntual de IDTRA13121 mediante el reconciliador existente con el motor global desactivado.

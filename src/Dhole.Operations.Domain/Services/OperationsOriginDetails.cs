@@ -134,7 +134,11 @@ public static class OperationsOriginDetails
                         if (previous.ContainsKey("equipmentId"))
                             foreach (var field in new[] { "equipmentId", "equipmentCatalogId", "equipmentType", "equipmentCatalogCode", "dangerousGoods", "overweight" })
                                 if (!next.ContainsKey(field) && previous.ContainsKey(field)) next[field] = previous[field]?.DeepClone();
-                        if (string.Equals(next["containerNumber"]?.ToString(), previous["containerNumber"]?.ToString(), StringComparison.OrdinalIgnoreCase))
+                        foreach (var field in new[] { "cargoHistorical", "trailerRegistration", "vehiclePlate" })
+                            if (!next.ContainsKey(field) && previous.ContainsKey(field)) next[field] = previous[field]?.DeepClone();
+                        if (next["cargoHistorical"] is JsonObject)
+                            foreach (var field in OperationsCargoDetail.EquipmentCargoFields) next.Remove(field);
+                        else if (string.Equals(next["containerNumber"]?.ToString(), previous["containerNumber"]?.ToString(), StringComparison.OrdinalIgnoreCase))
                             foreach (var field in new[] { "weightValue", "weightUnit", "volumeValue", "volumeUnit", "packageCount", "packageType", "cargoDescription" })
                                 if (!next.ContainsKey(field) && previous.ContainsKey(field)) next[field] = previous[field]?.DeepClone();
                     }

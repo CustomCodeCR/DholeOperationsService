@@ -37,17 +37,41 @@ public static class RoadDocumentSharedFields
         if (Linked(Read("consignee"))) { Add("consigneeTaxId", "", "CRM"); Add("consigneeAddress", "", "CRM"); }
         if (Linked(Read("notify"))) { Add("notifyTaxId", "", "CRM"); Add("notifyAddress", "", "CRM"); }
         Add("carrier", Pick("roadCarrierReference", "roadCarrierName"), "SRM / Coordinación de Origen");
-        Add("loadingDate", Pick("actualLoadingDate"), "Coordinación de Origen");
+        var equipment = Read("equipmentUnits", "equipment");
+        string UnitField(JsonElement unit, string key) =>
+            unit.ValueKind == JsonValueKind.Object && unit.TryGetProperty(key, out var value) ? Display(value) : "";
+        var roadUnits = modality == "FTL" && equipment.ValueKind == JsonValueKind.Array
+            ? equipment.EnumerateArray().ToArray() : [];
+        var loadingDates = roadUnits.Select(unit => UnitField(unit, "equipmentLoadedDate")).ToArray();
+        var loadingDate = loadingDates.Any(date => date.Length > 0)
+            ? loadingDates.All(date => date.Length > 0) ? loadingDates.Max(StringComparer.Ordinal) ?? "" : ""
+            : Pick("actualLoadingDate");
+        Add("loadingDate", loadingDate, "Coordinación de Origen");
         Add("cargoOrigin", RoadCountryNames.Display(originCountry), "Ruta del trámite");
         Add("destination", RoadCountryNames.Display(destinationCountry), "Ruta del trámite");
         // Physical loading, unloading and final delivery locations are editable
         // document values, not inferred from pickup/delivery or country codes.
-        // A generic vehicle plate or a furgón identifier is not necessarily a tractor/trailer plate.
+        // A generic historical vehicle plate cannot identify a tractor or trailer.
         foreach (var key in new[] { "driver", "passport", "driverLicense", "driverNationality", "tractorPlate", "trailerPlate", "exitCustoms", "entryCustoms", "carrierCode" })
             Add(key, Pick(key), "Coordinación de Origen", modality is null or "FTL" or "LTL");
+        if (roadUnits.Length > 0)
+        {
+            string Reference(JsonElement unit, bool single)
+            {
+                var registration = UnitField(unit, "trailerRegistration");
+                if (registration.Length > 0) return registration;
+                var number = UnitField(unit, "containerNumber");
+                return single && Pick("trailerPlate") is { Length: > 0 } legacyPlate &&
+                    (unit.ValueKind != JsonValueKind.Object || !unit.TryGetProperty("trailerRegistration", out _))
+                    ? legacyPlate : number;
+            }
+            var references = roadUnits.Select(unit => Reference(unit, roadUnits.Length == 1)).ToArray();
+            Add("trailerPlate", roadUnits.Length == 1 ? references[0] :
+                string.Join(" · ", references.Select((value, index) => $"Equipo {index + 1}: {(value.Length > 0 ? value : "pendiente")}")),
+                "Equipos de Origen");
+        }
         foreach (var key in new[] { "shipperAddress", "consigneeAddress" })
             if (!result.ContainsKey(key)) Add(key, Pick(key), "Datos registrados del trámite", false);
-        var equipment = Read("equipmentUnits", "equipment");
         if (equipment.ValueKind == JsonValueKind.Array && equipment.GetArrayLength() > 0)
         {
             var seals = equipment.EnumerateArray().Select((unit, index) =>

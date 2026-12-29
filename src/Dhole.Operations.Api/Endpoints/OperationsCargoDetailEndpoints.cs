@@ -138,6 +138,13 @@ public static class OperationsCargoDetailEndpoints
             }
             var json = JsonSerializer.Serialize(next);
             var linesChanged = json != operation.CargoDetailJson && !(before is null && next.Lines.Length == 0);
+            var equipmentCargoArchived = IsFull(modality) && linesChanged &&
+                ArchiveEquipmentCargo(operation.Id, opening, (before?.Lines ?? []).Concat(next.Lines));
+            if (equipmentCargoArchived)
+            {
+                openingData["equipmentUnits"] = opening["equipmentUnits"]?.DeepClone();
+                if (openingData["originDetails"] is JsonObject legacy) legacy.Remove("equipment");
+            }
             if (!linesChanged && !measurementsChanged) return (false,null);
             if (linesChanged && bool.TryParse(config["OperationsRelational:CargoRelationalFirstWriteEnabled"],out var relationalFirst) && relationalFirst)
             {
@@ -147,6 +154,7 @@ public static class OperationsCargoDetailEndpoints
                 operation.CargoDetailJson = projected;
             }
             else if (linesChanged) operation.CargoDetailJson=json;
+            if (equipmentCargoArchived) operation.OpeningDataJson = openingData.ToJsonString();
             if (measurementsChanged)
             {
                 var previousTotals = ProjectMeasurements(opening, before ?? new Detail(modality,factor,[]), equipment, consolidated);
@@ -186,14 +194,14 @@ public static class OperationsCargoDetailEndpoints
         foreach (var e in requested)
         {
             previous.TryGetValue(e.Id,out var old);
-            if (new[]{e.Number,e.Seal,e.VehiclePlate}.Any(t=>t?.Length>100) ||
+            if (new[]{e.Number,e.Seal,e.VehiclePlate,e.TrailerRegistration}.Any(t=>t?.Length>100) ||
                 (!string.IsNullOrWhiteSpace(e.Number) && !numbers.Add(e.Number.Trim())) ||
                 (!string.IsNullOrWhiteSpace(e.LoadedDate) && !DateOnly.TryParseExact(e.LoadedDate,"yyyy-MM-dd",out _)))
                 return Results.BadRequest(new {code="OPERATIONS_ORIGIN_EQUIPMENT_INVALID",
                     message="Revise la referencia única, el marchamo, la placa y la fecha de cargue del equipo."});
             var row=old is not null && oldUnits is not null && old.Position<oldUnits.Count && oldUnits[old.Position] is JsonObject existing
                 ? (JsonObject)existing.DeepClone() : new JsonObject();
-            if (e.Measurements is not null)
+            if (e.Measurements is not null && old?.CargoReconciled != true)
             {
                 if (!OperationsOriginDetails.TryEquipmentMeasurements(e.Measurements, out var measurements))
                     return Results.BadRequest(new {code="OPERATIONS_ORIGIN_EQUIPMENT_MEASUREMENTS_INVALID",
@@ -219,6 +227,11 @@ public static class OperationsCargoDetailEndpoints
             row["equipmentType"]=type;row["equipmentCatalogCode"]=code;row["equipmentSize"]=size;
             row["containerNumber"]=e.Number?.Trim();row["sealNumber"]=e.Seal?.Trim();
             row["equipmentLoadedDate"]=e.LoadedDate;row["vehiclePlate"]=e.VehiclePlate?.Trim();
+            if (mode == "FTL" && (e.TrailerRegistration is not null || old?.TrailerRegistration is not null))
+                {
+                    var registration = (e.TrailerRegistration ?? old?.TrailerRegistration)?.Trim();
+                    row["trailerRegistration"] = string.Equals(registration, e.Number?.Trim(), StringComparison.OrdinalIgnoreCase) ? "" : registration;
+                }
             row["dangerousGoods"]=e.Imo?.ToString().ToLowerInvariant();row["overweight"]=e.Overweight?.ToString().ToLowerInvariant();
             units.Add(row);
             // Keep the legacy operational equipment projection in physical order (and the quote snapshot untouched).
@@ -230,7 +243,8 @@ public static class OperationsCargoDetailEndpoints
         opening["equipmentUnits"]=units;
         opening["equipment"]=plans;
         SetEquipmentConditions(opening,requested);
-        OperationsOriginDetails.RecalculateEquipmentTotals(opening,units,oldUnits);
+        if (requested.Any(e => e.Measurements is not null))
+            OperationsOriginDetails.RecalculateEquipmentTotals(opening,units,oldUnits);
         return null;
     }
 
@@ -412,12 +426,19 @@ public static class OperationsCargoDetailEndpoints
         return OperationsCargoOverrides.Read(opening).Apply(totals,detail.Modality,detail.AirFactor);
     }
 
-    internal static object? ConfirmedTotals(OperationsCase operation)
+    internal static object? WorkspaceTotals(OperationsCase operation)
     {
         var detail = Read(operation.CargoDetailJson);
-        if (detail?.ConfirmedAtUtc is null || detail.Lines.Length == 0) return null;
         var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
-        if (detail.Modality != Modality(operation.ModalityCode, opening)) return null;
+        var mode = Modality(operation.ModalityCode, opening);
+        if (detail is not null && detail.Modality != mode) return null;
+        if (IsFull(mode))
+        {
+            if (detail is null && !EquipmentFor(operation.Id, opening).Any(e => e.Historical?.Count > 0)) return null;
+            var facts = OperationalFacts(operation.Id, operation.OpeningDataJson, operation.CargoDetailJson, mode);
+            return new { grossKg = facts["actualWeightKg"], volumeCbm = facts["volumeCbm"], packages = facts["packageCount"] };
+        }
+        if (detail is not { ConfirmedAtUtc: not null, Lines.Length: > 0 }) return null;
         try
         {
             var totals = ProjectMeasurements(opening, detail, EquipmentFor(operation.Id, opening), IsConsolidated(operation.ModalityCode, opening));
@@ -434,12 +455,22 @@ public static class OperationsCargoDetailEndpoints
         var detail=Read(operation.CargoDetailJson) ?? new Detail(modality,AirFactor(config),[]);
         if (detail.Lines.Length==0) detail=detail with { Modality=modality };
         var consolidated = IsConsolidated(operation.ModalityCode, opening);
-        var rows=detail.Lines.Length==0 ? Array.Empty<CalculatedLine>() : Validate(detail,equipment.Select(x=>x.Id).ToHashSet());
+        var rows = Validate(detail, equipment.Select(x => x.Id).ToHashSet(), consolidated);
+        var groups = rows.ToLookup(r => r.Line.EquipmentId);
+        var projectedEquipment = equipment.Select(e =>
+        {
+            var group = groups[e.Id].ToArray();
+            return new { equipment = e, totals = Sum(group, detail.Modality, detail.AirFactor),
+                physical = EquipmentAmounts(e, group, detail.Modality, detail.AirFactor) };
+        }).ToArray();
+        var physicalTotals = IsFull(modality) && (operation.CargoDetailJson is not null ||
+            projectedEquipment.Any(e => e.physical.Packages.HasValue || e.physical.GrossKg.HasValue || e.physical.VolumeCbm.HasValue))
+            ? CombineEquipment(projectedEquipment.Select(e => e.physical)) : null;
         return new { operation.Version, detail.Modality, detail.AirFactor, detail.ConfirmedAtUtc, detail.ConfirmedBy, permissions.CanEdit, permissions.CanConfirm, permissions.Teams, lines=rows,
-            equipment=equipment.Select(e=>new { equipment=e, totals=Sum(rows.Where(r=>r.Line.EquipmentId==e.Id),detail.Modality,detail.AirFactor) }),
+            equipment = projectedEquipment, physicalTotals,
             measurements = OperationsCargoOverrides.Applies(modality) ? OperationsCargoOverrides.Read(opening) : null,
             totals=rows.Length==0 && !OperationsCargoOverrides.Applies(modality) ? null : ProjectMeasurements(opening,detail,equipment,consolidated),
-            legacyTotals=new { packageCount=opening["packageCount"], grossKg=opening["actualWeightKg"] ?? opening["weightKg"],
+            legacyTotals=new { packageCount=opening["packageCount"], grossKg=opening["actualWeightKg"] ?? (IsFull(modality) ? null : opening["weightKg"]),
                 estimatedKg=opening["estimatedWeightKg"] ?? opening["quotedWeightKg"], volumeCbm=opening["volumeCbm"],
                 volumeValue=opening["volumeValue"], volumeUnit=opening["volumeUnit"], weightValue=opening["weightValue"], weightUnit=opening["weightUnit"] },
             totalsSource=rows.Length==0 ? "LEGACY" : "DETAIL" };

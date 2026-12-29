@@ -198,7 +198,7 @@ public static class OperationsRoutingExecutionEndpoints
         var originFacts = new Dictionary<string, bool>(StringComparer.Ordinal);
         if (stage.DepartmentCode == "COORDINACION_ORIGEN")
         {
-            var opening = OperationsCargoDetail.OperationalFacts(operation.Id, operation.OpeningDataJson, operation.CargoDetailJson);
+            var opening = OperationsCargoDetail.OperationalFacts(operation.Id, operation.OpeningDataJson, operation.CargoDetailJson, operation.ModalityCode);
             var modality = plan?.Shipment ?? operation.ModalityCode;
             var maritime = OperationsMaritimeChecklistPolicy.Applies(modality, opening);
             var air = OperationsAirChecklistPolicy.Applies(modality, opening);

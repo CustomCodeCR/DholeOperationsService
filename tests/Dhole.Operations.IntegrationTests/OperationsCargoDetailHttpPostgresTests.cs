@@ -613,6 +613,11 @@ public sealed class OperationsCargoDetailHttpPostgresTests
         CollectionAssert.AreEquivalent(new[]{originalId,newId},real.Select(e=>e.Id).ToArray());
         Assert.AreEqual(size,real[1].Type);
         Assert.AreEqual("10",real[1].Historical?["weightValue"]?.ToString());
+        Assert.IsTrue(real[1].CargoReconciled);
+        var projection = await client.GetFromJsonAsync<JsonElement>($"/api/operations/cases/{operation.Id}/cargo-detail?stage=COORDINACION_ORIGEN");
+        Assert.AreEqual(15905m, projection.GetProperty("physicalTotals").GetProperty("grossKg").GetDecimal());
+        Assert.AreEqual(59m, projection.GetProperty("physicalTotals").GetProperty("volumeCbm").GetDecimal());
+        Assert.AreEqual(590, projection.GetProperty("physicalTotals").GetProperty("packages").GetInt32());
         Assert.IsTrue(real[0].Imo);Assert.IsFalse(real[0].Overweight);Assert.IsFalse(real[1].Imo);Assert.IsTrue(real[1].Overweight);
         if (shipment=="FTL" && !dynamic)
         {
