@@ -135,18 +135,10 @@ public static class OperationsCollaborationEndpoints
 
     internal static async Task<bool> CanManageCustomerNotificationAsync(Guid caseId, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct)
         => (await Permissions(caseId,http,access,db,ct)).Any(t => t.CanManage && t.StageIds.Length > 0) && await Writable(db,caseId,ct);
-    private static async Task<bool> CanEditCustomerStatus(Guid id, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct)
-    {
-        if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.collaboration.edit-customer-status") || !await Writable(db,id,ct) || !await access.CanReadAsync(id,http.User,ct)) return false;
-        var teams = await Permissions(id,http,access,db,ct);
-        if (OperationsCaseAccess.IsSystemAdministrator(http.User) || OperationsCaseAccess.HasGlobalCaseAccess(http.User)) return await access.CanReadAsync(id,http.User,ct);
-        var actor = OperationsCaseAccess.UserId(http.User);
-        if (actor.HasValue && await db.Cases.AnyAsync(c=>c.Id == id && db.TeamMembers.Any(m=>m.UserId == actor.Value && m.Team.IsActive && m.Team.CompanyId == c.CompanyId && (m.RoleCode == OperationsTeamResponsibility.OperationsHead || m.RoleCode == OperationsTeamResponsibility.LogisticsManager)),ct) && await access.CanReadAsync(id,http.User,ct)) return true;
-        var stages = await db.CaseStages.AsNoTracking().Where(s => s.CaseId == id && s.TeamId.HasValue).ToArrayAsync(ct);
-        foreach (var stage in stages.Where(s=>OperationsStageChecklistPolicy.IsActive(s.Status)))
-            if (teams.Any(t => t.Id == stage.TeamId && t.CanManage) || await access.CanEditAssignedStageAsync(stage.Id,http.User,ct)) return true;
-        return false;
-    }
+    private static IQueryable<OperationsCaseAuditEntry> CustomerStatusHistory(OperationsDbContext db, Guid id) =>
+        db.CaseAuditEntries.AsNoTracking().Where(a => a.CaseId == id && a.ActionCode == "operations.customer-status.updated")
+            .OrderByDescending(a => a.OccurredAtUtc).ThenByDescending(a => a.Id);
+
     private static async Task<bool> CanEditTrackingNumber(Guid id, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct)
     {
         if (!await Writable(db,id,ct) || !await access.CanReadAsync(id,http.User,ct)) return false;
@@ -428,13 +420,12 @@ public static class OperationsCollaborationEndpoints
                     : await OperationsStageChecklistGate.PendingAsync(db, operation, stage, transitionRule, ct);
                 stageChecklistGates.Add(new { stageId = stage.Id, pendingCount = pending.Length, pendingCodes = pending, canAdvance = pending.Length == 0 });
             }
-            var customerStatusHistory = await db.CaseAuditEntries.AsNoTracking().Where(a => a.CaseId == id && !documentOnly && a.ActionCode == "operations.customer-status.updated").OrderByDescending(a => a.OccurredAtUtc).Select(a => new { a.Id, a.ActorUserId, a.OccurredAtUtc, a.AfterJson }).ToArrayAsync(ct);
+            var customerStatusHistory = await CustomerStatusHistory(db,id).Where(a => !documentOnly).Select(a => new { a.Id, a.ActorUserId, a.OccurredAtUtc, a.AfterJson }).ToArrayAsync(ct);
             var taskMembers = await db.TeamMembers.AsNoTracking().Where(m => followTeams.Contains(m.TeamId) && m.Team.IsActive && m.IsAvailable).Select(m => new { m.TeamId, m.UserId }).Distinct().ToArrayAsync(ct);
-            var customerStatusCanEdit = await CanEditCustomerStatus(id,http,access,db,ct);
             var trackingCanEdit = await CanEditTrackingNumber(id,http,access,db,ct);
             var people = await labels.ReadAsync(notes.Select(n => n.CreatedBy).Concat(notes.SelectMany(n => n.Attachments.Select(a => a.UploadedBy))).Concat(instructions.Select(n => n.CreatedBy))
                 .Concat(instructions.Where(n => n.UpdatedBy.HasValue).Select(n => n.UpdatedBy!.Value)).Concat(instructions.SelectMany(n => n.Followups.Select(f => f.CreatedBy))).Concat(tasks.Where(t => t.CompletedBy.HasValue).Select(t => t.CompletedBy!.Value)).Concat(tasks.Where(t=>t.AssignedUserId.HasValue).Select(t=>t.AssignedUserId!.Value)).Concat(taskMembers.Select(m=>m.UserId)).Concat(customerStatusHistory.Where(a=>a.ActorUserId.HasValue).Select(a=>a.ActorUserId!.Value)), ct);
-            return Results.Ok(new { caseId = id, canManageInstructions, canReadInternalLog, stageNoteAccess, trackingNumber = documentOnly ? null : new { value = operation.TrackingNumber, version = operation.TrackingNumberVersion, canEdit = trackingCanEdit }, customerStatus = new { body = documentOnly ? "" : operation.CustomerStatusNotes, version = documentOnly ? 0 : operation.CustomerStatusVersion, canEdit = customerStatusCanEdit, history = customerStatusHistory }, taskMembers, teams = permissions, editableStages, openingStages, notes, instructions, tasks, checklistPlans = plans, checklistSummary, checklistTaskDepartments, teamChecklistPlans, stageChecklistGates, openingReviewStageId, people, attachmentsEnabled = bool.TryParse(config["OperationsDocuments:Enabled"],out var enabled) && enabled, writable });
+            return Results.Ok(new { caseId = id, canManageInstructions, canReadInternalLog, stageNoteAccess, trackingNumber = documentOnly ? null : new { value = operation.TrackingNumber, version = operation.TrackingNumberVersion, canEdit = trackingCanEdit }, customerStatus = new { body = documentOnly ? "" : operation.CustomerStatusNotes, version = documentOnly ? 0 : operation.CustomerStatusVersion, canEdit = !documentOnly, history = customerStatusHistory }, taskMembers, teams = permissions, editableStages, openingStages, notes, instructions, tasks, checklistPlans = plans, checklistSummary, checklistTaskDepartments, teamChecklistPlans, stageChecklistGates, openingReviewStageId, people, attachmentsEnabled = bool.TryParse(config["OperationsDocuments:Enabled"],out var enabled) && enabled, writable });
         });
         api.MapPut("/tracking-number", async (Guid id, TrackingNumberInput input, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
         {
@@ -468,12 +459,27 @@ public static class OperationsCollaborationEndpoints
             catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code = "OPERATIONS_TRACKING_NUMBER_CONFLICT" }); }
             return Results.Ok(new { value, version = operation.TrackingNumberVersion });
         });
+        api.MapGet("/customer-status", async (Guid id, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, OperationsAssignedUserLabels labels, CancellationToken ct) =>
+        {
+            if (!await access.CanReadDocumentAsync(id,http.User,ct)) return Results.Forbid();
+            var history = CustomerStatusHistory(db,id);
+            var snapshot = await db.Cases.AsNoTracking().Where(c => c.Id == id).Select(c => new
+            {
+                body = c.CustomerStatusNotes,
+                version = c.CustomerStatusVersion,
+                history = history.Where(a => a.CaseId == c.Id)
+                    .Select(a => new { a.Id, a.ActorUserId, a.OccurredAtUtc, a.AfterJson }).ToArray()
+            }).AsSingleQuery().SingleOrDefaultAsync(ct);
+            if (snapshot is null) return Results.NotFound();
+            var people = await labels.ReadAsync(snapshot.history.Where(a => a.ActorUserId.HasValue).Select(a => a.ActorUserId!.Value), ct);
+            return Results.Ok(new { caseId = id, snapshot.body, snapshot.version, snapshot.history, people });
+        });
         api.MapPut("/customer-status", async (Guid id, CustomerStatusInput input, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
         {
             var actor = OperationsCaseAccess.UserId(http.User);
             if (actor is null || input.Body is null) return Results.BadRequest();
             await using var tx = await db.Database.BeginTransactionAsync(ct); await Lock(db,id,ct);
-            if (!await CanEditCustomerStatus(id,http,access,db,ct)) return Results.Forbid();
+            if (!await access.CanReadDocumentAsync(id,http.User,ct)) return Results.Forbid();
             var operation = await db.Cases.SingleAsync(c=>c.Id == id,ct);
             if (operation.CustomerStatusNotes == input.Body) return Results.Ok(new { version = operation.CustomerStatusVersion });
             if (operation.CustomerStatusVersion != input.ExpectedVersion) return Results.Conflict(new { code = "OPERATIONS_CUSTOMER_STATUS_CONFLICT" });
@@ -482,7 +488,9 @@ public static class OperationsCollaborationEndpoints
             var before = new { body = operation.CustomerStatusNotes, version = operation.CustomerStatusVersion };
             operation.CustomerStatusNotes = input.Body; operation.CustomerStatusVersion++;
             OperationsAuditWriter.Case(db,id,null,actor.Value,"operations.customer-status.updated",before,new { body = operation.CustomerStatusNotes, version = operation.CustomerStatusVersion });
-            Changed(db,id); await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
+            Changed(db,id);
+            try { await db.SaveChangesAsync(ct); await tx.CommitAsync(ct); }
+            catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code = "OPERATIONS_CUSTOMER_STATUS_CONFLICT" }); }
             return Results.Ok(new { version = operation.CustomerStatusVersion });
         });
         api.MapPost("/notes", async (Guid id, NoteInput input, HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
