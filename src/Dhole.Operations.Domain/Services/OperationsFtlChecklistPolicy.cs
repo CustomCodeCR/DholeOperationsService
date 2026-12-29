@@ -83,8 +83,6 @@ public static class OperationsFtlChecklistPolicy
                 yield return $"{label}: registrar tipo de equipo";
             if (string.IsNullOrWhiteSpace(reference)) yield return $"{label}: registrar referencia";
             else if (!references.Add(reference)) yield return $"{label}: la referencia está duplicada";
-            if (string.IsNullOrWhiteSpace(item.Seal)) yield return $"{label}: registrar marchamo";
-            if (!PastDate(JsonValue.Create(item.LoadedDate))) yield return $"{label}: registrar fecha real de cargue";
         }
     }
 

@@ -102,6 +102,11 @@ public sealed class OperationsFtlChecklistPolicyTests
         CollectionAssert.AreEqual(new[] { "Confirmar la fecha real de salida" },
             OperationsFtlChecklistPolicy.MissingFacts("ORIGIN_DEPARTURE", data, [], false));
         Assert.IsEmpty(OperationsFtlChecklistPolicy.MissingFacts("ORIGIN_DEPARTURE", data, [], true));
+        data["equipmentUnits"]![1]!["sealNumber"] = null;
+        data["equipmentUnits"]![1]!["equipmentLoadedDate"] = null;
+        Assert.IsTrue(OperationsFtlChecklistPolicy.EquipmentReady(data));
+        CollectionAssert.AreEqual(new[] { "TRA1901: registrar fecha real de cargue" },
+            OperationsFtlChecklistPolicy.MissingFacts("ORIGIN_DEPARTURE", data, [], true));
         data["equipmentUnits"]![1]!["volumeValue"] = null;
         CollectionAssert.AreEqual(new[] { "TRA1901: registrar volumen positivo (CBM o CFT)" },
             OperationsFtlChecklistPolicy.MissingFacts("ORIGIN_2027_TER_04", data, [], false));
