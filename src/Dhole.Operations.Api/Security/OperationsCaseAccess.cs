@@ -140,10 +140,12 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
             (department == null || department == "DOCUMENTACION");
         return query.Where(c =>
             db.RoutingExecutionStages.Any(s=>s.CaseId==c.Id && ((s.Status=="READY" || s.Status=="IN_PROGRESS") && c.Status!="CANCELLED" && c.Status!="COMPLETED" ||
-                    s.Status=="COMPLETED" || c.Status=="CANCELLED" && s.Status=="READY") &&
+                    s.Status=="COMPLETED" || c.Status=="CANCELLED" && s.Status=="READY" ||
+                    s.Status=="PENDING" && c.Status!="CANCELLED" && c.Status!="COMPLETED" &&
+                    db.RoutingExecutions.Any(r => r.CaseId == c.Id && r.State == "ACTIVE")) &&
                 (!teamId.HasValue || s.TeamId==teamId) && (department==null || s.DepartmentCode==department) &&
                 (admin || db.TeamMembers.Any(m=>m.TeamId==s.TeamId && m.UserId==actor.Value && m.Team.IsActive &&
-                    m.Team.CompanyId==c.CompanyId && (m.IsSupervisor || s.AssigneeId==actor.Value)))) ||
+                    m.Team.CompanyId==c.CompanyId && (m.IsSupervisor || s.AssigneeId==actor.Value || s.Kind==OperationsDynamicRoutingPlan.Transversal)))) ||
             (c.Status == "CANCELLED" && db.CaseStages.Any(s => s.CaseId == c.Id &&
                 (!teamId.HasValue || s.TeamId == teamId) && (department == null || s.DepartmentCode == department) &&
                 s.TeamId.HasValue && db.TeamMembers.Any(m => m.UserId == actor.Value && m.TeamId == s.TeamId &&
@@ -287,7 +289,7 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
     }
 
     internal async Task<bool> CanAccessRoutingStageAsync(OperationsRoutingExecutionStage stage,
-        ClaimsPrincipal user, bool write, CancellationToken ct)
+        ClaimsPrincipal user, bool write, CancellationToken ct, bool navigationOnly = false)
     {
         var actor = UserId(user);
         if (actor is null || stage.Status == "SUPERSEDED") return false;
@@ -309,7 +311,10 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
         if (await IsCaseLeadershipAsync(stage.CaseId, user, ct)) return true;
         return await db.TeamMembers.AnyAsync(m => m.TeamId == stage.TeamId &&
             m.UserId == actor && m.Team.IsActive && db.Cases.Any(c => c.Id == stage.CaseId && c.CompanyId == m.Team.CompanyId) &&
-            (m.IsSupervisor && (!write || m.IsAvailable) || stage.Status != "PENDING" && stage.AssigneeId == actor), ct);
+            (m.IsSupervisor && (!write || m.IsAvailable) ||
+             !write && stage.Status == "PENDING" && (navigationOnly || stage.Kind == OperationsDynamicRoutingPlan.Transversal) &&
+             db.RoutingExecutions.Any(r => r.CaseId == stage.CaseId && r.State == "ACTIVE") ||
+             stage.Status != "PENDING" && stage.AssigneeId == actor), ct);
     }
 
     internal IQueryable<OperationsCaseStage> FilterReadableStageInstances(ClaimsPrincipal user, Guid? company)

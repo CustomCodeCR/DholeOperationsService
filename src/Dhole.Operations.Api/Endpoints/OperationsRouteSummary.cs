@@ -71,7 +71,8 @@ internal static class OperationsRouteSummary
                 legacy.Where(s => s.DepartmentCode == p.Department).ToArray() is [var only]) live = only;
             return new Stage(live?.Id ?? p.Id, p.Kind, p.Department, p.LocationLabel,
                 live?.TeamId is Guid team ? teams.GetValueOrDefault(team) ?? p.TeamName : p.TeamName,
-                live?.Status ?? "PENDING", live?.StartedAtUtc, live?.CompletedAtUtc);
+                p.Kind == OperationsDynamicRoutingPlan.Transversal && live is not null &&
+                    operation.Status is ("ACTIVE" or "OPEN" or "APERTURA_VALIDADA") ? "TRANSVERSAL" : live?.Status ?? "PENDING", live?.StartedAtUtc, live?.CompletedAtUtc);
         }).ToArray();
 
         var locations = plan.Stages.GroupBy(p => p.LocationId).ToDictionary(g => g.Key, g => g.First().LocationLabel);
