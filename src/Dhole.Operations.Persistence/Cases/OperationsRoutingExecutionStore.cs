@@ -108,6 +108,104 @@ public static class OperationsRoutingExecutionStore
         return null;
     }
 
+    public static (string Department, string Team)? StageCoverage(
+        OperationsCase operation, DynamicRoutingPlan plan, DynamicRoutingStage stage)
+    {
+        var leg = stage.LegId is Guid legId ? plan.Segments.FirstOrDefault(l => l.Id == legId) : null;
+        if (stage.Kind == "ORIGIN") leg = plan.Segments.FirstOrDefault(l => l.FromLocationId == stage.LocationId);
+        var from = leg?.FromCountry ?? operation.OriginCountryCode;
+        var to = leg?.ToCountry ?? operation.DestinationCountryCode;
+        var roadExportOrigin = stage.Kind == "ORIGIN" && stage.Country == "CR" &&
+            operation.ModalityCode is ("FTL" or "LTL") && operation.DestinationCountryCode is not (null or "CR");
+        return OperationsOriginRouting.StageCoverage(stage.Kind, roadExportOrigin ? operation.ModalityCode : stage.Shipment,
+            stage.Country, from, roadExportOrigin ? operation.DestinationCountryCode : to);
+    }
+
+    public static async Task RepairCoverageAsync(OperationsDbContext db, Guid caseId,
+        IOperationsAssignmentEligibility eligibility, CancellationToken ct)
+    {
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        await OperationsChecklistSynchronizer.LockAsync(db, caseId, ct);
+        var operation = await OperationsRoutingReconciliation.Active(db).SingleOrDefaultAsync(c => c.Id == caseId, ct);
+        var route = await db.RoutingExecutions.SingleOrDefaultAsync(r => r.CaseId == caseId &&
+            (r.State == "ACTIVE" || r.State == "PREPARED"), ct);
+        if (operation is null || route is null || !await CurrentAsync(db, operation, route, ct)) return;
+        var plan = JsonSerializer.Deserialize<DynamicRoutingPlan>(route.PlanJson)!;
+        var stages = await db.RoutingExecutionStages.Where(s => s.CaseId == caseId &&
+            (s.Status == "PENDING" || s.Status == "READY" || s.Status == "IN_PROGRESS")).ToArrayAsync(ct);
+        var teams = await db.Teams.AsNoTracking().Include(t => t.Members).Where(t => t.CompanyId == operation.CompanyId &&
+            t.IsActive).ToArrayAsync(ct);
+        var definitions = plan.Stages.ToArray();
+        var changed = false;
+        foreach (var row in stages)
+        {
+            var index = Array.FindIndex(definitions, s => s.Id == row.PlanStageId && s.Kind == row.Kind && s.Sequence == row.Sequence);
+            if (index < 0) continue;
+            var definition = definitions[index];
+            if (StageCoverage(operation, plan, definition) is not { } coverage ||
+                coverage.Department != "COORDINACION_ORIGEN" && row.DepartmentCode == coverage.Department &&
+                    teams.Any(t => t.Id == row.TeamId && t.DepartmentCode == coverage.Department) ||
+                teams.Where(t => t.DepartmentCode == coverage.Department && t.Name == coverage.Team).Take(2).ToArray()
+                    is not [var team] || row.TeamId == team.Id && row.DepartmentCode == coverage.Department &&
+                    definition.TeamId == team.Id && definition.Department == coverage.Department) continue;
+
+            var before = new { row.TeamId, row.DepartmentCode, row.AssigneeId };
+            row.TeamId = team.Id;
+            row.DepartmentCode = coverage.Department;
+            if (row.Status is "READY" or "IN_PROGRESS")
+            {
+                row.AssigneeId = await AssignOperatorAsync(db, operation, row, eligibility, ct, before.AssigneeId);
+                if (row.AssigneeId is null && await PendingOperatorReasonAsync(db, caseId, row.Id, ct) == "AUTH_UNAVAILABLE")
+                    return;
+            }
+            foreach (var task in await db.CaseTasks.Where(t => t.CaseStageId == row.Id &&
+                (t.Status == "PENDING" || t.Status == "IN_PROGRESS") &&
+                (t.OwnerTeamId == null || t.OwnerTeamId == before.TeamId)).ToArrayAsync(ct))
+            {
+                if (task.OwnerTeamId.HasValue) task.OwnerTeamId = team.Id;
+                if (task.AssignedUserId.HasValue && !team.Members.Any(m => m.UserId == task.AssignedUserId))
+                    task.AssignedUserId = null;
+                task.Version++;
+                task.UpdatedAtUtc = DateTimeOffset.UtcNow;
+            }
+            row.Version++;
+            definitions[index] = definition with { Department = row.DepartmentCode, TeamId = team.Id, TeamName = team.Name };
+            OperationsAuditWriter.Case(db, caseId, row.Id, null, "operations.routing.coverage.repaired",
+                before, new { row.TeamId, row.DepartmentCode, row.AssigneeId });
+            if (row.AssigneeId is Guid assignee && assignee != before.AssigneeId)
+                db.OutboxMessages.Add(OperationsOutboxFactory.CreateWorkflowAssignedNotification(
+                    caseId, operation.Idtra, row.DepartmentCode, row.Id, assignee));
+            changed = true;
+        }
+        if (!changed) return;
+
+        for (var index = 0; index < definitions.Length; index++)
+        {
+            var stage = definitions[index];
+            definitions[index] = stage with
+            {
+                RequiresTeamTransfer = index > 0 && definitions[index - 1].TeamId != stage.TeamId
+            };
+            if (stages.SingleOrDefault(s => s.PlanStageId == stage.Id) is { } row &&
+                !JsonNode.DeepEquals(JsonNode.Parse(row.PlanJson), JsonSerializer.SerializeToNode(definitions[index])))
+            {
+                row.PlanJson = JsonSerializer.Serialize(definitions[index]);
+                if (row.Version == db.Entry(row).Property(s => s.Version).OriginalValue) row.Version++;
+            }
+        }
+        operation.Version++;
+        operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
+        route.Version++;
+        route.PlanJson = JsonSerializer.Serialize(plan with { CaseVersion = operation.Version, Stages = definitions,
+            ParticipatingTeamIds = definitions.Select(s => s.TeamId).OfType<Guid>().Distinct().ToArray() });
+        db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
+            JsonSerializer.Serialize(new { caseId, version = operation.Version, companyId = operation.CompanyId })));
+        db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.collaboration.changed.v1",
+            JsonSerializer.Serialize(new { caseId })));
+        await db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
+    }
+
     public static async Task RetryOperatorAsync(OperationsDbContext db, Guid caseId, IOperationsAssignmentEligibility eligibility, CancellationToken ct)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
