@@ -1,3 +1,7 @@
+## [1.45.15] - 2026-12-29
+
+- Identifica al operativo puntual en el equipo Regional de la empresa y verifica que su asignación se haya persistido.
+
 ## [1.45.14] - 2026-12-29
 
 - Ejecuta la asignación puntual al operativo Regional identificado por Auth y verificado contra el equipo de origen.
