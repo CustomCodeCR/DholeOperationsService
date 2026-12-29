@@ -1,3 +1,7 @@
+## [1.45.23] - 2026-12-29
+
+- Ejecuta la recuperación puntual de IDTRA13121 mediante el reconciliador existente con el motor global desactivado.
+
 ## [1.45.22] - 2026-12-29
 
 - Proyecta las etapas operativas por instancia y permite reconciliar el expediente regional reportado con diagnóstico previo y conservación de identidad.

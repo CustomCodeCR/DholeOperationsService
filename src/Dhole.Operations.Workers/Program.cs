@@ -46,7 +46,6 @@ if (reconcileRouting)
 if (reconcileRegionalCase)
 {
     if (Environment.GetEnvironmentVariable("DHOLE_ROUTING_RECONCILIATION_CASE") != "1" ||
-        !builder.Configuration.GetValue<bool>("OperationsRoutingExecution:Enabled") ||
         !Guid.TryParse(args[1], out var regionalCase) || string.IsNullOrWhiteSpace(args[2]))
         throw new InvalidOperationException("The regional case reconciliation invocation is invalid.");
     builder.Logging.ClearProviders();
