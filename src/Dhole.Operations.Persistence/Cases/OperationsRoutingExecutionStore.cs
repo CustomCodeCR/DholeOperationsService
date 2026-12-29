@@ -115,24 +115,30 @@ public static class OperationsRoutingExecutionStore
         if (stage.Kind == "ORIGIN") leg = plan.Segments.FirstOrDefault(l => l.FromLocationId == stage.LocationId);
         var from = leg?.FromCountry ?? operation.OriginCountryCode;
         var to = leg?.ToCountry ?? operation.DestinationCountryCode;
-        var roadExportOrigin = stage.Kind == "ORIGIN" && stage.Country == "CR" &&
-            operation.ModalityCode is ("FTL" or "LTL") && operation.DestinationCountryCode is not (null or "CR");
+        var destination = plan.Segments.LastOrDefault()?.ToCountry ?? operation.DestinationCountryCode ?? to;
+        var roadExportOrigin = stage.Kind == "ORIGIN" &&
+            OperationsOriginRouting.IsCostaRicaRoadExport(operation.ModalityCode, stage.Country, destination);
         return OperationsOriginRouting.StageCoverage(stage.Kind, roadExportOrigin ? operation.ModalityCode : stage.Shipment,
-            stage.Country, from, roadExportOrigin ? operation.DestinationCountryCode : to);
+            stage.Country, from, roadExportOrigin ? destination : to);
     }
 
     public static async Task RepairCoverageAsync(OperationsDbContext db, Guid caseId,
-        IOperationsAssignmentEligibility eligibility, CancellationToken ct)
+        IOperationsAssignmentEligibility eligibility, CancellationToken ct, bool roadOwnershipOnly = false)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         await OperationsChecklistSynchronizer.LockAsync(db, caseId, ct);
         var operation = await OperationsRoutingReconciliation.Active(db).SingleOrDefaultAsync(c => c.Id == caseId, ct);
         var route = await db.RoutingExecutions.SingleOrDefaultAsync(r => r.CaseId == caseId &&
             (r.State == "ACTIVE" || r.State == "PREPARED"), ct);
-        if (operation is null || route is null || !await CurrentAsync(db, operation, route, ct)) return;
-        var plan = JsonSerializer.Deserialize<DynamicRoutingPlan>(route.PlanJson)!;
+        if (operation is null || route is null || !roadOwnershipOnly && !await CurrentAsync(db, operation, route, ct)) return;
+        var plan = JsonSerializer.Deserialize<DynamicRoutingPlan>(route.PlanJson);
+        if (plan is null) return;
+        if (roadOwnershipOnly && (operation.ModalityCode is not ("FTL" or "LTL") || plan.CaseId != caseId ||
+            !plan.Stages.Any(s => s.Country == "CR"))) return;
         var stages = await db.RoutingExecutionStages.Where(s => s.CaseId == caseId &&
-            (s.Status == "PENDING" || s.Status == "READY" || s.Status == "IN_PROGRESS")).ToArrayAsync(ct);
+            (s.Status == "PENDING" || s.Status == "READY" || s.Status == "IN_PROGRESS" ||
+             roadOwnershipOnly && (s.Status == "WAITING_ARRIVAL" || s.Status == "COMPLETED" && s.Kind == "ORIGIN")))
+            .ToArrayAsync(ct);
         var teams = await db.Teams.AsNoTracking().Include(t => t.Members).Where(t => t.CompanyId == operation.CompanyId &&
             t.IsActive).ToArrayAsync(ct);
         var definitions = plan.Stages.ToArray();
@@ -142,20 +148,29 @@ public static class OperationsRoutingExecutionStore
             var index = Array.FindIndex(definitions, s => s.Id == row.PlanStageId && s.Kind == row.Kind && s.Sequence == row.Sequence);
             if (index < 0) continue;
             var definition = definitions[index];
+            if (roadOwnershipOnly && !(definition.Kind == "ORIGIN" && definition.Country == "CR" ||
+                definition.Kind is ("DESTINATION" or "REGIONAL") && definition.Country is ("CR" or "PA") ||
+                definition.Kind == "HUB" && definition.Country == "PA")) continue;
+            var needsOperator = row.Status is "READY" or "IN_PROGRESS" ||
+                roadOwnershipOnly && row.Kind == "ORIGIN" && row.Status == "COMPLETED" && row.AssigneeId.HasValue;
             if (StageCoverage(operation, plan, definition) is not { } coverage ||
                 coverage.Department != "COORDINACION_ORIGEN" && row.DepartmentCode == coverage.Department &&
-                    teams.Any(t => t.Id == row.TeamId && t.DepartmentCode == coverage.Department) ||
+                    teams.Any(t => t.Id == row.TeamId && t.DepartmentCode == coverage.Department) &&
+                    row.TeamId == definition.TeamId && (!needsOperator || row.AssigneeId.HasValue) ||
                 teams.Where(t => t.DepartmentCode == coverage.Department && t.Name == coverage.Team).Take(2).ToArray()
                     is not [var team] || row.TeamId == team.Id && row.DepartmentCode == coverage.Department &&
-                    definition.TeamId == team.Id && definition.Department == coverage.Department) continue;
+                    definition.TeamId == team.Id && definition.Department == coverage.Department &&
+                    (!roadOwnershipOnly || !needsOperator || row.AssigneeId is Guid current &&
+                        team.Members.Any(m => m.UserId == current))) continue;
 
             var before = new { row.TeamId, row.DepartmentCode, row.AssigneeId };
             row.TeamId = team.Id;
             row.DepartmentCode = coverage.Department;
-            if (row.Status is "READY" or "IN_PROGRESS")
+            if (needsOperator)
             {
                 row.AssigneeId = await AssignOperatorAsync(db, operation, row, eligibility, ct, before.AssigneeId);
-                if (row.AssigneeId is null && await PendingOperatorReasonAsync(db, caseId, row.Id, ct) == "AUTH_UNAVAILABLE")
+                if (row.AssigneeId is null && (roadOwnershipOnly ||
+                    await PendingOperatorReasonAsync(db, caseId, row.Id, ct) == "AUTH_UNAVAILABLE"))
                     return;
             }
             foreach (var task in await db.CaseTasks.Where(t => t.CaseStageId == row.Id &&

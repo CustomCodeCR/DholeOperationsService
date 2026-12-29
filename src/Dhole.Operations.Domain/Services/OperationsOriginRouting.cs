@@ -104,6 +104,10 @@ public static class OperationsOriginRouting
             Country(destination, null) is string target && target != "CR" && CentralAmerica.Contains(target);
     }
 
+    public static bool IsCostaRicaRoadExport(string modality, string? origin, string? destination, string? direction = null) =>
+        RoutingModality(modality) is ("FTL" or "LTL") && Country(origin, null) == "CR" &&
+        (Country(destination, null) is { } country ? country != "CR" : direction?.Trim().Equals("EXPORT", StringComparison.OrdinalIgnoreCase) == true);
+
     public static (string Department, string Team)? StageCoverage(
         string kind, string? modality, string? country, string? from, string? to)
     {
@@ -121,8 +125,6 @@ public static class OperationsOriginRouting
             if (kind == "ORIGIN")
                 return !road ? (originDepartment, CostaRicaOriginTeam)
                     : TeamName2027(modality, country, to) is { } team ? (originDepartment, team) : null;
-            if (road && from != "PA" && IsRegionalRoad(modality, from, to) && kind != "HUB")
-                return (originDepartment, CentralAmericaTeam);
             return ("COSTA_RICA", "Operaciones Costa Rica");
         }
         if ((!road && RegionalInternationalCountries.Contains(country ?? "")) ||
