@@ -75,8 +75,9 @@ public static class OperationsRoutingModification
         {
             var definition = definitions[index];
             var previous = definitions[Math.Max(0, index - 1)];
-            definition = definition with { PreviousStageId = index == 0 ? null : previous.Id,
-                RequiresTeamTransfer = index != 0 && previous.TeamId != definition.TeamId };
+            if (definition.Kind != OperationsDynamicRoutingPlan.Transversal)
+                definition = definition with { PreviousStageId = index == 0 ? null : previous.Id,
+                    RequiresTeamTransfer = index != 0 && previous.TeamId != definition.TeamId };
             definitions[index] = definition;
             var added = !retained.TryGetValue(definition.Id, out var row);
             if (row is null)
@@ -92,7 +93,7 @@ public static class OperationsRoutingModification
             var changed = added || !JsonNode.DeepEquals(JsonNode.Parse(row.PlanJson), JsonNode.Parse(details)) ||
                 !JsonNode.DeepEquals(JsonNode.Parse(row.ChecklistJson), JsonNode.Parse(checks));
 
-            if (route.State == "ACTIVE" && index == completed.Length)
+            if (route.State == "ACTIVE" && index == completed.Length && definition.Kind != OperationsDynamicRoutingPlan.Transversal)
             {
                 var assignee = row.AssigneeId;
                 if (row != active)
@@ -115,7 +116,7 @@ public static class OperationsRoutingModification
             live.Add(row);
         }
 
-        if (route.State == "ACTIVE" && live.Count == completed.Length) route.State = "COMPLETED";
+        if (route.State == "ACTIVE" && live.All(s => s.Status == "COMPLETED" || s.Kind == OperationsDynamicRoutingPlan.Transversal)) route.State = "COMPLETED";
         plan = plan with { Stages = definitions, ParticipatingTeamIds = definitions.Select(d => d.TeamId!.Value).Distinct().ToArray() };
         route.PlanJson = JsonSerializer.Serialize(plan);
         route.Fingerprint = OperationsRoutingExecutionPolicy.Fingerprint(operation, routing.SnapshotId);

@@ -33,18 +33,14 @@ public sealed record DynamicRoutingPlan(Guid CaseId, long CaseVersion, DynamicRo
     {
         var warnings = ReviewReasons.Where(reason => reason is "SERVICE_LOCATION_UNRESOLVED" or "ONWARD_SCOPE_UNRESOLVED").ToArray();
         if (warnings.Length == 0) return this;
-        var plan = this with { ReviewReasons = ReviewReasons.Except(warnings).ToArray(), OpeningWarnings = warnings };
-        if (plan.RequiresReview || Stages.FirstOrDefault() is not { TeamId: not null } receiver) return plan;
-
-        // Release the verified receiver. Later stages may depend on the deferred scope.
-        return plan with { Stages = [receiver],
-            Segments = Segments.Where(segment => segment.Id == receiver.LegId).ToArray() };
+        return this with { ReviewReasons = ReviewReasons.Except(warnings).ToArray(), OpeningWarnings = warnings };
     }
 }
 
 /// <summary>Read-only physical plan. Stage identity is instance-based, never the legacy department key.</summary>
 public static class OperationsDynamicRoutingPlan
 {
+    public const string Transversal = "TRANSVERSAL";
     private const string Origin = "COORDINACION_ORIGEN";
     public static DynamicRoutingPlan Build(OperationsCase operation, ResolvedRoutingScope resolved,
         IReadOnlyList<OperationsItineraryLeg> itinerary, IReadOnlyDictionary<Guid, OperationsItineraryPolicy.Location> locations,
@@ -71,7 +67,8 @@ public static class OperationsDynamicRoutingPlan
         // The standard FOB corridor establishes operational responsibility, independently of contracted delivery.
         var operationalHub = standardHub && (commercialMode == "FCL" || commercialMode == "LCL" && !scope.International) && scope is
             { TransportType: "MARITIME", Incoterm: "FOB", OperationType: "IMPORT" } &&
-            poe.CountryCode == "PA" && pod.CountryCode == "CR";
+            poe.CountryCode == "PA" && (pod.CountryCode == "CR" ||
+                commercialMode == "FCL" && OperationsDestinationCommonPolicy.RegionalCountry(pod.CountryCode));
         var tracksMainLeg = scope.TracksTransit || operationalHub;
         var trackedHub = standardHub && scope.TracksTransit && !scope.International;
         var directRoad = opening && scope.TransportType == "ROAD" && Same(poe, pod);
@@ -130,7 +127,8 @@ public static class OperationsDynamicRoutingPlan
                 CaseId = operation.Id, Sequence = main.Sequence + 1, FromLocationId = poe.Id,
                 ToLocationId = pod.Id, TransportCode = "ROAD" }];
         }
-        if (legs.Length == 0 && scope.TracksTransit && !onward && Same(final,poe) && !Same(pol,poe))
+        var showMainLeg = tracksMainLeg || opening && scope.Origin;
+        if (legs.Length == 0 && showMainLeg && !onward && Same(final,poe) && !Same(pol,poe))
         {
             synthetic = !opening;
             legs = [new() { Id = Stable(operation.Id, "MAIN", Canonical(pol), Canonical(poe)), CaseId = operation.Id,
@@ -162,6 +160,8 @@ public static class OperationsDynamicRoutingPlan
         var verifiedStandardHub = standardHub && legs.Length != 0 &&
             new[] { locations[legs[0].FromLocationId].CountryCode }.Concat(legs.Select(l => locations[l.ToLocationId].CountryCode))
                 .SequenceEqual(hubCountries!);
+        var transversalHub = verifiedStandardHub && poe.CountryCode == "PA" &&
+            (operationalHub || commercialMode == "FCL" && scope.International);
         var eligible = teams.Where(t => t.IsActive && t.CompanyId == operation.CompanyId &&
             !OperationsOriginRouting.IsRetiredTeam(t.DepartmentCode,t.Name)).ToArray();
         static (string Department,string? Name) Local(string country) => (OperationsItineraryPolicy.DestinationDepartment(country), country switch
@@ -181,7 +181,7 @@ public static class OperationsDynamicRoutingPlan
                 if (PanamaRoad(from,to)) return Local(kind == "DESTINATION" ? to : from);
             }
             if (kind == "DESTINATION") return Local(to);
-            if (kind == "TRANSIT" && transport == "MARITIME") return ("TRANSITO","Tránsito");
+            if (kind == Transversal || kind == "TRANSIT" && transport == "MARITIME") return ("TRANSITO","Tránsito");
             if (kind == "TRANSIT" && transport == "AIR" && to == "CR") return Local("CR");
             if (kind == "ORIGIN" && transport == "AIR" && from == "US" && to == "CR" &&
                 scope.OperationType.Equals("IMPORT", StringComparison.OrdinalIgnoreCase))
@@ -213,7 +213,7 @@ public static class OperationsDynamicRoutingPlan
                 : departmentTeams.Where(t => matching.Any(r => r.TeamId == t.Id)).ToArray();
             var team = candidates.Length == 1 ? candidates[0] : candidates.Intersect(preferred).Take(2).ToArray() is [var standard] ? standard : null;
             if (team is null) review.Add("TEAM_COVERAGE_UNRESOLVED:" + kind + ":" + point.CountryCode);
-            var previous = stages.LastOrDefault();
+            var previous = kind == Transversal ? null : stages.LastOrDefault();
             var id = Stable(operation.Id,kind,leg?.Id ?? Canonical(point),Canonical(point));
             stages.Add(new(id,stages.Count+1,kind,Canonical(point),point.Label,point.CountryCode,leg?.Id,transport,mode,
                 department,team?.Id,team?.Name,"PLANNED",dates ? leg?.PlannedDepartureAtUtc : null,
@@ -259,15 +259,15 @@ public static class OperationsDynamicRoutingPlan
             var leg = legs[i]; var from = locations[leg.FromLocationId]; var to = locations[leg.ToLocationId];
             var localFinalLeg = persistedLocalDestination && localDelivery?.Road.Id == leg.Id;
             var inScope = i < entryIndex ? tracksMainLeg : onward || localFinalLeg;
+            var mode = inScope || i < entryIndex && showMainLeg ? Mode(leg) : null;
+            if (inScope || i < entryIndex && showMainLeg)
+                segments.Add(new(leg.Id,segments.Count+1,Canonical(from),Canonical(to),from.CountryCode,to.CountryCode,leg.TransportCode,mode,synthetic));
             if (inScope)
             {
-                var mode = Mode(leg);
-                segments.Add(new(leg.Id,segments.Count+1,Canonical(from),Canonical(to),from.CountryCode,to.CountryCode,leg.TransportCode,mode,synthetic));
-                if (leg.TransportCode == "ROAD" && PanamaRoad(from.CountryCode,to.CountryCode) &&
+                if (!verifiedStandardHub && leg.TransportCode == "ROAD" && PanamaRoad(from.CountryCode,to.CountryCode) &&
                     from.CountryCode != "CR" && to.CountryCode != "CR") review.Add("PANAMA_CR_HUB_REQUIRED");
                 var regionalLeg = leg.TransportCode == "ROAD" && RoadRegional(from.CountryCode,to.CountryCode);
-                var transversePanamaArrival = verifiedStandardHub &&
-                    (operationalHub || commercialMode == "FCL" && scope.International) && poe.CountryCode == "PA" && pod.CountryCode == "CR" &&
+                var transversePanamaArrival = transversalHub &&
                     leg.TransportCode == "MARITIME" && Same(to, poe);
                 if (!localFinalLeg && !transversePanamaArrival &&
                     (regionalLeg || !(panamaDirect || verifiedStandardHub && leg.TransportCode == "ROAD")))
@@ -281,7 +281,7 @@ public static class OperationsDynamicRoutingPlan
         }
         if (onward && poe.CountryCode != pod.CountryCode && legs.Length > 0 && !stages.Any(s => s.Kind == "HUB" && s.LocationId == Canonical(poe)))
             review.Add("ENTRY_HUB_SERVICE_REQUIRED");
-        if (onward && legs.Length > 0 && legs.Any(l => l.TransportCode == "ROAD" &&
+        if (!verifiedStandardHub && onward && legs.Length > 0 && legs.Any(l => l.TransportCode == "ROAD" &&
                 locations[l.FromLocationId].CountryCode == "PA") && final.CountryCode is not ("PA" or "CR") &&
             !stages.Any(s => s.Kind == "HUB" && s.Country == "CR")) review.Add("PANAMA_CR_HUB_REQUIRED");
         var regionalOwnsFinal = stages.LastOrDefault() is { Kind: "REGIONAL" } regionalStage &&
@@ -297,6 +297,8 @@ public static class OperationsDynamicRoutingPlan
             if (trackedHub) from = final.CountryCode;
             Add("DESTINATION",localFclArrival ? pod : final,transport,last is null ? commercialMode : Mode(last),from,final.CountryCode,last,false);
         }
+        if (transversalHub && segments.Any(s => s.Transport == "MARITIME"))
+            Add(Transversal, poe, "MARITIME", commercialMode, pol.CountryCode, poe.CountryCode, null, false);
         if (synthetic) review.Add("PHYSICAL_LEG_PROVISIONAL");
         if (stages.Count == 0) review.Add("NO_LOCATED_OPERATIONAL_SERVICE");
         return Result();

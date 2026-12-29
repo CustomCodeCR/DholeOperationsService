@@ -65,13 +65,14 @@ public static class OperationsItineraryEndpoints
 
     private static Dictionary<Guid, (OperationsRoutingExecutionStage Owner, OperationsRoutingExecutionStage Dates)> RoutingLegs(
         IEnumerable<OperationsCaseStage> stages) =>
-        stages.OfType<OperationsRoutingExecutionStage>().Where(s => s.Status is "READY" or "IN_PROGRESS" or "COMPLETED")
+        stages.OfType<OperationsRoutingExecutionStage>().Where(s => s.Status is "READY" or "IN_PROGRESS" or "COMPLETED" or "PENDING")
             .Select(s => (Stage: s, Plan: JsonSerializer.Deserialize<DynamicRoutingStage>(s.PlanJson)))
             .Where(x => x.Plan?.LegId is not null).GroupBy(x => x.Plan!.LegId!.Value)
             .ToDictionary(g => g.Key, g =>
             {
                 var ordered = g.OrderBy(x => x.Stage.Sequence).Select(x => x.Stage).ToArray();
-                return (ordered.FirstOrDefault(x => x.Status != "COMPLETED") ?? ordered[^1], ordered[0]);
+                return (ordered.FirstOrDefault(x => x.Status is "READY" or "IN_PROGRESS") ??
+                    ordered.LastOrDefault(x => x.Status == "COMPLETED") ?? ordered[0], ordered[0]);
             });
 
     public static IEndpointRouteBuilder MapOperationsItineraryEndpoints(this IEndpointRouteBuilder app)
@@ -119,17 +120,28 @@ public static class OperationsItineraryEndpoints
                     if (await access.CanEditAssignedStageAsync(stage.Id, http.User, ct)) editableTransit.Add(stage.Id);
             var legs = await db.ItineraryLegs.AsNoTracking().Where(x => x.CaseId == id && x.Status != "CANCELLED").OrderBy(x => x.Sequence).ToArrayAsync(ct);
             var registeredLegIds = legs.Select(l => l.Id).ToHashSet();
+            var transversal = stages.OfType<OperationsRoutingExecutionStage>().FirstOrDefault(s =>
+                s.Kind == OperationsDynamicRoutingPlan.Transversal && authorized.Contains(s.Id));
+            var transversalSegments = new HashSet<Guid>();
+            var originSegments = new HashSet<Guid>();
             if (dynamicExecution)
             {
                 var saved = await db.RoutingExecutions.AsNoTracking().Where(r => r.CaseId == id)
                     .Select(r => r.PlanJson).SingleAsync(ct);
                 if (JsonSerializer.Deserialize<DynamicRoutingPlan>(saved) is { } route)
                 {
-                    var additional = route.Segments.Where(seg => routed.ContainsKey(seg.Id) && !registeredLegIds.Contains(seg.Id))
+                    if (transversal is not null) transversalSegments.UnionWith(route.Segments.Select(seg => seg.Id));
+                    var origin = stages.OfType<OperationsRoutingExecutionStage>()
+                        .FirstOrDefault(s => s.Kind == "ORIGIN" && authorized.Contains(s.Id));
+                    if (route.Segments.FirstOrDefault() is { } main && origin is not null)
+                        originSegments.Add(main.Id);
+                    var additional = route.Segments.Where(seg =>
+                            (routed.ContainsKey(seg.Id) || transversalSegments.Contains(seg.Id) || originSegments.Contains(seg.Id)) &&
+                            !registeredLegIds.Contains(seg.Id))
                         .Select(seg =>
                         {
-                            var (owner, dates) = routed[seg.Id];
-                            var facts = JsonSerializer.Deserialize<DynamicRoutingStage>(dates.PlanJson)!;
+                            var (owner, dates) = routed.GetValueOrDefault(seg.Id);
+                            var facts = dates is null ? null : JsonSerializer.Deserialize<DynamicRoutingStage>(dates.PlanJson);
                             string Label(Guid location, string country) =>
                                 route.Stages.FirstOrDefault(s => s.LocationId == location)?.LocationLabel ?? country;
                             return new OperationsItineraryLeg
@@ -138,12 +150,13 @@ public static class OperationsItineraryEndpoints
                                 FromLocationId = seg.FromLocationId, ToLocationId = seg.ToLocationId,
                                 FromCountryCode = seg.FromCountry, ToCountryCode = seg.ToCountry,
                                 FromLabel = Label(seg.FromLocationId, seg.FromCountry), ToLabel = Label(seg.ToLocationId, seg.ToCountry),
-                                TransitStageId = owner.Id, Version = dates.Version,
-                                Status = owner.Status == "COMPLETED" ? "COMPLETED" : "IN_PROGRESS",
-                                PlannedDepartureAtUtc = facts.PlannedStart, PlannedArrivalAtUtc = facts.PlannedEnd,
-                                EstimatedDepartureAtUtc = facts.EstimatedStart, EstimatedArrivalAtUtc = facts.EstimatedEnd,
-                                EstimatedDepartureOffsetMinutes = facts.EstimatedStartOffsetMinutes,
-                                EstimatedArrivalOffsetMinutes = facts.EstimatedEndOffsetMinutes
+                                TransitStageId = owner?.Id ?? (originSegments.Contains(seg.Id) ? origin!.Id : transversal!.Id), Version = dates?.Version ?? 0,
+                                Status = owner?.Status switch { "COMPLETED" => "COMPLETED", "IN_PROGRESS" => "IN_PROGRESS", _ => "DRAFT" },
+                                PlannedDepartureAtUtc = facts?.PlannedStart, PlannedArrivalAtUtc = facts?.PlannedEnd,
+                                EstimatedDepartureAtUtc = facts?.EstimatedStart, EstimatedArrivalAtUtc = facts?.EstimatedEnd,
+                                ActualDepartureAtUtc = facts?.ActualStart, ActualArrivalAtUtc = facts?.ActualEnd,
+                                EstimatedDepartureOffsetMinutes = facts?.EstimatedStartOffsetMinutes,
+                                EstimatedArrivalOffsetMinutes = facts?.EstimatedEndOffsetMinutes
                             };
                         });
                     legs = legs.Concat(additional).OrderBy(l => l.Sequence).ToArray();
@@ -219,7 +232,9 @@ public static class OperationsItineraryEndpoints
                     actualTransit = OperationsOriginTransitDuration.Calculate(x.ActualDepartureAtUtc?.ToString("O"), x.ActualArrivalAtUtc?.ToString("O")),
                     arrivalDeviationDays = OperationsTransitMetrics.ArrivalDeviationDays(x.PlannedArrivalAtUtc, x.ActualArrivalAtUtc, x.EstimatedArrivalAtUtc)
                 };
-            var transit = legs.Where(x => dynamicExecution ? routedOwners.ContainsKey(x.Id) && authorized.Contains(OwnerId(x)) : HubOwns(x)
+            bool CanReadRoutingLeg(OperationsItineraryLeg leg) => transversalSegments.Contains(leg.Id) ||
+                originSegments.Contains(leg.Id) || routedOwners.ContainsKey(leg.Id) && authorized.Contains(OwnerId(leg));
+            var transit = legs.Where(x => dynamicExecution ? CanReadRoutingLeg(x) : HubOwns(x)
                     ? Has(http, "operations.destination.read") && CountryGrant(http, x.FromCountryCode) &&
                       authorized.Contains(OwnerId(x)) && stages.Any(s => s.Id == OwnerId(x) && s.DepartmentCode == OwnerDepartment(x))
                     : (Has(http, "operations.transit.read") || Has(http, "operations.transit.manage")) &&
@@ -295,7 +310,7 @@ public static class OperationsItineraryEndpoints
                 legs[0].ToCountryCode == "PA" && legs[1].FromCountryCode == "PA" &&
                 legs[0].TransportCode == "MARITIME" && legs[1].TransportCode == "ROAD";
             var routeOverview = canReadRouteOverview ? legs.Where(x => !dynamicExecution || sharedPlanner ||
-                routedOwners.ContainsKey(x.Id) && authorized.Contains(OwnerId(x))).Select(x => new {
+                CanReadRoutingLeg(x)).Select(x => new {
                 x.Id, x.Sequence, x.TransportCode, x.FromLabel, x.ToLabel,
                 x.FromCountryCode, x.ToCountryCode, x.Status,
                 fromLocationId = canRevisePlan ? (Guid?)x.FromLocationId : null,
