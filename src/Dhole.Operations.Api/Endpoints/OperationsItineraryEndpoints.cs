@@ -365,9 +365,11 @@ public static class OperationsItineraryEndpoints
                 if (string.IsNullOrWhiteSpace(label) || Guid.TryParse(label, out _)) label = saved[role + "Name"]?.ToString();
                 if (string.IsNullOrWhiteSpace(label) || Guid.TryParse(label, out _)) continue;
                 var country = role == "pol" ? routeSnapshot.OriginCountryCode : role == "pod" ? routeSnapshot.DestinationCountryCode : null;
-                if (anchors.All(a => a.Id != historic)) anchors.Add(new(historic, role, label, country));
+                if (anchors.All(a => a.Id != historic)) anchors.Add(new(historic, role, label, country, saved[role + "CatalogCode"]?.ToString()));
             }
-            var locations = await catalog.ResolveAsync(ids, http.Request.Headers.Authorization.ToString(), ct, anchors.ToArray());
+            IReadOnlyDictionary<Guid, OperationsItineraryPolicy.Location>? locations;
+            try { locations = await catalog.ResolveAsync(ids, http.Request.Headers.Authorization.ToString(), ct, anchors.ToArray()); }
+            catch (OperationsRouteLocationException ex) { return Results.Conflict(new { code = ex.Message }); }
             if (locations is null) return Results.Conflict(new { code = "OPERATIONS_LOCATION_UNVERIFIED" });
             Guid Canonical(Guid locationId) => locations[locationId].CanonicalId ?? locationId;
 

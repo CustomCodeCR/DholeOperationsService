@@ -1,5 +1,3 @@
-using System.Globalization;
-using System.Text;
 using System.Text.Json;
 using Dhole.Config.Contracts.Grpc;
 using Dhole.Operations.Application.Cases;
@@ -38,7 +36,16 @@ public sealed class OperationsRouteCountryResolver : IOperationsRouteCountryReso
             new GetCatalogItemByIdGrpcRequest { CatalogItemId = locationId.ToString("D") },
             deadline: DateTime.UtcNow.AddSeconds(5), cancellationToken: ct);
         var item = response.Item;
-        if (!response.Found || item is null || !item.IsActive ||
+        if (!response.Found)
+        {
+            try
+            {
+                var global = await ResolveRoutingLocationsAsync([locationId], [], ct);
+                return global?.GetValueOrDefault(locationId)?.CountryCode;
+            }
+            catch (OperationsRouteLocationException) { return null; }
+        }
+        if (item is null || !item.IsActive ||
             !Guid.TryParse(item.Id, out var actualId) || actualId != locationId ||
             !IsRoleGroup(role, item.CatalogGroupSlug)) return null;
 
@@ -75,46 +82,48 @@ public sealed class OperationsRouteCountryResolver : IOperationsRouteCountryReso
     public async Task<IReadOnlyDictionary<Guid, OperationsItineraryPolicy.Location>?> ResolveRoutingLocationsAsync(Guid[] ids,
         OperationsItineraryPolicy.RouteAnchor[] anchors, CancellationToken ct)
     {
-        var exact = await ResolveLocationsAsync(ids, ct);
-        if (exact is not null || channel is null) return exact;
+        if (channel is null || ids.Length is < 1 or > 41 || ids.Contains(Guid.Empty)) return null;
         var client = new ConfigCatalogGrpc.ConfigCatalogGrpcClient(channel);
-        var result = new Dictionary<Guid, OperationsItineraryPolicy.Location>();
         try
         {
-            foreach (var id in ids)
+            var locations = await Task.WhenAll(ids.Distinct().Select(async id =>
             {
-                var stored = await ResolveLocationsAsync([id], ct);
-                if (stored is not null) { result.Add(id, stored[id]); continue; }
-                var anchor = anchors.SingleOrDefault(a => a.Id == id);
-                if (anchor is null || string.IsNullOrWhiteSpace(anchor.Label) || anchor.Label.Length > 250) return null;
-                var role = anchor.Role.ToLowerInvariant();
-                var groups = await Task.WhenAll(new[] { role, "land-" + role }.Select(group =>
-                    client.GetActiveCatalogItemsByGroupAsync(new GetActiveCatalogItemsByGroupGrpcRequest
-                    {
-                        CatalogGroupSlug = group
-                    }, deadline: DateTime.UtcNow.AddSeconds(5), cancellationToken: ct).ResponseAsync));
-                var candidates = groups.SelectMany(g => g.Items).Where(item => item.IsActive &&
-                    IsRoleGroup(role, item.CatalogGroupSlug) &&
-                    (anchor.CountryCode is null || anchor.CountryCode == ReadVerifiedCountry(item.MetadataJson))).ToArray();
-                var label = NormalizeLocation(anchor.Label);
-                var code = NormalizeLocation(anchor.Code);
-                var matches = candidates.Where(i => code.Length > 0 && NormalizeLocation(i.Code) == code).ToArray();
-                if (matches.Length == 0 && label.Length > 0)
-                    matches = candidates.Where(i => new[] { i.Name, i.Value, i.Code, i.Slug }
-                        .Any(value => NormalizeLocation(value) == label)).ToArray();
-                if (matches.Select(i => i.Id).Distinct().ToArray() is not [var match] || !Guid.TryParse(match, out var matched))
-                    return null;
-                var verified = await ResolveLocationsAsync([matched], ct);
-                if (verified is null) return null;
-                result.Add(id, verified[matched] with { Id = id, CanonicalId = matched });
-            }
-            return result;
+                var anchor = anchors.FirstOrDefault(a => a.Id == id);
+                var response = await client.ResolveRouteLocationAsync(new ResolveRouteLocationRequest
+                {
+                    Id = id.ToString("D"),
+                    Role = anchor?.Role.ToLowerInvariant() ?? "",
+                    Label = anchor?.Label ?? "",
+                    Country = anchor?.CountryCode ?? "",
+                    Code = anchor?.Code ?? "",
+                    TerminalType = anchor?.TerminalType ?? ""
+                }, deadline: DateTime.UtcNow.AddSeconds(18), cancellationToken: ct);
+                var reason = response.Reason switch
+                {
+                    "LOCATION_NOT_FOUND" or "LOCATION_AMBIGUOUS" or "LOCATION_REFERENCE_INVALID" or
+                        "LOCATION_CATALOG_UNAVAILABLE" => response.Reason,
+                    _ => "LOCATION_REFERENCE_INVALID"
+                };
+                if (!Guid.TryParse(response.CanonicalId, out var canonical) || canonical == Guid.Empty ||
+                    !OperationsItineraryPolicy.Country(response.Country) || response.Label.Length is 0 or > 250 ||
+                    response.TerminalType is not ("CY" or "SD" or "APT"))
+                    throw new OperationsRouteLocationException(reason + (anchor is null ? "" : ":" + anchor.Role));
+                return new OperationsItineraryPolicy.Location(id, response.Label, response.Country, response.TerminalType,
+                    id == canonical ? null : canonical);
+            }));
+            return locations.ToDictionary(l => l.Id);
         }
-        catch (Grpc.Core.RpcException) when (!ct.IsCancellationRequested) { return null; }
+        catch (Grpc.Core.RpcException ex) when (ex.StatusCode == Grpc.Core.StatusCode.Unimplemented && !ct.IsCancellationRequested)
+        {
+            return await ResolveLocationsAsync(ids, ct);
+        }
+        catch (Grpc.Core.RpcException ex) when (!ct.IsCancellationRequested)
+        {
+            if (ex.StatusCode is Grpc.Core.StatusCode.PermissionDenied or Grpc.Core.StatusCode.Unauthenticated)
+                throw new OperationsRouteLocationException("LOCATION_CATALOG_ACCESS_DENIED");
+            return null;
+        }
     }
-
-    private static string NormalizeLocation(string? value) => string.Concat((value ?? "").Normalize(NormalizationForm.FormD)
-        .Where(c => CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.NonSpacingMark && char.IsLetterOrDigit(c))).ToUpperInvariant();
 
     public static bool IsRoleGroup(string role, string? group) =>
         role is ("pol" or "poe" or "pod") &&
