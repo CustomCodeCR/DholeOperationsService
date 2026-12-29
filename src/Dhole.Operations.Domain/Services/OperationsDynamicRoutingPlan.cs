@@ -234,7 +234,7 @@ public static class OperationsDynamicRoutingPlan
                 {
                     "ORIGIN" => "POL",
                     "HUB" => Same(point, poe) ? "POE" : "HUB",
-                    "DESTINATION" or "REGIONAL" when scope.Pod is not null && Same(point, pod) => "POD",
+                    "DESTINATION" or "REGIONAL" when (scope.Pod is not null || regionalDirect) && Same(point, pod) => "POD",
                     "DESTINATION" or "REGIONAL" when Same(point, poe) => "POE",
                     _ => null
                 }

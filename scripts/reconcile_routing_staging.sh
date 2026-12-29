@@ -6,7 +6,9 @@ mode="${1:?diagnose or apply}"
 [[ "${DHOLE_ENV_FILE##*/}" == .env.staging && -r "$DHOLE_ENV_FILE" ]]
 [[ "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ ]]
 release="$(jq -r .releaseId version.json)"
+regional_only=0
 case "$release" in
+  DH-20261229-OPERATIONS-STAGE-RESOLUTION-74722) destination_only=0; regional_only=1 ;;
   DH-20261225-OPERATIONS-P0-RECOVERY-VERIFICATION-73816) destination_only=0 ;;
   DH-20261227-DESTINATION-COMMERCIAL-7467) destination_only=1 ;;
   DH-20261227-OPERATIONS-RECONCILIATION-7468)
@@ -23,7 +25,7 @@ output="${RUNNER_TEMP:?}/operations-routing-reconciliation-$GITHUB_RUN_ID-$GITHU
 mkdir -p -- "$output"
 report_directory="${XDG_STATE_HOME:-$HOME/.local/state}/dhole-operations-routing"
 mkdir -m 700 -p -- "$report_directory"
-command=(docker exec -i -e DHOLE_ROUTING_RECONCILIATION_STAGING=1 -e "DHOLE_ROUTING_DESTINATION_ONLY=$destination_only" "${workers[0]}"
+command=(docker exec -i -e DHOLE_ROUTING_RECONCILIATION_STAGING=1 -e "DHOLE_ROUTING_DESTINATION_ONLY=$destination_only" -e "DHOLE_ROUTING_REGIONAL_ONLY=$regional_only" "${workers[0]}"
   dotnet /app/Dhole.Operations.Workers.dll --reconcile-routing-staging "$mode")
 
 if [[ "$mode" == diagnose ]]; then

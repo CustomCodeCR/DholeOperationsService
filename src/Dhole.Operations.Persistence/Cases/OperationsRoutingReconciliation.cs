@@ -12,6 +12,7 @@ namespace Dhole.Operations.Persistence.Cases;
 
 public static class OperationsRoutingReconciliation
 {
+    public const string RegionalDirectStageSplit = "REGIONAL_DIRECT_STAGE_SPLIT";
     public const string AuditAction = "operations.routing.reconciled";
 
     public sealed record Owner(Guid? TeamId, string? Team, string? Department, Guid? OperatorId);
@@ -89,7 +90,7 @@ public static class OperationsRoutingReconciliation
         var savedPlan = route is null ? null : JsonSerializer.Deserialize<DynamicRoutingPlan>(route.PlanJson);
         if (!missingInstancesOnly && !destinationOnly && legacy.Length == 0 &&
             route?.State is ("ACTIVE" or "PREPARED") &&
-            saved is [{ Kind: "REGIONAL", Status: "READY" or "IN_PROGRESS" or "PENDING" } regional] &&
+            saved is [{ Kind: "REGIONAL", Sequence: 1, Status: "READY" or "IN_PROGRESS" or "PENDING" } regional] &&
             savedPlan?.Stages is [{ Kind: "REGIONAL" } previous] &&
             proposed is [{ Kind: "ORIGIN" } origin, { Kind: OperationsDynamicRoutingPlan.Transversal } transit,
                 { Kind: "DESTINATION" } destination] &&
@@ -99,7 +100,7 @@ public static class OperationsRoutingReconciliation
             await OperationsRoutingExecutionStore.CurrentAsync(db, operation, route, ct))
         {
             const string splitFinding = "RUTA_INCOMPLETA";
-            if (!apply) return Result(splitFinding, splitFinding, ["REGIONAL_DIRECT_STAGE_SPLIT"]);
+            if (!apply) return Result(splitFinding, splitFinding, [RegionalDirectStageSplit]);
             if (!await OperationsRoutingExecutionStore.TeamsValidAsync(db, operation.CompanyId, planned.Plan.ParticipatingTeamIds, ct))
                 return Result(splitFinding, "REVISION_POR_PROGRESO", ["ROUTING_TEAM_REVIEW_REQUIRED"]);
 
@@ -143,7 +144,7 @@ public static class OperationsRoutingReconciliation
             route.Version++;
             route.PlanJson = JsonSerializer.Serialize(planned.Plan with { CaseVersion = operation.Version, Stages = [origin, transit, destination] });
             OperationsAuditWriter.Case(db, id, regional.Id, actor, AuditAction, previous,
-                new { finding = splitFinding, reason = "REGIONAL_DIRECT_STAGE_SPLIT", origin.Id, transitId = transit.Id, destinationId = destination.Id });
+                new { finding = splitFinding, reason = RegionalDirectStageSplit, operation.Version, origin.Id, transitId = transit.Id, destinationId = destination.Id });
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
                 JsonSerializer.Serialize(new { caseId = id, version = operation.Version, companyId = operation.CompanyId })));
             await db.SaveChangesAsync(ct);

@@ -80,11 +80,13 @@ public static class OperationsCostResponsibility
                 }
             }
         }
-        if (canValidateLegacy is null && canValidateRouting is null) return (stages.ToArray(), segments);
         var ids = stages.Select(x => x.TeamId).OfType<Guid>().Distinct().ToArray();
-        var teams = await db.Teams.AsNoTracking().Where(x => ids.Contains(x.Id) && x.CompanyId == operation.CompanyId)
+        if (ids.Length == 0) return (stages.ToArray(), segments);
+        var teams = await db.Teams.AsNoTracking().Where(x => ids.Contains(x.Id) && x.CompanyId == operation.CompanyId && x.IsActive)
             .ToDictionaryAsync(x => x.Id, x => x.Name, ct);
-        return (stages.Select(x => x with { Team = x.TeamId is Guid id ? teams.GetValueOrDefault(id) : null }).ToArray(), segments);
+        return (stages.Select(x => x.TeamId is Guid id && teams.TryGetValue(id, out var name)
+            ? x with { Team = name }
+            : x with { TeamId = null, CanValidate = false }).ToArray(), segments);
     }
 
     public static bool ValidLine(OperationsCommercialSnapshotReader.SnapshotCost row) =>
@@ -123,10 +125,11 @@ public static class OperationsCostResponsibility
         var locationMatches = locations.Where(s => line.LocationId.HasValue && s.LocationId == line.LocationId).ToArray();
         var endpointMatches = locations.Where(s => endpoint.HasValue && s.LocationId == endpoint).ToArray();
         var routeMatches = locationMatches.Length > 0 ? locationMatches : endpointMatches;
-        if (routeMatches.Length == 0 && legs.Length == 1)
-            routeMatches = locations.Where(s => s.SegmentId == legs[0].Id).ToArray();
-
         var serviceMatches = hubs.Where(s => line.ServiceId.HasValue && s.ServiceId == line.ServiceId).ToArray();
+        if (routeMatches.Length == 0 && legs.Length == 1)
+            routeMatches = (serviceMatches.Length > 0 ? serviceMatches : possible)
+                .Where(s => s.SegmentId == legs[0].Id).ToArray();
+
         if (serviceMatches.Length > 0)
         {
             possible = routeMatches.Length > 0 ? serviceMatches.Intersect(routeMatches).ToArray() : serviceMatches;
