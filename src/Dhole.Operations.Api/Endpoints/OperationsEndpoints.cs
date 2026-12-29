@@ -340,6 +340,7 @@ public static class OperationsEndpoints
                     x.ApertureType, x.SourceQuoteId, x.SourceQuoteOptionId,
                     x.Status, x.Priority, x.IsUrgent, x.ComplexityPoints, x.CreatedBy, x.CreatedAtUtc,
                     x.UpdatedAtUtc, x.Version, x.OpeningDataJson,
+                    PricingLinkMode = (string?)null,
                     CanManageUrgency = false,
                     OperationalStatusCode=(string?)null, OperationalStatusLabel=(string?)null,
                     FinancialStatusCode=(string?)null, FinancialStatusLabel=(string?)null,
@@ -396,6 +397,7 @@ public static class OperationsEndpoints
                     managementStages.Add(new(stage.Id,stage.DepartmentCode,stage.Version,pending,request,pending && leadership));
             }
             return Results.Ok(result with { OpeningDataJson = opening, UpdatedAtUtc = updatedAtUtc, CanManageUrgency = canManageUrgency,
+                PricingLinkMode = operationForFinance is null ? null : OperationsPricingIdtraMode.ForCase(operationForFinance),
                 OperationalStatusCode=statusFacet?.StatusCode, OperationalStatusLabel=catalog.FirstOrDefault(d=>d.Code==statusFacet?.StatusCode)?.Label,
                 FinancialStatusCode=financeCode, FinancialStatusLabel=catalog.FirstOrDefault(d=>d.Code==financeCode)?.Label,
                 ManagementValidationLabel=catalog.Single(d=>d.Code==OperationsOperationalStatusCatalog.ManagementValidation).Label,

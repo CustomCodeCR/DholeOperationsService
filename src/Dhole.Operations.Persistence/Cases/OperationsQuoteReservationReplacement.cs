@@ -41,13 +41,14 @@ public static class OperationsQuoteReservationReplacement
 
     // The caller holds the quote-option lock. Preserve old snapshots and cost rows;
     // only close the relationship and clear the current source pointers.
-    public static async Task ConfirmOperationalAsync(OperationsDbContext db, OperationsCaseQuoteLink change, bool unlink, CancellationToken ct)
+    public static async Task ConfirmOperationalAsync(OperationsDbContext db, OperationsCaseQuoteLink change, bool unlink, CancellationToken ct, bool individual = false)
     {
-        var expected = unlink ? "PENDING_OPERATIONAL_UNLINK" : "PENDING_OPERATIONAL";
+        var expected = individual ? "PENDING_INDIVIDUAL_UNLINK" : unlink ? "PENDING_OPERATIONAL_UNLINK" : "PENDING_OPERATIONAL";
         if (change.Status != expected) return;
         var target = await db.Cases.SingleAsync(c => c.Id == change.CaseId, ct);
         var previous = await db.Cases.Where(c => c.CompanyId == target.CompanyId &&
-            (c.SourceQuoteOptionId == change.QuoteOptionId || db.CaseQuoteLinks.Any(l => l.CaseId == c.Id &&
+            (!individual || c.Id == target.Id) &&
+            (c.SourceQuoteOptionId == change.QuoteOptionId || !individual && db.CaseQuoteLinks.Any(l => l.CaseId == c.Id &&
                 l.QuoteOptionId == change.QuoteOptionId && l.Status == "PENDING_LINK"))).ToArrayAsync(ct);
         if (previous.Length > 1 || previous.Any(c => c.AccountId != target.AccountId || OperationsPricingIdtraMode.ForCase(c) != OperationsPricingIdtraMode.ForCase(target)) ||
             (unlink && (previous.Length != 1 || previous[0].Id != target.Id)))
@@ -55,7 +56,7 @@ public static class OperationsQuoteReservationReplacement
         foreach (var prior in previous)
         {
             var wasAccepted = prior.SourceQuoteOptionId == change.QuoteOptionId;
-            var status = unlink ? (wasAccepted ? "UNLINKED_OPERATIONAL" : "UNLINKED_RESERVATION") :
+            var status = individual ? "UNLINKED_INDIVIDUAL" : unlink ? (wasAccepted ? "UNLINKED_OPERATIONAL" : "UNLINKED_RESERVATION") :
                 (wasAccepted ? "REPLACED_OPERATIONAL" : "REPLACED");
             var priorLinks = await db.CaseQuoteLinks.Where(l => l.CaseId == prior.Id &&
                 l.QuoteOptionId == change.QuoteOptionId && l.Id != change.Id &&
