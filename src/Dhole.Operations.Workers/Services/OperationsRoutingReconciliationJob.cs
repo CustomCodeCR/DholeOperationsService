@@ -69,6 +69,44 @@ internal static class OperationsRoutingReconciliationJob
         Console.WriteLine(JsonSerializer.Serialize(new { applied, diagnosis, evidence }, Json));
     }
 
+    internal static async Task RecoverRegionalCaseAsync(IServiceProvider services, Guid caseId, string idtra, CancellationToken ct)
+    {
+        using var scope = services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<OperationsDbContext>();
+        var candidate = await db.Cases.AsNoTracking().Where(c => c.Id == caseId && c.Idtra == idtra)
+            .Select(c => new Candidate(c.Id, c.Idtra, c.Status, c.Version)).SingleOrDefaultAsync(ct);
+        if (candidate is null)
+        {
+            Console.WriteLine(JsonSerializer.Serialize(new { caseId, idtra, result = "EXPEDIENTE_AUSENTE" }, Json));
+            return;
+        }
+        async Task<object> StagesAsync()
+        {
+            var stages = await db.RoutingExecutionStages.AsNoTracking().Where(s => s.CaseId == caseId &&
+                s.Status != "SUPERSEDED" && s.Status != "SKIPPED").OrderBy(s => s.Sequence).ToArrayAsync(ct);
+            var state = await db.RoutingExecutions.Where(r => r.CaseId == caseId).Select(r => r.State).SingleOrDefaultAsync(ct);
+            var plan = stages.Select(s =>
+            {
+                var definition = JsonSerializer.Deserialize<DynamicRoutingStage>(s.PlanJson);
+                return new { s.Id, s.Kind, s.DepartmentCode, s.Status, s.Sequence, s.TeamId,
+                    locationRole = definition?.LocationRole, location = definition?.LocationLabel, legId = definition?.LegId };
+            });
+            var legacy = await db.CaseStages.AsNoTracking().Where(s => s.CaseId == caseId && s.Status != "SKIPPED")
+                .Select(s => new { s.Id, s.DepartmentCode, s.Status, s.TeamId }).ToArrayAsync(ct);
+            return new { state, plan, legacy };
+        }
+
+        var before = await StagesAsync();
+        var diagnosis = await InspectAsync(services, candidate, false, ct, destinationOnly: false);
+        Row? recovery = null;
+        if (diagnosis.Reasons.Contains(OperationsRoutingReconciliation.RegionalDirectStageSplit))
+            recovery = await InspectAsync(services, candidate, true, ct, destinationOnly: false);
+        var after = await StagesAsync();
+        var result = recovery ?? diagnosis;
+        Console.WriteLine(JsonSerializer.Serialize(new { caseId, idtra, before, after, result.Result, result.Reasons,
+            result.Version, result.Changed }, Json));
+    }
+
     private static async Task<Row> InspectAsync(IServiceProvider services, Candidate candidate, bool apply, CancellationToken ct, bool destinationOnly)
     {
         var empty = new OperationsRoutingReconciliation.Owner(null, null, null, null);

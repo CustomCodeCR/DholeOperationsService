@@ -79,6 +79,9 @@ public static class OperationsCaseWorkspaceEndpoints
                 : s.DepartmentCode == "COORDINACION_ORIGEN" && !execution.Any()));
     }
 
+    private static string NavigationLevel(OperationsRoutingExecutionEndpoints.NavigationStage[] stages) =>
+        stages.Any(s => s.CanEdit) ? "EDITABLE" : stages.Length > 0 ? "READ_ONLY" : "LOCKED";
+
     private static readonly string[] DepartmentTabs =
     [
         "APERTURAS", "COORDINACION_ORIGEN", "DOCUMENTACION", "TRANSITO", "PANAMA", "COSTA_RICA", "FINANZAS"
@@ -121,8 +124,17 @@ public static class OperationsCaseWorkspaceEndpoints
                 new { code = "RESUMEN", accessLevel = canEditSummary ? "EDITABLE" : "READ_ONLY" },
                 new { code = "QUO", accessLevel = "READ_ONLY" }
             };
-            foreach (var code in DepartmentTabs)
+            var ownsExecution = await OperationsRoutingExecutionStore.OwnsExecutionAsync(db, id, ct);
+            var navigation = ownsExecution ? await OperationsRoutingExecutionEndpoints.ReadNavigationAsync(id, db, access, http, ct) : [];
+            foreach (var code in ownsExecution ? DepartmentTabs.Append("DESTINO") : DepartmentTabs)
             {
+                if (ownsExecution && code is ("COORDINACION_ORIGEN" or "TRANSITO" or "DESTINO" or "PANAMA" or "COSTA_RICA"))
+                {
+                    var rows = navigation.Where(item => item.Tab == code).ToArray();
+                    tabs.Add(new { code, accessLevel = NavigationLevel(rows), ownerDepartment = code,
+                        stageId = rows is [var only] ? (Guid?)only.Stage.Id : null });
+                    continue;
+                }
                 var stage = stages.FirstOrDefault(s => s.DepartmentCode == code);
                 // Superusuarios can inspect every department even before a stage exists.
                 // No write permission is invented for a stage that has not started.
@@ -180,7 +192,8 @@ public static class OperationsCaseWorkspaceEndpoints
             }
             return Results.Ok(new { caseId = id, tabs, canEditGeneral =
                 await access.CanEditGeneralCaseAsync(id, http.User, ct) &&
-                stages.Any(s => s.DepartmentCode == "COORDINACION_ORIGEN") });
+                (ownsExecution ? navigation.Any(s => s.Tab == "COORDINACION_ORIGEN") :
+                    stages.Any(s => s.DepartmentCode == "COORDINACION_ORIGEN")) });
         });
 
         // Additive navigation contract. The legacy /tabs response remains intact
@@ -296,19 +309,34 @@ public static class OperationsCaseWorkspaceEndpoints
             // No access to the legacy unfiltered commercial projection is implied.
             // The new QUO view is locked until its resource-scoped contract exists.
             // Destination remains read-only until country/tramo policies exist.
+            var ownsExecution = await OperationsRoutingExecutionStore.OwnsExecutionAsync(db, id, ct);
+            var navigation = ownsExecution ? await OperationsRoutingExecutionEndpoints.ReadNavigationAsync(id, db, access, http, ct) : [];
+            if (ownsExecution)
+            {
+                destinationStages.Clear();
+                foreach (var row in navigation.Where(row => row.Tab == "DESTINO"))
+                {
+                    var country = OperationsItineraryPolicy.DestinationCountry(row.Stage.DepartmentCode) ??
+                        JsonSerializer.Deserialize<DynamicRoutingStage>(row.Stage.PlanJson)?.Country;
+                    if (country is not null)
+                        destinationStages.Add(new { stageId = row.Stage.Id, countryCode = country, stageStatus = row.Stage.Status });
+                }
+            }
+
             var tabs = new[]
             {
                 new { code = "RESUMEN", accessLevel = canEditSummary ? "EDITABLE" : "READ_ONLY" },
                 new { code = "QUO", accessLevel = "LOCKED" },
                 new { code = "DOCUMENTACION", accessLevel = DepartmentNavigationLevel(admin, leadership || await access.IsDocumentationMemberAsync(id, http.User, ct), await access.CanWorkDocumentationAsync(id, http.User, ct)) },
-                new { code = "COORDINACION_ORIGEN", accessLevel = DepartmentNavigationLevel(admin, originRead, operation.Status != "CANCELLED" && originEdit) },
-                new { code = "TRANSITO", accessLevel = DepartmentNavigationLevel(admin, transitRead, operation.Status != "CANCELLED" && transitEdit) },
-                new { code = "DESTINO", accessLevel = DepartmentNavigationLevel(admin, destinationStages.Count > 0 || destinationPreview, false) }
+                new { code = "COORDINACION_ORIGEN", accessLevel = ownsExecution ? NavigationLevel(navigation.Where(s => s.Tab == "COORDINACION_ORIGEN").ToArray()) : DepartmentNavigationLevel(admin, originRead, operation.Status != "CANCELLED" && originEdit) },
+                new { code = "TRANSITO", accessLevel = ownsExecution ? NavigationLevel(navigation.Where(s => s.Tab == "TRANSITO").ToArray()) : DepartmentNavigationLevel(admin, transitRead, operation.Status != "CANCELLED" && transitEdit) },
+                new { code = "DESTINO", accessLevel = ownsExecution ? NavigationLevel(navigation.Where(s => s.Tab == "DESTINO").ToArray()) : DepartmentNavigationLevel(admin, destinationStages.Count > 0 || destinationPreview, false) }
             };
             return Results.Ok(new { caseId = id, contractVersion = 2, tabs, destinationStages,
                 canEditGeneral = await access.CanEditGeneralCaseAsync(id, http.User, ct) &&
-                    stages.Any(s => s.DepartmentCode == "COORDINACION_ORIGEN"),
-                transitOwnerDepartment = directNonMaritime ? "COORDINACION_ORIGEN" : "TRANSITO" });
+                    (ownsExecution ? navigation.Any(s => s.Tab == "COORDINACION_ORIGEN") :
+                        stages.Any(s => s.DepartmentCode == "COORDINACION_ORIGEN")),
+                transitOwnerDepartment = !ownsExecution && directNonMaritime ? "COORDINACION_ORIGEN" : "TRANSITO" });
         });
 
         // Existing persisted operations data only: no placeholder costs or dummy notes.

@@ -62,7 +62,7 @@ public static class OperationsDynamicRoutingEndpoints
         return Results.Ok(new { results, nextOffset = candidates.Length > limit ? (int?)((offset ?? 0) + limit) : null });
     }
 
-    private static async Task<IResult> RecoverAsync(Guid id, RecoveryRequest request, HttpContext http,
+    private static async Task<IResult> RecoverAsync(Guid id, bool? apply, RecoveryRequest request, HttpContext http,
         OperationsDbContext db, OperationsCaseAccess access, IConfiguration configuration, CancellationToken ct)
     {
         var actor = OperationsCaseAccess.UserId(http.User);
@@ -73,8 +73,9 @@ public static class OperationsDynamicRoutingEndpoints
             !await access.IsCaseLeadershipAsync(id, http.User, ct) && !OperationsCaseAccess.IsSystemAdministrator(http.User))
             return Results.Forbid();
 
-        var row = await ReconcileAsync(id, request.ExpectedCaseVersion, true, http, db, ct);
+        var row = await ReconcileAsync(id, request.ExpectedCaseVersion, apply != false, http, db, ct);
         if (row is null) return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" });
+        if (apply == false) return Results.Ok(row);
         return row.Changed || row.Result == "CORRECTO"
             ? Results.Ok(new { caseId = id, caseVersion = row.Version, duplicate = !row.Changed, teamId = row.After.TeamId, reconciliation = row })
             : Results.Conflict(new { code = row.Result, reconciliation = row });

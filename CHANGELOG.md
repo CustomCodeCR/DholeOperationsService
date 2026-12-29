@@ -1,3 +1,7 @@
+## [1.45.22] - 2026-12-29
+
+- Proyecta las etapas operativas por instancia y permite reconciliar el expediente regional reportado con diagnóstico previo y conservación de identidad.
+
 ## [1.45.21] - 2026-12-29
 
 - Resuelve la etapa propietaria de Origen para planificación y mercancías, y recupera planes regionales directos con auditoría y outbox.
