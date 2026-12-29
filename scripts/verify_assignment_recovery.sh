@@ -151,7 +151,7 @@ case "${1:?before or after}" in
    done
    test -f "$current" || { echo "::error::No successful post-deploy database snapshot"; exit 1; }
    result=0; report || result=$?
-   if [[ "$COMPOSE_PROJECT" == dhole-staging && "$(jq -r .releaseId version.json)" == DH-20261228-ORGANIGRAMA-OPERATIVO-74711 ]]; then
+   if [[ "$COMPOSE_PROJECT" == dhole-staging && "$(jq -r .releaseId version.json)" == DH-20261228-ORGANIGRAMA-OPERATIVO-74712 ]]; then
      report_organigrama_case
    fi
    rm -f "$baseline" "$current"

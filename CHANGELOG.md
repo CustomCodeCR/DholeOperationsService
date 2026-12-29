@@ -1,3 +1,7 @@
+## [1.45.12] - 2026-12-28
+
+- Completa la cobertura regional de exportaciones terrestres de Costa Rica y preserva las etapas futuras durante la recuperación.
+
 ## [1.45.11] - 2026-12-28
 
 - Aplica la cobertura operativa por etapa y reconcilia responsables en planes activos y expedientes legacy.
