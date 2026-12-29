@@ -188,7 +188,7 @@ public sealed class OperationsRoutingExecutionPostgresTests
         Assert.AreEqual("AUTOMATIC", review.CompletionSource);
         var routed = await db.RoutingExecutionStages.Where(s => s.CaseId == operation.Id && s.Status != "SUPERSEDED")
             .OrderBy(s => s.Sequence).ToArrayAsync(ct);
-        string[] expectedStages = onwardWarning || serviceWarning ? ["ORIGIN"] : ["ORIGIN", "HUB", "DESTINATION"];
+        string[] expectedStages = onwardWarning ? ["ORIGIN", "TRANSIT"] : ["ORIGIN", "HUB", "DESTINATION", OperationsDynamicRoutingPlan.Transversal];
         CollectionAssert.AreEqual(expectedStages, routed.Select(s => s.Kind).ToArray());
         Assert.AreEqual("READY", routed[0].Status);
         Assert.AreEqual(origin.Id, routed[0].TeamId);
@@ -214,6 +214,37 @@ public sealed class OperationsRoutingExecutionPostgresTests
             new(currentVersion, routed[0].Version, Guid.NewGuid(), "ADVANCE"), http, db, new OperationsCaseAccess(db), ct);
         Assert.AreEqual(409, ((IStatusCodeHttpResult)advance).StatusCode);
         StringAssert.Contains(JsonSerializer.Serialize(((IValueHttpResult)advance).Value), expectedWarnings[0]);
+
+        if (onwardWarning || !serviceWarning) return;
+        // Recreate the former approval footprint without altering the active stage.
+        route.PlanJson = JsonSerializer.Serialize(plan with { Stages = [plan.Stages[0]], Segments = [] });
+        await db.RoutingExecutionStages.Where(stage => stage.CaseId == operation.Id && stage.Status == "PENDING")
+            .ExecuteDeleteAsync(ct);
+        await db.SaveChangesAsync(ct);
+        db.ChangeTracker.Clear();
+        var catalog = app.Services.GetRequiredService<IServiceScopeFactory>();
+        using var resolverScope = catalog.CreateScope();
+        var resolver = resolverScope.ServiceProvider.GetRequiredService<OperationsItineraryCatalog>();
+        Task<OpeningRoutingPlan> Resolve(OperationsCase record, CancellationToken token) =>
+            OpeningRouting.ResolveAsync(db, record,
+                (ids, anchors, cancellation) => resolver.ResolveAsync(ids, "Bearer test", cancellation, anchors),
+                token, historical: true);
+        var recovered = await OperationsRoutingReconciliation.ReconcileAsync(db, operation.Id, null, true,
+            Resolve, new EligibleOperators(), ct, missingInstancesOnly: true);
+        Assert.IsTrue(recovered?.Changed, string.Join(",", recovered?.Reasons ?? []));
+        db.ChangeTracker.Clear();
+        var restored = await db.RoutingExecutionStages.Where(s => s.CaseId == operation.Id && s.Status != "SUPERSEDED")
+            .OrderBy(s => s.Sequence).ToArrayAsync(ct);
+        CollectionAssert.AreEqual(expectedStages, restored.Select(s => s.Kind).ToArray());
+        Assert.AreEqual(routed[0].Id, restored[0].Id);
+        Assert.AreEqual(routed[0].Version, restored[0].Version);
+        Assert.AreEqual(routed[0].AssigneeId, restored[0].AssigneeId);
+        Assert.AreEqual(routed[0].ChecklistJson, restored[0].ChecklistJson);
+        var repeated = await OperationsRoutingReconciliation.ReconcileAsync(db, operation.Id, null, true,
+            Resolve, new EligibleOperators(), ct, missingInstancesOnly: true);
+        Assert.IsFalse(repeated?.Changed);
+        Assert.AreEqual(1, await db.CaseAuditEntries.CountAsync(a => a.CaseId == operation.Id &&
+            a.ActionCode == OperationsRoutingReconciliation.AuditAction, ct));
     }
 
     [TestMethod]
@@ -671,6 +702,7 @@ public sealed class OperationsRoutingExecutionPostgresTests
         Assert.IsFalse(await access.CanReadAsync(operation.Id,User(Guid.NewGuid()),CancellationToken.None));
         Assert.IsTrue(await access.CanReadStageInstanceAsync(operation.Id, first.Id, http.User, CancellationToken.None));
         Assert.IsFalse(await access.CanReadStageInstanceAsync(operation.Id, second.Id, http.User, CancellationToken.None));
+        Assert.IsTrue(await access.CanAccessRoutingStageAsync(second, http.User, false, CancellationToken.None, navigationOnly: true));
         Assert.IsFalse(await access.CanReadStageInstanceAsync(operation.Id, first.Id, User(Guid.NewGuid()), CancellationToken.None));
         var requestId=Guid.NewGuid();
         OperationsRoutingExecutionEndpoints.StageCommand Advance()=>new(operation.Version,first.Version,requestId,"ADVANCE");

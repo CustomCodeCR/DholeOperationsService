@@ -53,7 +53,7 @@ internal static class OperationsTransitTrackingEndpoints
     {
         if (stageId is Guid instance)
             return await (readOnly ? db.RoutingExecutionStages.AsNoTracking() : db.RoutingExecutionStages)
-                .SingleOrDefaultAsync(s => s.CaseId == id && s.Id == instance && (s.Kind == "TRANSIT" || s.Kind == "REGIONAL"), ct);
+                .SingleOrDefaultAsync(s => s.CaseId == id && s.Id == instance && (s.Kind == "TRANSIT" || s.Kind == "REGIONAL" || s.Kind == OperationsDynamicRoutingPlan.Transversal), ct);
         var operation = await db.Cases.AsNoTracking().SingleOrDefaultAsync(c => c.Id == id, ct);
         if (operation is null) return null;
         var legs = await db.ItineraryLegs.AsNoTracking().Where(l => l.CaseId == id && l.Status != "CANCELLED").ToArrayAsync(ct);
@@ -115,7 +115,7 @@ internal static class OperationsTransitTrackingEndpoints
                 h.Response.Headers.CacheControl = "private, no-store";
                 return Results.Ok(new { caseId = id, caseVersion = c.Version, stageId = stage.Id,
                     ownerDepartment = stage.DepartmentCode, transport = plan.Transport, canEdit = editableRouting,
-                    hasLegs = leg is not null, departureAt = leg?.ActualDepartureAtUtc ?? plan.ActualStart,
+                    hasLegs = leg is not null || routing.Kind == OperationsDynamicRoutingPlan.Transversal, departureAt = leg?.ActualDepartureAtUtc ?? plan.ActualStart,
                     arrivalAt = arrival ?? leg?.ActualArrivalAtUtc ?? plan.ActualEnd,
                     legacyEta = leg?.EstimatedArrivalAtUtc ?? plan.EstimatedEnd ?? data.LegacyEta ?? plan.PlannedEnd, stageStatus = stage.Status,
                     canConfirmArrival = false, canHandoff = false, canReviewOrigin = false,

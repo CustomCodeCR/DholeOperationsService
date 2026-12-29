@@ -89,6 +89,7 @@ public static class OperationsRoutingExecutionPolicy
     public static RoutingExecutionCheck[] Checklist(DynamicRoutingStage stage, QuotedRoutingScope commercial,
         IEnumerable<OperationsChecklistPolicy.Service> services)
     {
+        if (stage.Kind == OperationsDynamicRoutingPlan.Transversal) return [];
         var data = new JsonObject { ["shipmentType"] = stage.Shipment, ["transportType"] = stage.Transport,
             ["incoterm"] = commercial.Pickup ? commercial.Incoterm : null };
         var selected = services.Where(s => commercial.Pickup || !OperationsOpeningDraftPolicy.IsPickupService(s.Code,s.Name)).ToArray();
