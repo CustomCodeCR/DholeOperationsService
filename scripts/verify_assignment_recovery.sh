@@ -98,10 +98,12 @@ if sys.argv[3]=='dhole' and unresolved:
 PY
 }
 report_organigrama_case() {
-  docker exec -i "$container" psql -X -q -A -t -v ON_ERROR_STOP=1 -U "$user" -d "$db" <<'SQL'
+  local row state origin_user auth_db authorized
+  row="$(docker exec -i "$container" psql -X -qAt -F '|' -v ON_ERROR_STOP=1 -U "$user" -d "$db" <<'SQL'
 BEGIN READ ONLY;
 WITH target AS (
-    SELECT id, modality_code, opening_data_json FROM operations.operations_cases
+    SELECT id, modality_code, opening_data_json, status, origin_country_code, destination_country_code
+    FROM operations.operations_cases
     WHERE sequence_number = 13142 OR upper(regexp_replace(idtra, '[^a-zA-Z0-9]', '', 'g')) IN ('IDTRA13142', 'IDTRA99913142')
 ), stages AS (
     SELECT s.kind, s.department_code, s.status, t.name, t.department_code AS owner_department,
@@ -114,18 +116,43 @@ WITH target AS (
     LEFT JOIN operations.operations_team_members m ON m.team_id = t.id
         AND m.user_id = coalesce(s.assignee_id, a.user_id)
     WHERE s.status NOT IN ('SUPERSEDED', 'SKIPPED', 'CANCELLED')
+), origin AS (
+    SELECT * FROM stages WHERE kind = 'ORIGIN' OR kind IS NULL AND department_code = 'COORDINACION_ORIGEN'
+), facts AS (
+    SELECT count(*) = 1 AS found,
+      coalesce(bool_or(modality_code = 'FTL' AND concat_ws(' ', opening_data_json->>'incoterm',
+        opening_data_json->>'incotermName', opening_data_json->>'incotermCode', opening_data_json->>'incotermCatalogCode')
+        ~* '(^|[^A-Z])FCA([^A-Z]|$)'), false) AS ftl_fca,
+      string_agg(concat_ws('/', status, origin_country_code, destination_country_code), ',') AS route
+    FROM target
 )
-SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM target) THEN 'IDTRA13142 ausente'
-    WHEN EXISTS (SELECT 1 FROM target WHERE modality_code = 'FTL' AND
-        (upper(opening_data_json->>'incoterm') = 'FCA' OR upper(opening_data_json->>'incotermCode') = 'FCA'))
-    AND EXISTS (SELECT 1 FROM stages WHERE (kind = 'ORIGIN' OR kind IS NULL AND department_code = 'COORDINACION_ORIGEN')
-        AND name = 'Origen · Centroamérica' AND operator_id IS NOT NULL)
-    AND EXISTS (SELECT 1 FROM stages WHERE (kind = 'DESTINATION' OR kind IS NULL AND department_code = 'PANAMA')
-        AND owner_department = 'PANAMA')
-    THEN 'IDTRA13142 verificado: FTL/FCA, Origen Regional con operativo y Destino Panamá'
-    ELSE 'IDTRA13142 pendiente de verificación' END;
+SELECT CASE WHEN NOT found THEN 'ausente'
+    WHEN ftl_fca AND EXISTS (SELECT 1 FROM origin WHERE name = 'Origen · Centroamérica' AND operator_id IS NOT NULL)
+      AND NOT EXISTS (SELECT 1 FROM origin WHERE name IS DISTINCT FROM 'Origen · Centroamérica')
+      AND EXISTS (SELECT 1 FROM stages WHERE (kind = 'DESTINATION' OR kind IS NULL AND department_code = 'PANAMA')
+        AND owner_department = 'PANAMA') THEN 'cobertura verificada'
+    ELSE 'pendiente' END,
+    (SELECT operator_id FROM origin WHERE name = 'Origen · Centroamérica' AND operator_id IS NOT NULL LIMIT 1),
+    'FTL/FCA=' || ftl_fca || '; ruta=' || coalesce(route, '-') || '; etapas=' ||
+    coalesce((SELECT string_agg(concat_ws(':', coalesce(kind, department_code), status, name), ', ' ORDER BY kind, department_code)
+        FROM stages WHERE kind IN ('ORIGIN', 'DESTINATION', 'HUB') OR department_code IN ('COORDINACION_ORIGEN', 'PANAMA')), '-')
+FROM facts;
 COMMIT;
 SQL
+)"
+  IFS='|' read -r state origin_user detail <<< "$row"
+  if [[ "$state" == 'cobertura verificada' ]]; then
+    auth_db="$(read_key AUTH_DB)"; auth_db="${auth_db:-dhole_auth}"
+    authorized="$(docker exec -i "$container" psql -X -qAt -v ON_ERROR_STOP=1 -v origin_user="$origin_user" -U "$user" -d "$auth_db" <<'SQL'
+BEGIN READ ONLY;
+SELECT EXISTS (SELECT 1 FROM auth."Users" WHERE id = :'origin_user'::uuid
+  AND translate(lower(display_name), 'áéíóú', 'aeiou') LIKE '%maria fernanda solis%');
+COMMIT;
+SQL
+)" || authorized=f
+    [[ "$authorized" == t ]] && state=verificado || state='operativo sin confirmar'
+  fi
+  echo "IDTRA13142 $state · $detail"
 }
 case "${1:?before or after}" in
  before)
@@ -135,6 +162,10 @@ case "${1:?before or after}" in
      sleep 10
    done
    test -s "$baseline" || { echo "No active cargo rows at baseline"; }
+   if [[ "$(jq -r .releaseId version.json)" == DH-20261229-OPERATIONS-ROAD-74713 ]]; then
+     date -u +%FT%TZ > "$baseline.started"
+     report_organigrama_case
+   fi
    echo "Assignment evidence baseline captured"
    # Make the original baseline durable in the job log even if later SQL connections fail.
    cp "$baseline" "$current"; report baseline; rm -f "$current";;
@@ -152,14 +183,22 @@ case "${1:?before or after}" in
    test -f "$current" || { echo "::error::No successful post-deploy database snapshot"; exit 1; }
    result=0; report || result=$?
    if [[ "$(jq -r .releaseId version.json)" == DH-20261228-ORGANIGRAMA-OPERATIVO-74712 ]]; then
-     for attempt in 1 2 3 4; do
-       case_report="$(report_organigrama_case)"
-       [[ "$case_report" == 'IDTRA13142 pendiente de verificación' && "$attempt" != 4 ]] || break
-       sleep 15
-     done
-     echo "$case_report"
+     report_organigrama_case
    fi
-   rm -f "$baseline" "$current"
+   if [[ "$(jq -r .releaseId version.json)" == DH-20261229-OPERATIONS-ROAD-74713 ]]; then
+     case_report="$(report_organigrama_case)"
+     echo "$case_report"
+     docker exec -i "$container" psql -X -qAt -v ON_ERROR_STOP=1 -v since="$(cat "$baseline.started")" -U "$user" -d "$db" <<'SQL'
+BEGIN READ ONLY;
+SELECT 'Expedientes con cobertura corregida: ' || count(DISTINCT case_id)
+FROM operations.operations_case_audit_entries
+WHERE occurred_at_utc >= :'since'::timestamptz AND action_code IN
+  ('operations.regional.assignment.repaired', 'operations.routing.coverage.repaired');
+COMMIT;
+SQL
+     if [[ "$COMPOSE_PROJECT" == dhole && "$case_report" != 'IDTRA13142 verificado · '* ]]; then result=2; fi
+   fi
+   rm -f "$baseline" "$baseline.started" "$current"
    exit "$result";;
  *) exit 1;;
 esac

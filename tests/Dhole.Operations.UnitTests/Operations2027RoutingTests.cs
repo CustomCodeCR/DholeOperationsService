@@ -107,6 +107,15 @@ public sealed class Operations2027RoutingTests
     }
 
     [TestMethod]
+    [DataRow("FTL", "CR", "PA", "ORIGIN", "CR", OperationsOriginRouting.CentralAmericaTeam)]
+    [DataRow("LTL", "CR", "PA", "DESTINATION", "PA", "Operaciones Panamá")]
+    [DataRow("FTL", "PA", "CR", "DESTINATION", "CR", "Operaciones Costa Rica")]
+    [DataRow("LTL", "HN", "CR", "REGIONAL", "CR", "Operaciones Costa Rica")]
+    public void RoadEndpointCoverageFollowsTheStage(string mode, string from, string to, string stage,
+        string country, string team) =>
+        Assert.AreEqual(team, OperationsOriginRouting.StageCoverage(stage, mode, country, from, to)?.Team);
+
+    [TestMethod]
     public void CatalogContainsLocalOriginAndIndependentConfigurationQueues()
     {
         var teams = OperationsTeamCatalogEndpoints.StandardTeams;
