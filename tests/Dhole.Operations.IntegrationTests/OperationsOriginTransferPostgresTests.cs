@@ -661,14 +661,14 @@ public sealed class OperationsOriginTransferPostgresTests
     }
     [TestMethod]
     [DataRow("DOCUMENTACION")]
-    [DataRow("DESTINO_GT")]
+    [DataRow("PANAMA")]
     public async Task WorkflowKeepsResponsibleTeamWhileUnstaffedAndRecoversWithoutDuplicateAssignments(string department)
     {
         await using var db = Db();
         await db.Database.MigrateAsync();
         var company = Guid.NewGuid(); var actor = Guid.NewGuid(); var operatorId = Guid.NewGuid(); var supervisorId = Guid.NewGuid();
         var created = await new CreateManualCaseHandler(new OperationsCaseStore(db)).HandleAsync(
-            new CreateManualCaseCommand(company, Guid.NewGuid(), Guid.NewGuid(), "FCL", 1, 2m, actor, "CR", "GT"),
+            new CreateManualCaseCommand(company, Guid.NewGuid(), Guid.NewGuid(), "FCL", 1, 2m, actor, "CR", "PA"),
             CancellationToken.None);
         var operation = await db.Cases.SingleAsync(x => x.Id == created.Id);
         operation.Status = "ACTIVE";
@@ -730,10 +730,10 @@ public sealed class OperationsOriginTransferPostgresTests
 
     [TestMethod]
     [DataRow("DOCUMENTACION", "Documentación", "missing")]
-    [DataRow("DESTINO_GT", "Operaciones Guatemala", "missing")]
+    [DataRow("PANAMA", "Operaciones Panamá", "missing")]
     [DataRow("DOCUMENTACION", "Documentación", "disabled")]
-    [DataRow("DESTINO_GT", "Operaciones Guatemala", "nonmatching")]
-    [DataRow("DESTINO_GT", "Operaciones Guatemala", "ambiguous")]
+    [DataRow("PANAMA", "Operaciones Panamá", "nonmatching")]
+    [DataRow("PANAMA", "Operaciones Panamá", "ambiguous")]
     [DataRow("DOCUMENTACION", "Custom", "missing")]
     public async Task WorkflowCatalogRecoveryRespectsExplicitRulesAndTenant(string department, string teamName, string ruleState)
     {
@@ -741,7 +741,7 @@ public sealed class OperationsOriginTransferPostgresTests
         await db.Database.MigrateAsync();
         var company = Guid.NewGuid(); var actor = Guid.NewGuid(); var operatorId = Guid.NewGuid();
         var created = await new CreateManualCaseHandler(new OperationsCaseStore(db)).HandleAsync(
-            new CreateManualCaseCommand(company, Guid.NewGuid(), Guid.NewGuid(), "FCL", 1, 2m, actor, "CR", "GT"),
+            new CreateManualCaseCommand(company, Guid.NewGuid(), Guid.NewGuid(), "FCL", 1, 2m, actor, "CR", "PA"),
             CancellationToken.None);
         var operation = await db.Cases.SingleAsync(x => x.Id == created.Id);
         operation.Status = "ACTIVE";
@@ -788,10 +788,12 @@ public sealed class OperationsOriginTransferPostgresTests
         }
     }
     [TestMethod]
-    [DataRow("FTL", "CR", "GT", "DESTINO_GT")]
-    [DataRow("LTL", "HN", "CR", "COSTA_RICA")]
-    [DataRow("LTL", "CR", "BZ", "DESTINO_BZ")]
-    public async Task RegionalRoadRepairsDestinationWithoutResettingProgress(string mode, string from, string to, string department)
+    [DataRow("FTL", "CR", "GT", "DESTINO_GT", true)]
+    [DataRow("LTL", "HN", "CR", "COSTA_RICA", true)]
+    [DataRow("LTL", "CR", "BZ", "DESTINO_BZ", true)]
+    [DataRow("FTL", "CR", "GT", "DESTINO_GT", false)]
+    public async Task RegionalRoadRepairsDestinationWithoutResettingProgress(
+        string mode, string from, string to, string department, bool started)
     {
         await using var db = Db();
         await db.Database.MigrateAsync();
@@ -810,23 +812,31 @@ public sealed class OperationsOriginTransferPostgresTests
             stage = new OperationsCaseStage { CaseId = created.Id, DepartmentCode = department };
             db.Set<OperationsCaseStage>().Add(stage);
         }
-        stage.TeamId = old.Id; stage.Status = "IN_PROGRESS"; stage.StartedAtUtc = DateTimeOffset.UtcNow.AddDays(-1);
-        var started = stage.StartedAtUtc;
-        db.StageAssignments.Add(new OperationsStageAssignment { CaseStageId = stage.Id, TeamId = old.Id, UserId = user, AssignedBy = actor, AssignedPoints = 2m });
+        stage.TeamId = old.Id;
+        var status = started ? "IN_PROGRESS" : "PENDING";
+        var startedAt = started ? DateTimeOffset.UtcNow.AddDays(-1) : (DateTimeOffset?)null;
+        stage.Status = status;
+        stage.StartedAtUtc = startedAt;
+        if (started)
+            db.StageAssignments.Add(new OperationsStageAssignment { CaseStageId = stage.Id, TeamId = old.Id, UserId = user, AssignedBy = actor, AssignedPoints = 2m });
         await db.SaveChangesAsync();
         var store = new OperationsCaseStore(db, new EligibleUsers());
         var command = new AssignStageCommand(created.Id, stage.Id, actor, RepairRegionalRoad: true);
         var repaired = await store.AssignStageAsync(command, CancellationToken.None);
-        Assert.IsNotNull(repaired);
-        Assert.AreEqual(regional.Id, repaired.TeamId);
-        Assert.AreEqual(user, repaired.UserId);
+        if (started)
+        {
+            Assert.IsNotNull(repaired);
+            Assert.AreEqual(regional.Id, repaired.TeamId);
+            Assert.AreEqual(user, repaired.UserId);
+        }
+        else Assert.IsNull(repaired);
         Assert.IsNull(await store.AssignStageAsync(command, CancellationToken.None));
         await db.Entry(stage).ReloadAsync();
         Assert.AreEqual(regional.Id, stage.TeamId);
-        Assert.AreEqual("IN_PROGRESS", stage.Status);
-        Assert.AreEqual(started!.Value.ToUnixTimeSeconds(), stage.StartedAtUtc!.Value.ToUnixTimeSeconds());
-        Assert.AreEqual(1, await db.StageAssignments.CountAsync(a => a.CaseStageId == stage.Id && a.ReleasedAtUtc == null));
-        Assert.AreEqual(1, await db.StageAssignments.CountAsync(a => a.CaseStageId == stage.Id && a.ReleasedAtUtc != null));
+        Assert.AreEqual(status, stage.Status);
+        Assert.AreEqual(startedAt?.ToUnixTimeSeconds(), stage.StartedAtUtc?.ToUnixTimeSeconds());
+        Assert.AreEqual(started ? 1 : 0, await db.StageAssignments.CountAsync(a => a.CaseStageId == stage.Id && a.ReleasedAtUtc == null));
+        Assert.AreEqual(started ? 1 : 0, await db.StageAssignments.CountAsync(a => a.CaseStageId == stage.Id && a.ReleasedAtUtc != null));
         Assert.AreEqual(1, await db.CaseAuditEntries.CountAsync(a => a.CaseStageId == stage.Id && a.ActionCode == "operations.regional.assignment.repaired"));
     }
 

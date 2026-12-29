@@ -421,13 +421,16 @@ public sealed class OperationsDynamicRoutingPlanTests
     }
 
     [TestMethod]
-    [DataRow("PA","CR")]
-    [DataRow("CR","PA")]
-    public void DirectPanamaCostaRicaRoadUsesLocalTeams(string from,string to)
+    [DataRow("PA","CR","FTL")]
+    [DataRow("CR","PA","FTL")]
+    [DataRow("CR","PA","LTL")]
+    public void DirectPanamaCostaRicaRoadUsesCoverageAtEachEndpoint(string from,string to,string mode)
     {
         var s=new Scenario(); s.Pools(); var origin=s.Point(from,"SD"); var destination=s.Point(to,"SD");
-        s.Leg(origin,destination,"ROAD","FINAL","LTL");
-        var result=s.Plan(origin,destination,destination,true,"LTL","ROAD");
+        s.Leg(origin,destination,"ROAD","FINAL",mode);
+        var result=s.Plan(origin,destination,destination,true,mode,"ROAD");
+        Assert.AreEqual(from == "CR" ? OperationsOriginRouting.CentralAmericaTeam : "Operaciones Panamá",
+            result.Stages.First().TeamName);
         Assert.IsFalse(result.RequiresReview,string.Join(",",result.ReviewReasons));
         Assert.HasCount(2,result.ParticipatingTeamIds);
         Assert.IsTrue(result.Stages.Last().RequiresTeamTransfer);
