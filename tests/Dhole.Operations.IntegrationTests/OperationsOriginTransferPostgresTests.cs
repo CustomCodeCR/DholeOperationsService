@@ -578,14 +578,19 @@ public sealed class OperationsOriginTransferPostgresTests
         await using (var verify = Db())
         {
             Assert.AreEqual("IN_PROGRESS", await verify.CaseStages.Where(x => x.Id == origin.Id).Select(x => x.Status).SingleAsync());
-            Assert.IsFalse(await verify.CaseTasks.AnyAsync(x => x.CaseStageId == origin.Id && x.RuleCode == "ORIGIN_DEPARTURE" && x.IsBlocking));
+            if (mode != "AIR")
+            {
+                var departureTask = await verify.CaseTasks.SingleAsync(x => x.CaseStageId == origin.Id && x.RuleCode == "ORIGIN_DEPARTURE");
+                Assert.AreEqual("COMPLETED", departureTask.Status);
+                Assert.IsFalse(departureTask.IsBlocking);
+            }
             Assert.IsTrue(await verify.OriginProgress.AnyAsync(x => x.CaseStageId == origin.Id && x.ActualDepartureAtUtc != null));
             if (mode == "AIR")
             {
                 var task = await verify.CaseTasks.SingleAsync(x => x.CaseStageId == origin.Id && x.RuleCode == blockedCode);
                 task.Status = "COMPLETED"; task.CompletedAtUtc = DateTimeOffset.UtcNow;
             }
-            // Road document-sending checklist requirement is retired; leave its date unset.
+            // Road document-sending remains visible with the date unset and does not gate the transfer.
             await verify.SaveChangesAsync();
         }
         await Reconcile(); await Reconcile();
@@ -609,7 +614,12 @@ public sealed class OperationsOriginTransferPostgresTests
         Assert.AreEqual("COMPLETED", await final.CaseStages.Where(x => x.Id == origin.Id).Select(x => x.Status).SingleAsync());
         Assert.IsFalse(await final.CaseStages.AnyAsync(x => x.CaseId == created.Id && x.DepartmentCode == "TRANSITO"));
         Assert.AreEqual("PENDING", await final.CaseStages.Where(x => x.CaseId == created.Id && x.DepartmentCode == "DESTINO_GT").Select(x => x.Status).SingleAsync());
-        Assert.IsFalse(await final.CaseTasks.AnyAsync(x => x.CaseStageId == origin.Id && x.RuleCode == "ORIGIN_2027_HANDOVER"));
+        if (mode != "AIR")
+        {
+            var handoffTask = await final.CaseTasks.SingleAsync(x => x.CaseStageId == origin.Id && x.RuleCode == "ORIGIN_2027_HANDOVER");
+            Assert.AreEqual("COMPLETED", handoffTask.Status);
+            Assert.AreEqual(actor, handoffTask.CompletedBy);
+        }
         Assert.AreEqual(0, await final.StageAssignments.CountAsync(x => x.CaseStageId == origin.Id && x.ReleasedAtUtc == null));
         var notifications = await final.OutboxMessages.Where(x => x.EventName == "notifications.notification.requested").Select(x => x.PayloadJson).ToArrayAsync();
         Assert.AreEqual(2, notifications.Count(json => { using var doc = System.Text.Json.JsonDocument.Parse(json); var root = doc.RootElement; return root.GetProperty("entityId").GetString() == created.Id.ToString("D") && root.GetProperty("notificationType").GetString() == "operations.origin.prealert"; }));
