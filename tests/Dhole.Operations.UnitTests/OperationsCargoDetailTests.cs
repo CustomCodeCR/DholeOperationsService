@@ -52,11 +52,45 @@ public sealed class OperationsCargoDetailTests
             Assert.AreEqual(partial,Read(System.Text.Json.JsonSerializer.Serialize(draft))!.Lines[0].Size);
         }
         var complete = detail with { Lines = [line with { Size = new(120,100,150,"CM") }] };
-        Assert.AreEqual(3.6m,Validate(complete,ids)[0].VolumeCbm);
+        Assert.AreEqual(full ? 10.35m : 3.6m, Validate(complete, ids)[0].VolumeCbm);
         if (!full) Assert.AreEqual(10.35m,Validate(complete,ids,consolidated: true)[0].VolumeCbm);
         Assert.AreEqual(10.35m,complete.Lines[0].Volume!.Value);
         Assert.ThrowsExactly<ArgumentException>(()=>Validate(detail with { Lines = [line with { Size = new(-1,null,null,null) }] },ids));
         Assert.ThrowsExactly<ArgumentException>(()=>Validate(detail with { Lines = [line with { Size = new(null,null,null,"bad") }] },ids));
+    }
+
+    [TestMethod]
+    [DataRow("FTL")]
+    [DataRow("FCL")]
+    public void DetailedCargoReplacesLegacyTotalsOncePerEquipment(string mode)
+    {
+        var caseId = Guid.NewGuid();
+        var opening = OperationsCargoMeasurements.Parse("""
+            {"equipmentUnits":[{"containerNumber":"ONE","packageCount":50,"weightValue":900,"weightUnit":"KG","cargoDescription":"Histórica"},
+            {"containerNumber":"TWO","packageCount":4,"weightValue":20,"weightUnit":"LB","volumeValue":10,"volumeUnit":"CFT"}],
+            "actualWeightKg":920,"estimatedWeightKg":456}
+            """);
+        var equipment = EquipmentFor(caseId, opening);
+        var first = NewLine(equipment[0].Id) with { Quantity = 3, Gross = new(100,"LB",true), Net = null, Volume = new(20,"CFT",true), Stackable = null };
+        var second = first with { Id = Guid.NewGuid(), Quantity = 2, Gross = new(5,"KG",true), Volume = new(1,"CBM",true) };
+        var detail = new Detail(mode, 6000, [first, second]);
+        var before = opening.ToJsonString();
+        var facts = OperationalFacts(caseId, before, System.Text.Json.JsonSerializer.Serialize(detail));
+        Assert.AreEqual(9L, facts["packageCount"]?.GetValue<long>());
+        Assert.AreEqual(120m * 0.45359237m + 5m, facts["actualWeightKg"]?.GetValue<decimal>());
+        Assert.AreEqual(30m * 0.028316846592m + 1m, facts["volumeCbm"]?.GetValue<decimal>());
+        Assert.AreEqual(456m, OperationsCargoMeasurements.Positive(facts["estimatedWeightKg"]));
+        Assert.AreEqual(before, opening.ToJsonString());
+        Assert.IsTrue(ArchiveEquipmentCargo(caseId, opening, detail.Lines));
+        Assert.IsFalse(ArchiveEquipmentCargo(caseId, opening, detail.Lines));
+        var restored = EquipmentFor(caseId, opening);
+        Assert.AreEqual(equipment[0].Id, restored[0].Id);
+        Assert.AreEqual("Histórica", restored[0].Historical?["cargoDescription"]?.ToString());
+        Assert.IsTrue(restored[0].CargoReconciled);
+        var afterRemoval = OperationalFacts(caseId, opening.ToJsonString(), System.Text.Json.JsonSerializer.Serialize(detail with { Lines = [] }));
+        Assert.AreEqual(4L, afterRemoval["packageCount"]?.GetValue<long>());
+        Assert.IsNull(afterRemoval["actualWeightKg"]);
+        Assert.IsNull(afterRemoval["volumeCbm"]);
     }
 
     [TestMethod]

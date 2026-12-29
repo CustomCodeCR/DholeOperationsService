@@ -199,7 +199,7 @@ public static class OperationsPreparationEndpoints
             var operation = await db.Cases.SingleOrDefaultAsync(x => x.Id == id, ct);
             var stage = await OperationsCaseWorkspaceEndpoints.OriginStages(db, id, stageId).SingleOrDefaultAsync(ct);
             if (operation is null || stage is null) return Results.NotFound();
-            var opening = OperationsCargoDetail.OperationalFacts(operation.Id,operation.OpeningDataJson,operation.CargoDetailJson);
+            var opening = OperationsCargoDetail.OperationalFacts(operation.Id,operation.OpeningDataJson,operation.CargoDetailJson,operation.ModalityCode);
             var fcl = OperationsMaritimeChecklistPolicy.Applies(operation.ModalityCode, opening);
             var unifiedOrigin = fcl || OperationsFtlChecklistPolicy.Applies(operation.ModalityCode, opening) || OperationsAirChecklistPolicy.Applies(operation.ModalityCode, opening);
             var dateOnly = unifiedOrigin && input.ActualDepartureDate is not null;

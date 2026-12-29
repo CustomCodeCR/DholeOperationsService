@@ -100,20 +100,10 @@ public static class OperationsCargoCommercialEvidence
         return equipment.Select(unit =>
         {
             var goods = byEquipment[unit.Id].ToArray();
-            var totals = detail is null ? null : OperationsCargoDetail.Sum(goods, detail.Modality, detail.AirFactor);
-            decimal? LegacyKg()
-            {
-                if (!decimal.TryParse(unit.Historical?["weightValue"]?.ToString(), NumberStyles.Number,
-                    CultureInfo.InvariantCulture, out var weight) || weight <= 0m) return null;
-                return unit.Historical?["weightUnit"]?.ToString().ToUpperInvariant() switch
-                {
-                    "KG" => weight,
-                    "LB" => weight * .45359237m,
-                    _ => null
-                };
-            }
+            var totals = OperationsCargoDetail.EquipmentAmounts(unit, goods, detail?.Modality ?? "FTL",
+                detail?.AirFactor ?? OperationsCargoDetail.DefaultAirFactor);
             return new DraftEquipment(unit.Id, unit.Type, unit.Number, unit.Seal, unit.Imo, unit.Overweight,
-                totals?.GrossKg ?? LegacyKg(), totals?.VolumeCbm,
+                totals.GrossKg, totals.VolumeCbm,
                 goods.All(row => row.GrossKg is > 0) ? goods.Select(ToDraftGoods).ToArray() : [],
                 unit.CatalogId, unit.Size, OperationsCaseId: caseId);
         }).ToArray();

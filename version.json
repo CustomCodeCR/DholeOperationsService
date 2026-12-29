@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "1.45.23",
-  "ecosystemVersion": "7.47.24",
-  "releaseId": "DH-20261229-OPERATIONS-REGIONAL-RECOVERY-74724",
+  "version": "1.45.24",
+  "ecosystemVersion": "7.47.25",
+  "releaseId": "DH-20261229-OPERATIONS-EQUIPMENT-CARGO-74725",
   "releaseStatus": "candidate-ci-production-pending",
-  "businessReleaseId": "DH-20261229-OPERATIONS-REGIONAL-RECOVERY-74724"
+  "businessReleaseId": "DH-20261229-OPERATIONS-EQUIPMENT-CARGO-74725"
 }

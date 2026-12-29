@@ -58,7 +58,7 @@ internal static class OperationsStageChecklistGate
                 .Concat(current ? Array.Empty<string>() : new[] { "TRANSIT_2027_ORIGIN_REVIEW" }).ToArray();
         }
         pending=pending.Concat(destinationChecks.Where(c=>!c.Complete).Select(c=>c.Code)).Distinct(StringComparer.Ordinal).ToArray();
-        var opening = OperationsCargoDetail.OperationalFacts(operation.Id,operation.OpeningDataJson,operation.CargoDetailJson);
+        var opening = OperationsCargoDetail.OperationalFacts(operation.Id,operation.OpeningDataJson,operation.CargoDetailJson,operation.ModalityCode);
         if (stage.DepartmentCode == "COORDINACION_ORIGEN" && OperationsMaritimeChecklistPolicy.Applies(operation.ModalityCode, opening))
         {
             var fclDocuments = await db.Documents.AsNoTracking().Where(d => d.Status != "REMOVED" && d.CaseId == operation.Id && d.AccessClass == OperationsDocumentPolicy.Operational).ToArrayAsync(ct);
