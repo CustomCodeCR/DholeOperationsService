@@ -141,7 +141,9 @@ COMMIT;
 SQL
 )"
   IFS='|' read -r state origin_user detail <<< "$row"
-  if [[ "$state" == 'cobertura verificada' ]]; then
+  if [[ "$state" == 'cobertura verificada' && -s "$baseline.operator" ]]; then
+    [[ "$origin_user" == "$(cat "$baseline.operator")" ]] && state=verificado || state='operativo sin confirmar'
+  elif [[ "$state" == 'cobertura verificada' ]]; then
     auth_db="$(read_key AUTH_DB)"; auth_db="${auth_db:-dhole_auth}"
     authorized="$(docker exec -i "$container" psql -X -qAt -v ON_ERROR_STOP=1 -v origin_user="$origin_user" -U "$user" -d "$auth_db" <<'SQL'
 BEGIN READ ONLY;
@@ -156,7 +158,7 @@ SQL
 }
 case "${1:?before or after}" in
  recover-operator)
-   [[ "$COMPOSE_PROJECT" == dhole && "$(jq -r .releaseId version.json)" == DH-20261229-OPERATIONS-ROAD-74714 ]]
+   [[ "$COMPOSE_PROJECT" == dhole && "$(jq -r .releaseId version.json)" == DH-20261229-OPERATIONS-ROAD-74715 ]]
    case_id="$(docker exec -i "$container" psql -X -qAt -v ON_ERROR_STOP=1 -U "$user" -d "$db" <<'SQL'
 BEGIN READ ONLY;
 SELECT id FROM operations.operations_cases
@@ -165,18 +167,46 @@ WHERE (sequence_number = 13142 OR upper(regexp_replace(idtra, '[^a-zA-Z0-9]', ''
 COMMIT;
 SQL
 )"
-   auth_db="$(read_key AUTH_DB)"; auth_db="${auth_db:-dhole_auth}"
-   operator_id="$(docker exec -i "$container" psql -X -qAt -v ON_ERROR_STOP=1 -U "$user" -d "$auth_db" <<'SQL'
+   if [[ ! "$case_id" =~ ^[a-f0-9-]{36}$ ]]; then
+     echo "::error::Could not identify a unique FTL case on the Costa Rica–Panama route"
+     exit 2
+   fi
+   regional_users="$(docker exec -i "$container" psql -X -qAt -v ON_ERROR_STOP=1 -v case_id="$case_id" -U "$user" -d "$db" <<'SQL'
 BEGIN READ ONLY;
-SELECT id FROM auth."Users" WHERE translate(lower(display_name), 'áéíóú', 'aeiou') LIKE '%maria%fernanda%solis%';
+SELECT coalesce(string_agg(DISTINCT m.user_id::text, ','), '')
+FROM operations.operations_cases c
+JOIN operations.operations_teams t ON t.company_id = c.company_id AND t.is_active
+  AND t.department_code = 'COORDINACION_ORIGEN' AND t.name = 'Origen · Centroamérica'
+JOIN operations.operations_team_members m ON m.team_id = t.id AND m.is_available
+WHERE c.id = :'case_id'::uuid;
 COMMIT;
 SQL
 )"
-   if [[ ! "$case_id" =~ ^[a-f0-9-]{36}$ || ! "$operator_id" =~ ^[a-f0-9-]{36}$ ]]; then
-     echo "::error::Could not identify a unique case and Regional operator for IDTRA13142"
+   auth_db="$(read_key AUTH_DB)"; auth_db="${auth_db:-dhole_auth}"
+   matches="$(docker exec -i "$container" psql -X -qAt -F '|' -v ON_ERROR_STOP=1 -v regional_users="$regional_users" -U "$user" -d "$auth_db" <<'SQL'
+BEGIN READ ONLY;
+WITH eligible AS (
+  SELECT id, translate(lower(concat_ws(' ', display_name, user_name)), 'áéíóú', 'aeiou') AS label
+  FROM auth."Users"
+  WHERE id = ANY(string_to_array(:'regional_users', ',')::uuid[])
+    AND is_active AND NOT is_deleted AND NOT is_locked
+), named AS (
+  SELECT id, (label LIKE '%fernanda%')::int AS specificity
+  FROM eligible WHERE label LIKE '%maria%' AND label LIKE '%solis%'
+), best AS (
+  SELECT id FROM named WHERE specificity = (SELECT max(specificity) FROM named)
+)
+SELECT count(*), CASE WHEN count(*) = 1 THEN min(id::text) END FROM best;
+COMMIT;
+SQL
+)"
+   IFS='|' read -r match_count operator_id <<< "$matches"
+   if [[ "$match_count" != 1 || ! "$operator_id" =~ ^[a-f0-9-]{36}$ ]]; then
+     echo "::error::IDTRA13142: Regional has $match_count active Auth identities matching María Solís"
      exit 2
    fi
-   docker exec "${2:?operations worker container}" dotnet /app/Dhole.Operations.Workers.dll --recover-road-ownership "$case_id" "$operator_id";;
+   docker exec "${2:?operations worker container}" dotnet /app/Dhole.Operations.Workers.dll --recover-road-ownership "$case_id" "$operator_id"
+   printf '%s\n' "$operator_id" > "$baseline.operator";;
  before)
    for attempt in 1 2 3; do
      if snapshot > "$baseline"; then break; fi
@@ -184,7 +214,7 @@ SQL
      sleep 10
    done
    test -s "$baseline" || { echo "No active cargo rows at baseline"; }
-   if [[ "$(jq -r .releaseId version.json)" == DH-20261229-OPERATIONS-ROAD-74714 ]]; then
+   if [[ "$(jq -r .releaseId version.json)" == DH-20261229-OPERATIONS-ROAD-74715 ]]; then
      date -u +%FT%TZ > "$baseline.started"
      report_organigrama_case
    fi
@@ -207,7 +237,7 @@ SQL
    if [[ "$COMPOSE_PROJECT" == dhole-staging && "$(jq -r .releaseId version.json)" == DH-20261228-ORGANIGRAMA-OPERATIVO-74712 ]]; then
      report_organigrama_case
    fi
-   if [[ "$(jq -r .releaseId version.json)" == DH-20261229-OPERATIONS-ROAD-74714 ]]; then
+   if [[ "$(jq -r .releaseId version.json)" == DH-20261229-OPERATIONS-ROAD-74715 ]]; then
      case_report="$(report_organigrama_case)"
      echo "$case_report"
      docker exec -i "$container" psql -X -qAt -v ON_ERROR_STOP=1 -v since="$(cat "$baseline.started")" -U "$user" -d "$db" <<'SQL'
@@ -220,7 +250,7 @@ COMMIT;
 SQL
      if [[ "$COMPOSE_PROJECT" == dhole && "$case_report" != 'IDTRA13142 verificado · '* ]]; then result=2; fi
    fi
-   rm -f "$baseline" "$baseline.started" "$current"
+   rm -f "$baseline" "$baseline.started" "$baseline.operator" "$current"
    exit "$result";;
  *) exit 1;;
 esac
