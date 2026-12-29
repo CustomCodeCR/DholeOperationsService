@@ -178,7 +178,7 @@ public static class OperationsOpeningRouting
         if (resolved.Commercial is null && resolved.ReviewReasons.Contains("INVALID_COMMERCIAL_SCOPE"))
         {
             var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(facts.OpeningDataJson));
-            var transport = itineraryTransport ?? OperationsOriginTransport.Normalize(opening["transportType"]?.ToString(),
+            var transport = firstLeg?.TransportCode ?? OperationsOriginTransport.Normalize(opening["transportType"]?.ToString(),
                 opening["shipmentType"]?.ToString() ?? operation.ModalityCode);
             var missing = new[] { ("pol", operation.OriginCountryCode), ("poe", opening["entryCountryCode"]?.ToString()),
                     ("pod", operation.DestinationCountryCode) }
