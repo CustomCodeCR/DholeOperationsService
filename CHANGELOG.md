@@ -1,3 +1,7 @@
+## [1.45.29] - 2026-12-29
+
+- Vincula y desvincula expedientes existentes por separado, y concilia referencias exactas de Pricing.
+
 ## [1.45.28] - 2026-12-29
 
 - Persiste y reconcilia el checklist operativo con los datos actuales de cada etapa y furgón. Registra el motivo de las actividades terrestres pendientes.

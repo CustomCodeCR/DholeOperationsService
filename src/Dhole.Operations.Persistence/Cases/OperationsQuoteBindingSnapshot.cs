@@ -9,7 +9,7 @@ namespace Dhole.Operations.Persistence.Cases;
 public static class OperationsQuoteBindingSnapshot
 {
     public static async Task EnqueueAsync(OperationsDbContext db, Guid rateId, Guid companyId,
-        Guid accountId, Guid actorId, int expectedCount, bool allowAutoEnqueue, CancellationToken ct, string? correlationOverride = null)
+        Guid accountId, Guid actorId, int expectedCount, bool allowAutoEnqueue, CancellationToken ct, string? correlationOverride = null, bool individual = false)
     {
         var pending = await db.CaseQuoteLinks.AsNoTracking().AnyAsync(l =>
             l.QuoteOptionId == rateId && l.Case.CompanyId == companyId &&
@@ -20,14 +20,13 @@ public static class OperationsQuoteBindingSnapshot
             db.CaseQuoteLinks.Any(l => l.CaseId == c.Id && l.QuoteOptionId == rateId &&
                 l.QuoteId == c.SourceQuoteId && l.IsPrimary && l.Status == "ACCEPTED"))
             .OrderBy(c => c.SequenceNumber).Select(c => new { caseId = c.Id, idtra = c.Idtra })
-            .Take(31).ToArrayAsync(ct);
-        var complete = !pending && links.Length <= 30 &&
-            (links.Length == 0 || links.Length >= expectedCount);
+            .ToArrayAsync(ct);
+        var complete = !pending && (links.Length == 0 || links.Length >= expectedCount);
         var version = (await db.Database.SqlQueryRaw<long>(
             "SELECT nextval('operations.quote_binding_version') AS \"Value\"").ToArrayAsync(ct)).Single();
         db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.quote-binding.confirmed.v1",
             JsonSerializer.Serialize(new { rateId, companyId, accountId, actorId, version,
-                complete, allowAutoEnqueue = allowAutoEnqueue && complete, links }),
+                complete, individual, allowAutoEnqueue = allowAutoEnqueue && complete, links }),
             correlationOverride ?? "operations-quote-binding:" + rateId.ToString("D")));
     }
 }
