@@ -305,7 +305,7 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
                 !HasScope(user, "operations.destination.all") &&
                 !HasScope(user, "operations.destination." + country.ToLowerInvariant())))) return false;
         if (write && (stage.Status is not ("READY" or "IN_PROGRESS") ||
-            !await db.Cases.AnyAsync(c => c.Id == stage.CaseId && c.Status != "COMPLETED" && c.Status != "CANCELLED", ct)))
+            !await db.Cases.AnyAsync(c => c.Id == stage.CaseId && c.Status != "COMPLETED" && c.Status != "CANCELLED" && c.Status != "CLOSED", ct)))
             return false;
         if (!await CanReadAsync(stage.CaseId, user, ct)) return false;
         if (await IsCaseLeadershipAsync(stage.CaseId, user, ct)) return true;

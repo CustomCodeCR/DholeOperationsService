@@ -1,3 +1,7 @@
+## [1.45.21] - 2026-12-29
+
+- Resuelve la etapa propietaria de Origen para planificación y mercancías, y recupera planes regionales directos con auditoría y outbox.
+
 ## [1.45.20] - 2026-12-29
 
 - Valida responsables secuenciales y comprueba que Tránsito transversal no reciba transferencias.

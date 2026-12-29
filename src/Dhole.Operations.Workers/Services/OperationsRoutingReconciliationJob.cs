@@ -22,6 +22,7 @@ internal static class OperationsRoutingReconciliationJob
         using var scope = services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<OperationsDbContext>();
         var destinationOnly = Environment.GetEnvironmentVariable("DHOLE_ROUTING_DESTINATION_ONLY") == "1";
+        var regionalOnly = Environment.GetEnvironmentVariable("DHOLE_ROUTING_REGIONAL_ONLY") == "1";
         Row[]? baseline = null;
         Row[] applied = [];
         if (apply)
@@ -32,7 +33,9 @@ internal static class OperationsRoutingReconciliationJob
                 baseline.Select(row => row.CaseId).Distinct().Count() != baseline.Length)
                 throw new InvalidOperationException("Invalid read-only diagnosis.");
             var changes = new List<Row>();
-            foreach (var row in baseline.Where(row => row.Reasons.Contains("MISSING_DESTINATION_SUFFIX") || !destinationOnly && row.Reasons.Contains("RECONCILIATION_REQUIRED")))
+            foreach (var row in baseline.Where(row => regionalOnly
+                ? row.Reasons.Contains(OperationsRoutingReconciliation.RegionalDirectStageSplit)
+                : row.Reasons.Contains("MISSING_DESTINATION_SUFFIX") || !destinationOnly && row.Reasons.Contains("RECONCILIATION_REQUIRED")))
                 changes.Add(await InspectAsync(services, new(row.CaseId, row.Idtra, "ACTIVE", row.Version), true, ct, destinationOnly));
             applied = changes.ToArray();
         }
