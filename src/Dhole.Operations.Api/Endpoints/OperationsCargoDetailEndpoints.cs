@@ -189,17 +189,25 @@ public static class OperationsCargoDetailEndpoints
             if (new[]{e.Number,e.Seal,e.VehiclePlate}.Any(t=>t?.Length>100) ||
                 (!string.IsNullOrWhiteSpace(e.Number) && !numbers.Add(e.Number.Trim())) ||
                 (!string.IsNullOrWhiteSpace(e.LoadedDate) && !DateOnly.TryParseExact(e.LoadedDate,"yyyy-MM-dd",out _)))
-                return Results.BadRequest(new {code="OPERATIONS_ORIGIN_EQUIPMENT_INVALID"});
+                return Results.BadRequest(new {code="OPERATIONS_ORIGIN_EQUIPMENT_INVALID",
+                    message="Revise la referencia única, el marchamo, la placa y la fecha de cargue del equipo."});
             var row=old is not null && oldUnits is not null && old.Position<oldUnits.Count && oldUnits[old.Position] is JsonObject existing
                 ? (JsonObject)existing.DeepClone() : new JsonObject();
-            string? type=old?.Type, code=row["equipmentCatalogCode"]?.ToString();
+            if (e.Measurements is not null)
+            {
+                if (!OperationsOriginDetails.TryEquipmentMeasurements(e.Measurements, out var measurements))
+                    return Results.BadRequest(new {code="OPERATIONS_ORIGIN_EQUIPMENT_MEASUREMENTS_INVALID",
+                        message="Revise los bultos, el peso, el volumen y sus unidades para este equipo."});
+                foreach (var (key, value) in measurements) row[key] = value?.DeepClone();
+            }
+            string? type=old?.Type, code=row["equipmentCatalogCode"]?.ToString(), size=old?.Size;
             if (old is null || old.CatalogId!=e.CatalogId)
             {
                 if (e.CatalogId is not Guid catalogId || catalogId==Guid.Empty)
                     return Results.BadRequest(new {code="OPERATIONS_ORIGIN_EQUIPMENT_INVALID"});
                 var verified=await catalog.ValidateOriginReferenceAsync(mode=="FTL"?"landEquipment":"containerType",catalogId,authorization,ct);
                 if (verified.ErrorCode is not null) return Results.Json(new {code=verified.ErrorCode,field="equipment"},statusCode:verified.StatusCode);
-                type=verified.Label;code=verified.Code;
+                type=verified.Label;code=verified.Code;size=mode=="FTL" ? verified.Label : null;
             }
             // Preserve legacy catalogue code even when the historical unit has no explicit metadata.
             var oldPlan=(opening["equipment"] as JsonArray ?? new JsonArray()).OfType<JsonObject>()
@@ -208,7 +216,7 @@ public static class OperationsCargoDetailEndpoints
             code ??=oldPlan?["equipmentCatalogCode"]?.ToString();
             row["equipmentId"]=e.Id.ToString("D");
             row["equipmentCatalogId"]=e.CatalogId?.ToString("D");
-            row["equipmentType"]=type;row["equipmentCatalogCode"]=code;
+            row["equipmentType"]=type;row["equipmentCatalogCode"]=code;row["equipmentSize"]=size;
             row["containerNumber"]=e.Number?.Trim();row["sealNumber"]=e.Seal?.Trim();
             row["equipmentLoadedDate"]=e.LoadedDate;row["vehiclePlate"]=e.VehiclePlate?.Trim();
             row["dangerousGoods"]=e.Imo?.ToString().ToLowerInvariant();row["overweight"]=e.Overweight?.ToString().ToLowerInvariant();
@@ -222,6 +230,7 @@ public static class OperationsCargoDetailEndpoints
         opening["equipmentUnits"]=units;
         opening["equipment"]=plans;
         SetEquipmentConditions(opening,requested);
+        OperationsOriginDetails.RecalculateEquipmentTotals(opening,units,oldUnits);
         return null;
     }
 

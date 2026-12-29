@@ -379,9 +379,10 @@ public static class OperationsRoutingExecutionStore
 
     private static bool ChecklistMatches(RoutingExecutionCheck[] saved, RoutingExecutionCheck[] expected)
     {
-        var requirements = expected.Select(c => (c.Code, c.Blocking, c.TransitionOnly, c.RequiresActual)).ToHashSet();
+        var requirements = expected.Where(c => !OperationsChecklistPolicy.IsRecoveredOriginRule(c.Code))
+            .Select(c => (c.Code, c.Blocking, c.TransitionOnly, c.RequiresActual)).ToHashSet();
         return requirements.IsSubsetOf(saved.Select(c => (c.Code, c.Blocking, c.TransitionOnly, c.RequiresActual))) &&
-            saved.All(c => OperationsChecklistPolicy.IsRetiredRule(c.Code) || c.CompletedBy.HasValue || requirements.Contains((c.Code, c.Blocking, c.TransitionOnly, c.RequiresActual)));
+            saved.All(c => OperationsChecklistPolicy.IsRetiredRule(c.Code) || OperationsChecklistPolicy.IsRecoveredOriginRule(c.Code) || c.CompletedBy.HasValue || requirements.Contains((c.Code, c.Blocking, c.TransitionOnly, c.RequiresActual)));
     }
 
     public static async Task<string?> SaveOpeningPlanAsync(OperationsDbContext db, OperationsCase operation,
