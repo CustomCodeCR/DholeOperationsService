@@ -196,6 +196,8 @@ public static class OperationsCargoDetail
         var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(openingJson));
         var detail = Read(cargoJson);
         var modality = detail?.Modality ?? Modality(caseModality ?? "", opening);
+        if (string.IsNullOrWhiteSpace(opening["shipmentType"]?.ToString()))
+            opening["shipmentType"] = modality;
         var full = IsFull(modality);
         var equipment = EquipmentFor(caseId, opening);
         if (modality == "FTL" && (equipment.Any(e => !string.IsNullOrWhiteSpace(e.LoadedDate)) ||

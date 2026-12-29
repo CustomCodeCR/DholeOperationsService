@@ -925,7 +925,13 @@ public static class OperationsCaseWorkspaceEndpoints
             OperationsAuditWriter.Case(db, id, stage.Id, actor.Value, "operations.origin.weight.confirmed", before, after);
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
                 JsonSerializer.Serialize(new { caseId = id, stageId = stage.Id, version = operation.Version })));
-            try { await db.SaveChangesAsync(ct); await tx.CommitAsync(ct); }
+            try
+            {
+                await db.SaveChangesAsync(ct);
+                await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct, allowHandoff: false);
+                await db.SaveChangesAsync(ct);
+                await tx.CommitAsync(ct);
+            }
             catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" }); }
             return Results.Ok(new { operation.Id, operation.Version, actualWeightKg = data["actualWeightKg"] });
         });

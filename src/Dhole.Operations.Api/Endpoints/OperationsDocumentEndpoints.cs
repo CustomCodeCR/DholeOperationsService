@@ -702,12 +702,11 @@ public static class OperationsDocumentEndpoints
             try
             {
                 var linkedCases = await NotifyLinkedCases(db, doc, numberField, actor.Value, ct);
-                if (OperationsDocumentCatalog.RequiresExplicitVersion(type)) await db.SaveChangesAsync(ct);
-                else await ReconcileDocuments(db, id, linkedCases, ct);
+                await ReconcileDocuments(db, id, linkedCases, ct);
                 await tx.CommitAsync(ct);
             }
             catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" }); }
-            return Results.Created($"/api/operations/cases/{id}/documents/v2", new { documentId = doc.Id, versionId = version.Id, duplicate = false });
+            return Results.Created($"/api/operations/cases/{id}/documents/v2", new { documentId = doc.Id, versionId = version.Id, caseVersion = operation.Version, duplicate = false });
         });
 
         api.MapPost("/cases/{id:guid}/documents/v2/{documentId:guid}/review", async (
