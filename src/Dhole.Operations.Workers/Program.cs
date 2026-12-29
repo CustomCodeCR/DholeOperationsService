@@ -4,7 +4,7 @@ using Dhole.Operations.Persistence.DependencyInjection;
 using Dhole.Operations.Workers.Services;
 
 var reconcileRouting = args is ["--reconcile-routing-staging", "diagnose" or "apply"];
-var recoverRoadOwnership = args is ["--recover-road-ownership"];
+var recoverRoadOwnership = args is ["--recover-road-ownership"] or ["--recover-road-ownership", _, _];
 var recoverWeights = args is ["--recover-equipment-review-staging", _, _];
 var builder = Host.CreateApplicationBuilder(reconcileRouting || recoverWeights || recoverRoadOwnership ? [] : args);
 builder.Services.AddOperationsApplication();
@@ -18,8 +18,17 @@ if (recoverRoadOwnership)
 {
     using var host = builder.Build();
     using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
-    await OperationsRoadOwnershipRecovery.RunAsync(host.Services.GetRequiredService<IServiceScopeFactory>(),
-        host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("OperationsRoadOwnershipRecovery"), timeout.Token);
+    if (args.Length == 3)
+    {
+        using var scope = host.Services.CreateScope();
+        await Dhole.Operations.Persistence.Cases.OperationsRoutingExecutionStore.RepairCoverageAsync(
+            scope.ServiceProvider.GetRequiredService<Dhole.Operations.Persistence.OperationsDbContext>(), Guid.Parse(args[1]),
+            scope.ServiceProvider.GetRequiredService<Dhole.Operations.Application.Cases.IOperationsAssignmentEligibility>(),
+            timeout.Token, roadOwnershipOnly: true, requiredOriginOperator: Guid.Parse(args[2]));
+    }
+    else
+        await OperationsRoadOwnershipRecovery.RunAsync(host.Services.GetRequiredService<IServiceScopeFactory>(),
+            host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("OperationsRoadOwnershipRecovery"), timeout.Token);
     return;
 }
 if (reconcileRouting)

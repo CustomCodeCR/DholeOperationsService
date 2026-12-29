@@ -1,3 +1,7 @@
+## [1.45.14] - 2026-12-29
+
+- Ejecuta la asignación puntual al operativo Regional identificado por Auth y verificado contra el equipo de origen.
+
 ## [1.45.13] - 2026-12-29
 
 - Aplica la prioridad de Origen Regional y recupera los propietarios de expedientes terrestres activos y legacy durante el despliegue.

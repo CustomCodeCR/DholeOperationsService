@@ -146,7 +146,7 @@ SQL
     authorized="$(docker exec -i "$container" psql -X -qAt -v ON_ERROR_STOP=1 -v origin_user="$origin_user" -U "$user" -d "$auth_db" <<'SQL'
 BEGIN READ ONLY;
 SELECT EXISTS (SELECT 1 FROM auth."Users" WHERE id = :'origin_user'::uuid
-  AND translate(lower(display_name), 'áéíóú', 'aeiou') LIKE '%maria fernanda solis%');
+  AND translate(lower(display_name), 'áéíóú', 'aeiou') LIKE '%maria%fernanda%solis%');
 COMMIT;
 SQL
 )" || authorized=f
@@ -155,6 +155,28 @@ SQL
   echo "IDTRA13142 $state · $detail"
 }
 case "${1:?before or after}" in
+ recover-operator)
+   [[ "$COMPOSE_PROJECT" == dhole && "$(jq -r .releaseId version.json)" == DH-20261229-OPERATIONS-ROAD-74714 ]]
+   case_id="$(docker exec -i "$container" psql -X -qAt -v ON_ERROR_STOP=1 -U "$user" -d "$db" <<'SQL'
+BEGIN READ ONLY;
+SELECT id FROM operations.operations_cases
+WHERE (sequence_number = 13142 OR upper(regexp_replace(idtra, '[^a-zA-Z0-9]', '', 'g')) IN ('IDTRA13142', 'IDTRA99913142'))
+  AND modality_code = 'FTL' AND origin_country_code = 'CR' AND destination_country_code = 'PA';
+COMMIT;
+SQL
+)"
+   auth_db="$(read_key AUTH_DB)"; auth_db="${auth_db:-dhole_auth}"
+   operator_id="$(docker exec -i "$container" psql -X -qAt -v ON_ERROR_STOP=1 -U "$user" -d "$auth_db" <<'SQL'
+BEGIN READ ONLY;
+SELECT id FROM auth."Users" WHERE translate(lower(display_name), 'áéíóú', 'aeiou') LIKE '%maria%fernanda%solis%';
+COMMIT;
+SQL
+)"
+   if [[ ! "$case_id" =~ ^[a-f0-9-]{36}$ || ! "$operator_id" =~ ^[a-f0-9-]{36}$ ]]; then
+     echo "::error::Could not identify a unique case and Regional operator for IDTRA13142"
+     exit 2
+   fi
+   docker exec "${2:?operations worker container}" dotnet /app/Dhole.Operations.Workers.dll --recover-road-ownership "$case_id" "$operator_id";;
  before)
    for attempt in 1 2 3; do
      if snapshot > "$baseline"; then break; fi
@@ -162,7 +184,7 @@ case "${1:?before or after}" in
      sleep 10
    done
    test -s "$baseline" || { echo "No active cargo rows at baseline"; }
-   if [[ "$(jq -r .releaseId version.json)" == DH-20261229-OPERATIONS-ROAD-74713 ]]; then
+   if [[ "$(jq -r .releaseId version.json)" == DH-20261229-OPERATIONS-ROAD-74714 ]]; then
      date -u +%FT%TZ > "$baseline.started"
      report_organigrama_case
    fi
@@ -185,7 +207,7 @@ case "${1:?before or after}" in
    if [[ "$COMPOSE_PROJECT" == dhole-staging && "$(jq -r .releaseId version.json)" == DH-20261228-ORGANIGRAMA-OPERATIVO-74712 ]]; then
      report_organigrama_case
    fi
-   if [[ "$(jq -r .releaseId version.json)" == DH-20261229-OPERATIONS-ROAD-74713 ]]; then
+   if [[ "$(jq -r .releaseId version.json)" == DH-20261229-OPERATIONS-ROAD-74714 ]]; then
      case_report="$(report_organigrama_case)"
      echo "$case_report"
      docker exec -i "$container" psql -X -qAt -v ON_ERROR_STOP=1 -v since="$(cat "$baseline.started")" -U "$user" -d "$db" <<'SQL'
