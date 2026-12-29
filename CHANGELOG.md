@@ -1,3 +1,7 @@
+## [1.45.20] - 2026-12-29
+
+- Valida responsables secuenciales y comprueba que Tránsito transversal no reciba transferencias.
+
 ## [1.45.19] - 2026-12-29
 
 - Separa Origen, Tránsito transversal y Destino en rutas regionales directas FTL y LTL. Añade recuperación por trámite.
