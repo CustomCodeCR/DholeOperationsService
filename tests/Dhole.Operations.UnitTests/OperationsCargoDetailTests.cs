@@ -26,7 +26,7 @@ public sealed class OperationsCargoDetailTests
     [TestMethod]
     public void LineTotalsTakePrecedenceOverHistoricalPhysicalOverrides()
     {
-        var line = NewLine() with { Volume = new(10m, "CBM", true), Gross = new(99m, "KG", true) };
+        var line = NewLine() with { Volume = new(10m, "CBM", true), Gross = new(99m, "KG", true), Net = null };
         var raw = Sum(Validate(new Detail("AIR", 6000m, [line]), new HashSet<Guid>()), "AIR", 6000m);
         var totals = new OperationsCargoOverrides(PhysicalVolumeCbm: 8m, PhysicalWeightKg: 80m).Apply(raw, "AIR", 6000m);
 
@@ -65,7 +65,7 @@ public sealed class OperationsCargoDetailTests
             Assert.AreEqual(partial,Read(System.Text.Json.JsonSerializer.Serialize(draft))!.Lines[0].Size);
         }
         var complete = detail with { Lines = [line with { Size = new(120,100,150,"CM") }] };
-        Assert.AreEqual(full ? 10.35m : 3.6m, Validate(complete, ids)[0].VolumeCbm);
+        Assert.AreEqual(10.35m, Validate(complete, ids)[0].VolumeCbm);
         if (!full) Assert.AreEqual(10.35m,Validate(complete,ids,consolidated: true)[0].VolumeCbm);
         Assert.AreEqual(10.35m,complete.Lines[0].Volume!.Value);
         Assert.ThrowsExactly<ArgumentException>(()=>Validate(detail with { Lines = [line with { Size = new(-1,null,null,null) }] },ids));

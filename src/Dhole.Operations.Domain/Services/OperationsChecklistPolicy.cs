@@ -157,7 +157,7 @@ public static class OperationsChecklistPolicy
             if (coverage == OperationsOriginRouting.LclAirTeam)
             {
                 // LCL/FCL capacity comparison belongs to Pricing, not a mandatory Origin activity.
-                if (shipment is "LCL" or "LTL") Add("LCL_CHARGEABLE_WEIGHT", sea && shipment == "LCL" ? "Confirmar peso real y equivalencias CBM/CFT" : "Validar peso cobrable y equivalencias CBM/CFT");
+                if (shipment is "LCL" or "LTL") Add("LCL_CHARGEABLE_WEIGHT", "Confirmar peso real y equivalencias CBM/CFT");
             }
             if (!air && Flag("isImo",true)) Add("DG_ACCEPTANCE", "Validar MSDS y aceptación DG/IMO del proveedor");
             if (!air && Flag("isImo",true)) rules.Add(new("IMO", "Verificar requisitos y documentación de carga IMO"));
