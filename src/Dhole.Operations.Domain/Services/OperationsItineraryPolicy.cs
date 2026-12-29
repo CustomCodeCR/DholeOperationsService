@@ -6,7 +6,8 @@ namespace Dhole.Operations.Domain.Services;
 public static class OperationsItineraryPolicy
 {
     public sealed record Location(Guid Id, string Label, string CountryCode, string TerminalType, Guid? CanonicalId = null);
-    public sealed record RouteAnchor(Guid Id, string Role, string Label, string? CountryCode = null, string? Code = null);
+    public sealed record RouteAnchor(Guid Id, string Role, string Label, string? CountryCode = null, string? Code = null,
+        string? TerminalType = null);
     public sealed record LegInput(Guid FromLocationId, Guid ToLocationId, string TransportCode,
         Guid TransitStageId, string DestinationKind, Guid? DestinationStageId, Guid? DestinationServiceLineId);
 
@@ -79,6 +80,8 @@ public static class OperationsItineraryPolicy
     public static string? Validate(IReadOnlyList<LegInput> legs, IReadOnlyDictionary<Guid, Location> locations,
         string? originCountry, string? finalCountry)
     {
+        originCountry = OperationsOriginRouting.Country(originCountry, null) ?? originCountry;
+        finalCountry = OperationsOriginRouting.Country(finalCountry, null) ?? finalCountry;
         if (legs.Count is < 1 or > 20 || !Country(originCountry) || !Country(finalCountry)) return "ITINERARY_INVALID";
         for (var i = 0; i < legs.Count; i++)
         {
@@ -129,3 +132,5 @@ public static class OperationsItineraryPolicy
         legs.All(l => l.Status == "COMPLETED") ? "ALL_LEGS_COMPLETED" :
         legs.All(l => l.Status == "DRAFT") ? "DRAFT" : "INCOMPLETE";
 }
+
+public sealed class OperationsRouteLocationException(string reason) : Exception(reason) { }

@@ -26,6 +26,8 @@ public static class OperationsOriginRouting
         {
             var code = explicitCode.Trim().ToUpperInvariant();
             if (code == "CW" || Regions.Any(r => r.TwoLetterISORegionName == code)) return code;
+            var iso = Regions.FirstOrDefault(r => r.ThreeLetterISORegionName == code);
+            if (iso is not null) return iso.TwoLetterISORegionName;
         }
         var parts = (routeLabel ?? "").Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length < 2) return null;
