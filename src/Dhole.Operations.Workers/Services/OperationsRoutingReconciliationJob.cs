@@ -97,6 +97,7 @@ internal static class OperationsRoutingReconciliationJob
         }
 
         var before = await StagesAsync();
+        Console.WriteLine(JsonSerializer.Serialize(new { caseId, idtra, before }, Json));
         var diagnosis = await InspectAsync(services, candidate, false, ct, destinationOnly: false);
         Row? recovery = null;
         if (diagnosis.Reasons.Contains(OperationsRoutingReconciliation.RegionalDirectStageSplit))
