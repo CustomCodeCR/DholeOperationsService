@@ -193,7 +193,8 @@ public sealed class OperationsOriginAssignmentWorker(
                          s.DepartmentCode == "COSTA_RICA" || s.DepartmentCode.StartsWith("DESTINO_") ||
                          s.DepartmentCode == "TRANSITO" && (s.Case.ModalityCode == "FTL" || s.Case.ModalityCode == "LTL")) &&
                         (s.Case.Stages.Any(a => a.DepartmentCode == "APERTURAS" && a.Status == "COMPLETED") ||
-                         s.Case.ApertureType == "MANUAL" && !s.Case.Stages.Any(a => a.DepartmentCode == "APERTURAS")))
+                         s.Case.ApertureType == "MANUAL" && !s.Case.Stages.Any(a =>
+                             a.DepartmentCode == "APERTURAS" && a.Status != "SKIPPED")))
                     .Select(s => new { s.Id, s.CaseId, s.DepartmentCode, s.TeamId, s.Case.CreatedBy, s.Case.ModalityCode,
                         s.Case.OriginCountryCode, s.Case.DestinationCountryCode,
                         Team = db.Teams.Where(t => t.Id == s.TeamId && t.IsActive).Select(t => t.Name).FirstOrDefault(),

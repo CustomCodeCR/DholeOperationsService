@@ -102,15 +102,17 @@ report_organigrama_case() {
 BEGIN READ ONLY;
 WITH target AS (
     SELECT id, modality_code, opening_data_json FROM operations.operations_cases
-    WHERE upper(regexp_replace(idtra, '[^a-zA-Z0-9]', '', 'g')) = 'IDTRA13142'
+    WHERE sequence_number = 13142 OR upper(regexp_replace(idtra, '[^a-zA-Z0-9]', '', 'g')) IN ('IDTRA13142', 'IDTRA99913142')
 ), stages AS (
     SELECT s.kind, s.department_code, s.status, t.name, t.department_code AS owner_department,
-           coalesce(s.assignee_id, a.user_id) AS operator_id
+           m.user_id AS operator_id
     FROM target c
     JOIN operations.operations_case_stages s ON s.case_id = c.id
     LEFT JOIN operations.operations_teams t ON t.id = s.team_id AND t.is_active
     LEFT JOIN operations.operations_stage_assignments a ON a.case_stage_id = s.id
         AND a.released_at_utc IS NULL AND a.team_id = s.team_id
+    LEFT JOIN operations.operations_team_members m ON m.team_id = t.id
+        AND m.user_id = coalesce(s.assignee_id, a.user_id)
     WHERE s.status NOT IN ('SUPERSEDED', 'SKIPPED', 'CANCELLED')
 )
 SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM target) THEN 'IDTRA13142 ausente en staging'

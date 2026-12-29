@@ -1541,10 +1541,14 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             .ThenBy(x => x.RelativeLoad).ThenByDescending(x => x.Priority)
             .ThenBy(x => x.UserId).ThenBy(x => x.TeamId).ToList();
 
-        var selected = candidates.FirstOrDefault();
+        var futureStage = input.RepairRegionalRoad && !isOrigin && stage.Status == "PENDING" &&
+            activeAssignment is null && !await db.CaseAuditEntries.AnyAsync(a => a.CaseStageId == stage.Id &&
+                a.ActionCode == "operations.workflow.stage.queued", ct);
+        if (futureStage && !repairingRegional && (targets.Length != 1 || stage.TeamId.HasValue)) return null;
+        var selected = futureStage ? null : candidates.FirstOrDefault();
         OperationsAssignmentRecipient? recipient = null;
         var eligibilityUnavailable = false;
-        if (regionalRoad || isOrigin || transitHandoff || workflowStage || input.RecoverValidatedOrigin)
+        if (!futureStage && (regionalRoad || isOrigin || transitHandoff || workflowStage || input.RecoverValidatedOrigin))
         {
             selected = null;
             if (eligibility != null)
