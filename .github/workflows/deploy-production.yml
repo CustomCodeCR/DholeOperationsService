@@ -201,7 +201,7 @@ jobs:
           exit 1
       - name: Recover persisted road coverage
         run: |
-          [[ "$(jq -r .releaseId version.json)" == DH-20261229-OPERATIONS-ROAD-74714 ]] || exit 0
+          [[ "$(jq -r .releaseId version.json)" == DH-20261229-OPERATIONS-ROAD-74715 ]] || exit 0
           [[ -n "${DHOLE_DEPLOY_LEASE_PID:-}" && -f "${DHOLE_DEPLOY_LEASE_READY:-/nonexistent}" ]] && kill -0 "$DHOLE_DEPLOY_LEASE_PID" 2>/dev/null && [[ "$(awk '{print $22}' "/proc/$DHOLE_DEPLOY_LEASE_PID/stat" 2>/dev/null)" == "$DHOLE_DEPLOY_LEASE_START" ]] || { echo "::error::Deployment lease lost; refusing host changes"; exit 1; }
           worker="$(docker compose --env-file "$DHOLE_ENV_FILE" -f "$COMPOSE_BASE" -f "$COMPOSE_OPERATIONS" -p "$COMPOSE_PROJECT" ps -q operations-workers)"
           test -n "$worker"
