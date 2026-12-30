@@ -31,6 +31,8 @@ internal static class OperationsCustomerChangeEndpoints
             return Results.Forbid();
         var command = new ChangeOperationCaseCustomerCommand(id, input.AccountId, input.DivisionId, input.Reason, input.ExpectedVersion);
         await using var tx = await db.Database.BeginTransactionAsync(ct);
+        var linkLock = "operations-quote-link:" + id.ToString("N");
+        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({linkLock}, 0));", ct);
         await OperationsStageChecklistGate.LockAsync(db, id, ct);
         if (!await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
         var operation = await db.Cases.SingleOrDefaultAsync(c => c.Id == command.CaseId, ct);
@@ -41,6 +43,12 @@ internal static class OperationsCustomerChangeEndpoints
         if (failure is "OPERATIONS_CASE_VERSION_CONFLICT" or "OPERATIONS_CASE_CLOSED")
             return Results.Conflict(new { code = failure, currentVersion = operation.Version });
         if (failure is not null) return Results.BadRequest(new { code = failure });
+
+        if (operation.AccountId != command.AccountId && await db.CaseQuoteLinks.AsNoTracking().AnyAsync(link =>
+            link.CaseId == id && (link.Status == "PENDING_LINK" || link.Status == "PENDING_ACCEPTED_LINK" ||
+                link.Status == "PENDING_REPLACEMENT" || link.Status == "PENDING_OPERATIONAL" ||
+                link.Status == "PENDING_OPERATIONAL_UNLINK" || link.Status == "PENDING_INDIVIDUAL_UNLINK"), ct))
+            return Results.Conflict(new { code = "QUOTE_LINK_IN_PROGRESS" });
 
         // CRM checks active account, division ownership/activity and current user grant.
         var verified = await crm.VerifyCustomerAsync(command.AccountId, command.DivisionId,
@@ -64,6 +72,8 @@ internal static class OperationsCustomerChangeEndpoints
         await OperationsDiscrepancyDecisions.RecordChangesAsync(db, operation, actor.Value, "APERTURAS", null, null,
             http.User, ct, reason: command.Reason.Trim());
         db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.customer.changed.v1",
+            JsonSerializer.Serialize(new { caseId = id, version = operation.Version }), correlation));
+        db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
             JsonSerializer.Serialize(new { caseId = id, version = operation.Version }), correlation));
         try { await db.SaveChangesAsync(ct); await tx.CommitAsync(ct); }
         catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" }); }

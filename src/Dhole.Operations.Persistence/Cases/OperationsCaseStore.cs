@@ -244,7 +244,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         if (new[] { input.CompanyId, input.AccountId,
                 input.ActorUserId, input.QuoteId, input.AcceptedOptionId, input.SourceEventId }
                 .Any(x => x == Guid.Empty) ||
-            (!input.InstitutionalExecutive && input.ExecutiveUserId == Guid.Empty) ||
+            (!input.VerifiedIndividualLink && !input.InstitutionalExecutive && input.ExecutiveUserId == Guid.Empty) ||
             (input.InstitutionalExecutive && string.IsNullOrWhiteSpace(input.ExecutiveName)) ||
             string.IsNullOrWhiteSpace(input.QuoteNumber) ||
             input.QuoteNumber.Length > 60 ||
@@ -255,12 +255,13 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             input.CommercialSnapshotJson.Length > 1_000_000)
             throw new InvalidOperationException("Verified Pricing acceptance metadata is incomplete.");
 
+        var accountReferences = input.AccountReferences ?? [input.AccountId];
         using var snapshot = JsonDocument.Parse(input.CommercialSnapshotJson);
         var accepted = snapshot.RootElement;
         if (accepted.ValueKind != JsonValueKind.Object ||
             !GuidProperty(accepted, "quoteId").Equals(input.QuoteId) ||
             !GuidProperty(accepted, "acceptedOptionId").Equals(input.AcceptedOptionId) ||
-            (GuidProperty(accepted, "crmAccountId") != Guid.Empty && !GuidProperty(accepted, "crmAccountId").Equals(input.AccountId)) ||
+            (GuidProperty(accepted, "crmAccountId") != Guid.Empty && !accountReferences.Contains(GuidProperty(accepted, "crmAccountId"))) ||
             !(GuidProperty(accepted, "acceptedByUserId") == input.ActorUserId ||
                 (!string.IsNullOrWhiteSpace(StringProperty(accepted, "historicalIdtra")) &&
                  GuidProperty(accepted, "historicalSourceActorId") == input.ActorUserId)) ||
@@ -359,11 +360,13 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         var manualCaseId = GuidProperty(accepted, "manualCaseId");
         var requestId = GuidProperty(accepted, "quoteLinkRequestId");
         var explicitManualEvent = manualCaseId != Guid.Empty || requestId != Guid.Empty;
+        if (input.VerifiedIndividualLink && (manualCaseId == Guid.Empty || requestId == Guid.Empty))
+            throw new InvalidOperationException("Individual quote link has no case or request.");
         var recoveryOnly = accepted.TryGetProperty("existingBindingOnly", out var existingBindingOnly) &&
             existingBindingOnly.ValueKind == JsonValueKind.True;
         if (recoveryOnly && (!historicalNumber.HasValue || !await db.Cases.AsNoTracking().AnyAsync(c =>
             c.SourceQuoteId == input.QuoteId && c.SourceQuoteOptionId == input.AcceptedOptionId &&
-            c.SequenceNumber == historicalNumber && c.CompanyId == input.CompanyId && c.AccountId == input.AccountId, ct)))
+            c.SequenceNumber == historicalNumber && c.CompanyId == input.CompanyId && accountReferences.Contains(c.AccountId), ct)))
         {
             if (!processed) AddPricingInboxReceipt(input.SourceEventId);
             await db.SaveChangesAsync(ct);
@@ -377,7 +380,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             if (!processed) { AddPricingInboxReceipt(input.SourceEventId, "pricing.quote.accepted.v1"); await db.SaveChangesAsync(ct); }
             var current = await db.Cases.AsNoTracking().FirstOrDefaultAsync(c => c.SourceQuoteOptionId == input.AcceptedOptionId, ct);
             await OperationsQuoteBindingSnapshot.EnqueueAsync(db, input.AcceptedOptionId, input.CompanyId,
-                input.AccountId, input.ActorUserId, Math.Max(1, explicitIds.Count), !processed, ct);
+                input.AccountId, input.ActorUserId, Math.Max(1, explicitIds.Count), !processed, ct, accountReferences: accountReferences);
             await db.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
             return new AcceptedQuoteCaseCreatedResult(current?.Id ?? Guid.Empty, current?.Idtra ?? "", true);
@@ -412,7 +415,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             if (pendingReservations.Length == 1)
             {
                 var reserved = pendingReservations[0];
-                if (reserved.CompanyId != input.CompanyId || reserved.AccountId != input.AccountId ||
+                if (reserved.CompanyId != input.CompanyId || !accountReferences.Contains(reserved.AccountId) ||
                     OperationsPricingIdtraMode.ForCase(new OperationsCase { ModalityCode = reserved.ModalityCode, OpeningDataJson = reserved.OpeningDataJson }) != acceptedMode ||
                     !TryHistoricalNumber(reserved.Idtra, out var reservedNumber) || reserved.SequenceNumber != reservedNumber)
                     throw new InvalidOperationException("Reserved IDTRA does not match accepted QUO.");
@@ -440,7 +443,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             var existing = await db.Cases.AsNoTracking().SingleOrDefaultAsync(c =>
                 c.SequenceNumber == historicalNumber.Value &&
                 c.ApertureType == "MANUAL" && !c.SourceQuoteId.HasValue &&
-                c.AccountId == input.AccountId && c.CompanyId == input.CompanyId, ct);
+                accountReferences.Contains(c.AccountId) && c.CompanyId == input.CompanyId, ct);
             if (existing is not null)
             {
                 var existingLock = "operations-quote-link:" + existing.Id.ToString("N");
@@ -472,7 +475,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             var target = await db.Cases.SingleOrDefaultAsync(x => x.Id == manualCaseId, ct);
             var pending = await db.CaseQuoteLinks.SingleOrDefaultAsync(x => x.Id == requestId && x.CaseId == manualCaseId, ct);
             if (target is null || pending is null ||
-                target.AccountId != input.AccountId ||
+                !accountReferences.Contains(target.AccountId) ||
                 target.CompanyId != input.CompanyId || target.SequenceNumber != historicalNumber.Value ||
                 OperationsPricingIdtraMode.ForCase(target) != acceptedMode ||
                 (explicitManualEvent && pending.LinkedBy != input.ActorUserId) || pending.QuoteOptionId != input.AcceptedOptionId ||
@@ -481,7 +484,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             if (processed)
             {
                 await OperationsQuoteBindingSnapshot.EnqueueAsync(db, input.AcceptedOptionId, input.CompanyId,
-                input.AccountId, input.ActorUserId, Math.Max(1, explicitIds.Count), !processed, ct);
+                input.AccountId, input.ActorUserId, Math.Max(1, explicitIds.Count), !processed, ct, accountReferences: accountReferences);
             await db.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
                 return new AcceptedQuoteCaseCreatedResult(target.Id, target.Idtra, true);
@@ -498,12 +501,14 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                 if (target.Status != "CANCELLED") await AdvanceAcceptedQuoteAsync(target, pending, input, ct);
                 if (!processed) { AddPricingInboxReceipt(input.SourceEventId, explicitManualEvent ? "pricing.quote.linked.v1" : "pricing.quote.accepted.v1"); await db.SaveChangesAsync(ct); }
                 await OperationsQuoteBindingSnapshot.EnqueueAsync(db, input.AcceptedOptionId, input.CompanyId,
-                input.AccountId, input.ActorUserId, Math.Max(1, explicitIds.Count), !processed, ct);
+                input.AccountId, input.ActorUserId, Math.Max(1, explicitIds.Count), !processed, ct, accountReferences: accountReferences);
             await db.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
                 return new AcceptedQuoteCaseCreatedResult(target.Id, target.Idtra, true);
             }
             var individual = pending.Status == "PENDING_ACCEPTED_LINK";
+            if (input.VerifiedIndividualLink && !individual)
+                throw new InvalidOperationException("Individual quote link no longer matches its request.");
             var repairing = individual && target.SourceQuoteId == input.QuoteId && target.SourceQuoteOptionId == input.AcceptedOptionId &&
                 !await db.CaseQuoteLinks.AnyAsync(l => l.CaseId == target.Id && l.IsPrimary, ct);
             if (processed || pending.Status is not ("PENDING_LINK" or "PENDING_REPLACEMENT" or "PENDING_OPERATIONAL" or "PENDING_ACCEPTED_LINK") ||
@@ -584,7 +589,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             .OrderBy(x => x.SequenceNumber)
             .Select(x => new { x.Id, x.Idtra, x.SequenceNumber, x.CompanyId, x.AccountId, x.SourceQuoteOptionId })
             .ToArrayAsync(ct);
-        if (siblings.Any(x => x.SourceQuoteOptionId != input.AcceptedOptionId || x.CompanyId != input.CompanyId || x.AccountId != input.AccountId))
+        if (siblings.Any(x => x.SourceQuoteOptionId != input.AcceptedOptionId || x.CompanyId != input.CompanyId || !accountReferences.Contains(x.AccountId)))
             throw new InvalidOperationException("A different commercial option or company already owns this parent QUO.");
         var previous = historicalNumber.HasValue
             ? siblings.FirstOrDefault(x => x.SequenceNumber == historicalNumber.Value)
@@ -608,7 +613,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             var existingCase = (await db.Cases.FromSqlInterpolated(
                 $"SELECT * FROM operations.operations_cases WHERE id={previous.Id} FOR UPDATE").ToListAsync(ct)).Single();
             if (existingCase.SourceQuoteId != input.QuoteId || existingCase.SourceQuoteOptionId != input.AcceptedOptionId ||
-                existingCase.CompanyId != input.CompanyId || existingCase.AccountId != input.AccountId)
+                existingCase.CompanyId != input.CompanyId || !accountReferences.Contains(existingCase.AccountId))
                 throw new InvalidOperationException("Existing QUO binding changed concurrently.");
             if (existingCase.Status == "CANCELLED")
             {
@@ -678,7 +683,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             if (!processed) AddPricingInboxReceipt(input.SourceEventId);
             await db.SaveChangesAsync(ct);
             await OperationsQuoteBindingSnapshot.EnqueueAsync(db, input.AcceptedOptionId, input.CompanyId,
-                input.AccountId, input.ActorUserId, Math.Max(1, explicitIds.Count), !processed, ct);
+                input.AccountId, input.ActorUserId, Math.Max(1, explicitIds.Count), !processed, ct, accountReferences: accountReferences);
             await db.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
             return new AcceptedQuoteCaseCreatedResult(previous.Id, previous.Idtra, true);
@@ -914,7 +919,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         if (!reviewerAssigned)
             await OperationsChecklistSynchronizer.ReconcileAsync(db, operation.Id, ct);
         await OperationsQuoteBindingSnapshot.EnqueueAsync(db, input.AcceptedOptionId, input.CompanyId,
-                input.AccountId, input.ActorUserId, Math.Max(1, explicitIds.Count), !processed, ct);
+                input.AccountId, input.ActorUserId, Math.Max(1, explicitIds.Count), !processed, ct, accountReferences: accountReferences);
             await db.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
         return new AcceptedQuoteCaseCreatedResult(operation.Id, operation.Idtra, false);

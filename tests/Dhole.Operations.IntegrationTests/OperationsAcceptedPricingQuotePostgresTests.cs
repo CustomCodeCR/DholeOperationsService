@@ -1,3 +1,4 @@
+using Dhole.Operations.Infrastructure;
 using System.Net;
 using System.Net.Http.Json;
 using System.Security.Claims;
@@ -87,6 +88,20 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         });
         return new CreateAcceptedQuoteCaseCommand(company,accountId,executive,actor,
             quoteId,optionId,"QUO-00000-000672",7,DateTimeOffset.UtcNow,eventId,payload,"Fcl");
+    }
+
+    private sealed class CrmIdentity(Guid account, Guid alias) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var query = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(request.RequestUri!.Query);
+            var reference = Guid.Parse(query["referenceId"].ToString());
+            var canonical = reference == alias ? account : reference;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) {
+                Content = JsonContent.Create(new { accountId = canonical, accountName = "CRM customer",
+                    aliases = canonical == account ? new[] { alias } : [] })
+            });
+        }
     }
 
     [TestMethod]
@@ -468,6 +483,7 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         builder.Services.AddScoped<IOperationsCaseStore, OperationsCaseStore>();
         builder.Services.AddScoped<OperationsCaseAccess>();
         builder.Services.AddHttpClient();
+        OperationsAccountIdentityClient.Register(builder.Services, builder.Configuration);
         builder.Services.AddScoped<OperationsAssignedUserLabels>();
         builder.Services.AddScoped<OperationsOpeningCatalogValidator>();
         builder.Services.AddSingleton<Dhole.Operations.Infrastructure.OperationsIncotermCatalog>();
@@ -1058,11 +1074,13 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         var ct = CancellationToken.None;
         var input = Quote(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
             Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), []);
+        var alias = Guid.NewGuid();
+        input = input with { AccountReferences = [input.AccountId, alias] };
         var store = new OperationsCaseStore(db);
         var cases = new List<CaseCreatedResult>();
         for (var i = 0; i < count; i++)
             cases.Add(await store.CreateManualAsync(new CreateManualCaseCommand(input.CompanyId,
-                input.AccountId, input.ExecutiveUserId, "FCL", 1, 1m, input.ActorUserId, "CN", "CR",
+                i == 0 ? alias : input.AccountId, input.ExecutiveUserId, "FCL", 1, 1m, input.ActorUserId, "CN", "CR",
                 "{\"cargoDescription\":\"Manual preserved\"}"), ct));
         db.OriginProgress.Add(new Dhole.Operations.Domain.Models.OperationsOriginProgress
         {
@@ -1078,6 +1096,10 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         builder.Services.AddScoped<OperationsAssignedUserLabels>();
         builder.Services.AddScoped<OperationsOpeningCatalogValidator>();
         builder.Services.AddHttpClient();
+        builder.Configuration["Crm:OperationsAcceptance:ProjectionKey"] = "test";
+        builder.Services.AddSingleton(new OperationsAccountIdentityClient(
+            new HttpClient(new CrmIdentity(input.AccountId, alias)) { BaseAddress = new Uri("http://crm.test") },
+            builder.Configuration));
         builder.Services.AddAuthentication("test").AddScheme<AuthenticationSchemeOptions, RecoveryTestAuth>("test", _ => {});
         builder.Services.AddAuthorization();
         await using var app = builder.Build();
@@ -1095,6 +1117,7 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         {
             var lookup = await client.GetFromJsonAsync<JsonElement>(path + "&verify=true&q=" + reference, ct);
             Assert.AreEqual("IDTRA_UNLINKED", lookup.GetProperty("state").GetString());
+            Assert.AreEqual("CRM_LEGACY_REFERENCE_VERIFIED", lookup.GetProperty("identityStatus").GetString());
             Assert.AreEqual(first.Id, lookup.GetProperty("candidate").GetProperty("id").GetGuid());
         }
         var rejected = await client.GetFromJsonAsync<JsonElement>(path.Replace("FCL", "LCL") + "&verify=true&q=" + number, ct);
@@ -1127,13 +1150,15 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
             if (retry) Assert.AreEqual(item.Id, (await consumer.CreateAcceptedQuoteAsync(accepted, ct)).Id);
         }
 
+        var alternate = await client.GetFromJsonAsync<JsonElement>(path + "&q=" + cases[1].Idtra, ct);
+        Assert.AreEqual(cases[1].Id, alternate[0].GetProperty("id").GetGuid());
         var firstRequest = await RequestLink(first);
         var pending = await client.GetFromJsonAsync<JsonElement>(path + "&currentOnly=true&manage=true", ct);
         Assert.IsTrue(pending[0].GetProperty("linkPending").GetBoolean());
         Assert.IsFalse(pending[0].GetProperty("confirmed").GetBoolean());
         await Confirm(first, firstRequest, retry: true);
         var others = await Task.WhenAll(cases.Skip(1).Select((item, index) => RequestLink(item, fromPricing: index == 0)));
-        for (var i = 1; i < cases.Count; i++) await Confirm(cases[i], others[i - 1]);
+        await Task.WhenAll(cases.Skip(1).Select((item, index) => Confirm(item, others[index])));
         var confirmed = await client.GetFromJsonAsync<JsonElement>(path + "&currentOnly=true&manage=true", ct);
         Assert.AreEqual(count, confirmed.GetArrayLength());
         Console.WriteLine($"GET {path}&currentOnly=true&manage=true HTTP 200, confirmed: {confirmed.GetArrayLength()}");

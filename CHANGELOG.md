@@ -1,3 +1,7 @@
+## [1.45.33] - 2026-12-29
+
+- Valida y concilia vínculos individuales con identidad CRM canónica y conserva los expedientes manuales.
+
 ## [1.45.32] - 2026-12-29
 
 - Cubre regresiones PostgreSQL de vínculos individuales múltiples, conciliación y conservación de Booking listo.
