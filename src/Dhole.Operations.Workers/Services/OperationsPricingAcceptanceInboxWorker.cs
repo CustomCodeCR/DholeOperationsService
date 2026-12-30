@@ -1,3 +1,4 @@
+using Dhole.Operations.Infrastructure;
 using System.Data;
 using Dhole.Operations.Persistence.Audit;
 using Dhole.Operations.Persistence.Messaging;
@@ -267,7 +268,7 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
         var quoteId = ReadGuid(root, "quoteId");
         var optionId = ReadGuid(root, "acceptedOptionId");
         var accountId = ReadGuid(root, "crmAccountId");
-        var clientName = ReadString(root, "clientName");
+        var leadId = ReadGuid(root, "crmLeadId");
         var actorId = ReadGuid(root, "acceptedByUserId");
         if (actorId == Guid.Empty && !string.IsNullOrWhiteSpace(ReadString(root, "historicalIdtra")))
             actorId = ReadGuid(root, "historicalSourceActorId");
@@ -277,7 +278,6 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
         var acceptedAt = ReadString(root, "acceptedAtUtc");
         if (quoteId == Guid.Empty || optionId == Guid.Empty ||
             ReadGuid(root, "rateId") != optionId ||
-            (accountId == Guid.Empty && string.IsNullOrWhiteSpace(clientName)) ||
             actorId == Guid.Empty || version <= 0 ||
             string.IsNullOrWhiteSpace(quoteNumber) || string.IsNullOrWhiteSpace(mode) ||
             !DateTimeOffset.TryParse(acceptedAt,
@@ -295,20 +295,12 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
             x.ConsumerService == "operations-pricing-quote" && x.EventId == eventId &&
             x.Status == InboxMessageStatus.Processed, ct)) return;
 
-        // Prefer the immutable CRM account GUID from Pricing. For historical
-        // name-only quotes, ask CRM for a unique exact active account instead
-        // of fabricating IDs or silently dropping the accepted quote.
-        CrmAcceptedAccount account;
-        try { account = await ResolveCrmAccountAsync(accountId, clientName, actorId, ct); }
-        catch (HttpRequestException) { throw new CrmAcceptanceException("CRM_TRANSPORT_UNAVAILABLE", false); }
-        catch (TaskCanceledException) when (!ct.IsCancellationRequested) { throw new CrmAcceptanceException("CRM_TIMEOUT", false); }
-        if (account.AccountId == Guid.Empty ||
-            (accountId != Guid.Empty && account.AccountId != accountId) ||
-            (!account.InstitutionalExecutive && account.ExecutiveUserId == Guid.Empty) ||
-            (account.InstitutionalExecutive && string.IsNullOrWhiteSpace(account.ExecutiveName)))
-            throw new InvalidOperationException("CRM account identity mismatch.");
-        accountId = account.AccountId;
-
+        var crm = scope.ServiceProvider.GetRequiredService<OperationsAccountIdentityClient>();
+        var identity = await crm.ResolveAsync(accountId, leadId, ct);
+        if (identity.Reason is { } reason)
+            throw new CrmAcceptanceException(reason, reason != "CRM_IDENTITY_UNAVAILABLE");
+        accountId = identity.AccountId;
+        var accountReferences = identity.References;
         var knownCompanies = await operations.Teams.AsNoTracking()
             .Select(t => t.CompanyId)
             .Union(operations.Cases.AsNoTracking().Select(c => c.CompanyId))
@@ -316,14 +308,17 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
 
         var configured = config["PricingAcceptance:CompanyId"];
         Guid companyId;
+        var individual = false;
         var manualId = ReadGuid(root, "manualCaseId");
         if (manualId != Guid.Empty)
         {
             var requestId = ReadGuid(root, "quoteLinkRequestId");
-            var company = await operations.Cases.AsNoTracking().Where(x => x.Id == manualId && x.AccountId == accountId &&
-                operations.CaseQuoteLinks.Any(l => l.Id == requestId && l.CaseId == x.Id && l.QuoteOptionId == optionId))
-                .Select(x => (Guid?)x.CompanyId).SingleOrDefaultAsync(ct);
-            companyId = company ?? throw new InvalidOperationException("Manual quote link company does not match.");
+            var link = await operations.CaseQuoteLinks.AsNoTracking()
+                .Where(l => l.Id == requestId && l.CaseId == manualId && l.QuoteOptionId == optionId &&
+                    accountReferences.Contains(l.Case.AccountId))
+                .Select(l => new { l.Case.CompanyId, l.Status }).SingleOrDefaultAsync(ct);
+            companyId = link?.CompanyId ?? throw new InvalidOperationException("Manual quote link company or CRM identity does not match.");
+            individual = link!.Status == "PENDING_ACCEPTED_LINK";
         }
         else if (Guid.TryParse(configured, out var explicitCompany) &&
             explicitCompany != Guid.Empty &&
@@ -336,11 +331,18 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
             throw new InvalidOperationException(
                 "Pricing acceptance cannot resolve a unique verified Operations company.");
 
+        CrmAcceptedAccount? account = null;
+        if (!individual)
+        {
+            try { account = await ResolveCrmAccountAsync(accountId, actorId, ct); }
+            catch (HttpRequestException) { throw new CrmAcceptanceException("CRM_TRANSPORT_UNAVAILABLE", false); }
+            catch (TaskCanceledException) when (!ct.IsCancellationRequested) { throw new CrmAcceptanceException("CRM_TIMEOUT", false); }
+        }
         var store = scope.ServiceProvider.GetRequiredService<IOperationsCaseStore>();
         var result = await store.CreateAcceptedQuoteAsync(new CreateAcceptedQuoteCaseCommand(
-            companyId, accountId, account.ExecutiveUserId, actorId,
+            companyId, accountId, account?.ExecutiveUserId ?? Guid.Empty, actorId,
             quoteId, optionId, quoteNumber, version, acceptedAtUtc,
-            eventId, payload, mode, account.InstitutionalExecutive, account.ExecutiveName), ct);
+            eventId, payload, mode, account?.InstitutionalExecutive ?? false, account?.ExecutiveName, accountReferences, individual), ct);
         logger.LogInformation("Accepted quotation {QuoteId} linked to {Idtra}, duplicate={Duplicate}",
             quoteId, result.Idtra, result.Existing);
     }
@@ -427,7 +429,7 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
     }
 
     private async Task<CrmAcceptedAccount> ResolveCrmAccountAsync(
-        Guid accountId, string clientName, Guid acceptedBy, CancellationToken ct)
+        Guid accountId, Guid acceptedBy, CancellationToken ct)
     {
         var baseAddress = config["Crm:OperationsAcceptance:BaseAddress"];
         var serviceKey = config["Crm:OperationsAcceptance:ProjectionKey"];
@@ -440,10 +442,7 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
             throw new InvalidOperationException(
                 "CRM Operations acceptance contract is not configured; no IDTRA created.");
 
-        var resource = accountId != Guid.Empty
-            ? $"api/internal/crm/operations/accounts/{accountId:D}"
-            : "api/internal/crm/operations/accounts/by-name?name=" +
-                Uri.EscapeDataString(clientName.Trim());
+        var resource = $"api/internal/crm/operations/accounts/{accountId:D}";
         using var request = new HttpRequestMessage(HttpMethod.Get,
             new Uri(new Uri(baseUri.ToString().TrimEnd('/') + "/"), resource));
         request.Headers.TryAddWithoutValidation("X-Dhole-Service-Key", serviceKey);

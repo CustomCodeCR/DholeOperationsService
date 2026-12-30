@@ -9,6 +9,7 @@ var recoverRoadOwnership = args is ["--recover-road-ownership"] or ["--recover-r
 var recoverWeights = args is ["--recover-equipment-review-staging", _, _];
 var builder = Host.CreateApplicationBuilder(reconcileRouting || reconcileRegionalCase || recoverWeights || recoverRoadOwnership ? [] : args);
 builder.Services.AddOperationsApplication();
+Dhole.Operations.Infrastructure.OperationsAccountIdentityClient.Register(builder.Services, builder.Configuration);
 builder.Services.AddHttpClient<Dhole.Operations.Application.Cases.IOperationsAssignmentEligibility, Dhole.Operations.Infrastructure.OperationsAssignmentEligibility>(client => client.Timeout = TimeSpan.FromSeconds(8));
 builder.Services.AddOperationsPersistence(builder.Configuration);
 builder.Services.AddHttpClient("crm-pricing-acceptance", client => client.Timeout = TimeSpan.FromSeconds(12))

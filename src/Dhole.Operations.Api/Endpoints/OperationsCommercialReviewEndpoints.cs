@@ -1,3 +1,5 @@
+using Dhole.Operations.Infrastructure;
+using System.Diagnostics;
 using Dhole.Operations.Persistence.Cases;
 using System.Data;
 using System.Text.Json;
@@ -56,7 +58,8 @@ public static class OperationsCommercialReviewEndpoints
 
         // Minimal tenant-scoped candidate projection, without exposing the Operations dashboard.
         api.MapGet("/pricing/idtra-candidates", async (Guid accountId, string modality, string? q, Guid? rateId, bool? currentOnly, bool? confirmedOnly, bool? verify, bool? manage,
-            HttpContext http, OperationsCaseAccess access, OperationsDbContext db, CancellationToken ct) =>
+            HttpContext http, OperationsCaseAccess access, OperationsDbContext db, OperationsAccountIdentityClient crm,
+            ILoggerFactory loggerFactory, CancellationToken ct) =>
         {
             if (!OperationsCaseAccess.IsPricingActor(http.User) ||
                 !OperationsCaseAccess.HasScope(http.User, "pricing.idtra.search") ||
@@ -67,15 +70,24 @@ public static class OperationsCommercialReviewEndpoints
             if (company is null) return Results.Forbid();
             var mode = OperationsPricingIdtraMode.Canonical(modality);
             var tenantCases = db.Cases.AsNoTracking().Where(c => c.CompanyId == company.Value);
+            if ((verify == true || manage == true) && !OperationsCaseAccess.CanLinkQuote(http.User))
+                return Results.Forbid();
+            var identity = await crm.ResolveAsync(accountId, Guid.Empty, ct);
+            if (identity.Reason is { } reason)
+                return Results.Json(new { code = reason }, statusCode: reason == "CRM_IDENTITY_UNAVAILABLE" ? 503 : 409);
+            var accountReferences = identity.References;
             if (verify == true)
             {
                 if (!rateId.HasValue || rateId == Guid.Empty || q is null ||
                     !OperationsCaseStore.TryPricingIdtraSearchNumber(q, out var number))
                     return Results.BadRequest(new { code = "IDTRA_REFERENCE_INVALID" });
-                if (!OperationsCaseAccess.CanLinkQuote(http.User)) return Results.Forbid();
                 var match = await tenantCases.SingleOrDefaultAsync(c => c.SequenceNumber == number, ct);
                 if (match is null) return Results.Ok(new { state = "IDTRA_NOT_FOUND" });
-                var state = match.AccountId != accountId ? "QUOTE_CUSTOMER_MISMATCH" :
+                var caseIdentity = match.AccountId == accountId ? identity : await crm.ResolveAsync(match.AccountId, Guid.Empty, ct);
+                var identityFailure = caseIdentity.Reason ??
+                    (caseIdentity.AccountId == identity.AccountId ? null : "QUOTE_CUSTOMER_MISMATCH");
+                var state = identityFailure ?? (
+
                     OperationsPricingIdtraMode.ForCase(match) != mode ? "QUOTE_MODALITY_MISMATCH" :
                     match.SourceQuoteOptionId == rateId &&
                         await db.CaseQuoteLinks.AnyAsync(l => l.CaseId == match.Id && l.QuoteId == match.SourceQuoteId &&
@@ -93,13 +105,23 @@ public static class OperationsCommercialReviewEndpoints
                             l.Status == "PENDING_OPERATIONAL" || l.Status == "PENDING_OPERATIONAL_UNLINK"), ct) ? "QUOTE_LINK_IN_PROGRESS" :
                     match.Status is "CANCELLED" or "COMPLETED" ||
                     await db.AcceptedQuoteSnapshots.AnyAsync(x => x.CaseId == match.Id && x.AcceptedOptionId != rateId, ct)
-                        ? "IDTRA_NOT_AVAILABLE" : "IDTRA_UNLINKED";
+                        ? "IDTRA_NOT_AVAILABLE" : "IDTRA_UNLINKED");
+                var snapshotName = OperationsCargoMeasurements.Parse(match.OpeningDataJson)["clientName"]?.ToString();
+                var identityStatus = identityFailure ?? (match.AccountId != identity.AccountId || accountId != identity.AccountId
+                    ? "CRM_LEGACY_REFERENCE_VERIFIED"
+                    : string.Equals(snapshotName, identity.AccountName, StringComparison.Ordinal)
+                        ? "CRM_CANONICAL_MATCH" : "CRM_CUSTOMER_SNAPSHOT_STALE");
+                var traceId = Activity.Current?.TraceId.ToString() ?? http.TraceIdentifier;
+                loggerFactory.CreateLogger("Dhole.Operations.PricingIdtra").LogInformation(
+                    "IDTRA verification {TraceId}: RateId {RateId}, CaseId {CaseId}, PricingAccountId {PricingAccountId}, OperationsAccountId {OperationsAccountId}, PricingCanonical {PricingCanonical}, OperationsCanonical {OperationsCanonical}, identity {IdentityStatus}, result {State}",
+                    traceId, rateId, match.Id, accountId, match.AccountId, identity.AccountId, caseIdentity.AccountId, identityStatus, state);
+                if (state == "CRM_IDENTITY_UNAVAILABLE")
+                    return Results.Json(new { code = state, traceId }, statusCode: 503);
                 return state is "ACCEPTED" or "IDTRA_UNLINKED" or "IDTRA_REPAIRABLE"
-                    ? Results.Ok(new { state, candidate = new { match.Id, match.Idtra, match.ModalityCode, match.Version } })
-                    : Results.Ok(new { state });
+                    ? Results.Ok(new { state, identityStatus, traceId, candidate = new { match.Id, match.Idtra, match.ModalityCode, match.Version } })
+                    : Results.Ok(new { state, identityStatus, traceId });
             }
-            if (manage == true && !OperationsCaseAccess.CanLinkQuote(http.User)) return Results.Forbid();
-            var accountCases = tenantCases.Where(c => c.AccountId == accountId);
+            var accountCases = tenantCases.Where(c => accountReferences.Contains(c.AccountId));
             var exactNumber = 0L;
             var exactSearch = !string.IsNullOrWhiteSpace(q) && OperationsCaseStore.TryPricingIdtraSearchNumber(q, out exactNumber);
             var candidates = exactSearch ? accountCases : OperationsPricingIdtraMode.Filter(accountCases, mode);
