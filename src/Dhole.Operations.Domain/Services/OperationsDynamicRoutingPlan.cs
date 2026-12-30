@@ -316,7 +316,7 @@ public static class OperationsDynamicRoutingPlan
         }
         if (onward && poe.CountryCode != pod.CountryCode && legs.Length > 0 && !stages.Any(s => s.Kind == "HUB" && s.LocationId == Canonical(poe)))
             review.Add("ENTRY_HUB_SERVICE_REQUIRED");
-        if (!verifiedStandardHub && onward && legs.Length > 0 && legs.Any(l => l.TransportCode == "ROAD" &&
+        if (!verifiedStandardHub && !configuredHubRoute && onward && legs.Length > 0 && legs.Any(l => l.TransportCode == "ROAD" &&
                 locations[l.FromLocationId].CountryCode == "PA") && final.CountryCode is not ("PA" or "CR") &&
             !stages.Any(s => s.Kind == "HUB" && s.Country == "CR")) review.Add("PANAMA_CR_HUB_REQUIRED");
         var regionalOwnsFinal = stages.LastOrDefault() is { Kind: "REGIONAL" } regionalStage &&
