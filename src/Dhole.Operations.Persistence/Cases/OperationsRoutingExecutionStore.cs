@@ -114,6 +114,10 @@ public static class OperationsRoutingExecutionStore
         if (stage.Kind is ("DESTINATION" or OperationsDynamicRoutingPlan.Transversal) &&
             plan.Stages is [{ Kind: "ORIGIN" }, { Kind: OperationsDynamicRoutingPlan.Transversal, LegId: not null }, { Kind: "DESTINATION" }])
             return null; // The Regional team owns stages in separate functional departments.
+        if (stage.Kind == "DESTINATION" && OperationsDestinationCommonPolicy.RegionalCountry(stage.Country) &&
+            stage.Department == OperationsItineraryPolicy.DestinationDepartment(stage.Country) &&
+            plan.Segments.Any(s => s.Provisional && s.ToLocationId == stage.LocationId))
+            return null; // Pending onward planning already has local destination ownership.
         var leg = stage.LegId is Guid legId ? plan.Segments.FirstOrDefault(l => l.Id == legId) : null;
         if (stage.Kind == "ORIGIN") leg = plan.Segments.FirstOrDefault(l => l.FromLocationId == stage.LocationId);
         var from = leg?.FromCountry ?? operation.OriginCountryCode;
