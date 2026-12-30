@@ -773,7 +773,7 @@ public sealed class OperationsRoutingExecutionPostgresTests
         var operation=new OperationsCase {CompanyId=company,AccountId=Guid.NewGuid(),ExecutiveUserId=actor,
             CreatedBy=actor,Idtra="QA"+Guid.NewGuid().ToString("N")[..24],SeriesCode="IDTRA",
             ModalityCode="FTL",OriginCountryCode="PA",DestinationCountryCode="CR",Status="APERTURA_VALIDADA",
-            SourceQuoteId=quote,SourceQuoteOptionId=option};
+            SourceQuoteId=quote,SourceQuoteOptionId=option,IsUrgent=true};
         var snapshot=new OperationsAcceptedQuoteSnapshot {CaseId=operation.Id,QuoteId=quote,AcceptedOptionId=option,
             CommercialRevision=1,EventId=Guid.NewGuid()};
         var route=new OperationsRoutingExecution {CaseId=operation.Id,SnapshotId=snapshot.Id,
@@ -841,6 +841,7 @@ public sealed class OperationsRoutingExecutionPostgresTests
         await db.Entry(first).ReloadAsync();
         await db.Entry(second).ReloadAsync();
         await db.Entry(operation).ReloadAsync();
+        Assert.IsTrue(operation.IsUrgent);
         await db.Entry(route).ReloadAsync();
         Assert.AreEqual("COMPLETED",first.Status); Assert.AreEqual("READY",second.Status); Assert.AreEqual(actor,second.AssigneeId);
         var replay=await OperationsRoutingExecutionEndpoints.CommandAsync(operation.Id,first.Id,Advance() with { RequestId = first.TransferRequestId!.Value },http,db,access,CancellationToken.None);
