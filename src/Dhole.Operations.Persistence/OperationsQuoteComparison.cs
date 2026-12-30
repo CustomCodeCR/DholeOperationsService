@@ -409,15 +409,16 @@ public static class OperationsQuoteComparison
         if (detail is { Lines.Length: > 0 })
             overrides = overrides with { PhysicalVolumeCbm = null, PhysicalWeightKg = null };
         var quotedOverrides = Get(cargo, "measurementOverrides");
+        var quotedBillableVolume = quoted.ChargeableVolumeCbm ?? (mode == "AIR" ? quoted.VolumeCbm : Number(cargo, "chargeableQuantity"));
         void DiscardInheritedLclOverrides(decimal? physical)
         {
             if (mode != "LCL" || physical is not > 0 || quoted.VolumeCbm is not > 0 ||
                 Math.Round(physical.Value, 6) == Math.Round(quoted.VolumeCbm.Value, 6)) return;
             overrides = overrides with
             {
-                ChargeableVolumeCbm = overrides.ChargeableVolumeCbm == (Number(quotedOverrides, "chargeableVolumeCbm") ?? Number(quotedOverrides, "ChargeableVolumeCbm"))
+                ChargeableVolumeCbm = overrides.ChargeableVolumeCbm == (Number(quotedOverrides, "chargeableVolumeCbm") ?? Number(quotedOverrides, "ChargeableVolumeCbm") ?? quotedBillableVolume)
                     ? null : overrides.ChargeableVolumeCbm,
-                ChargeableWeightKg = overrides.ChargeableWeightKg == (Number(quotedOverrides, "chargeableWeightKg") ?? Number(quotedOverrides, "ChargeableWeightKg"))
+                ChargeableWeightKg = overrides.ChargeableWeightKg == (Number(quotedOverrides, "chargeableWeightKg") ?? Number(quotedOverrides, "ChargeableWeightKg") ?? quoted.ChargeableKg)
                     ? null : overrides.ChargeableWeightKg
             };
         }
@@ -440,11 +441,10 @@ public static class OperationsQuoteComparison
             decimal? physicalWeight, decimal? reservedExtra)
         {
             if (!OperationsCargoOverrides.Applies(mode)) return;
-            var quotedVolume = quoted.ChargeableVolumeCbm ?? (mode == "AIR" ? quoted.VolumeCbm : Number(cargo, "chargeableQuantity"));
             var quotedWeight = quoted.ChargeableKg ?? (overrides.ChargeableWeightKg.HasValue && mode != "AIR" ? quoted.GrossKg : null);
-            if (quotedVolume.HasValue)
+            if (quotedBillableVolume.HasValue)
             {
-                AddMeasurement("cargoChargeableCbm", "Volumen cobrable (CBM)", quotedVolume, volume, "CBM", overrides.ChargeableVolumeCbm);
+                AddMeasurement("cargoChargeableCbm", "Volumen cobrable (CBM)", quotedBillableVolume, volume, "CBM", overrides.ChargeableVolumeCbm);
                 if (mode == "LCL" && overrides.ChargeableVolumeCbm is null &&
                     rows.Any(row => row.Field == "volumeValue" && row.Status == "CHANGED"))
                     MarkInformational("cargoChargeableCbm", false);

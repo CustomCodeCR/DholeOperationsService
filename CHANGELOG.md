@@ -1,3 +1,7 @@
+## [1.45.35] - 2026-12-30
+
+- Concilia evidencia LCL de solicitudes activas en la misma solicitud y conserva las decisiones comerciales.
+
 ## [1.45.34] - 2026-12-30
 
 - Recupera confirmaciones pendientes QUO–IDTRA por expediente y preserva el snapshot comercial y el progreso.

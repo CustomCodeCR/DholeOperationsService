@@ -55,22 +55,40 @@ internal sealed class OperationsLclReviewRecoveryWorker(
             operation.SourceQuoteId != review.QuoteId || operation.SourceQuoteOptionId != review.AcceptedOptionId) return;
 
         var previous = JsonSerializer.Deserialize<OperationsQuoteComparison.Row[]>(review.DifferencesJson, JsonSerializerOptions.Web) ?? [];
-        if (!previous.Any(row => row.Field == "volumeValue" && row.Status == "CHANGED") ||
-            previous.Any(row => row.CargoVolumes?.ReservedExtraCbm is not null)) return;
-        var snapshot = await OperationsCostRevisionReference.LoadAsync(db, caseId, ct);
+        var submittedVolume = previous.LastOrDefault(row => row.Field == "volumeValue" && row.Status == "CHANGED");
+        if (submittedVolume is null) return;
+        var snapshot = await OperationsCostRevisionReference.LoadAsync(db, caseId, ct, review.CommercialRevision);
         if (snapshot is null || snapshot.QuoteId != review.QuoteId || snapshot.AcceptedOptionId != review.AcceptedOptionId ||
             snapshot.CommercialRevision != review.CommercialRevision) return;
         var comparison = OperationsQuoteComparison.Compare(operation, snapshot);
         var physical = comparison.Rows.SingleOrDefault(row => row.Field == "volumeValue" && row.Status == "CHANGED");
-        if (physical?.CargoVolumes?.ReservedExtraCbm is null) return;
+        if (physical?.CargoVolumes?.ReservedExtraCbm is null ||
+            !OperationsDiscrepancyDecisions.SameValue(physical, submittedVolume)) return;
 
-        bool VolumeField(string field) => field is "volumeValue" or "cargoChargeableCbm";
-        var updated = previous.Where(row => !VolumeField(row.Field)).Select(row => row with { CargoVolumes = null })
-            .Concat(comparison.Differences.Where(row => VolumeField(row.Field)).Select(row =>
-            {
-                var submitted = previous.FirstOrDefault(old => old.Field == row.Field);
-                return row with { Change = submitted?.Change ?? row.Change, CargoDraft = submitted?.CargoDraft };
-            })).ToArray();
+        var submittedCharge = previous.LastOrDefault(row => row.Field == "cargoChargeableCbm");
+        var currentCharge = comparison.Differences.SingleOrDefault(row => row.Field == "cargoChargeableCbm");
+        // A backfill cannot submit a manual commercial change on behalf of Operations.
+        if (currentCharge is not null && (submittedCharge is null ||
+            !OperationsDiscrepancyDecisions.SameValue(currentCharge, submittedCharge))) return;
+        if (submittedCharge?.MeasurementManual == true && currentCharge is null &&
+            !OperationsDiscrepancyDecisions.SameValue(submittedCharge, submittedCharge with
+            { Current = submittedCharge.Quoted, MeasurementValue = null })) return;
+
+        var submittedWeight = previous.LastOrDefault(row => row.Field == "weightValue" && row.Status == "CHANGED");
+        var currentWeight = comparison.Differences.SingleOrDefault(row => row.Field == "weightValue");
+        if (submittedWeight is not null && (currentWeight is null ||
+            !OperationsDiscrepancyDecisions.SameValue(currentWeight, submittedWeight))) return;
+        if (submittedWeight is null && currentWeight is not null) return;
+
+        var updatedVolume = submittedVolume with { MeasurementValue = physical.MeasurementValue,
+            MeasurementManual = submittedVolume.MeasurementManual ?? physical.MeasurementManual, CargoVolumes = physical.CargoVolumes };
+        if (updatedVolume == submittedVolume &&
+            (submittedCharge is null || currentCharge is not null && submittedCharge.MeasurementManual == currentCharge.MeasurementManual)) return;
+        var updated = previous.Where(row => row.Field != "cargoChargeableCbm" || currentCharge is not null)
+            .Select(row => row.Field == "volumeValue" ? updatedVolume :
+                row.Field == "cargoChargeableCbm" ? row with { MeasurementManual = currentCharge!.MeasurementManual,
+                    MeasurementValue = currentCharge.MeasurementValue, CargoVolumes = null } :
+                row.CargoVolumes is not null ? row with { CargoVolumes = null } : row).ToArray();
         var fingerprint = OperationsQuoteComparison.BuildResult(snapshot, updated).Fingerprint;
         OperationsAuditWriter.Case(db, caseId, null, null, "operations.pricing-review.lcl-volume-reconciled",
             new { review.AmendmentVersion, review.Fingerprint, review.DifferencesJson },
