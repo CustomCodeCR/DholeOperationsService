@@ -1732,6 +1732,7 @@ public static class OperationsCaseWorkspaceEndpoints
             if (cargoChanged || input.Cargo?.Equipment is not null)
                 db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.cargo.changed.v1",
                     JsonSerializer.Serialize(new { caseId = id, version = operation.Version })));
+            string[] warnings = [];
             try
             {
                 await db.SaveChangesAsync(ct);
@@ -1743,8 +1744,13 @@ public static class OperationsCaseWorkspaceEndpoints
                 {
                     var update = await OperationsOpeningRouting.ResolveAsync(db, itineraryCatalog, operation,
                         http.Request.Headers.Authorization.ToString(), ct,
-                        previousOpening: previousData.ToJsonString(), previousTransport: currentTransport);
-                    var routeError = await OperationsRoutingModification.ApplyAsync(db, operation, update, actor.Value, eligibility, ct);
+                        previousOpening: previousData.ToJsonString(), previousTransport: currentTransport,
+                        preserveAcceptedScope: input.Route is { Count: 1 } && input.Route.ContainsKey("pol") &&
+                            previousOrigin == operation.OriginCountryCode && !classificationChanged &&
+                            input.Incoterm is null && input.OperationType is null && !operationalPickupEdit);
+                    update = update with { Plan = update.Plan.ForPlanning() };
+                    warnings = update.Plan.OpeningWarnings;
+                    var routeError = await OperationsRoutingModification.ApplyAsync(db, operation, update, actor.Value, eligibility, ct, planning: true);
                     if (routeError is not null) return Results.Conflict(new { code = routeError, update.Plan.ReviewReasons });
                 }
                 else if (pickupDetailsOnly && pickupRouteWasCurrent && pickupRoute is not null)
@@ -1772,10 +1778,13 @@ public static class OperationsCaseWorkspaceEndpoints
                     await http.RequestServices.GetRequiredService<AssignStageHandler>().HandleAsync(
                         new AssignStageCommand(id, stage.Id, actor.Value), ct);
                 if (!dynamicStage) await OperationsPreparationEndpoints.AssignQueuedReceiversAsync(id, http, db, ct);
+                if (dynamicStage && warnings.Length == 0 &&
+                    await db.RoutingExecutions.Where(r => r.CaseId == id).Select(r => r.PlanJson).SingleOrDefaultAsync(ct) is { } savedPlan)
+                    warnings = JsonSerializer.Deserialize<DynamicRoutingPlan>(savedPlan)?.OpeningWarnings ?? [];
                 await tx.CommitAsync(ct);
             }
             catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" }); }
-            return Results.Ok(new { operation.Id, operation.Version });
+            return Results.Ok(new { operation.Id, operation.Version, warnings });
         }).AddEndpointFilter(async (context, next) =>
         {
             var result = await next(context);
