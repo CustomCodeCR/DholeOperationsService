@@ -75,6 +75,12 @@ public static class OperationsRoutingModification
                 definition = definitions.SingleOrDefault(d => d.Kind == OperationsDynamicRoutingPlan.Transversal &&
                     d.LocationId == oldTransit.LocationId && d.TeamId == oldTransit.TeamId && d.Transport == oldTransit.Transport &&
                     stages.All(s => s.PlanStageId != d.Id));
+            if (planning && definition is null && row is { Kind: "DESTINATION", Status: "PENDING" } &&
+                JsonSerializer.Deserialize<DynamicRoutingStage>(row.PlanJson) is { } oldEntry)
+                definition = definitions.SingleOrDefault(d => d.Kind == "HUB" && d.LocationRole == "POE" &&
+                    d.LocationId == oldEntry.LocationId && d.LegId == oldEntry.LegId &&
+                    d.TeamId == row.TeamId && d.Department == row.DepartmentCode &&
+                    stages.All(s => s.PlanStageId != d.Id));
             var isActive = route.State == "ACTIVE" && definition?.Id == nextId;
             if (row.Kind == OperationsDynamicRoutingPlan.Transversal && row.Status != "PENDING" &&
                 (definition is null || !planning && definition.Sequence != row.Sequence || definition.TeamId != row.TeamId ||

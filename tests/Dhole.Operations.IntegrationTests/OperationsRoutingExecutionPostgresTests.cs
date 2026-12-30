@@ -249,11 +249,21 @@ public sealed class OperationsRoutingExecutionPostgresTests
             FromLocationId = ningbo.Id, FromCountryCode = "CN", FromLabel = ningbo.Label,
             ToLocationId = balboa.Id, ToCountryCode = "PA", ToLabel = balboa.Label, TransportCode = "MARITIME",
             PlannedDepartureAtUtc = plannedDeparture };
+        OperationsRoutingExecutionStage? oldEntryStage = null;
         if (hasDraftLeg) db.AddRange(legacyTransit, draftLeg);
         if (departed)
         {
             draftLeg.Status = "IN_TRANSIT";
             draftLeg.ActualDepartureAtUtc = actualDeparture;
+            var oldEntry = new DynamicRoutingStage(Guid.NewGuid(), 2, "DESTINATION", balboa.Id, balboa.Label, "PA",
+                draftLeg.Id, "MARITIME", "LCL", panama.DepartmentCode, panama.Id, panama.Name, "PLANNED",
+                null, null, null, null, origin.Id, true, null) { LocationRole = "POE" };
+            oldEntryStage = new OperationsRoutingExecutionStage { CaseId = operation.Id, Kind = oldEntry.Kind,
+                Sequence = oldEntry.Sequence, DepartmentCode = oldEntry.Department, TeamId = oldEntry.TeamId,
+                PlanStageId = oldEntry.Id, PlanJson = JsonSerializer.Serialize(oldEntry) };
+            route.PlanJson = JsonSerializer.Serialize(plan with { Stages = [origin, oldEntry],
+                ParticipatingTeamIds = [originTeam.Id, panama.Id] });
+            db.Add(oldEntryStage);
             db.AddRange(new[] { (balboa, sanJose), (sanJose, honduras) }.Select((leg, index) =>
                 new OperationsItineraryLeg { CaseId = operation.Id, TransitStageId = legacyTransit.Id, Sequence = index + 2,
                     FromLocationId = leg.Item1.Id, FromCountryCode = leg.Item1.CountryCode, FromLabel = leg.Item1.Label,
@@ -333,11 +343,12 @@ public sealed class OperationsRoutingExecutionPostgresTests
         Assert.AreEqual(!departed, persistedPlan.Segments[^1].Provisional);
         if (departed)
         {
-            Assert.AreEqual(3, persistedPlan.Segments.Length);
+            Assert.HasCount(3, persistedPlan.Segments);
+            Assert.AreEqual(oldEntryStage!.Id, rows[1].Id);
             CollectionAssert.AreEqual(new[] { "MARITIME", "ROAD", "ROAD" }, persistedPlan.Segments.Select(l => l.Transport).ToArray());
             Assert.AreEqual(sanJose.Id, persistedPlan.Stages[2].LocationId);
             Assert.AreEqual(persistedPlan.Stages[2].Id, persistedPlan.Stages[3].PreviousStageId);
-            Assert.AreNotEqual(rows[2].Id, rows[3].Id);
+            Assert.AreNotEqual(rows[3].Id, rows[2].Id);
             var progress = await db.OriginProgress.SingleAsync(p => p.CaseStageId == stage.Id, ct);
             Assert.AreEqual(actualDeparture, progress.ActualDepartureAtUtc);
             Assert.AreEqual(departureEvent, progress.DepartureEventId);
