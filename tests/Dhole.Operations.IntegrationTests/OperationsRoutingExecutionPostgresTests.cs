@@ -348,7 +348,7 @@ public sealed class OperationsRoutingExecutionPostgresTests
             CollectionAssert.AreEqual(new[] { "MARITIME", "ROAD", "ROAD" }, persistedPlan.Segments.Select(l => l.Transport).ToArray());
             Assert.AreEqual(sanJose.Id, persistedPlan.Stages[2].LocationId);
             Assert.AreEqual(persistedPlan.Stages[2].Id, persistedPlan.Stages[3].PreviousStageId);
-            Assert.AreNotEqual(rows[3].Id, rows[2].Id);
+            Assert.HasCount(2, new[] { rows[2].Id, rows[3].Id }.Distinct());
             var progress = await db.OriginProgress.SingleAsync(p => p.CaseStageId == stage.Id, ct);
             Assert.AreEqual(actualDeparture, progress.ActualDepartureAtUtc);
             Assert.AreEqual(departureEvent, progress.DepartureEventId);
