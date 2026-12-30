@@ -415,9 +415,9 @@ public static class OperationsQuoteComparison
                 Math.Round(physical.Value, 6) == Math.Round(quoted.VolumeCbm.Value, 6)) return;
             overrides = overrides with
             {
-                ChargeableVolumeCbm = overrides.ChargeableVolumeCbm == (Number(quotedOverrides, "chargeableVolumeCbm") ?? Number(quotedOverrides, "ChargeableVolumeCbm"))
+                ChargeableVolumeCbm = overrides.ChargeableVolumeCbm == (Number(quotedOverrides, "chargeableVolumeCbm") ?? Number(quotedOverrides, "ChargeableVolumeCbm") ?? quoted.ChargeableVolumeCbm)
                     ? null : overrides.ChargeableVolumeCbm,
-                ChargeableWeightKg = overrides.ChargeableWeightKg == (Number(quotedOverrides, "chargeableWeightKg") ?? Number(quotedOverrides, "ChargeableWeightKg"))
+                ChargeableWeightKg = overrides.ChargeableWeightKg == (Number(quotedOverrides, "chargeableWeightKg") ?? Number(quotedOverrides, "ChargeableWeightKg") ?? quoted.ChargeableKg)
                     ? null : overrides.ChargeableWeightKg
             };
         }
