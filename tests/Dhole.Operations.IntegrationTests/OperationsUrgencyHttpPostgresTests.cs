@@ -130,11 +130,16 @@ public sealed class OperationsUrgencyHttpPostgresTests
         Assert.Contains(hub.Id, all);
         Assert.DoesNotContain(hidden.Id, all);
         CollectionAssert.AreEqual(new[] { late.Id }, Ids(await List("cargoReadyFrom=2026-01-01&cargoReadyTo=2026-12-31")));
-        CollectionAssert.AreEqual(new[] { finance.Id }, Ids(await List("urgency=urgent")));
+        CollectionAssert.AreEqual(new[] { finance.Id, cancelled.Id }, Ids(await List("urgency=urgent")));
         Assert.AreEqual(finance.Id, Ids(await List("createdSort=asc"))[0]);
 
         Assert.AreEqual(HttpStatusCode.NotFound, await Set(hidden.Id, false, hidden.Version));
-        Assert.AreEqual(HttpStatusCode.Conflict, await Set(cancelled.Id, false, cancelled.Version));
+        using (var detail = await client.GetAsync($"/api/operations/cases/{cancelled.Id}"))
+        {
+            Assert.AreEqual(HttpStatusCode.OK, detail.StatusCode);
+            Assert.IsTrue((await detail.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("canManageUrgency").GetBoolean());
+        }
+        Assert.AreEqual(HttpStatusCode.OK, await Set(cancelled.Id, false, cancelled.Version));
         client.DefaultRequestHeaders.Remove("Test-Urgency");
         Assert.AreEqual(HttpStatusCode.Forbidden, await Set(aperture.Id, true, aperture.Version));
         client.DefaultRequestHeaders.Remove("Test-Role");

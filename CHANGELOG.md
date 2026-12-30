@@ -1,3 +1,7 @@
+## [1.45.30] - 2026-12-29
+
+- Aplica la urgencia a expedientes accesibles por navegación, con permiso explícito y auditoría.
+
 ## [1.45.29] - 2026-12-29
 
 - Vincula y desvincula expedientes existentes por separado, y concilia referencias exactas de Pricing.
