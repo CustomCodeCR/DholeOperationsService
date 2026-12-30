@@ -194,7 +194,7 @@ public sealed class OperationsRoutingExecutionPostgresTests
         var balboa = new OperationsItineraryPolicy.Location(Guid.NewGuid(), "Balboa, Panamá", "PA", "CY");
         var honduras = new OperationsItineraryPolicy.Location(Guid.NewGuid(), "San Pedro Sula, Honduras", "HN", "SD");
         var sanJose = new OperationsItineraryPolicy.Location(Guid.NewGuid(), "San José, Costa Rica", "CR", "SD");
-        var actualDeparture = new DateTimeOffset(2026, 11, 27, 6, 0, 0, TimeSpan.Zero);
+        var expectedDeparture = new DateTimeOffset(2026, 11, 27, 6, 0, 0, TimeSpan.Zero);
         var departureEvent = Guid.NewGuid();
         var actor = Guid.NewGuid();
         var company = Guid.NewGuid();
@@ -241,7 +241,7 @@ public sealed class OperationsRoutingExecutionPostgresTests
             Title = "Tarea previa", CreatedBy = actor, AssignedUserId = actor };
         db.AddRange(operation, originTeam, panama, destination, regional, transit, documentation, snapshot, link, route, stage,
             new OperationsOriginProgress { CaseStageId = stage.Id, StatusCode = "BOOKING_READY",
-                ActualDepartureAtUtc = departed ? actualDeparture : null, DepartureEventId = departed ? departureEvent : null }, task, document);
+                ActualDepartureAtUtc = departed ? expectedDeparture : null, DepartureEventId = departed ? departureEvent : null }, task, document);
         var plannedDeparture = new DateTimeOffset(2027, 1, 10, 0, 0, 0, TimeSpan.Zero);
         var legacyTransit = new OperationsCaseStage { CaseId = operation.Id, DepartmentCode = "TRANSITO",
             TeamId = transit.Id, Status = "SKIPPED" };
@@ -254,7 +254,7 @@ public sealed class OperationsRoutingExecutionPostgresTests
         if (departed)
         {
             draftLeg.Status = "IN_TRANSIT";
-            draftLeg.ActualDepartureAtUtc = actualDeparture;
+            draftLeg.ActualDepartureAtUtc = expectedDeparture;
             var oldEntry = new DynamicRoutingStage(Guid.NewGuid(), 2, "DESTINATION", balboa.Id, balboa.Label, "PA",
                 draftLeg.Id, "MARITIME", "LCL", panama.DepartmentCode, panama.Id, panama.Name, "PLANNED",
                 null, null, null, null, origin.Id, true, null) { LocationRole = "POE" };
@@ -350,7 +350,7 @@ public sealed class OperationsRoutingExecutionPostgresTests
             Assert.AreEqual(persistedPlan.Stages[2].Id, persistedPlan.Stages[3].PreviousStageId);
             Assert.HasCount(2, new[] { rows[2].Id, rows[3].Id }.Distinct());
             var progress = await db.OriginProgress.SingleAsync(p => p.CaseStageId == stage.Id, ct);
-            Assert.AreEqual(actualDeparture, progress.ActualDepartureAtUtc);
+            Assert.AreEqual(expectedDeparture, progress.ActualDepartureAtUtc);
             Assert.AreEqual(departureEvent, progress.DepartureEventId);
         }
         if (hasDraftLeg)
@@ -359,7 +359,7 @@ public sealed class OperationsRoutingExecutionPostgresTests
             Assert.AreEqual(shanghai.Id, registered.FromLocationId);
             Assert.AreEqual(plannedDeparture, registered.PlannedDepartureAtUtc);
             Assert.AreEqual(departed ? "IN_TRANSIT" : "DRAFT", registered.Status);
-            Assert.AreEqual(departed ? actualDeparture : (DateTimeOffset?)null, registered.ActualDepartureAtUtc);
+            Assert.AreEqual(departed ? expectedDeparture : (DateTimeOffset?)null, registered.ActualDepartureAtUtc);
             Assert.AreEqual(registered.Id, persistedPlan.Segments[0].Id);
         }
         Assert.IsTrue(await db.CaseAuditEntries.AnyAsync(a => a.CaseId == operation.Id &&
