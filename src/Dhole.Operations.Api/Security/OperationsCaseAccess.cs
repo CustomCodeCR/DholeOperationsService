@@ -63,8 +63,10 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
 
     public static bool CanManageUrgency(ClaimsPrincipal user) =>
         user.Identity?.IsAuthenticated == true && UserId(user).HasValue &&
-        HasGrantedScope(user, "dhole.operations.cases.manage-urgency") &&
-        HasOperationsCaseManagementRole(user) &&
+        (IsSystemAdministrator(user) || user.Claims.Where(c => c.Type is ClaimTypes.Role or "role" or "roles")
+            .SelectMany(c => c.Value.Split([',', ';'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+            .Any(role => role.Equals("Jefe Operaciones", StringComparison.OrdinalIgnoreCase) ||
+                         role.Equals("Supervisor Operaciones", StringComparison.OrdinalIgnoreCase))) &&
         !user.Claims.Any(c => c.Type is "impersonator_id" or "impersonator_user_id" or "impersonation");
 
     public static bool MatchesUrgencyCompany(ClaimsPrincipal user, Guid caseCompanyId) =>

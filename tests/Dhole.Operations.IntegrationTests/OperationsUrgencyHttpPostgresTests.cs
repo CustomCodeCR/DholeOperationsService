@@ -133,45 +133,95 @@ public sealed class OperationsUrgencyHttpPostgresTests
         CollectionAssert.AreEqual(new[] { finance.Id, cancelled.Id }, Ids(await List("urgency=urgent")));
         Assert.AreEqual(finance.Id, Ids(await List("createdSort=asc"))[0]);
 
-        Assert.AreEqual(HttpStatusCode.NotFound, await Set(hidden.Id, false, hidden.Version));
-        using (var detail = await client.GetAsync($"/api/operations/cases/{cancelled.Id}"))
+        async Task<JsonElement> Detail(Guid id)
         {
-            Assert.AreEqual(HttpStatusCode.OK, detail.StatusCode);
-            Assert.IsTrue((await detail.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("canManageUrgency").GetBoolean());
+            using var response = await client.GetAsync($"/api/operations/cases/{id}");
+            Assert.AreEqual(HttpStatusCode.OK, response.StatusCode, await response.Content.ReadAsStringAsync());
+            return await response.Content.ReadFromJsonAsync<JsonElement>();
         }
-        Assert.AreEqual(HttpStatusCode.OK, await Set(cancelled.Id, false, cancelled.Version));
-        client.DefaultRequestHeaders.Remove("Test-Urgency");
-        Assert.AreEqual(HttpStatusCode.Forbidden, await Set(aperture.Id, true, aperture.Version));
+
+        Assert.AreEqual(HttpStatusCode.NotFound, await Set(hidden.Id, false, hidden.Version));
+        var cancelledDetail = await Detail(cancelled.Id);
+        Assert.IsFalse(cancelledDetail.GetProperty("canManageUrgency").GetBoolean());
+        Assert.IsTrue(cancelledDetail.GetProperty("isUrgent").GetBoolean());
+        Assert.AreEqual(HttpStatusCode.Conflict, await Set(cancelled.Id, false, cancelled.Version));
+
         client.DefaultRequestHeaders.Remove("Test-Role");
-        client.DefaultRequestHeaders.Add("Test-Role", "SuperAdmin");
-        Assert.AreEqual(HttpStatusCode.Forbidden, await Set(aperture.Id, true, aperture.Version));
-        client.DefaultRequestHeaders.Add("Test-Urgency", "true");
-        client.DefaultRequestHeaders.Remove("Test-Role");
-        foreach (var role in new[] { "Administrador", "Operativo", "Supervisor Origen", "Gerencia Logística" })
+        foreach (var role in new[] { "Administrador", "Operativo", "Supervisor Operativo", "Supervisor Origen", "Gerencia Logística" })
         {
             client.DefaultRequestHeaders.Add("Test-Role", role);
+            Assert.IsFalse((await Detail(finance.Id)).GetProperty("canManageUrgency").GetBoolean());
+            Assert.IsTrue((await Detail(finance.Id)).GetProperty("isUrgent").GetBoolean());
             Assert.AreEqual(HttpStatusCode.Forbidden, await Set(aperture.Id, true, aperture.Version));
             client.DefaultRequestHeaders.Remove("Test-Role");
         }
+        client.DefaultRequestHeaders.Remove("Test-Urgency");
         client.DefaultRequestHeaders.Add("Test-Role", "Supervisor Operaciones");
         client.DefaultRequestHeaders.Add("Test-Impersonation", "true");
         Assert.AreEqual(HttpStatusCode.Forbidden, await Set(aperture.Id, true, aperture.Version));
         client.DefaultRequestHeaders.Remove("Test-Impersonation");
-
-        Assert.AreEqual(HttpStatusCode.OK, await Set(aperture.Id, true, aperture.Version));
-        Assert.AreEqual(HttpStatusCode.OK, await Set(aperture.Id, true, aperture.Version));
-        CollectionAssert.AreEqual(new[] { aperture.Id, finance.Id }, Ids(await List("urgency=urgent")));
-        Assert.AreEqual(1, await seed.CaseAuditEntries.CountAsync(e => e.CaseId == aperture.Id && e.ActionCode == "operations.case.urgency.changed"));
-        Assert.IsTrue(await seed.Cases.Where(c => c.Id == aperture.Id).Select(c => c.IsUrgent).SingleAsync());
-        Assert.AreEqual(HttpStatusCode.Conflict, await Set(aperture.Id, false, aperture.Version));
         client.DefaultRequestHeaders.Remove("Test-Role");
+
+        var status = (await Detail(booking.Id)).GetProperty("operationalStatusCode").GetString();
+        foreach (var role in new[] { "Jefe Operaciones", "Supervisor Operaciones", "SuperUsuario" })
+        {
+            client.DefaultRequestHeaders.Add("Test-Role", role);
+            Assert.IsTrue((await Detail(booking.Id)).GetProperty("canManageUrgency").GetBoolean());
+            Assert.AreEqual(HttpStatusCode.OK, await Set(booking.Id, true, booking.Version));
+            Assert.AreEqual(HttpStatusCode.OK, await Set(booking.Id, true, booking.Version));
+            var urgent = await Detail(booking.Id);
+            Assert.IsTrue(urgent.GetProperty("isUrgent").GetBoolean());
+            Assert.AreEqual(status, urgent.GetProperty("operationalStatusCode").GetString());
+            Assert.AreEqual(booking.Status, urgent.GetProperty("status").GetString());
+            Assert.AreEqual(HttpStatusCode.OK, await Set(booking.Id, false, booking.Version));
+            var normal = await Detail(booking.Id);
+            Assert.IsFalse(normal.GetProperty("isUrgent").GetBoolean());
+            Assert.AreEqual(status, normal.GetProperty("operationalStatusCode").GetString());
+            client.DefaultRequestHeaders.Remove("Test-Role");
+        }
+        Assert.AreEqual(6, await seed.CaseAuditEntries.CountAsync(e => e.CaseId == booking.Id && e.ActionCode == "operations.case.urgency.changed"));
+
         client.DefaultRequestHeaders.Add("Test-Role", "SuperAdmin");
         Assert.AreEqual(HttpStatusCode.NotFound, await Set(hidden.Id, false, hidden.Version));
-        Assert.AreEqual(HttpStatusCode.OK, await Set(aperture.Id, false, aperture.Version + 1));
         client.DefaultRequestHeaders.Remove("Test-Role");
         client.DefaultRequestHeaders.Add("Test-Role", "Jefe Operaciones");
-        Assert.AreEqual(finance.Id, Ids(await List())[0]);
-        Assert.AreEqual(2, await seed.CaseAuditEntries.CountAsync(e => e.CaseId == aperture.Id && e.ActionCode == "operations.case.urgency.changed"));
+        Assert.AreEqual(HttpStatusCode.OK, await Set(aperture.Id, true, aperture.Version));
+        CollectionAssert.AreEqual(new[] { aperture.Id, finance.Id, cancelled.Id }, Ids(await List("urgency=urgent")));
+        using var response = await client.GetAsync("/api/operations/dashboard");
+        Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+        var dashboard = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.IsTrue(dashboard.GetProperty("items")[0].GetProperty("isUrgent").GetBoolean());
+
+        await seed.Entry(aperture).ReloadAsync();
+        aperture.Status = "ACTIVE";
+        aperture.Version++;
+        await seed.SaveChangesAsync();
+        var activated = await Detail(aperture.Id);
+        Assert.AreEqual("ACTIVE", activated.GetProperty("status").GetString());
+        Assert.IsTrue(activated.GetProperty("isUrgent").GetBoolean());
+
+        var documentation = AddCase("LCL", "DOCUMENTACION", "READY");
+        seed.Add(new OperationsTeam { CompanyId = company, DepartmentCode = "DOCUMENTACION", Name = "Docs",
+            Members = [new() { UserId = actor }] });
+        var automatic = AddCase("AIR", "APERTURAS", "COMPLETED");
+        automatic.ApertureType = "AUTOMATIC";
+        automatic.SourceQuoteId = Guid.NewGuid();
+        automatic.SourceQuoteOptionId = Guid.NewGuid();
+        var dynamicStage = new OperationsRoutingExecutionStage { CaseId = automatic.Id, DepartmentCode = "TRANSITO",
+            PlanStageId = Guid.NewGuid(), Sequence = 1, Status = "READY", Kind = "TRANSIT", AssigneeId = Guid.NewGuid() };
+        seed.AddRange(dynamicStage, new OperationsRoutingExecution { CaseId = automatic.Id, State = "ACTIVE" });
+        await seed.SaveChangesAsync();
+
+        Assert.IsTrue((await Detail(automatic.Id)).GetProperty("canManageUrgency").GetBoolean());
+        Assert.AreEqual(HttpStatusCode.OK, await Set(automatic.Id, true, automatic.Version));
+        Assert.IsTrue((await Detail(automatic.Id)).GetProperty("isUrgent").GetBoolean());
+        Assert.AreEqual(HttpStatusCode.OK, await Set(automatic.Id, false, automatic.Version));
+
+        client.DefaultRequestHeaders.Add("Test-Documentation-Only", "true");
+        Assert.IsTrue((await Detail(documentation.Id)).GetProperty("canManageUrgency").GetBoolean());
+        Assert.AreEqual(HttpStatusCode.OK, await Set(documentation.Id, true, documentation.Version));
+        Assert.IsTrue((await Detail(documentation.Id)).GetProperty("isUrgent").GetBoolean());
+        Assert.AreEqual(HttpStatusCode.OK, await Set(documentation.Id, false, documentation.Version));
     }
 
     [TestMethod]
@@ -297,6 +347,7 @@ public sealed class OperationsUrgencyHttpPostgresTests
         app.UseAuthentication();
         app.UseAuthorization();
         app.MapOperationsEndpoints();
+        app.MapOperationsDashboardEndpoints();
         await app.StartAsync();
         return app;
     }
@@ -310,7 +361,9 @@ public sealed class OperationsUrgencyHttpPostgresTests
             {
                 new(ClaimTypes.NameIdentifier, Request.Headers["Test-Actor"].ToString()),
                 new("company_id", Request.Headers["Test-Company"].ToString()),
-                new("scope", "operations.case.read operations.case.read-all dhole.operations.cases.view-detail")
+                new("scope", Request.Headers.ContainsKey("Test-Documentation-Only")
+                    ? "operations.case.read operations.document.manage dhole.operations.cases.view-detail"
+                    : "operations.case.read operations.case.read-all dhole.operations.cases.view-detail dhole.operations.dashboard.view")
             };
             if (Request.Headers.ContainsKey("Test-Documents")) claims.Add(new("scope", "dhole.operations.documents.view"));
             if (Request.Headers.ContainsKey("Test-Urgency")) claims.Add(new("scope", "dhole.operations.cases.manage-urgency"));

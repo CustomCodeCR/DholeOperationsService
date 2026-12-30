@@ -76,11 +76,12 @@ public static class OperationsDashboardEndpoints
                     v.CaseStage.CaseId == c.Id && v.Status == "APPROVED") >= 1, ct);
 
             var rawItems = await query
-                .OrderByDescending(c => c.CreatedAtUtc).ThenBy(c => c.Id)
+                .OrderByDescending(c => c.IsUrgent && c.Status != "COMPLETED")
+                .ThenByDescending(c => c.CreatedAtUtc).ThenBy(c => c.Id)
                 .Take(30)
                 .Select(c => new
                 {
-                    c.Id, c.Idtra, c.ModalityCode, c.Status, c.Priority,
+                    c.Id, c.Idtra, c.ModalityCode, c.Status, c.Priority, c.IsUrgent,
                     c.ApertureType, c.SourceQuoteId,
                     c.CreatedAtUtc,
                     Stages = c.Stages.Select(s => new { s.Id, s.DepartmentCode, s.Status, s.StartedAtUtc, s.TeamId }).ToArray(),
@@ -103,7 +104,7 @@ public static class OperationsDashboardEndpoints
                 var stage = c.Stages.FirstOrDefault(s => s.Id == currentStageId);
                 return new { c.Id, c.Idtra, c.ModalityCode,
                     Status = documentaryView ? stage?.Status ?? "DOCUMENTATION_STAGE_MISSING" : c.Status,
-                    c.Priority, c.ApertureType, c.SourceQuoteId,
+                    c.Priority, c.IsUrgent, c.ApertureType, c.SourceQuoteId,
                     c.CreatedAtUtc, CurrentStageId = currentStageId, TeamId = stage?.TeamId,
                     DepartmentCode = documentaryView ? "DOCUMENTACION" : stage?.DepartmentCode,
                     CanReview = !documentaryView && c.CanReview,
