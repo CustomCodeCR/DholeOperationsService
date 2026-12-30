@@ -137,9 +137,9 @@ public sealed class OperationsUrgencyHttpPostgresTests
         using (var detail = await client.GetAsync($"/api/operations/cases/{cancelled.Id}"))
         {
             Assert.AreEqual(HttpStatusCode.OK, detail.StatusCode);
-            Assert.IsTrue((await detail.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("canManageUrgency").GetBoolean());
+            Assert.IsFalse((await detail.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("canManageUrgency").GetBoolean());
         }
-        Assert.AreEqual(HttpStatusCode.OK, await Set(cancelled.Id, false, cancelled.Version));
+        Assert.AreEqual(HttpStatusCode.Conflict, await Set(cancelled.Id, false, cancelled.Version));
         client.DefaultRequestHeaders.Remove("Test-Urgency");
         Assert.AreEqual(HttpStatusCode.Forbidden, await Set(aperture.Id, true, aperture.Version));
         client.DefaultRequestHeaders.Remove("Test-Role");
@@ -160,7 +160,7 @@ public sealed class OperationsUrgencyHttpPostgresTests
 
         Assert.AreEqual(HttpStatusCode.OK, await Set(aperture.Id, true, aperture.Version));
         Assert.AreEqual(HttpStatusCode.OK, await Set(aperture.Id, true, aperture.Version));
-        CollectionAssert.AreEqual(new[] { aperture.Id, finance.Id }, Ids(await List("urgency=urgent")));
+        CollectionAssert.AreEqual(new[] { aperture.Id, finance.Id, cancelled.Id }, Ids(await List("urgency=urgent")));
         Assert.AreEqual(1, await seed.CaseAuditEntries.CountAsync(e => e.CaseId == aperture.Id && e.ActionCode == "operations.case.urgency.changed"));
         Assert.IsTrue(await seed.Cases.Where(c => c.Id == aperture.Id).Select(c => c.IsUrgent).SingleAsync());
         Assert.AreEqual(HttpStatusCode.Conflict, await Set(aperture.Id, false, aperture.Version));
