@@ -507,6 +507,46 @@ public static class OperationsCaseWorkspaceEndpoints
             return Results.Ok(new { caseId = id, caseVersion = currentCase.Version, currentStageId, stages, assignmentTeams, summaryStages = routeSummary?.Stages, summaryLegs = routeSummary?.Legs ?? [], validators, quotes, milestones, tasks, commercialData, cargoTotals, cargoHasLines, quoteDocumentStorageIds, people, relatedCases });
         });
 
+        api.MapGet("/cases/{id:guid}/commercial/quote-reference", async (
+            Guid id, long caseVersion, HttpContext http, OperationsCaseAccess access,
+            OperationsDbContext db, CancellationToken ct) =>
+        {
+            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.costs.view") ||
+                !OperationsCaseAccess.HasScope(http.User, "operations.cost.read") ||
+                !OperationsCaseAccess.HasScope(http.User, "operations.finance.manage") ||
+                !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
+
+            var bindings = await (from operation in db.Cases.AsNoTracking()
+                join link in OperationsCaseListFilters.CurrentQuoteLinks(db) on operation.Id equals link.CaseId
+                where operation.Id == id && link.IsPrimary && link.QuoteId == operation.SourceQuoteId &&
+                    link.QuoteOptionId != null && link.QuoteOptionId == operation.SourceQuoteOptionId
+                select new { caseId = operation.Id, caseVersion = operation.Version, link.QuoteId,
+                    optionId = link.QuoteOptionId, revision = link.SnapshotVersion,
+                    acceptedSnapshot = db.AcceptedQuoteSnapshots.AsNoTracking()
+                        .Where(item => item.CaseId == id && item.QuoteId == link.QuoteId &&
+                            item.AcceptedOptionId == link.QuoteOptionId && item.CommercialRevision == link.SnapshotVersion)
+                        .Select(item => item.SnapshotJson).FirstOrDefault() })
+                .Take(2).ToArrayAsync(ct);
+            if (bindings is not [var binding] || binding.revision < 1) return Results.NotFound();
+            if (binding.caseVersion != caseVersion) return Results.Conflict();
+            JsonElement? acceptedLines = null;
+            try
+            {
+                if (!string.IsNullOrWhiteSpace(binding.acceptedSnapshot))
+                {
+                    using var document = JsonDocument.Parse(binding.acceptedSnapshot);
+                    if (document.RootElement.ValueKind == JsonValueKind.Object &&
+                        document.RootElement.TryGetProperty("costLines", out var lines) && lines.ValueKind == JsonValueKind.Array)
+                        acceptedLines = lines.Clone();
+                }
+            }
+            catch (JsonException) { /* Pricing can read its retained revision without acceptance evidence. */ }
+
+            http.Response.Headers.CacheControl = "no-store";
+            return Results.Ok(new { binding.caseId, binding.caseVersion, binding.QuoteId, binding.optionId,
+                binding.revision, acceptedLines });
+        });
+
         // Provisional read-only Origin cost contract. The legacy contract remains
         // until departmental allocations, historical access and the full v2 UI are ready.
         api.MapGet("/cases/{id:guid}/commercial/costs/v2", async (
