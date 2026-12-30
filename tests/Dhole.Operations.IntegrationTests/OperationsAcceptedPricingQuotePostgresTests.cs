@@ -1,3 +1,8 @@
+using CustomCodeFramework.Messaging.Inbox;
+using Dhole.Operations.Workers.Services;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.Logging.Abstractions;
+using StackExchange.Redis;
 using Dhole.Operations.Infrastructure;
 using System.Net;
 using System.Net.Http.Json;
@@ -31,6 +36,20 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         public Task<bool> IsEligibleAsync(Guid userId, CancellationToken ct) => Task.FromResult(true);
         public Task<OperationsAssignmentRecipient?> GetRecipientAsync(Guid userId, CancellationToken ct) =>
             Task.FromResult<OperationsAssignmentRecipient?>(new(null, canReview));
+    }
+
+    private sealed class FailFirstConfirmationSave : SaveChangesInterceptor
+    {
+        private int failed;
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData,
+            InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (eventData.Context!.ChangeTracker.Entries<InboxMessage>().Any(e =>
+                    e.State == EntityState.Added && e.Entity.EventName == "pricing.quote.linked.v1") &&
+                Interlocked.Exchange(ref failed, 1) == 0)
+                throw new DbUpdateConcurrencyException("Simulated concurrent Operations write before receipt commit.");
+            return ValueTask.FromResult(result);
+        }
     }
 
     private static OperationsDbContext Db(IConfiguration? configuration = null)
@@ -1090,8 +1109,10 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         var next = await OperationsCaseStore.ReadNextIdtraAsync(db, ct);
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
+        var firstSave = new FailFirstConfirmationSave();
         builder.Services.AddDbContext<OperationsDbContext>(options =>
-            options.UseNpgsql(Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES")));
+            options.UseNpgsql(Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES")).AddInterceptors(firstSave));
+        builder.Services.AddScoped<IOperationsCaseStore, OperationsCaseStore>();
         builder.Services.AddScoped<OperationsCaseAccess>();
         builder.Services.AddScoped<OperationsAssignedUserLabels>();
         builder.Services.AddScoped<OperationsOpeningCatalogValidator>();
@@ -1142,12 +1163,69 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
             payload["manualCaseId"] = item.Id;
             payload["quoteLinkRequestId"] = requestId;
             payload["historicalIdtra"] = item.Idtra;
-            payload["historicalIdtras"] = JsonSerializer.SerializeToNode(new[] { item.Idtra });
+            payload["historicalIdtras"] = JsonSerializer.SerializeToNode(new[] { "IDTRA999." + item.Idtra["IDTRA".Length..] });
             var accepted = input with { SourceEventId = Guid.NewGuid(), CommercialSnapshotJson = payload.ToJsonString() };
             await using var consumerDb = Db();
             var consumer = new OperationsCaseStore(consumerDb);
-            Assert.AreEqual(item.Id, (await consumer.CreateAcceptedQuoteAsync(accepted, ct)).Id);
-            if (retry) Assert.AreEqual(item.Id, (await consumer.CreateAcceptedQuoteAsync(accepted, ct)).Id);
+            var redisPort = Environment.GetEnvironmentVariable("DHOLE_TEST_REDIS_PORT");
+            if (retry && count == 3 && !string.IsNullOrWhiteSpace(redisPort))
+            {
+                using var redis = await ConnectionMultiplexer.ConnectAsync($"127.0.0.1:{redisPort}");
+                var stream = "dhole.test.quote." + requestId.ToString("N");
+                var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["Redis:PricingAcceptance:StreamName"] = stream, ["Redis:PricingAcceptance:ConsumerGroup"] = "test"
+                }).Build();
+                var services = app.Services;
+                OperationsPricingAcceptanceInboxWorker Worker() => new(services.GetRequiredService<IServiceScopeFactory>(),
+                    services.GetRequiredService<IHttpClientFactory>(), redis, config,
+                    NullLogger<OperationsPricingAcceptanceInboxWorker>.Instance);
+                var redisDb = redis.GetDatabase();
+                var entry = await redisDb.StreamAddAsync(stream, [
+                    new("message_type", "pricing.quote.linked.v1"), new("payload_json", accepted.CommercialSnapshotJson),
+                    new("header:source_service", "DholePricingService"), new("header:event_id", accepted.SourceEventId.ToString())
+                ]);
+                var incompatible = Guid.NewGuid();
+                payload["manualCaseId"] = cases[1].Id;
+                await redisDb.StreamAddAsync(stream, [
+                    new("message_type", "pricing.quote.linked.v1"), new("payload_json", payload.ToJsonString()),
+                    new("header:source_service", "DholePricingService"), new("header:event_id", incompatible.ToString())
+                ]);
+                payload["manualCaseId"] = item.Id;
+                async Task WaitUntilAsync(Func<Task<bool>> ready)
+                {
+                    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(35));
+                    while (!await ready()) await Task.Delay(100, timeout.Token);
+                }
+                using (var worker = Worker())
+                {
+                    await worker.StartAsync(ct);
+                    await WaitUntilAsync(async () => await redisDb.HashExistsAsync(stream + ":test:retry", entry + ":next") &&
+                        await redisDb.StreamLengthAsync(stream + ":test:quarantine") == 1);
+                    await worker.StopAsync(ct);
+                }
+                Assert.IsFalse(await db.InboxMessages.AnyAsync(x =>
+                    x.EventId == accepted.SourceEventId || x.EventId == incompatible, ct));
+                Assert.AreEqual("PENDING_ACCEPTED_LINK", await db.CaseQuoteLinks.Where(l => l.Id == requestId)
+                    .Select(l => l.Status).SingleAsync(ct));
+                using var restarted = Worker();
+                await restarted.StartAsync(ct);
+                await WaitUntilAsync(async () => await db.InboxMessages.AnyAsync(x => x.EventId == accepted.SourceEventId, ct) &&
+                    (await redisDb.StreamPendingAsync(stream, "test")).PendingMessageCount == 0);
+                await restarted.StopAsync(ct);
+                await redisDb.KeyDeleteAsync([stream, stream + ":test:retry", stream + ":test:quarantine"]);
+            }
+            else
+                Assert.AreEqual(item.Id, (await consumer.CreateAcceptedQuoteAsync(accepted, ct)).Id);
+            if (retry)
+            {
+                var version = await db.Cases.Where(c => c.Id == item.Id).Select(c => c.Version).SingleAsync(ct);
+                Assert.AreEqual(item.Id, (await consumer.CreateAcceptedQuoteAsync(accepted, ct)).Id);
+                payload["commercialRevision"] = input.CommercialRevision - 1;
+                await consumer.CreateAcceptedQuoteAsync(accepted with { SourceEventId = Guid.NewGuid(),
+                    CommercialRevision = input.CommercialRevision - 1, CommercialSnapshotJson = payload.ToJsonString() }, ct);
+                Assert.AreEqual(version, await db.Cases.Where(c => c.Id == item.Id).Select(c => c.Version).SingleAsync(ct));
+            }
         }
 
         var alternate = await client.GetFromJsonAsync<JsonElement>(path + "&q=" + cases[1].Idtra, ct);
@@ -1156,9 +1234,32 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         var pending = await client.GetFromJsonAsync<JsonElement>(path + "&currentOnly=true&manage=true", ct);
         Assert.IsTrue(pending[0].GetProperty("linkPending").GetBoolean());
         Assert.IsFalse(pending[0].GetProperty("confirmed").GetBoolean());
-        await Confirm(first, firstRequest, retry: true);
+        var pendingPath = $"/api/operations/cases/{first.Id}/quote-links";
+        for (var attempt = 0; attempt < 2; attempt++)
+        using (var replay = await client.PostAsJsonAsync(pendingPath,
+            new { rateId = input.AcceptedOptionId, expectedVersion = 2, reconcile = true }, ct))
+        {
+            Assert.AreEqual(HttpStatusCode.Accepted, replay.StatusCode);
+            Assert.AreEqual(firstRequest, (await replay.Content.ReadFromJsonAsync<JsonElement>(ct)).GetProperty("requestId").GetGuid());
+        }
+        Assert.AreEqual(1, await db.OutboxMessages.CountAsync(o => o.CorrelationId != null &&
+            o.CorrelationId.StartsWith($"operations-quote-replay:{firstRequest:N}:manual:"), ct));
+        if (count == 3)
+        {
+            await db.CaseQuoteLinks.Where(l => l.Id == firstRequest)
+                .ExecuteUpdateAsync(set => set.SetProperty(l => l.LinkedAtUtc, DateTimeOffset.UtcNow.AddMinutes(-10)), ct);
+            using var worker = new OperationsHistoricalQuoteBindingWorker(app.Services.GetRequiredService<IServiceScopeFactory>(),
+                new ConfigurationBuilder().Build(), NullLogger<OperationsHistoricalQuoteBindingWorker>.Instance);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            var replayKey = $"operations-quote-replay:{firstRequest:N}:auto";
+            await worker.StartAsync(ct);
+            while (!await db.OutboxMessages.AnyAsync(o => o.CorrelationId == replayKey, timeout.Token))
+                await Task.Delay(100, timeout.Token);
+            await worker.StopAsync(ct);
+        }
         var others = await Task.WhenAll(cases.Skip(1).Select((item, index) => RequestLink(item, fromPricing: index == 0)));
         await Task.WhenAll(cases.Skip(1).Select((item, index) => Confirm(item, others[index])));
+        await Confirm(first, firstRequest, retry: true);
         var confirmed = await client.GetFromJsonAsync<JsonElement>(path + "&currentOnly=true&manage=true", ct);
         Assert.AreEqual(count, confirmed.GetArrayLength());
         Console.WriteLine($"GET {path}&currentOnly=true&manage=true HTTP 200, confirmed: {confirmed.GetArrayLength()}");
