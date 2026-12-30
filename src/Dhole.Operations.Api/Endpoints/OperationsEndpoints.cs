@@ -371,9 +371,8 @@ public static class OperationsEndpoints
                 opening = permitted.ToJsonString();
             }
             var updatedAtUtc = await OperationsCaseLastUpdate.ReadAsync(db, id, result.UpdatedAtUtc, ct);
-            var canManageUrgency = !documentOnly && result.Status is not ("CANCELLED" or "COMPLETED") &&
-                OperationsCaseAccess.CanManageUrgency(http.User) &&
-                await access.ResolveCompanyIdAsync(http.User, ct) == result.CompanyId;
+            var canManageUrgency = result.Status != "CANCELLED" && OperationsCaseAccess.CanManageUrgency(http.User) &&
+                OperationsCaseAccess.MatchesUrgencyCompany(http.User, result.CompanyId);
             var statusFacet = documentOnly ? null : await OperationsCaseListFilters.Project(db.Cases.AsNoTracking().Where(c=>c.Id==id),db).SingleOrDefaultAsync(ct);
             var operationForFinance = documentOnly ? null : await db.Cases.AsNoTracking().SingleAsync(c=>c.Id==id,ct);
             var financeEdit = operationForFinance is not null && await OperationsClosureEndpoints.MayApprove(http,db,operationForFinance,"FINANCIAL",ct);
@@ -459,12 +458,12 @@ public static class OperationsEndpoints
             if (request.IsUrgent is not { } urgent || request.ExpectedVersion < 1)
                 return Results.BadRequest(new { code = "OPERATIONS_CASE_URGENCY_INVALID" });
 
-            var company = await access.ResolveCompanyIdAsync(http.User, ct);
-            if (company is null) return Results.Forbid();
-            var operation = await access.FilterVisibleCases(db.Cases.Where(c => c.Id == id && c.CompanyId == company),
-                http.User, company).SingleOrDefaultAsync(ct);
-            if (operation is null) return Results.NotFound();
-            if (operation.Status is "CANCELLED" or "COMPLETED")
+            if (!await access.CanReadCaseNavigationAsync(id, http.User, "dhole.operations.cases.view-detail", ct))
+                return Results.NotFound();
+            var operation = await db.Cases.SingleOrDefaultAsync(c => c.Id == id, ct);
+            if (operation is null || !OperationsCaseAccess.MatchesUrgencyCompany(http.User, operation.CompanyId))
+                return Results.NotFound();
+            if (operation.Status == "CANCELLED")
                 return Results.Conflict(new { code = "OPERATIONS_CASE_URGENCY_INACTIVE" });
             if (operation.IsUrgent == urgent)
                 return Results.Ok(new { operation.IsUrgent, operation.Version });
@@ -652,9 +651,9 @@ public static class OperationsEndpoints
             if (cargoReadyTo.HasValue)
                 query = query.Where(c => scheduleDates.Any(d => d.CaseId == c.Id && d.CargoReady <= cargoReadyTo));
             if (urgency == "urgent")
-                query = query.Where(c => c.IsUrgent && c.Status != "CANCELLED" && c.Status != "COMPLETED");
+                query = query.Where(c => c.IsUrgent);
             else if (urgency == "normal")
-                query = query.Where(c => !c.IsUrgent || c.Status == "CANCELLED" || c.Status == "COMPLETED");
+                query = query.Where(c => !c.IsUrgent);
 
             var total = await query.CountAsync(ct);
             var openDates = OperationsOpenTransitDate.Project(db);

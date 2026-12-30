@@ -130,10 +130,15 @@ public sealed class OperationsUrgencyHttpPostgresTests
         Assert.Contains(hub.Id, all);
         Assert.DoesNotContain(hidden.Id, all);
         CollectionAssert.AreEqual(new[] { late.Id }, Ids(await List("cargoReadyFrom=2026-01-01&cargoReadyTo=2026-12-31")));
-        CollectionAssert.AreEqual(new[] { finance.Id }, Ids(await List("urgency=urgent")));
+        CollectionAssert.AreEqual(new[] { finance.Id, cancelled.Id }, Ids(await List("urgency=urgent")));
         Assert.AreEqual(finance.Id, Ids(await List("createdSort=asc"))[0]);
 
         Assert.AreEqual(HttpStatusCode.NotFound, await Set(hidden.Id, false, hidden.Version));
+        using (var detail = await client.GetAsync($"/api/operations/cases/{cancelled.Id}"))
+        {
+            Assert.AreEqual(HttpStatusCode.OK, detail.StatusCode);
+            Assert.IsFalse((await detail.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("canManageUrgency").GetBoolean());
+        }
         Assert.AreEqual(HttpStatusCode.Conflict, await Set(cancelled.Id, false, cancelled.Version));
         client.DefaultRequestHeaders.Remove("Test-Urgency");
         Assert.AreEqual(HttpStatusCode.Forbidden, await Set(aperture.Id, true, aperture.Version));
@@ -155,7 +160,7 @@ public sealed class OperationsUrgencyHttpPostgresTests
 
         Assert.AreEqual(HttpStatusCode.OK, await Set(aperture.Id, true, aperture.Version));
         Assert.AreEqual(HttpStatusCode.OK, await Set(aperture.Id, true, aperture.Version));
-        CollectionAssert.AreEqual(new[] { aperture.Id, finance.Id }, Ids(await List("urgency=urgent")));
+        CollectionAssert.AreEqual(new[] { aperture.Id, finance.Id, cancelled.Id }, Ids(await List("urgency=urgent")));
         Assert.AreEqual(1, await seed.CaseAuditEntries.CountAsync(e => e.CaseId == aperture.Id && e.ActionCode == "operations.case.urgency.changed"));
         Assert.IsTrue(await seed.Cases.Where(c => c.Id == aperture.Id).Select(c => c.IsUrgent).SingleAsync());
         Assert.AreEqual(HttpStatusCode.Conflict, await Set(aperture.Id, false, aperture.Version));

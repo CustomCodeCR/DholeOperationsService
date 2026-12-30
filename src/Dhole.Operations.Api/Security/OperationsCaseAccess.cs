@@ -67,6 +67,9 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
         HasOperationsCaseManagementRole(user) &&
         !user.Claims.Any(c => c.Type is "impersonator_id" or "impersonator_user_id" or "impersonation");
 
+    public static bool MatchesUrgencyCompany(ClaimsPrincipal user, Guid caseCompanyId) =>
+        CompanyId(user) is not { } company || company == Guid.Empty || company == caseCompanyId;
+
     private static bool HasOperationsCaseManagementRole(ClaimsPrincipal user) =>
         IsSystemAdministrator(user) || user.Claims.Where(c => c.Type is ClaimTypes.Role or "role" or "roles")
             .SelectMany(c => c.Value.Split([',', ';'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
