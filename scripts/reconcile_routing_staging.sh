@@ -14,6 +14,9 @@ case "$release" in
   DH-20261227-OPERATIONS-RECONCILIATION-7468)
     destination_only=1
     target_case=edb8ea1b-0833-45f0-9355-ff3bacca418b ;;
+  DH-20261230-OPERATIONS-ROUTE-CORRECTION-74743)
+    [[ "$mode" == diagnose ]] || exit 0
+    destination_only=0 ;;
   *) exit 0 ;;
 esac
 mapfile -t workers < <(docker ps -q --filter 'label=com.docker.compose.project=dhole-staging' --filter 'label=com.docker.compose.service=operations-workers')

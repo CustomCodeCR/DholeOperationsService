@@ -1,3 +1,7 @@
+## [1.45.37] - 2026-12-30
+
+- Rectifica el POL después del zarpe y recupera la secuencia multi-HUB con el itinerario verificado.
+
 ## [1.45.36] - 2026-12-30
 
 - Permite guardar planificación de Origen con advertencias de ruta y conserva la ejecución al recuperar el destino regional.
