@@ -37,17 +37,25 @@ public sealed class OperationsAccountIdentityClient(HttpClient http, IConfigurat
             try
             {
                 using var response = await http.SendAsync(request, ct);
-                if (response.StatusCode == HttpStatusCode.NotFound)
-                    return new(Guid.Empty, [], null, "CRM_ACCOUNT_NOT_FOUND");
-                if (response.StatusCode == HttpStatusCode.Conflict)
-                    return new(Guid.Empty, [], null, "CRM_ACCOUNT_IDENTITY_AMBIGUOUS");
+                var failure = response.StatusCode switch
+                {
+                    HttpStatusCode.NotFound => "CRM_ACCOUNT_NOT_FOUND",
+                    HttpStatusCode.Conflict => "CRM_ACCOUNT_IDENTITY_AMBIGUOUS",
+                    _ => null
+                };
+                if (failure is not null &&
+                    (await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken: ct)) is
+                        { ValueKind: JsonValueKind.Object } error &&
+                    error.TryGetProperty("code", out var code) && code.ValueKind == JsonValueKind.String &&
+                    code.GetString() == failure)
+                    return new(Guid.Empty, [], null, failure);
                 if (response.IsSuccessStatusCode &&
                     await response.Content.ReadFromJsonAsync<Resolution>(cancellationToken: ct) is { } result &&
                     result.AccountId != Guid.Empty && result.Aliases is not null)
                     return result;
             }
             catch (Exception ex) when (!ct.IsCancellationRequested &&
-                ex is HttpRequestException or OperationCanceledException or JsonException) { }
+                ex is HttpRequestException or OperationCanceledException or JsonException or NotSupportedException) { }
         }
         return new(Guid.Empty, [], null, "CRM_IDENTITY_UNAVAILABLE");
     }

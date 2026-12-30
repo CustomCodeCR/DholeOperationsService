@@ -302,7 +302,8 @@ public static class OperationsCommercialReviewEndpoints
                 db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.quote-link.requested.v1",
                     JsonSerializer.Serialize(new { requestId = individualLink.Id, caseId, operation.AccountId, operation.CompanyId,
                         rateId = input.RateId, requestedBy = actor.Value, operation.Idtra, ModalityCode = OperationsPricingIdtraMode.ForCase(operation),
-                        existingIdtras = Array.Empty<string>(), individual = true, unlink = input.Unlink, reconcile = input.Reconcile })));
+                        existingIdtras = Array.Empty<string>(), individual = true, unlink = input.Unlink, reconcile = input.Reconcile,
+                        traceId = Activity.Current?.TraceId.ToString() ?? http.TraceIdentifier })));
                 db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
                     JsonSerializer.Serialize(new { caseId, version = operation.Version })));
                 try { await db.SaveChangesAsync(ct); }

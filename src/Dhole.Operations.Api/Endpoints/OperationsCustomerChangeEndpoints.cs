@@ -73,6 +73,8 @@ internal static class OperationsCustomerChangeEndpoints
             http.User, ct, reason: command.Reason.Trim());
         db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.customer.changed.v1",
             JsonSerializer.Serialize(new { caseId = id, version = operation.Version }), correlation));
+        db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
+            JsonSerializer.Serialize(new { caseId = id, version = operation.Version }), correlation));
         try { await db.SaveChangesAsync(ct); await tx.CommitAsync(ct); }
         catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" }); }
         return Results.Ok(new { operation.Id, operation.AccountId, identity.AccountName, identity.DivisionId,
