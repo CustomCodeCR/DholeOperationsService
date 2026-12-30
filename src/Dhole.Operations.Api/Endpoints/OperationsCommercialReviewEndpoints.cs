@@ -100,8 +100,8 @@ public static class OperationsCommercialReviewEndpoints
                         (l.Status == "UNLINKED_INDIVIDUAL" || l.Status == "UNLINKED_OPERATIONAL" || l.Status == "REPLACED_OPERATIONAL"), ct)
                         ? "IDTRA_PREVIOUSLY_UNLINKED" :
                     await db.CaseQuoteLinks.AnyAsync(l => l.CaseId == match.Id &&
-                        (l.Status == "PENDING_ACCEPTED_LINK" || l.Status == "PENDING_INDIVIDUAL_UNLINK" || l.Status == "PENDING_REPLACEMENT" ||
-                            l.Status == "PENDING_LINK" && l.QuoteOptionId != rateId ||
+                        (l.Status == "PENDING_INDIVIDUAL_UNLINK" || l.Status == "PENDING_REPLACEMENT" ||
+                            (l.Status == "PENDING_LINK" || l.Status == "PENDING_ACCEPTED_LINK") && l.QuoteOptionId != rateId ||
                             l.Status == "PENDING_OPERATIONAL" || l.Status == "PENDING_OPERATIONAL_UNLINK"), ct) ? "QUOTE_LINK_IN_PROGRESS" :
                     match.Status is "CANCELLED" or "COMPLETED" ||
                     await db.AcceptedQuoteSnapshots.AnyAsync(x => x.CaseId == match.Id && x.AcceptedOptionId != rateId, ct)
@@ -247,10 +247,24 @@ public static class OperationsCommercialReviewEndpoints
                 var outstanding = await db.CaseQuoteLinks.FirstOrDefaultAsync(l => l.CaseId == caseId &&
                     (l.Status == "PENDING_LINK" || l.Status == "PENDING_ACCEPTED_LINK" || l.Status == "PENDING_INDIVIDUAL_UNLINK" ||
                      l.Status == "PENDING_REPLACEMENT" || l.Status == "PENDING_OPERATIONAL" || l.Status == "PENDING_OPERATIONAL_UNLINK"), ct);
-                if (outstanding is not null && !(input.Reconcile && outstanding.Status == "PENDING_LINK" && outstanding.QuoteOptionId == input.RateId))
-                    return outstanding.QuoteOptionId == input.RateId && outstanding.Status == pendingStatus
-                        ? Results.Ok(new { requestId = outstanding.Id, status = outstanding.Status, duplicate = true })
-                        : Results.Conflict(new { code = "QUOTE_LINK_IN_PROGRESS" });
+                if (outstanding is not null)
+                {
+                    if (outstanding.QuoteOptionId != input.RateId ||
+                        outstanding.Status != pendingStatus && !(input.Reconcile && outstanding.Status == "PENDING_LINK"))
+                        return Results.Conflict(new { code = "QUOTE_LINK_IN_PROGRESS" });
+                    if (!input.Unlink)
+                    {
+                        if (operation.Status is "CANCELLED" or "COMPLETED" ||
+                            operation.SourceQuoteId.HasValue && operation.SourceQuoteOptionId != input.RateId)
+                            return Results.Conflict(new { code = "IDTRA_NOT_AVAILABLE" });
+                        var window = DateTimeOffset.UtcNow.ToUnixTimeSeconds() / 300;
+                        await OperationsQuoteBindingSnapshot.EnqueuePendingReplayAsync(db, outstanding, operation, $"manual:{window}", ct);
+                        await tx.CommitAsync(ct);
+                        return Results.Accepted($"/api/operations/cases/{caseId}/workspace",
+                            new { requestId = outstanding.Id, status = outstanding.Status, duplicate = true });
+                    }
+                    return Results.Ok(new { requestId = outstanding.Id, status = outstanding.Status, duplicate = true });
+                }
                 if (await db.CaseQuoteLinks.AnyAsync(l => l.Case.CompanyId == operation.CompanyId && l.QuoteOptionId == input.RateId &&
                     (l.Status == "PENDING_REPLACEMENT" || l.Status == "PENDING_OPERATIONAL" || l.Status == "PENDING_OPERATIONAL_UNLINK"), ct))
                     return Results.Conflict(new { code = "QUOTE_LINK_IN_PROGRESS" });
@@ -289,7 +303,6 @@ public static class OperationsCommercialReviewEndpoints
 
                 if (operation.Version != input.ExpectedVersion)
                     return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" });
-                if (outstanding is not null) outstanding.Status = "REPLACED";
                 var individualLink = new OperationsCaseQuoteLink {
                     CaseId = caseId, QuoteId = operation.SourceQuoteId ?? input.RateId, QuoteOptionId = input.RateId,
                     LinkedBy = actor.Value, Status = pendingStatus
