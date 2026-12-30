@@ -460,31 +460,29 @@ public static class OperationsEndpoints
 
             if (!await access.CanReadCaseNavigationAsync(id, http.User, "dhole.operations.cases.view-detail", ct))
                 return Results.NotFound();
-            var operation = await db.Cases.SingleOrDefaultAsync(c => c.Id == id, ct);
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
+            var cases = await db.Cases.FromSqlInterpolated($"SELECT * FROM operations.operations_cases WHERE id = {id} FOR UPDATE").ToListAsync(ct);
+            var operation = cases.SingleOrDefault();
             if (operation is null || !OperationsCaseAccess.MatchesUrgencyCompany(http.User, operation.CompanyId))
                 return Results.NotFound();
             if (operation.Status == "CANCELLED")
                 return Results.Conflict(new { code = "OPERATIONS_CASE_URGENCY_INACTIVE" });
             if (operation.IsUrgent == urgent)
                 return Results.Ok(new { operation.IsUrgent, operation.Version });
-            if (operation.Version != request.ExpectedVersion)
-                return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT", currentVersion = operation.Version });
+
+            // This command sets a single flag against the latest locked revision.
 
             var before = new { operation.IsUrgent, operation.Version };
             operation.IsUrgent = urgent;
             operation.Version++;
-            operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
             OperationsAuditWriter.Case(db, id, null, OperationsCaseAccess.UserId(http.User)!.Value,
                 "operations.case.urgency.changed", before,
                 new { operation.IsUrgent, operation.Version, operation.Idtra, operation.CompanyId,
                     correlationId = http.TraceIdentifier, impersonatorId = http.User.FindFirst("impersonator_user_id")?.Value });
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
                 System.Text.Json.JsonSerializer.Serialize(new { caseId = id, version = operation.Version }), http.TraceIdentifier));
-            try { await db.SaveChangesAsync(ct); }
-            catch (DbUpdateConcurrencyException)
-            {
-                return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" });
-            }
+            await db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
             return Results.Ok(new { operation.IsUrgent, operation.Version });
         });
 

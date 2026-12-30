@@ -1,3 +1,7 @@
+## [1.45.31] - 2026-12-29
+
+- Gestiona la prioridad por rol, serializa su escritura y la proyecta en el dashboard y la cola de Aperturas.
+
 ## [1.45.30] - 2026-12-29
 
 - Aplica la urgencia a expedientes accesibles por navegación, con permiso explícito y auditoría.

@@ -268,10 +268,10 @@ public static class OperationsTeamValidationEndpoints
             var size = Math.Clamp(pageSize ?? 25, 1, 100);
             return Results.Ok(new {
                 page = n, pageSize = size, total = await query.CountAsync(ct),
-                items = await query.OrderByDescending(c => c.CreatedAtUtc).ThenBy(c => c.Id)
+                items = await query.OrderByDescending(c => c.IsUrgent).ThenByDescending(c => c.CreatedAtUtc).ThenBy(c => c.Id)
                     .Skip((n - 1) * size).Take(size).Select(c => new {
                         c.Id, c.Idtra, c.CompanyId, c.AccountId, c.ModalityCode,
-                        c.Status, c.Priority, c.ApertureType, c.SourceQuoteId, c.SourceQuoteOptionId,
+                        c.Status, c.Priority, c.IsUrgent, c.ApertureType, c.SourceQuoteId, c.SourceQuoteOptionId,
                         c.CreatedAtUtc,
                         Validators = db.ApertureValidations.Where(v => v.CaseStage.CaseId == c.Id)
                             .OrderBy(v => v.Slot)
