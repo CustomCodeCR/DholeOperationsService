@@ -1,3 +1,7 @@
+## [1.45.32] - 2026-12-29
+
+- Cubre regresiones PostgreSQL de vínculos individuales múltiples, conciliación y conservación de Booking listo.
+
 ## [1.45.31] - 2026-12-29
 
 - Gestiona la prioridad por rol, serializa su escritura y la proyecta en el dashboard y la cola de Aperturas.

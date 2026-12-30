@@ -1048,6 +1048,7 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
     }
 
     [TestMethod]
+    [DataRow(3)]
     [DataRow(10)]
     [DataRow(31)]
     public async Task AcceptedQuoteIndividualLinksPersistAndPublishWithoutChangingSiblings(int count)
@@ -1063,6 +1064,11 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
             cases.Add(await store.CreateManualAsync(new CreateManualCaseCommand(input.CompanyId,
                 input.AccountId, input.ExecutiveUserId, "FCL", 1, 1m, input.ActorUserId, "CN", "CR",
                 "{\"cargoDescription\":\"Manual preserved\"}"), ct));
+        db.OriginProgress.Add(new Dhole.Operations.Domain.Models.OperationsOriginProgress
+        {
+            CaseStageId = cases[0].InitialStageId, StatusCode = "BOOKING_READY"
+        });
+        await db.SaveChangesAsync(ct);
         var next = await OperationsCaseStore.ReadNextIdtraAsync(db, ct);
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
@@ -1097,12 +1103,14 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
             "&verify=true&q=" + number, ct);
         Assert.AreEqual("QUOTE_CUSTOMER_MISMATCH", customer.GetProperty("state").GetString());
 
-        async Task<Guid> RequestLink(CaseCreatedResult item)
+        async Task<Guid> RequestLink(CaseCreatedResult item, bool fromPricing = false)
         {
             using var response = await client.PostAsJsonAsync($"/api/operations/cases/{item.Id}/quote-links",
-                new { rateId = input.AcceptedOptionId, expectedVersion = 1 }, ct);
+                new { rateId = input.AcceptedOptionId, expectedVersion = 1, individual = fromPricing, reconcile = fromPricing }, ct);
             Assert.AreEqual(HttpStatusCode.Accepted, response.StatusCode, await response.Content.ReadAsStringAsync(ct));
-            return (await response.Content.ReadFromJsonAsync<JsonElement>(ct)).GetProperty("requestId").GetGuid();
+            var result = await response.Content.ReadFromJsonAsync<JsonElement>(ct);
+            Console.WriteLine($"POST /api/operations/cases/{item.Id}/quote-links HTTP 202: {result.GetRawText()}");
+            return result.GetProperty("requestId").GetGuid();
         }
 
         async Task Confirm(CaseCreatedResult item, Guid requestId, bool retry = false)
@@ -1124,17 +1132,21 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         Assert.IsTrue(pending[0].GetProperty("linkPending").GetBoolean());
         Assert.IsFalse(pending[0].GetProperty("confirmed").GetBoolean());
         await Confirm(first, firstRequest, retry: true);
-        var others = await Task.WhenAll(cases.Skip(1).Select(RequestLink));
+        var others = await Task.WhenAll(cases.Skip(1).Select((item, index) => RequestLink(item, fromPricing: index == 0)));
         for (var i = 1; i < cases.Count; i++) await Confirm(cases[i], others[i - 1]);
         var confirmed = await client.GetFromJsonAsync<JsonElement>(path + "&currentOnly=true&manage=true", ct);
         Assert.AreEqual(count, confirmed.GetArrayLength());
+        Console.WriteLine($"GET {path}&currentOnly=true&manage=true HTTP 200, confirmed: {confirmed.GetArrayLength()}");
         Assert.IsTrue(confirmed.EnumerateArray().All(row => row.GetProperty("confirmed").GetBoolean()));
         var rows = await db.Cases.AsNoTracking().Where(c => c.SourceQuoteId == input.QuoteId).ToArrayAsync(ct);
         Assert.HasCount(count, rows);
         Assert.IsTrue(rows.All(c => c.ApertureType == "MANUAL" && c.Status == "DRAFT" && c.OpeningDataJson.Contains("Manual preserved")));
         Assert.AreEqual(count, await db.AcceptedQuoteSnapshots.CountAsync(s => s.QuoteId == input.QuoteId, ct));
-        var version = rows.Single(c => c.Id == first.Id).Version;
-        var linkPath = $"/api/operations/cases/{first.Id}/quote-links";
+        Assert.AreEqual("BOOKING_READY", await db.OriginProgress.AsNoTracking()
+            .Where(progress => progress.CaseStageId == first.InitialStageId).Select(progress => progress.StatusCode).SingleAsync(ct));
+        var removed = cases[1];
+        var version = rows.Single(c => c.Id == removed.Id).Version;
+        var linkPath = $"/api/operations/cases/{removed.Id}/quote-links";
         using var conflict = await client.PostAsJsonAsync(linkPath, new { rateId = Guid.NewGuid(), expectedVersion = version }, ct);
         Assert.AreEqual(HttpStatusCode.Conflict, conflict.StatusCode);
         using var unlink = await client.PostAsJsonAsync(linkPath,
@@ -1152,6 +1164,9 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
             await db.SaveChangesAsync(ct);
             await tx.CommitAsync(ct);
         }
+        var reloaded = await client.GetFromJsonAsync<JsonElement>(path + "&currentOnly=true&manage=true", ct);
+        CollectionAssert.AreEquivalent(cases.Where(item => item.Id != removed.Id).Select(item => item.Id).ToArray(),
+            reloaded.EnumerateArray().Where(row => row.GetProperty("confirmed").GetBoolean()).Select(row => row.GetProperty("id").GetGuid()).ToArray());
         Assert.AreEqual(count - 1, await db.Cases.CountAsync(c => c.SourceQuoteId == input.QuoteId, ct));
         Assert.AreEqual(count, await db.AcceptedQuoteSnapshots.CountAsync(s => s.QuoteId == input.QuoteId, ct));
         Assert.AreEqual(next, await OperationsCaseStore.ReadNextIdtraAsync(db, ct));
