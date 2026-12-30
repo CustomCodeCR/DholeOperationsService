@@ -118,6 +118,9 @@ public static class OperationsRoutingExecutionStore
             stage.Department == OperationsItineraryPolicy.DestinationDepartment(stage.Country) &&
             plan.Segments.Any(s => s.Provisional && s.ToLocationId == stage.LocationId))
             return null; // Pending onward planning already has local destination ownership.
+        if (stage.Kind is ("HUB" or "DESTINATION") && stage.Department == "COORDINACION_ORIGEN" &&
+            stage.TeamName == OperationsOriginRouting.CentralAmericaTeam && plan.Stages.Any(s => s.Kind == "HUB" && s.LocationRole == "POE"))
+            return (stage.Department, OperationsOriginRouting.CentralAmericaTeam);
         var leg = stage.LegId is Guid legId ? plan.Segments.FirstOrDefault(l => l.Id == legId) : null;
         if (stage.Kind == "ORIGIN") leg = plan.Segments.FirstOrDefault(l => l.FromLocationId == stage.LocationId);
         var from = leg?.FromCountry ?? operation.OriginCountryCode;

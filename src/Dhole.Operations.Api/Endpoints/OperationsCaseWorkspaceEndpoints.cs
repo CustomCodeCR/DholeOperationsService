@@ -1049,7 +1049,7 @@ public static class OperationsCaseWorkspaceEndpoints
             if (operation.Status is "CANCELLED" or "COMPLETED" or "CLOSED") return Results.Forbid();
             var dynamicStage = stage is OperationsRoutingExecutionStage;
             if (dynamicStage && (input.AssignmentStageId.HasValue || input.OriginTeamId.HasValue ||
-                input.OriginUserId.HasValue || input.RouteCorrectionReason is not null)) return Results.Forbid();
+                input.OriginUserId.HasValue)) return Results.Forbid();
             // A persisted handoff is authoritative even if a legacy stage has
             // an inconsistent status. Do not rely on client flags or general
             // case-edit permission to rewrite transferred Origin information.
@@ -1069,15 +1069,16 @@ public static class OperationsCaseWorkspaceEndpoints
             // never fall through to the legacy general replan/unlink logic.
             if (input.RouteCorrectionReason is not null)
             {
-                if (!input.GeneralEdit || !OperationsCaseAccess.HasTransferredOriginCorrectionRole(http.User))
+                if (input.GeneralEdit && !OperationsCaseAccess.HasTransferredOriginCorrectionRole(http.User))
                     return Results.Forbid();
                 if (input.Route is not { Count: 1 } || !input.Route.TryGetValue("pol", out var correctedPol) || correctedPol is null ||
                     input != new UpdateOriginPlanningRequest(input.ExpectedVersion, null, null, null,
-                        Route: input.Route, GeneralEdit: true, RouteCorrectionReason: input.RouteCorrectionReason))
+                        Route: input.Route, GeneralEdit: input.GeneralEdit, RouteCorrectionReason: input.RouteCorrectionReason))
                     return Results.BadRequest(new { code = "OPERATIONS_POL_CORRECTION_INVALID" });
-                var correctionOpening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
-                var correctionTransport = OperationsOriginTransport.Terminal(OperationsOriginTransport.Normalize(
-                    correctionOpening["transportType"]?.ToString(), operation.ModalityCode));
+                var originalOpening = operation.OpeningDataJson;
+                var correctionOpening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(originalOpening));
+                var correctionMode = OperationsOriginTransport.Normalize(correctionOpening["transportType"]?.ToString(), operation.ModalityCode);
+                var correctionTransport = OperationsOriginTransport.Terminal(correctionMode);
                 var verified = await catalog.ValidateOriginRouteAsync("pol", correctedPol, correctionTransport,
                     http.Request.Headers.Authorization.ToString(), ct);
                 if (verified.ErrorCode is not null) return Results.Json(new { code = verified.ErrorCode }, statusCode: verified.StatusCode);
@@ -1089,15 +1090,28 @@ public static class OperationsCaseWorkspaceEndpoints
                 if (error is not null) return Results.Conflict(new { code = error });
                 if (operation.Version == correctionVersion) return Results.Ok(new { operation.Id, operation.Version });
                 await OperationsDiscrepancyDecisions.RecordChangesAsync(db, operation, actor.Value, stage.DepartmentCode, stage.Id, stage.TeamId, http.User, ct);
+                string[] correctionWarnings = [];
                 try
                 {
                     await db.SaveChangesAsync(ct);
+                    if (dynamicStage)
+                    {
+                        var update = await OperationsOpeningRouting.ResolveAsync(db, itineraryCatalog, operation,
+                            http.Request.Headers.Authorization.ToString(), ct, previousOpening: originalOpening,
+                            previousTransport: correctionMode, preserveAcceptedScope: true);
+                        update = update with { Plan = update.Plan.ForPlanning() };
+                        correctionWarnings = update.Plan.OpeningWarnings;
+                        Guid? oldPol = Guid.TryParse(correctionOpening["polCatalogId"]?.ToString(), out var prior) ? prior : null;
+                        var routeError = await OperationsRoutingModification.ApplyAsync(db, operation, update, actor.Value,
+                            eligibility, ct, planning: true, polCorrection: oldPol is Guid previousPol ? (previousPol, correctedPol.Id) : null);
+                        if (routeError is not null) return Results.Conflict(new { code = routeError, update.Plan.ReviewReasons, field = "pol" });
+                    }
                     await OperationsChecklistSynchronizer.ReconcileAsync(db, id, ct);
                     await db.SaveChangesAsync(ct);
                     await tx.CommitAsync(ct);
                 }
                 catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT" }); }
-                return Results.Ok(new { operation.Id, operation.Version });
+                return Results.Ok(new { operation.Id, operation.Version, warnings = correctionWarnings });
             }
             var data = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
             var operationalPickupEdit = input.Incoterm is null && (input.PickupLocations.HasValue || input.PickupServiceId.HasValue);
@@ -1276,7 +1290,14 @@ public static class OperationsCaseWorkspaceEndpoints
                         hasArrival = TransitTracking.Read(tracking).LegacyArrivalAt.HasValue;
                     }
                     if (departed && originChanged || hasArrival)
-                        return Results.Conflict(new { code = "OPERATIONS_ORIGIN_ROUTE_ITINERARY_REVIEW_REQUIRED" });
+                    {
+                        var field = originChanged ? "pol" : input.Route!.First(x =>
+                            !string.Equals(x.Value?.Id.ToString("D"), data[x.Key + "CatalogId"]?.ToString(), StringComparison.OrdinalIgnoreCase)).Key;
+                        var legId = await db.ItineraryLegs.Where(l => l.CaseId == id && l.Status != "CANCELLED")
+                            .OrderBy(l => l.Sequence).Select(l => (Guid?)l.Id).FirstOrDefaultAsync(ct);
+                        return Results.Conflict(new { code = "OPERATIONS_ORIGIN_ROUTE_ITINERARY_REVIEW_REQUIRED",
+                            field, legId, correction = originChanged ? "POL_RECTIFICATION" : "ITINERARY_REVIEW" });
+                    }
                 }
                 var beforeRoute = data.DeepClone();
                 var transport = OperationsOriginTransport.Terminal(transportType);

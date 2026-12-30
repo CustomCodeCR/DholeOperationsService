@@ -73,8 +73,8 @@ public static class OperationsRoutingReconciliation
             .Select(t => t.Name).SingleOrDefaultAsync(ct);
         var before = new Owner(teamId, teamName, stage?.DepartmentCode, operatorId);
         var planned = await resolve(operation, ct);
-        if (missingInstancesOnly && operation.Status != "PENDING_VALIDATION")
-            planned = planned with { Plan = planned.Plan.ForInitialTransfer() };
+        if (operation.Status != "PENDING_VALIDATION" && (missingInstancesOnly || !apply))
+            planned = planned with { Plan = planned.Plan.ForPlanning() };
         var proposed = planned.Plan.Stages;
         var expectedStage = proposed.FirstOrDefault(p => stage is OperationsRoutingExecutionStage active &&
             p.Id == active.PlanStageId && p.Sequence == active.Sequence) ??
@@ -264,7 +264,7 @@ public static class OperationsRoutingReconciliation
         var finding = stage is not null && !teamMatches ? "EQUIPO_INCORRECTO" :
             !routeMatches || !expectedExecution ? "RUTA_INCOMPLETA" :
             route!.State == "ACTIVE" && !operatorMatches ? "OPERATIVO_INCORRECTO" : "CORRECTO";
-        if (finding == "CORRECTO") return Result(finding, finding, []);
+        if (finding == "CORRECTO") return Result(finding, finding, planned.Plan.OpeningWarnings);
 
         var preserveOperator = operatorMatches ? operatorId : null;
         if (preserveOperator.HasValue) expected = expected with { OperatorId = preserveOperator };
