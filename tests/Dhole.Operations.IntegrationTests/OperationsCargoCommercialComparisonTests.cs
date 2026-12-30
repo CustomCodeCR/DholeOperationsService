@@ -32,7 +32,9 @@ public sealed class OperationsCargoCommercialComparisonTests
             "kgPerCbm":500,"measurementOverrides":{"chargeableVolumeCbm":1.280}}}
             """ };
         if (!quoteHasManualMetadata)
-            snapshot.SnapshotJson = snapshot.SnapshotJson.Replace(""","measurementOverrides":{"chargeableVolumeCbm":1.280}""", "");
+            snapshot.SnapshotJson = snapshot.SnapshotJson.Replace("""
+                ,"measurementOverrides":{"chargeableVolumeCbm":1.280}
+                """, "").Replace("\"chargeableVolumeCbm\"", "\"chargeableQuantity\"");
         var result = OperationsQuoteComparison.Compare(operation, snapshot);
         var volume = result.Differences.Single(row => row.Field == "volumeValue").CargoVolumes;
         Assert.AreEqual(physical, volume!.PhysicalCbm);

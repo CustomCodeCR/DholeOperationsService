@@ -57,7 +57,7 @@ internal sealed class OperationsLclReviewRecoveryWorker(
         var previous = JsonSerializer.Deserialize<OperationsQuoteComparison.Row[]>(review.DifferencesJson, JsonSerializerOptions.Web) ?? [];
         var submittedVolume = previous.LastOrDefault(row => row.Field == "volumeValue" && row.Status == "CHANGED");
         if (submittedVolume is null) return;
-        var snapshot = await OperationsCostRevisionReference.LoadAsync(db, caseId, ct);
+        var snapshot = await OperationsCostRevisionReference.LoadAsync(db, caseId, ct, review.CommercialRevision);
         if (snapshot is null || snapshot.QuoteId != review.QuoteId || snapshot.AcceptedOptionId != review.AcceptedOptionId ||
             snapshot.CommercialRevision != review.CommercialRevision) return;
         var comparison = OperationsQuoteComparison.Compare(operation, snapshot);
