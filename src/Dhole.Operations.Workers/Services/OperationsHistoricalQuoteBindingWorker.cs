@@ -1,3 +1,4 @@
+using Dhole.Operations.Infrastructure;
 using System.Data;
 using Dhole.Operations.Persistence;
 using Dhole.Operations.Persistence.Cases;
@@ -41,38 +42,64 @@ public sealed class OperationsHistoricalQuoteBindingWorker(
                 var items = await (targeted ? query.AsQueryable() : query.Take(100)).ToArrayAsync(ct);
                 foreach (var group in items.GroupBy(i => i.rateId))
                 {
-                    if (group.Select(i => new { i.CompanyId, i.AccountId }).Distinct().Count() != 1)
+                    var item = group.First();
+                    if (group.Any(row => row.CompanyId != item.CompanyId) ||
+                        (!targeted && group.Any(row => row.AccountId != item.AccountId)))
                     {
                         logger.LogWarning("Ambiguous tenant/account for Operations rate {RateId}; skipped.", group.Key);
                         continue;
                     }
-                    var item = group.First();
-                    if (targeted && !apply)
+
+                    var accountId = item.AccountId;
+                    Guid[]? references = null;
+                    if (targeted)
                     {
-                        var confirmed = await source.Cases.AsNoTracking().Where(c => c.CompanyId == item.CompanyId &&
-                            c.AccountId == item.AccountId && c.SourceQuoteOptionId == item.rateId &&
-                            source.CaseQuoteLinks.Any(l => l.CaseId == c.Id && l.QuoteOptionId == item.rateId &&
-                                l.QuoteId == c.SourceQuoteId && l.IsPrimary && l.Status == "ACCEPTED"))
-                            .OrderBy(c => c.SequenceNumber).Select(c => c.Idtra).Take(31).ToArrayAsync(ct);
-                        var pending = await source.CaseQuoteLinks.AsNoTracking().AnyAsync(l =>
-                            l.QuoteOptionId == item.rateId && l.Case.CompanyId == item.CompanyId &&
-                            (l.Status == "PENDING_LINK" || l.Status == "PENDING_REPLACEMENT" ||
-                             l.Status == "PENDING_OPERATIONAL" || l.Status == "PENDING_OPERATIONAL_UNLINK"), ct);
-                        logger.LogInformation("Dry-run Operations binding {RateId}: confirmed={Idtras}, pending={Pending}; no writes.",
-                            item.rateId, string.Join(", ", confirmed), pending);
-                        continue;
+                        var crm = scan.ServiceProvider.GetRequiredService<OperationsAccountIdentityClient>();
+                        var resolved = new List<OperationsAccountIdentityClient.Resolution>();
+                        foreach (var reference in group.Select(row => row.AccountId).Distinct())
+                        {
+                            var identity = await crm.ResolveAsync(reference, Guid.Empty, ct);
+                            resolved.Add(identity);
+                            logger.LogInformation("Historical QUO binding {RateId}: OperationsAccountId {OperationsAccountId}, canonical {AccountId}, resolution {Reason}",
+                                item.rateId, reference, identity.AccountId, identity.Reason ??
+                                    (reference == identity.AccountId ? "CRM_CANONICAL_MATCH" : "CRM_LEGACY_REFERENCE_VERIFIED"));
+                        }
+                        if (resolved.Any(identity => identity.Reason is not null))
+                            continue;
+                        if (resolved.Any(identity => identity.AccountId != resolved[0].AccountId))
+                        {
+                            logger.LogWarning("Historical QUO binding {RateId}: {Reason}", item.rateId, "QUOTE_CUSTOMER_MISMATCH");
+                            continue;
+                        }
+                        accountId = resolved[0].AccountId;
+                        references = resolved[0].References;
+                        if (!apply)
+                        {
+                            var confirmed = await source.Cases.AsNoTracking().Where(c => c.CompanyId == item.CompanyId &&
+                                c.SourceQuoteOptionId == item.rateId && source.CaseQuoteLinks.Any(l =>
+                                    l.CaseId == c.Id && l.QuoteOptionId == item.rateId &&
+                                    l.QuoteId == c.SourceQuoteId && l.IsPrimary && l.Status == "ACCEPTED"))
+                                .OrderBy(c => c.SequenceNumber).Select(c => c.Idtra).Take(31).ToArrayAsync(ct);
+                            logger.LogInformation("Dry-run Operations binding {RateId}: confirmed {Idtras}; no writes.",
+                                item.rateId, string.Join(", ", confirmed));
+                            continue;
+                        }
                     }
                     using var scope = scopes.CreateScope();
                     var db = scope.ServiceProvider.GetRequiredService<OperationsDbContext>();
                     await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
                     var optionKey = "accepted-quote-option:" + item.rateId.ToString("N");
                     await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({optionKey}, 0));", ct);
-                    var correlation = "operations-quote-binding:" + item.rateId.ToString("D") + (targeted ? ":replay-7121" : "");
+                    if (references is not null && await db.Cases.AsNoTracking().AnyAsync(c =>
+                        c.CompanyId == item.CompanyId && c.SourceQuoteOptionId == item.rateId &&
+                        !references.Contains(c.AccountId), ct))
+                        continue;
+                    var correlation = "operations-quote-binding:" + item.rateId.ToString("D") + (targeted ? ":crm-replay" : "");
                     if (!await db.OutboxMessages.AnyAsync(o => o.EventName == "operations.quote-binding.confirmed.v1" &&
                         o.CorrelationId == correlation, ct))
                     {
                         await OperationsQuoteBindingSnapshot.EnqueueAsync(db, item.rateId, item.CompanyId,
-                            item.AccountId, item.actorId, 1, false, ct, correlation);
+                            accountId, item.actorId, 1, false, ct, correlation, individual: targeted, accountReferences: references);
                         await db.SaveChangesAsync(ct);
                     }
                     await tx.CommitAsync(ct);

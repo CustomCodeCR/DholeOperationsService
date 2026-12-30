@@ -28,6 +28,7 @@ builder.WebHost.ConfigureKestrel(options =>
     options.Limits.MaxRequestHeadersTotalSize = 128 * 1024;
     options.Limits.Http2.MaxRequestHeaderFieldSize = 128 * 1024;
 });
+Dhole.Operations.Infrastructure.OperationsAccountIdentityClient.Register(builder.Services, builder.Configuration);
 builder.Services.AddGrpc();
 builder.Services.AddHttpClient("crm-operations-contacts", client =>
     client.Timeout = TimeSpan.FromSeconds(10));
