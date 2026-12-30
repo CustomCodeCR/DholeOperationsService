@@ -14,7 +14,7 @@ public static class OperationsOpeningRouting
         CancellationToken ct, bool draft = false, bool historical = false,
         Func<CancellationToken, string?[], Task<IReadOnlyDictionary<string, string>>>? resolveIncoterms = null,
         RoutingInput? proposed = null, OperationsItineraryLeg[]? visibleItinerary = null,
-        string? previousOpening = null, string? previousTransport = null, bool modifiedServices = false)
+        string? previousOpening = null, string? previousTransport = null, bool modifiedServices = false, bool preserveAcceptedScope = false)
     {
         OpeningRoutingPlan Pending(string reason) => new(new(operation.Id, operation.Version, [], [], [reason]), null, [], Guid.Empty);
         string? locationError = null;
@@ -222,6 +222,17 @@ public static class OperationsOpeningRouting
         RoutingScopePoint Verified(RoutingScopePoint point) => locations.TryGetValue(point.Id, out var location)
             ? point with { Country = location.CountryCode, Name = location.Label } : point;
         scope = scope with { Pol = Verified(scope.Pol), Poe = Verified(scope.Poe), Pod = scope.Pod is { } pod ? Verified(pod) : null };
+        // An equivalent POL correction retains accepted services when the remaining verified scope still matches.
+        bool Matches(RoutingScopePoint point, RoutingScopePoint acceptedPoint) =>
+            (locations.GetValueOrDefault(point.Id)?.CanonicalId ?? point.Id) ==
+            (locations.GetValueOrDefault(acceptedPoint.Id)?.CanonicalId ?? acceptedPoint.Id);
+        if (preserveAcceptedScope && !modifiedServices && accepted is not null &&
+            OperationsOriginRouting.Country(accepted.Pol.Country, null) == scope.Pol.Country &&
+            Matches(scope.Poe, accepted.Poe) && Matches(scope.Pod ?? scope.Poe, accepted.Pod ?? accepted.Poe) &&
+            scope.Incoterm == accepted.Incoterm && scope.OperationType.Equals(accepted.OperationType, StringComparison.OrdinalIgnoreCase) &&
+            scope.ShipmentMode == accepted.ShipmentMode && scope.TransportType == accepted.TransportType)
+            scope = scope with { Origin = scope.Origin || accepted.Origin, Destination = scope.Destination || accepted.Destination,
+                Pickup = scope.Pickup || accepted.Pickup, Delivery = scope.Delivery || accepted.Delivery, Inland = scope.Inland || accepted.Inland };
         var teams = await db.Teams.AsNoTracking().Where(t => t.CompanyId == operation.CompanyId && t.IsActive).ToArrayAsync(ct);
         var teamIds = teams.Select(t => t.Id).ToArray();
         var rules = await db.AssignmentRules.AsNoTracking().Where(r => teamIds.Contains(r.TeamId) && r.IsActive).ToArrayAsync(ct);

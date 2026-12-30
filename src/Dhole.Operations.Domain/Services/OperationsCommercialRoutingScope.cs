@@ -82,7 +82,8 @@ public static class OperationsCommercialRoutingScope
         var airConsolidation = transport == "AIR" && shipment == "LCL";
         if (airConsolidation) shipment = "AIR";
         if (transport == "MULTIMODAL") transport = OperationsOriginTransport.Normalize(null, shipment);
-        var terms = Regex.Matches((Text("incoterm") + " " + Text("incotermName")).ToUpperInvariant(),
+        var termText = string.Join(" ", new[] { Text("incoterm"), Text("incotermName") }.Where(value => !Guid.TryParse(value, out _)));
+        var terms = Regex.Matches(termText.ToUpperInvariant(),
             @"(?<![A-Z])(?:EXW|FCA|FAS|FOB|CFR|CIF|CPT|CIP|DAP|DPU|DDP)(?![A-Z])")
             .Select(m => m.Value).Distinct().ToArray();
         var term = terms.Length switch

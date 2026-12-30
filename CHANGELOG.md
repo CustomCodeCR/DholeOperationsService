@@ -1,3 +1,7 @@
+## [1.45.36] - 2026-12-30
+
+- Permite guardar planificación de Origen con advertencias de ruta y conserva la ejecución al recuperar el destino regional.
+
 ## [1.45.35] - 2026-12-30
 
 - Concilia evidencia LCL de solicitudes activas en la misma solicitud y conserva las decisiones comerciales.

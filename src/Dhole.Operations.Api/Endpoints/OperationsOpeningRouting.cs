@@ -10,12 +10,12 @@ internal static class OperationsOpeningRouting
     internal static async Task<OpeningRoutingPlan> ResolveAsync(OperationsDbContext db, OperationsItineraryCatalog catalog,
         OperationsCase operation, string authorization, CancellationToken ct, bool draft = false,
         RoutingInput? proposed = null, OperationsItineraryLeg[]? visibleItinerary = null,
-        string? previousOpening = null, string? previousTransport = null)
+        string? previousOpening = null, string? previousTransport = null, bool preserveAcceptedScope = false)
     {
         return await Persistence.Cases.OperationsOpeningRouting.ResolveAsync(db, operation,
             (ids, anchors, token) => catalog.ResolveAsync(ids, authorization, token, anchors, opening: true), ct, draft, historical: true,
             resolveIncoterms: catalog.ResolveIncotermsAsync, proposed: proposed, visibleItinerary: visibleItinerary,
-            previousOpening: previousOpening, previousTransport: previousTransport);
+            previousOpening: previousOpening, previousTransport: previousTransport, preserveAcceptedScope: preserveAcceptedScope);
     }
 
     internal static object Project(OpeningRoutingPlan routing)
