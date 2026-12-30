@@ -13,7 +13,8 @@ public static class OperationsRoutingModification
 {
     // Call under the case lock, in the same transaction as the operational edit.
     public static async Task<string?> ApplyAsync(OperationsDbContext db, OperationsCase operation,
-        OpeningRoutingPlan routing, Guid actor, IOperationsAssignmentEligibility eligibility, CancellationToken ct, bool planning = false)
+        OpeningRoutingPlan routing, Guid actor, IOperationsAssignmentEligibility eligibility, CancellationToken ct, bool planning = false,
+        (Guid Before, Guid After)? polCorrection = null)
     {
         var route = await db.RoutingExecutions.SingleOrDefaultAsync(r => r.CaseId == operation.Id, ct);
         if (route is null) return null;
@@ -34,7 +35,8 @@ public static class OperationsRoutingModification
             JsonSerializer.Deserialize<DynamicRoutingStage>(existingOrigin.PlanJson) is { } oldOrigin &&
             oldOrigin.Country == origin.Country && oldOrigin.TeamId == origin.TeamId &&
             oldOrigin.Department == origin.Department && oldOrigin.Transport == origin.Transport && oldOrigin.Shipment == origin.Shipment &&
-            (existingOrigin.Status != "COMPLETED" || oldOrigin.LocationId == origin.LocationId))
+            (existingOrigin.Status != "COMPLETED" || oldOrigin.LocationId == origin.LocationId ||
+                polCorrection == (oldOrigin.LocationId, origin.LocationId)))
         {
             definitions[0] = origin with { Id = existingOrigin.PlanStageId };
             for (var index = 1; index < definitions.Length; index++)
@@ -57,7 +59,8 @@ public static class OperationsRoutingModification
             if (row.PlanStageId != next.Id || row.Sequence != next.Sequence || old.Transport != next.Transport ||
                 old.Shipment != next.Shipment || old.HubServiceLineId != next.HubServiceLineId)
                 return "ROUTING_EXECUTED_PREFIX_IMMUTABLE";
-            definitions[next.Sequence - 1] = old;
+            definitions[next.Sequence - 1] = old.Kind == "ORIGIN" && polCorrection == (old.LocationId, next.LocationId)
+                ? old with { LocationId = next.LocationId, LocationLabel = next.LocationLabel } : old;
         }
 
         var active = sequential.SingleOrDefault(s => s.Status is "READY" or "IN_PROGRESS");
@@ -88,7 +91,10 @@ public static class OperationsRoutingModification
             .Where(s => s.Status == "COMPLETED" || s.Kind == OperationsDynamicRoutingPlan.Transversal && s.Status == "IN_PROGRESS" ||
                 ReadChecks(s).Any(c => c.ActualAt.HasValue))
             .Select(s => JsonSerializer.Deserialize<DynamicRoutingStage>(s.PlanJson)?.LegId).OfType<Guid>().ToHashSet();
+        var firstSegment = previousPlan.Segments.FirstOrDefault();
         if (!previousPlan.Segments.Where(s => protectedLegs.Contains(s.Id))
+            .Select(s => s == firstSegment && polCorrection is { } correction && s.FromLocationId == correction.Before
+                ? s with { FromLocationId = correction.After } : s)
             .SequenceEqual(plan.Segments.Where(s => protectedLegs.Contains(s.Id))))
             return "ROUTING_EXECUTED_PREFIX_IMMUTABLE";
 
@@ -110,7 +116,16 @@ public static class OperationsRoutingModification
         for (var index = 0; index < definitions.Length; index++)
         {
             var definition = definitions[index];
-            if (completed.Any(s => s.PlanStageId == definition.Id)) continue;
+            if (completed.SingleOrDefault(s => s.PlanStageId == definition.Id) is { } executed)
+            {
+                var detailsJson = JsonSerializer.Serialize(definition);
+                if (executed.PlanJson != detailsJson && definition.Kind == "ORIGIN" && polCorrection is not null)
+                {
+                    executed.PlanJson = detailsJson;
+                    executed.Version++;
+                }
+                continue;
+            }
             var previous = definitions.Take(index).LastOrDefault(s => s.Kind != OperationsDynamicRoutingPlan.Transversal);
             if (definition.Kind != OperationsDynamicRoutingPlan.Transversal)
                 definition = definition with { PreviousStageId = previous?.Id,

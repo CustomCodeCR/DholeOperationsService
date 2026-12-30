@@ -49,6 +49,36 @@ public sealed class OperationsDynamicRoutingPlanTests
     }
 
     [TestMethod]
+    public void ConfiguredItineraryKeepsThreeDistinctHubsAndOneTransversalStage()
+    {
+        var route = new Scenario();
+        route.Pools();
+        var pol = route.Point("CN");
+        var entry = route.Point("PA");
+        var first = route.Point("CR", "SD");
+        var second = route.Point("CR", "SD");
+        var pod = route.Point("CR", "SD");
+        route.Leg(pol, entry, "MARITIME", "ENTRY_TRANSFER");
+        route.Leg(entry, first, "ROAD", "ENTRY_TRANSFER", "FTL");
+        route.Leg(first, second, "ROAD", "ENTRY_TRANSFER", "FTL");
+        route.Leg(second, pod, "ROAD", "FINAL", "FTL");
+        var scope = new QuotedRoutingScope(1, "EXW", null, "IMPORT", "FCL", "MARITIME", pol, entry, pod,
+            null, null, null, null, [], [], true, true, true, true, true, true, false, []);
+
+        var plan = OperationsDynamicRoutingPlan.Build(route.Case, OperationsCommercialRoutingScope.Resolve(scope),
+            route.Legs, route.Locations, route.Teams, [], route.Services, route.Modes, opening: true);
+
+        Assert.IsFalse(plan.RequiresReview, string.Join(",", plan.ReviewReasons));
+        CollectionAssert.AreEqual(new[] { "ORIGIN", "HUB", "HUB", "HUB", "DESTINATION", "TRANSVERSAL" },
+            plan.Stages.Select(stage => stage.Kind).ToArray());
+        CollectionAssert.AreEqual(new[] { pol.Id, entry.Id, first.Id, second.Id, pod.Id },
+            plan.Stages.Where(stage => stage.Kind != "TRANSVERSAL").Select(stage => stage.LocationId).ToArray());
+        Assert.AreEqual(plan.Stages[2].TeamId, plan.Stages[3].TeamId);
+        Assert.AreNotEqual(plan.Stages[2].Id, plan.Stages[3].Id);
+        Assert.AreEqual(plan.Stages[3].Id, plan.Stages[4].PreviousStageId);
+    }
+
+    [TestMethod]
     [DataRow("MANUAL", "FCL", "FOB", true)]
     [DataRow("AUTOMATIC", "FCL", "FOB", true)]
     [DataRow("MANUAL", "LCL", "FOB", true)]

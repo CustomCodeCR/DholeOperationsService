@@ -179,9 +179,10 @@ public sealed class OperationsRoutingExecutionPostgresTests
     }
 
     [TestMethod]
-    [DataRow(false)]
-    [DataRow(true)]
-    public async Task OriginPlanningSavesShanghaiAndRecoversRegionalDestinationWithoutReplacingOrigin(bool hasDraftLeg)
+    [DataRow(false, false)]
+    [DataRow(true, false)]
+    [DataRow(true, true)]
+    public async Task OriginPlanningSavesShanghaiAndRecoversRegionalDestinationWithoutReplacingOrigin(bool hasDraftLeg, bool departed)
     {
         var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
         if (string.IsNullOrWhiteSpace(connection)) Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
@@ -192,6 +193,9 @@ public sealed class OperationsRoutingExecutionPostgresTests
         var shanghai = new OperationsItineraryPolicy.Location(Guid.NewGuid(), "Shanghai, China", "CN", "CY");
         var balboa = new OperationsItineraryPolicy.Location(Guid.NewGuid(), "Balboa, Panamá", "PA", "CY");
         var honduras = new OperationsItineraryPolicy.Location(Guid.NewGuid(), "San Pedro Sula, Honduras", "HN", "SD");
+        var sanJose = new OperationsItineraryPolicy.Location(Guid.NewGuid(), "San José, Costa Rica", "CR", "SD");
+        var actualDeparture = new DateTimeOffset(2026, 11, 27, 6, 0, 0, TimeSpan.Zero);
+        var departureEvent = Guid.NewGuid();
         var actor = Guid.NewGuid();
         var company = Guid.NewGuid();
         var quote = Guid.NewGuid();
@@ -218,6 +222,7 @@ public sealed class OperationsRoutingExecutionPostgresTests
             Members = [new() { UserId = actor, IsAvailable = true, CapacityPoints = 100 }] };
         var panama = new OperationsTeam { CompanyId = company, DepartmentCode = "PANAMA", Name = "Operaciones Panamá" };
         var destination = new OperationsTeam { CompanyId = company, DepartmentCode = "DESTINO_HN", Name = "Destino Regional" };
+        var regional = new OperationsTeam { CompanyId = company, DepartmentCode = "COORDINACION_ORIGEN", Name = OperationsOriginRouting.CentralAmericaTeam };
         var transit = new OperationsTeam { CompanyId = company, DepartmentCode = "TRANSITO", Name = "Tránsito" };
         var documentation = new OperationsCaseStage { CaseId = operation.Id, DepartmentCode = "DOCUMENTACION", Status = "COMPLETED" };
         var origin = new DynamicRoutingStage(Guid.NewGuid(), 1, "ORIGIN", ningbo.Id, ningbo.Label, "CN", null, "MARITIME",
@@ -229,13 +234,14 @@ public sealed class OperationsRoutingExecutionPostgresTests
             PlanJson = JsonSerializer.Serialize(plan), Fingerprint = OperationsRoutingExecutionPolicy.Fingerprint(operation, snapshot.Id) };
         var retainedCheck = new RoutingExecutionCheck("QA_CHECK", "Evidencia previa", true, false, false, "QA", actor);
         var stage = new OperationsRoutingExecutionStage { CaseId = operation.Id, Kind = "ORIGIN", Sequence = 1,
-            DepartmentCode = originTeam.DepartmentCode, TeamId = originTeam.Id, Status = "READY", AssigneeId = actor,
+            DepartmentCode = originTeam.DepartmentCode, TeamId = originTeam.Id, Status = departed ? "IN_PROGRESS" : "READY", AssigneeId = actor,
             PlanStageId = origin.Id, PlanJson = JsonSerializer.Serialize(origin), ChecklistJson = JsonSerializer.Serialize(new[] { retainedCheck }) };
         var document = new OperationsDocument { CaseId = operation.Id, OwnerStageId = stage.Id, DocumentTypeCode = "BOOKING" };
         var task = new OperationsCaseTask { CaseId = operation.Id, CaseStageId = stage.Id, OwnerTeamId = originTeam.Id,
             Title = "Tarea previa", CreatedBy = actor, AssignedUserId = actor };
-        db.AddRange(operation, originTeam, panama, destination, transit, documentation, snapshot, link, route, stage,
-            new OperationsOriginProgress { CaseStageId = stage.Id, StatusCode = "BOOKING_READY" }, task, document);
+        db.AddRange(operation, originTeam, panama, destination, regional, transit, documentation, snapshot, link, route, stage,
+            new OperationsOriginProgress { CaseStageId = stage.Id, StatusCode = "BOOKING_READY",
+                ActualDepartureAtUtc = departed ? actualDeparture : null, DepartureEventId = departed ? departureEvent : null }, task, document);
         var plannedDeparture = new DateTimeOffset(2027, 1, 10, 0, 0, 0, TimeSpan.Zero);
         var legacyTransit = new OperationsCaseStage { CaseId = operation.Id, DepartmentCode = "TRANSITO",
             TeamId = transit.Id, Status = "SKIPPED" };
@@ -244,9 +250,19 @@ public sealed class OperationsRoutingExecutionPostgresTests
             ToLocationId = balboa.Id, ToCountryCode = "PA", ToLabel = balboa.Label, TransportCode = "MARITIME",
             PlannedDepartureAtUtc = plannedDeparture };
         if (hasDraftLeg) db.AddRange(legacyTransit, draftLeg);
+        if (departed)
+        {
+            draftLeg.Status = "IN_TRANSIT";
+            draftLeg.ActualDepartureAtUtc = actualDeparture;
+            db.AddRange(new[] { (balboa, sanJose), (sanJose, honduras) }.Select((leg, index) =>
+                new OperationsItineraryLeg { CaseId = operation.Id, TransitStageId = legacyTransit.Id, Sequence = index + 2,
+                    FromLocationId = leg.Item1.Id, FromCountryCode = leg.Item1.CountryCode, FromLabel = leg.Item1.Label,
+                    ToLocationId = leg.Item2.Id, ToCountryCode = leg.Item2.CountryCode, ToLabel = leg.Item2.Label,
+                    TransportCode = "ROAD", Status = "DRAFT", DestinationKind = "NONE" }));
+        }
         await db.SaveChangesAsync(ct);
 
-        using var catalog = new ApprovalCatalog([ningbo, shanghai, balboa, honduras], Guid.NewGuid(), Guid.NewGuid());
+        using var catalog = new ApprovalCatalog([ningbo, shanghai, balboa, sanJose, honduras], Guid.NewGuid(), Guid.NewGuid());
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
         builder.Configuration["Config:ApiBaseUrl"] = "http://config.test";
@@ -271,15 +287,23 @@ public sealed class OperationsRoutingExecutionPostgresTests
         await app.StartAsync(ct);
         using var client = app.GetTestClient();
         client.DefaultRequestHeaders.Authorization = new("Bearer", "test");
-        Task<HttpResponseMessage> Save(long version) =>
+        Task<HttpResponseMessage> Save(long version, string? reason = null) =>
             client.PostAsJsonAsync($"/api/operations/cases/{operation.Id}/origin/planning?stageId={stage.Id}",
-                new { expectedVersion = version, route = new { pol = new { id = shanghai.Id, code = shanghai.Id.ToString(), label = shanghai.Label } } }, ct);
+                new { expectedVersion = version, routeCorrectionReason = reason, route = new { pol = new { id = shanghai.Id, code = shanghai.Id.ToString(), label = shanghai.Label } } }, ct);
 
-        using var saved = await Save(11);
+        if (departed)
+        {
+            using var unconfirmed = await Save(11);
+            Assert.AreEqual(HttpStatusCode.Conflict, unconfirmed.StatusCode);
+            Assert.AreEqual("OPERATIONS_ORIGIN_ROUTE_ITINERARY_REVIEW_REQUIRED",
+                (await unconfirmed.Content.ReadFromJsonAsync<JsonElement>(ct)).GetProperty("code").GetString());
+        }
+        using var saved = await Save(11, departed ? "Rectificación documental del puerto de salida" : null);
         Assert.AreEqual(HttpStatusCode.OK, saved.StatusCode, await saved.Content.ReadAsStringAsync(ct));
         var receipt = await saved.Content.ReadFromJsonAsync<JsonElement>(ct);
         Assert.AreEqual(12, receipt.GetProperty("version").GetInt64());
-        CollectionAssert.AreEquivalent(plan.OpeningWarnings, receipt.GetProperty("warnings").Deserialize<string[]>()!);
+        CollectionAssert.AreEquivalent(departed ? new[] { "SERVICE_LOCATION_UNRESOLVED" } : plan.OpeningWarnings,
+            receipt.GetProperty("warnings").Deserialize<string[]>()!);
         using var stale = await Save(11);
         Assert.AreEqual(HttpStatusCode.Conflict, stale.StatusCode);
         Assert.AreEqual("OPERATIONS_CASE_VERSION_CONFLICT", (await stale.Content.ReadFromJsonAsync<JsonElement>(ct)).GetProperty("code").GetString());
@@ -291,11 +315,11 @@ public sealed class OperationsRoutingExecutionPostgresTests
         Assert.AreEqual(quote, persisted.SourceQuoteId);
         Assert.IsTrue(await db.CaseQuoteLinks.AnyAsync(q => q.CaseId == operation.Id && q.QuoteOptionId == option && q.IsPrimary, ct));
         var rows = await db.RoutingExecutionStages.Where(s => s.CaseId == operation.Id && s.Status != "SUPERSEDED").OrderBy(s => s.Sequence).ToArrayAsync(ct);
-        CollectionAssert.AreEqual(new[] { originTeam.Id, panama.Id, destination.Id, transit.Id }, rows.Select(s => s.TeamId!.Value).ToArray());
-        CollectionAssert.AreEqual(new[] { "ORIGIN", "HUB", "DESTINATION", "TRANSVERSAL" }, rows.Select(s => s.Kind).ToArray());
+        CollectionAssert.AreEqual(departed ? new[] { originTeam.Id, panama.Id, regional.Id, regional.Id, transit.Id } : new[] { originTeam.Id, panama.Id, destination.Id, transit.Id }, rows.Select(s => s.TeamId!.Value).ToArray());
+        CollectionAssert.AreEqual(departed ? new[] { "ORIGIN", "HUB", "HUB", "DESTINATION", "TRANSVERSAL" } : new[] { "ORIGIN", "HUB", "DESTINATION", "TRANSVERSAL" }, rows.Select(s => s.Kind).ToArray());
         Assert.AreEqual(stage.Id, rows[0].Id);
         Assert.AreEqual(actor, rows[0].AssigneeId);
-        Assert.AreEqual("READY", rows[0].Status);
+        Assert.AreEqual(departed ? "IN_PROGRESS" : "READY", rows[0].Status);
         CollectionAssert.Contains(JsonSerializer.Deserialize<RoutingExecutionCheck[]>(rows[0].ChecklistJson)!, retainedCheck);
         Assert.AreEqual("BOOKING_READY", await db.OriginProgress.Where(p => p.CaseStageId == stage.Id).Select(p => p.StatusCode).SingleAsync(ct));
         Assert.AreEqual("COMPLETED", await db.CaseStages.Where(s => s.Id == documentation.Id).Select(s => s.Status).SingleAsync(ct));
@@ -306,13 +330,25 @@ public sealed class OperationsRoutingExecutionPostgresTests
         Assert.AreEqual(shanghai.Id, persistedPlan.Stages[0].LocationId);
         Assert.AreEqual(shanghai.Id, persistedPlan.Segments[0].FromLocationId);
         Assert.AreEqual(honduras.Id, persistedPlan.Segments[^1].ToLocationId);
-        Assert.IsTrue(persistedPlan.Segments[^1].Provisional);
+        Assert.AreEqual(!departed, persistedPlan.Segments[^1].Provisional);
+        if (departed)
+        {
+            Assert.AreEqual(3, persistedPlan.Segments.Length);
+            CollectionAssert.AreEqual(new[] { "MARITIME", "ROAD", "ROAD" }, persistedPlan.Segments.Select(l => l.Transport).ToArray());
+            Assert.AreEqual(sanJose.Id, persistedPlan.Stages[2].LocationId);
+            Assert.AreEqual(persistedPlan.Stages[2].Id, persistedPlan.Stages[3].PreviousStageId);
+            Assert.AreNotEqual(rows[2].Id, rows[3].Id);
+            var progress = await db.OriginProgress.SingleAsync(p => p.CaseStageId == stage.Id, ct);
+            Assert.AreEqual(actualDeparture, progress.ActualDepartureAtUtc);
+            Assert.AreEqual(departureEvent, progress.DepartureEventId);
+        }
         if (hasDraftLeg)
         {
             var registered = await db.ItineraryLegs.SingleAsync(l => l.Id == draftLeg.Id, ct);
             Assert.AreEqual(shanghai.Id, registered.FromLocationId);
             Assert.AreEqual(plannedDeparture, registered.PlannedDepartureAtUtc);
-            Assert.AreEqual("DRAFT", registered.Status);
+            Assert.AreEqual(departed ? "IN_TRANSIT" : "DRAFT", registered.Status);
+            Assert.AreEqual(departed ? actualDeparture : (DateTimeOffset?)null, registered.ActualDepartureAtUtc);
             Assert.AreEqual(registered.Id, persistedPlan.Segments[0].Id);
         }
         Assert.IsTrue(await db.CaseAuditEntries.AnyAsync(a => a.CaseId == operation.Id &&
@@ -328,7 +364,7 @@ public sealed class OperationsRoutingExecutionPostgresTests
         Assert.IsNull(rerun);
         await transaction.CommitAsync(ct);
         Assert.AreEqual(routeVersion, persistedRoute.Version);
-        Assert.AreEqual(4, await db.RoutingExecutionStages.CountAsync(r => r.CaseId == operation.Id, ct));
+        Assert.AreEqual(departed ? 5 : 4, await db.RoutingExecutionStages.CountAsync(r => r.CaseId == operation.Id, ct));
     }
 
     [TestMethod]
