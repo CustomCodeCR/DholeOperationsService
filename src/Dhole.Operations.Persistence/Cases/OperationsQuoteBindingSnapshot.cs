@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Dhole.Operations.Persistence.Messaging;
+using Dhole.Operations.Domain.Models;
 using Microsoft.EntityFrameworkCore;
 
 namespace Dhole.Operations.Persistence.Cases;
@@ -8,6 +9,22 @@ namespace Dhole.Operations.Persistence.Cases;
 /// A database sequence orders snapshots; it is never used to allocate an IDTRA.</summary>
 public static class OperationsQuoteBindingSnapshot
 {
+    // Called with the case link lock held. Reuse the original request and actor.
+    public static async Task EnqueuePendingReplayAsync(OperationsDbContext db, OperationsCaseQuoteLink link,
+        OperationsCase operation, string attempt, CancellationToken ct)
+    {
+        var correlation = $"operations-quote-replay:{link.Id:N}:{attempt}";
+        if (await db.OutboxMessages.AnyAsync(o => o.CorrelationId == correlation, ct))
+            return;
+        db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.quote-link.requested.v1",
+            JsonSerializer.Serialize(new { requestId = link.Id, caseId = operation.Id,
+                operation.AccountId, operation.CompanyId, rateId = link.QuoteOptionId,
+                requestedBy = link.LinkedBy, operation.Idtra, ModalityCode = OperationsPricingIdtraMode.ForCase(operation),
+                existingIdtras = Array.Empty<string>(), individual = true,
+                reconcile = link.Status == "PENDING_LINK", confirmationReplayId = Guid.NewGuid() }), correlation));
+        await db.SaveChangesAsync(ct);
+    }
+
     public static async Task EnqueueAsync(OperationsDbContext db, Guid rateId, Guid companyId,
         Guid accountId, Guid actorId, int expectedCount, bool allowAutoEnqueue, CancellationToken ct, string? correlationOverride = null, bool individual = false, Guid[]? accountReferences = null)
     {

@@ -1,3 +1,7 @@
+## [1.45.34] - 2026-12-30
+
+- Recupera confirmaciones pendientes QUO–IDTRA por expediente y preserva el snapshot comercial y el progreso.
+
 ## [1.45.33] - 2026-12-29
 
 - Valida y concilia vínculos individuales con identidad CRM canónica y conserva los expedientes manuales.

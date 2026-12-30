@@ -122,7 +122,7 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
                     {
                         if (type == "pricing.quote-link.rejected.v1") await ConsumeRejectionAsync(eventId, payload, stoppingToken);
                         else if (type is "pricing.quote-link.reserved.v1" or "pricing.quote-link.unlinked.v1") await ConsumeReservationAsync(eventId, payload, stoppingToken, type == "pricing.quote-link.unlinked.v1");
-                        else await ConsumeAcceptanceAsync(eventId, payload, stoppingToken);
+                        else await ConsumeAcceptanceAsync(eventId, payload, type == "pricing.quote.linked.v1", stoppingToken);
                         await dbRedis.StreamAcknowledgeAsync(stream, group, entry.Id);
                         await dbRedis.HashDeleteAsync(retryKey, [retryField + ":attempt", retryField + ":next"]);
                     }
@@ -136,6 +136,7 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
                         {
                             CrmAcceptanceException crm => crm.Reason,
                             JsonException => "INVALID_PAYLOAD",
+                            DbUpdateConcurrencyException => "DATABASE_CONCURRENCY",
                             HttpRequestException => "DEPENDENCY_TRANSPORT_UNAVAILABLE",
                             System.Data.Common.DbException { IsTransient: true } => "DATABASE_TRANSIENT",
                             DbUpdateException { InnerException: System.Data.Common.DbException { IsTransient: true } } => "DATABASE_TRANSIENT",
@@ -147,7 +148,7 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
                         // Known temporary CRM failures stay pending with capped backoff;
                         // never strand them merely because an outage lasted eight attempts.
                         var transientDependency = error is CrmAcceptanceException { Permanent: false } ||
-                            reason is "DEPENDENCY_TRANSPORT_UNAVAILABLE" or "DATABASE_TRANSIENT";
+                            reason is "DEPENDENCY_TRANSPORT_UNAVAILABLE" or "DATABASE_TRANSIENT" or "DATABASE_CONCURRENCY";
                         if (permanent || (attempts >= 8 && !transientDependency))
                         {
                             await QuarantineAsync(dbRedis, stream, group, quarantine, retryKey, entry, reason, attempts);
@@ -257,7 +258,7 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
     private static string Field(StreamEntry entry, string key) =>
         entry.Values.FirstOrDefault(x => x.Name == key).Value.ToString() ?? "";
 
-    private async Task ConsumeAcceptanceAsync(Guid eventId, string payload, CancellationToken ct)
+    private async Task ConsumeAcceptanceAsync(Guid eventId, string payload, bool linked, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(payload) || payload.Length > 1_000_000)
             throw new InvalidOperationException("Invalid Pricing accepted quote payload.");
@@ -267,6 +268,10 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
             throw new InvalidOperationException("Pricing event is not an object.");
         var quoteId = ReadGuid(root, "quoteId");
         var optionId = ReadGuid(root, "acceptedOptionId");
+        var manualId = ReadGuid(root, "manualCaseId");
+        var requestId = ReadGuid(root, "quoteLinkRequestId");
+        if (linked && (ReadInt(root, "schemaVersion") != 1 || manualId == Guid.Empty || requestId == Guid.Empty))
+            throw new JsonException("Pricing link confirmation has an invalid schema, case or request ID.");
         var accountId = ReadGuid(root, "crmAccountId");
         var leadId = ReadGuid(root, "crmLeadId");
         var actorId = ReadGuid(root, "acceptedByUserId");
@@ -309,16 +314,16 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
         var configured = config["PricingAcceptance:CompanyId"];
         Guid companyId;
         var individual = false;
-        var manualId = ReadGuid(root, "manualCaseId");
         if (manualId != Guid.Empty)
         {
-            var requestId = ReadGuid(root, "quoteLinkRequestId");
             var link = await operations.CaseQuoteLinks.AsNoTracking()
                 .Where(l => l.Id == requestId && l.CaseId == manualId && l.QuoteOptionId == optionId &&
                     accountReferences.Contains(l.Case.AccountId))
                 .Select(l => new { l.Case.CompanyId, l.Status }).SingleOrDefaultAsync(ct);
-            companyId = link?.CompanyId ?? throw new InvalidOperationException("Manual quote link company or CRM identity does not match.");
-            individual = link!.Status == "PENDING_ACCEPTED_LINK";
+            companyId = link?.CompanyId ?? throw new CrmAcceptanceException("QUOTE_LINK_CASE_OR_ACCOUNT_MISMATCH", true);
+            individual = link.Status == "PENDING_ACCEPTED_LINK" ||
+                link.Status == "PENDING_LINK" && root.TryGetProperty("confirmationReplay", out var replay) &&
+                replay.ValueKind == JsonValueKind.True;
         }
         else if (Guid.TryParse(configured, out var explicitCompany) &&
             explicitCompany != Guid.Empty &&
@@ -343,8 +348,8 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
             companyId, accountId, account?.ExecutiveUserId ?? Guid.Empty, actorId,
             quoteId, optionId, quoteNumber, version, acceptedAtUtc,
             eventId, payload, mode, account?.InstitutionalExecutive ?? false, account?.ExecutiveName, accountReferences, individual), ct);
-        logger.LogInformation("Accepted quotation {QuoteId} linked to {Idtra}, duplicate={Duplicate}",
-            quoteId, result.Idtra, result.Existing);
+        logger.LogInformation("Pricing event {EventId}: quotation {QuoteId}, rate {RateId}, request {RequestId}, case {CaseId}, IDTRA {Idtra}, existing {Existing}",
+            eventId, quoteId, optionId, requestId, result.Id, result.Idtra, result.Existing);
     }
 
     private async Task ConsumeRejectionAsync(Guid eventId, string payload, CancellationToken ct)
@@ -421,6 +426,11 @@ public sealed class OperationsPricingAcceptanceInboxWorker(
         db.InboxMessages.Add(receipt);
         db.Entry(receipt).Property("PayloadJson").CurrentValue = "{}";
         await db.SaveChangesAsync(ct);
+        if (!unlink && link.Status == "ACCEPTED")
+        {
+            await tx.CommitAsync(ct);
+            return;
+        }
         var target = await db.Cases.AsNoTracking().SingleAsync(c => c.Id == caseId, ct);
         await OperationsQuoteBindingSnapshot.EnqueueAsync(db, rateId, target.CompanyId,
             target.AccountId, link.LinkedBy, 1, false, ct, individual: individual);

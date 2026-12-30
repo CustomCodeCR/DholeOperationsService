@@ -31,6 +31,33 @@ public sealed class OperationsHistoricalQuoteBindingWorker(
             {
                 using var scan = scopes.CreateScope();
                 var source = scan.ServiceProvider.GetRequiredService<OperationsDbContext>();
+                if (!targeted)
+                {
+                    var cutoff = DateTimeOffset.UtcNow.AddMinutes(-5);
+                    var pending = await source.CaseQuoteLinks.AsNoTracking().Where(l =>
+                        (l.Status == "PENDING_ACCEPTED_LINK" || l.Status == "PENDING_LINK") &&
+                        l.QuoteOptionId.HasValue && l.LinkedBy != Guid.Empty && l.LinkedAtUtc < cutoff &&
+                        l.Case.Status != "CANCELLED" && l.Case.Status != "COMPLETED" &&
+                        (!l.Case.SourceQuoteId.HasValue || l.Case.SourceQuoteOptionId == l.QuoteOptionId) &&
+                        !source.OutboxMessages.Any(o => o.CorrelationId == "operations-quote-replay:" + l.Id.ToString().Replace("-", "") + ":auto"))
+                        .OrderBy(l => l.LinkedAtUtc).ThenBy(l => l.Id)
+                        .Select(l => new { l.Id, l.CaseId }).Take(100).ToArrayAsync(ct);
+                    foreach (var item in pending)
+                    {
+                        using var replayScope = scopes.CreateScope();
+                        var db = replayScope.ServiceProvider.GetRequiredService<OperationsDbContext>();
+                        await using var tx = await db.Database.BeginTransactionAsync(ct);
+                        var key = "operations-quote-link:" + item.CaseId.ToString("N");
+                        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0));", ct);
+                        var link = await db.CaseQuoteLinks.Include(l => l.Case).SingleOrDefaultAsync(l => l.Id == item.Id &&
+                            (l.Status == "PENDING_ACCEPTED_LINK" || l.Status == "PENDING_LINK") &&
+                            l.Case.Status != "CANCELLED" && l.Case.Status != "COMPLETED" &&
+                            (!l.Case.SourceQuoteId.HasValue || l.Case.SourceQuoteOptionId == l.QuoteOptionId), ct);
+                        if (link is not null)
+                            await OperationsQuoteBindingSnapshot.EnqueuePendingReplayAsync(db, link, link.Case, "auto", ct);
+                        await tx.CommitAsync(ct);
+                    }
+                }
                 var query = source.CaseQuoteLinks.AsNoTracking()
                     .Where(l => l.QuoteOptionId.HasValue && l.QuoteOptionId.Value != Guid.Empty && l.LinkedBy != Guid.Empty &&
                         (l.Status == "ACCEPTED" || l.Status == "REPLACED_OPERATIONAL" || l.Status == "UNLINKED_OPERATIONAL") &&

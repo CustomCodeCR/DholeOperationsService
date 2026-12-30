@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "1.45.33",
-  "ecosystemVersion": "7.47.37",
-  "releaseId": "DH-20261229-QUO-IDTRA-CRM-74737",
+  "version": "1.45.34",
+  "ecosystemVersion": "7.47.38",
+  "releaseId": "DH-20261230-QUO-IDTRA-CONFIRMATION-74738",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261229-QUO-IDTRA-CRM-74737"
+  "businessReleaseId": "DH-20261230-QUO-IDTRA-CONFIRMATION-74738"
 }
