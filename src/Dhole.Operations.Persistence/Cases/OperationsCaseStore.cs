@@ -288,7 +288,7 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         }
         var multi = explicitIds.Count > 1;
         if (explicitIds.Count > 0 && (!historicalNumber.HasValue ||
-            !explicitIds.TryGetValue(historicalNumber.Value, out var declared) || declared != historicalIdtra))
+            !explicitIds.ContainsKey(historicalNumber.Value)))
             throw new InvalidOperationException("IDTRA is not in the accepted quote list.");
 
         var services = ArrayProperty(accepted, "services").Select(element => new
@@ -483,13 +483,11 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                 throw new InvalidOperationException("Manual quote link does not match its reserved case.");
             if (processed)
             {
-                await OperationsQuoteBindingSnapshot.EnqueueAsync(db, input.AcceptedOptionId, input.CompanyId,
-                input.AccountId, input.ActorUserId, Math.Max(1, explicitIds.Count), !processed, ct, accountReferences: accountReferences);
-            await db.SaveChangesAsync(ct);
-            await transaction.CommitAsync(ct);
+                await transaction.CommitAsync(ct);
                 return new AcceptedQuoteCaseCreatedResult(target.Id, target.Idtra, true);
             }
-            if (pending.Status == "REPLACED" && explicitManualEvent)
+            if (explicitManualEvent && pending.Status is "REPLACED" or "UNLINK_CONFIRMED" or
+                "UNLINKED_INDIVIDUAL" or "UNLINKED_OPERATIONAL" or "REPLACED_OPERATIONAL")
             {
                 AddPricingInboxReceipt(input.SourceEventId, "pricing.quote.linked.v1");
                 await db.SaveChangesAsync(ct);
@@ -499,20 +497,35 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             if (pending.Status == "ACCEPTED" && target.SourceQuoteId == input.QuoteId && target.SourceQuoteOptionId == input.AcceptedOptionId)
             {
                 if (target.Status != "CANCELLED") await AdvanceAcceptedQuoteAsync(target, pending, input, ct);
-                if (!processed) { AddPricingInboxReceipt(input.SourceEventId, explicitManualEvent ? "pricing.quote.linked.v1" : "pricing.quote.accepted.v1"); await db.SaveChangesAsync(ct); }
-                await OperationsQuoteBindingSnapshot.EnqueueAsync(db, input.AcceptedOptionId, input.CompanyId,
-                input.AccountId, input.ActorUserId, Math.Max(1, explicitIds.Count), !processed, ct, accountReferences: accountReferences);
-            await db.SaveChangesAsync(ct);
-            await transaction.CommitAsync(ct);
+                AddPricingInboxReceipt(input.SourceEventId, explicitManualEvent ? "pricing.quote.linked.v1" : "pricing.quote.accepted.v1");
+                await db.SaveChangesAsync(ct);
+                await transaction.CommitAsync(ct);
                 return new AcceptedQuoteCaseCreatedResult(target.Id, target.Idtra, true);
             }
-            var individual = pending.Status == "PENDING_ACCEPTED_LINK";
+            var individual = pending.Status == "PENDING_ACCEPTED_LINK" ||
+                pending.Status == "PENDING_LINK" && input.VerifiedIndividualLink;
             if (input.VerifiedIndividualLink && !individual)
                 throw new InvalidOperationException("Individual quote link no longer matches its request.");
+            if (individual && target.SourceQuoteId == input.QuoteId && target.SourceQuoteOptionId == input.AcceptedOptionId &&
+                await db.CaseQuoteLinks.AnyAsync(l => l.CaseId == target.Id && l.QuoteId == input.QuoteId &&
+                    l.QuoteOptionId == input.AcceptedOptionId && l.IsPrimary && l.Status == "ACCEPTED", ct) &&
+                await db.AcceptedQuoteSnapshots.AnyAsync(s => s.CaseId == target.Id && s.QuoteId == input.QuoteId &&
+                    s.AcceptedOptionId == input.AcceptedOptionId, ct))
+            {
+                pending.Status = "REPLACED";
+                AddPricingInboxReceipt(input.SourceEventId, "pricing.quote.linked.v1");
+                OperationsAuditWriter.Case(db, target.Id, null, input.ActorUserId,
+                    "operations.quote-link.recovered", null, new { requestId, input.QuoteId, input.AcceptedOptionId });
+                Enqueue("operations.case.updated.v1", new { caseId = target.Id, version = target.Version, quoteId = input.QuoteId });
+                await db.SaveChangesAsync(ct);
+                await transaction.CommitAsync(ct);
+                return new AcceptedQuoteCaseCreatedResult(target.Id, target.Idtra, true);
+            }
             var repairing = individual && target.SourceQuoteId == input.QuoteId && target.SourceQuoteOptionId == input.AcceptedOptionId &&
                 !await db.CaseQuoteLinks.AnyAsync(l => l.CaseId == target.Id && l.IsPrimary, ct);
-            if (processed || pending.Status is not ("PENDING_LINK" or "PENDING_REPLACEMENT" or "PENDING_OPERATIONAL" or "PENDING_ACCEPTED_LINK") ||
-                !repairing && (target.SourceQuoteId.HasValue || target.Status is "CANCELLED" or "COMPLETED"))
+            if (pending.Status is not ("PENDING_LINK" or "PENDING_REPLACEMENT" or "PENDING_OPERATIONAL" or "PENDING_ACCEPTED_LINK") ||
+                target.Status is "CANCELLED" or "COMPLETED" ||
+                !repairing && target.SourceQuoteId.HasValue)
                 throw new InvalidOperationException("Manual quote link is no longer reserved.");
             if (pending.Status == "PENDING_REPLACEMENT")
                 await OperationsQuoteReservationReplacement.ConfirmAsync(db, pending, ct);
