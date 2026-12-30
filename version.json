@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "1.45.37",
-  "ecosystemVersion": "7.47.43",
-  "releaseId": "DH-20261230-OPERATIONS-ROUTE-CORRECTION-74743",
+  "version": "1.45.38",
+  "ecosystemVersion": "7.47.44",
+  "releaseId": "DH-20261230-QUO-FINANCIAL-DETAIL-74744",
   "releaseStatus": "candidate-ci-production-pending",
-  "businessReleaseId": "DH-20261230-OPERATIONS-ROUTE-CORRECTION-74743"
+  "businessReleaseId": "DH-20261230-QUO-FINANCIAL-DETAIL-74744"
 }

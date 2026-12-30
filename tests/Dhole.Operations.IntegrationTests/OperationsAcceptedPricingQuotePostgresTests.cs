@@ -242,6 +242,20 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         using var forbidden=app.GetTestClient();
         forbidden.DefaultRequestHeaders.Authorization=new("Bearer",Guid.NewGuid().ToString());
         forbidden.DefaultRequestHeaders.Add("X-QA-No-Role","true");
+        var referencePath = $"/api/operations/cases/{op.Id}/commercial/quote-reference?caseVersion=";
+        using var deniedReference = await forbidden.GetAsync(referencePath + version);
+        Assert.AreEqual(HttpStatusCode.Forbidden, deniedReference.StatusCode);
+        using var staleReference = await client.GetAsync(referencePath + (version + 1));
+        Assert.AreEqual(HttpStatusCode.Conflict, staleReference.StatusCode);
+        using var reference = await client.GetAsync(referencePath + version);
+        Assert.AreEqual(HttpStatusCode.OK, reference.StatusCode, await reference.Content.ReadAsStringAsync());
+        Assert.IsTrue(reference.Headers.CacheControl?.NoStore);
+        var binding = await reference.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.AreEqual(input.QuoteId, binding.GetProperty("quoteId").GetGuid());
+        Assert.AreEqual(input.AcceptedOptionId, binding.GetProperty("optionId").GetGuid());
+        Assert.AreEqual(7, binding.GetProperty("revision").GetInt32());
+        Assert.HasCount(2, binding.GetProperty("acceptedLines").EnumerateArray());
+
         using var denied=await forbidden.PostAsJsonAsync(path,new {expectedVersion=version});
         Assert.AreEqual(HttpStatusCode.Forbidden,denied.StatusCode);
         using var response=await client.PostAsJsonAsync(path,new {expectedVersion=version});
