@@ -1,3 +1,7 @@
+## [1.45.38] - 2026-12-30
+
+- Autoriza la consulta financiera por IDTRA y resuelve la vinculación vigente de la QUO.
+
 ## [1.45.37] - 2026-12-30
 
 - Rectifica el POL después del zarpe y recupera la secuencia multi-HUB con el itinerario verificado.
