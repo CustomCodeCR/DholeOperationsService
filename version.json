@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "1.45.35",
-  "ecosystemVersion": "7.47.39",
-  "releaseId": "DH-20261230-LCL-CHARGEABLE-VOLUME-74739",
+  "version": "1.45.36",
+  "ecosystemVersion": "7.47.42",
+  "releaseId": "DH-20261230-OPERATIONS-PLANNING-74742",
   "releaseStatus": "candidate-ci-production-pending",
-  "businessReleaseId": "DH-20261230-LCL-CHARGEABLE-VOLUME-74739"
+  "businessReleaseId": "DH-20261230-OPERATIONS-PLANNING-74742"
 }

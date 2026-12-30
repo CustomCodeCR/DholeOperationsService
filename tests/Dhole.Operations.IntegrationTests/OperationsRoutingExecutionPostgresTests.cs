@@ -152,20 +152,183 @@ public sealed class OperationsRoutingExecutionPostgresTests
     {
         public HttpClient CreateClient(string name) => new(this, disposeHandler: false);
 
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            if (request.RequestUri?.AbsolutePath == "/api/config/operations/route-locations/resolve")
+            {
+                var payload = await request.Content!.ReadFromJsonAsync<JsonElement>(cancellationToken: cancellationToken);
+                var ids = payload.GetProperty("ids").Deserialize<Guid[]>()!;
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(points.Where(p => ids.Contains(p.Id))) };
+            }
             object? body = request.RequestUri?.AbsolutePath switch
             {
-                "/api/config/operations/route-locations/resolve" => points,
                 "/api/config/catalog-items/select" when request.RequestUri.Query.Contains("pricing-services") =>
                     new[] { new { id = service, code = "DOCUMENTATION", value = "Documentación", isActive = true } },
                 "/api/config/catalog-items/select" when request.RequestUri.Query.Contains("container-types") =>
                     new[] { new { id = equipment, code = "40HC", value = "40HC", isActive = true } },
+                "/api/config/catalog-items/select" => points.Select(point => new
+                {
+                    id = point.Id, code = point.Id.ToString(), value = point.Label, isActive = true,
+                    metadataJson = JsonSerializer.Serialize(new { countryCode = point.CountryCode, terminalType = point.TerminalType })
+                }),
                 _ => null
             };
-            return Task.FromResult(body is null ? new HttpResponseMessage(HttpStatusCode.Forbidden) :
-                new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(body) });
+            return body is null ? new HttpResponseMessage(HttpStatusCode.Forbidden) :
+                new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(body) };
         }
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task OriginPlanningSavesShanghaiAndRecoversRegionalDestinationWithoutReplacingOrigin(bool hasDraftLeg)
+    {
+        var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
+        if (string.IsNullOrWhiteSpace(connection)) Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
+        var ct = CancellationToken.None;
+        await using var db = new OperationsDbContext(new DbContextOptionsBuilder<OperationsDbContext>().UseNpgsql(connection!).Options);
+        await db.Database.MigrateAsync(ct);
+        var ningbo = new OperationsItineraryPolicy.Location(Guid.NewGuid(), "Ningbo, China", "CN", "CY");
+        var shanghai = new OperationsItineraryPolicy.Location(Guid.NewGuid(), "Shanghai, China", "CN", "CY");
+        var balboa = new OperationsItineraryPolicy.Location(Guid.NewGuid(), "Balboa, Panamá", "PA", "CY");
+        var honduras = new OperationsItineraryPolicy.Location(Guid.NewGuid(), "San Pedro Sula, Honduras", "HN", "SD");
+        var actor = Guid.NewGuid();
+        var company = Guid.NewGuid();
+        var quote = Guid.NewGuid();
+        var option = Guid.NewGuid();
+        var operation = new OperationsCase { CompanyId = company, AccountId = Guid.NewGuid(), ExecutiveUserId = actor,
+            CreatedBy = actor, Idtra = "QA" + Guid.NewGuid().ToString("N")[..24], SeriesCode = "IDTRA", Status = "ACTIVE",
+            ApertureType = "AUTOMATIC", ModalityCode = "LCL", OriginCountryCode = "CN", DestinationCountryCode = "HN",
+            SourceQuoteId = quote, SourceQuoteOptionId = option, Version = 11,
+            OpeningDataJson = JsonSerializer.Serialize(new { shipmentType = "LCL", transportType = "MARITIME",
+                incoterm = "FOB", operationDirection = "IMPORT", entryCountryCode = "PA", bookingNumber = "BOOKING-QA",
+                pol = ningbo.Label, polCatalogId = ningbo.Id, poe = balboa.Label, poeCatalogId = balboa.Id,
+                pod = honduras.Label, podCatalogId = honduras.Id }) };
+        RoutingScopePoint Point(OperationsItineraryPolicy.Location point) => new(point.Id, point.Label, point.Id.ToString(), point.CountryCode);
+        var scope = new QuotedRoutingScope(1, "FOB", null, "IMPORT", "LCL", "MARITIME", Point(ningbo), Point(balboa),
+            Point(honduras), null, null, null, null, [], [], false, false, true, false, false, false, false,
+            ["SERVICE_LOCATION_UNRESOLVED"]);
+        var snapshot = new OperationsAcceptedQuoteSnapshot { CaseId = operation.Id, QuoteId = quote, AcceptedOptionId = option,
+            EventId = Guid.NewGuid(), CommercialRevision = 1,
+            SnapshotJson = JsonSerializer.Serialize(new { commercialRoutingScope = scope }, new JsonSerializerOptions(JsonSerializerDefaults.Web)) };
+        var link = new OperationsCaseQuoteLink { CaseId = operation.Id, QuoteId = quote, QuoteOptionId = option,
+            Status = "ACCEPTED", IsPrimary = true, SnapshotVersion = 1 };
+        var originTeam = new OperationsTeam { CompanyId = company, DepartmentCode = "COORDINACION_ORIGEN",
+            Name = OperationsOriginRouting.LclAirTeam,
+            Members = [new() { UserId = actor, IsAvailable = true, CapacityPoints = 100 }] };
+        var panama = new OperationsTeam { CompanyId = company, DepartmentCode = "PANAMA", Name = "Operaciones Panamá" };
+        var destination = new OperationsTeam { CompanyId = company, DepartmentCode = "DESTINO_HN", Name = "Destino Regional" };
+        var transit = new OperationsTeam { CompanyId = company, DepartmentCode = "TRANSITO", Name = "Tránsito" };
+        var documentation = new OperationsCaseStage { CaseId = operation.Id, DepartmentCode = "DOCUMENTACION", Status = "COMPLETED" };
+        var origin = new DynamicRoutingStage(Guid.NewGuid(), 1, "ORIGIN", ningbo.Id, ningbo.Label, "CN", null, "MARITIME",
+            "LCL", originTeam.DepartmentCode, originTeam.Id, originTeam.Name, "PLANNED", null, null, null, null, null, false, null)
+            { LocationRole = "POL" };
+        var plan = new DynamicRoutingPlan(operation.Id, 11, [origin], [originTeam.Id], [])
+            { OpeningWarnings = ["SERVICE_LOCATION_UNRESOLVED", "ONWARD_SCOPE_UNRESOLVED"] };
+        var route = new OperationsRoutingExecution { CaseId = operation.Id, State = "ACTIVE", SnapshotId = snapshot.Id,
+            PlanJson = JsonSerializer.Serialize(plan), Fingerprint = OperationsRoutingExecutionPolicy.Fingerprint(operation, snapshot.Id) };
+        var retainedCheck = new RoutingExecutionCheck("QA_CHECK", "Evidencia previa", true, false, false, "QA", actor);
+        var stage = new OperationsRoutingExecutionStage { CaseId = operation.Id, Kind = "ORIGIN", Sequence = 1,
+            DepartmentCode = originTeam.DepartmentCode, TeamId = originTeam.Id, Status = "READY", AssigneeId = actor,
+            PlanStageId = origin.Id, PlanJson = JsonSerializer.Serialize(origin), ChecklistJson = JsonSerializer.Serialize(new[] { retainedCheck }) };
+        var document = new OperationsDocument { CaseId = operation.Id, OwnerStageId = stage.Id, DocumentTypeCode = "BOOKING" };
+        var task = new OperationsCaseTask { CaseId = operation.Id, CaseStageId = stage.Id, OwnerTeamId = originTeam.Id,
+            Title = "Tarea previa", CreatedBy = actor, AssignedUserId = actor };
+        db.AddRange(operation, originTeam, panama, destination, transit, documentation, snapshot, link, route, stage,
+            new OperationsOriginProgress { CaseStageId = stage.Id, StatusCode = "BOOKING_READY" }, task, document);
+        var plannedDeparture = new DateTimeOffset(2027, 1, 10, 0, 0, 0, TimeSpan.Zero);
+        var legacyTransit = new OperationsCaseStage { CaseId = operation.Id, DepartmentCode = "TRANSITO",
+            TeamId = transit.Id, Status = "SKIPPED" };
+        var draftLeg = new OperationsItineraryLeg { CaseId = operation.Id, TransitStageId = legacyTransit.Id, Sequence = 1, Status = "DRAFT",
+            FromLocationId = ningbo.Id, FromCountryCode = "CN", FromLabel = ningbo.Label,
+            ToLocationId = balboa.Id, ToCountryCode = "PA", ToLabel = balboa.Label, TransportCode = "MARITIME",
+            PlannedDepartureAtUtc = plannedDeparture };
+        if (hasDraftLeg) db.AddRange(legacyTransit, draftLeg);
+        await db.SaveChangesAsync(ct);
+
+        using var catalog = new ApprovalCatalog([ningbo, shanghai, balboa, honduras], Guid.NewGuid(), Guid.NewGuid());
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Configuration["Config:ApiBaseUrl"] = "http://config.test";
+        builder.Services.AddDbContext<OperationsDbContext>(o => o.UseNpgsql(connection!));
+        builder.Services.AddScoped<OperationsCaseAccess>();
+        builder.Services.AddScoped<OperationsItineraryCatalog>();
+        builder.Services.AddScoped<OperationsOpeningCatalogValidator>();
+        builder.Services.AddScoped<OperationsCrmAccountResolver>();
+        builder.Services.AddScoped<OperationsAssignedUserLabels>();
+        builder.Services.AddScoped<OperationsAuthUserVerifier>();
+        builder.Services.AddSingleton<IHttpClientFactory>(catalog);
+        builder.Services.AddSingleton<IOperationsAssignmentEligibility, EligibleOperators>();
+        builder.Services.AddAuthorization();
+        await using var app = builder.Build();
+        var principal = new ClaimsPrincipal(new ClaimsIdentity([
+            new Claim(ClaimTypes.NameIdentifier, actor.ToString()), new Claim("company_id", company.ToString()),
+            new Claim("scope", "operations.case.read operations.origin.read operations.origin.update dhole.operations.origin.edit-planning")
+        ], "test"));
+        app.Use((context, next) => { context.User = principal; return next(context); });
+        app.UseAuthorization();
+        app.MapOperationsCaseWorkspaceEndpoints();
+        await app.StartAsync(ct);
+        using var client = app.GetTestClient();
+        client.DefaultRequestHeaders.Authorization = new("Bearer", "test");
+        Task<HttpResponseMessage> Save(long version) =>
+            client.PostAsJsonAsync($"/api/operations/cases/{operation.Id}/origin/planning?stageId={stage.Id}",
+                new { expectedVersion = version, route = new { pol = new { id = shanghai.Id, code = shanghai.Id.ToString(), label = shanghai.Label } } }, ct);
+
+        using var saved = await Save(11);
+        Assert.AreEqual(HttpStatusCode.OK, saved.StatusCode, await saved.Content.ReadAsStringAsync(ct));
+        var receipt = await saved.Content.ReadFromJsonAsync<JsonElement>(ct);
+        Assert.AreEqual(12, receipt.GetProperty("version").GetInt64());
+        CollectionAssert.AreEquivalent(plan.OpeningWarnings, receipt.GetProperty("warnings").Deserialize<string[]>()!);
+        using var stale = await Save(11);
+        Assert.AreEqual(HttpStatusCode.Conflict, stale.StatusCode);
+        Assert.AreEqual("OPERATIONS_CASE_VERSION_CONFLICT", (await stale.Content.ReadFromJsonAsync<JsonElement>(ct)).GetProperty("code").GetString());
+
+        db.ChangeTracker.Clear();
+        var persisted = await db.Cases.SingleAsync(c => c.Id == operation.Id, ct);
+        Assert.AreEqual(shanghai.Id.ToString(), OperationsCargoMeasurements.Parse(persisted.OpeningDataJson)["polCatalogId"]?.ToString());
+        Assert.AreEqual(12, persisted.Version);
+        Assert.AreEqual(quote, persisted.SourceQuoteId);
+        Assert.IsTrue(await db.CaseQuoteLinks.AnyAsync(q => q.CaseId == operation.Id && q.QuoteOptionId == option && q.IsPrimary, ct));
+        var rows = await db.RoutingExecutionStages.Where(s => s.CaseId == operation.Id && s.Status != "SUPERSEDED").OrderBy(s => s.Sequence).ToArrayAsync(ct);
+        CollectionAssert.AreEqual(new[] { originTeam.Id, panama.Id, destination.Id, transit.Id }, rows.Select(s => s.TeamId!.Value).ToArray());
+        CollectionAssert.AreEqual(new[] { "ORIGIN", "HUB", "DESTINATION", "TRANSVERSAL" }, rows.Select(s => s.Kind).ToArray());
+        Assert.AreEqual(stage.Id, rows[0].Id);
+        Assert.AreEqual(actor, rows[0].AssigneeId);
+        Assert.AreEqual("READY", rows[0].Status);
+        CollectionAssert.Contains(JsonSerializer.Deserialize<RoutingExecutionCheck[]>(rows[0].ChecklistJson)!, retainedCheck);
+        Assert.AreEqual("BOOKING_READY", await db.OriginProgress.Where(p => p.CaseStageId == stage.Id).Select(p => p.StatusCode).SingleAsync(ct));
+        Assert.AreEqual("COMPLETED", await db.CaseStages.Where(s => s.Id == documentation.Id).Select(s => s.Status).SingleAsync(ct));
+        Assert.IsTrue(await db.Documents.AnyAsync(d => d.Id == document.Id && d.OwnerStageId == stage.Id, ct));
+        Assert.IsTrue(await db.CaseTasks.AnyAsync(t => t.Id == task.Id && t.CaseStageId == stage.Id && t.AssignedUserId == actor, ct));
+        var persistedRoute = await db.RoutingExecutions.SingleAsync(r => r.CaseId == operation.Id, ct);
+        var persistedPlan = JsonSerializer.Deserialize<DynamicRoutingPlan>(persistedRoute.PlanJson)!;
+        Assert.AreEqual(shanghai.Id, persistedPlan.Stages[0].LocationId);
+        Assert.AreEqual(shanghai.Id, persistedPlan.Segments[0].FromLocationId);
+        Assert.AreEqual(honduras.Id, persistedPlan.Segments[^1].ToLocationId);
+        Assert.IsTrue(persistedPlan.Segments[^1].Provisional);
+        if (hasDraftLeg)
+        {
+            var registered = await db.ItineraryLegs.SingleAsync(l => l.Id == draftLeg.Id, ct);
+            Assert.AreEqual(shanghai.Id, registered.FromLocationId);
+            Assert.AreEqual(plannedDeparture, registered.PlannedDepartureAtUtc);
+            Assert.AreEqual("DRAFT", registered.Status);
+            Assert.AreEqual(registered.Id, persistedPlan.Segments[0].Id);
+        }
+        Assert.IsTrue(await db.CaseAuditEntries.AnyAsync(a => a.CaseId == operation.Id &&
+            a.ActionCode == "operations.routing.modification.applied", ct));
+        Assert.IsTrue(await db.OutboxMessages.AnyAsync(m => m.EventName == "operations.case.updated.v1" &&
+            EF.Functions.JsonContains(m.PayloadJson, JsonSerializer.Serialize(new { caseId = operation.Id, version = 12 })), ct));
+
+        var routeVersion = persistedRoute.Version;
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        await OperationsStageChecklistGate.LockAsync(db, operation.Id, ct);
+        var rerun = await OperationsRoutingModification.ApplyAsync(db, persisted,
+            new(persistedPlan, scope, [], snapshot.Id), actor, new EligibleOperators(), ct, planning: true);
+        Assert.IsNull(rerun);
+        await transaction.CommitAsync(ct);
+        Assert.AreEqual(routeVersion, persistedRoute.Version);
+        Assert.AreEqual(4, await db.RoutingExecutionStages.CountAsync(r => r.CaseId == operation.Id, ct));
     }
 
     [TestMethod]
@@ -562,7 +725,7 @@ public sealed class OperationsRoutingExecutionPostgresTests
         var ct = CancellationToken.None;
         var pol = new RoutingScopePoint(Guid.NewGuid(), "POL", "POL", from);
         var poe = new RoutingScopePoint(Guid.NewGuid(), "POE", "POE", to);
-        var termId = Guid.NewGuid().ToString();
+        const string termId = "12345fca-1234-1234-1234-123456789004";
         var operation = new OperationsCase
         {
             CompanyId = Guid.NewGuid(), ModalityCode = shipment, ApertureType = aperture, Status = "APERTURA_VALIDADA",

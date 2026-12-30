@@ -117,11 +117,16 @@ internal static class OperationsItineraryRouteEdit
             proposals.Add(new(from, to, mode, leg.TransitStageId, leg.DestinationKind,
                 destinationStage, leg.DestinationServiceLineId));
         }
+        // A routed draft may already be incomplete at POE. Preserve that prefix when editing an anchor.
+        var partialAtEntry = routed && Anchor(previous, "poe") == legs[^1].ToLocationId &&
+            Anchor(previous, "pod") != legs[^1].ToLocationId && Anchor(next, "poe") is Guid entry &&
+            locations.ContainsKey(entry) && Canonical(entry) == Canonical(proposals[^1].ToLocationId);
         if ((Anchor(next, "pol") is Guid pol && proposals[0].FromLocationId != pol) ||
-            (Anchor(next, "pod") is Guid pod && proposals[^1].ToLocationId != pod) ||
+            (!partialAtEntry && Anchor(next, "pod") is Guid pod && proposals[^1].ToLocationId != pod) ||
             (Anchor(next, "poe") is Guid poe && proposals.All(l => l.ToLocationId != poe)))
             return await SupersedeUnexecutedAsync("OPERATIONS_ITINERARY_ROUTE_CONFLICT");
-        var validation = OperationsItineraryPolicy.Validate(proposals, locations, operation.OriginCountryCode, operation.DestinationCountryCode);
+        var validation = OperationsItineraryPolicy.Validate(proposals, locations, operation.OriginCountryCode,
+            partialAtEntry ? locations[proposals[^1].ToLocationId].CountryCode : operation.DestinationCountryCode);
         if (validation is not null) return await SupersedeUnexecutedAsync(validation);
         for (var i = 0; i < legs.Length; i++)
         {
