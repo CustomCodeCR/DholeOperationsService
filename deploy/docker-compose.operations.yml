@@ -32,6 +32,7 @@ services:
       OperationsDocuments__DataExtractionBaseUrl: ${DATAEXTRACTION_HTTP_URL:-http://dataextraction-api:5205}
       Config__ApiBaseUrl: ${CONFIG_HTTP_URL:-http://config-api:8080}
       Crm__OperationsAcceptance__InternalServiceKey: ${INTERNAL_SERVICE_KEY}
+      Crm__OperationsAcceptance__ProjectionKey: ${OPERATIONS_CRM_ACCEPTANCE_KEY:-}
       Auth__ApiBaseUrl: ${AUTH_HTTP_URL:-http://auth-api:8080}
       Auth__OperationsPool__BaseAddress: ${AUTH_HTTP_URL:-http://auth-api:8080}
       Auth__OperationsPool__InternalServiceKey: ${INTERNAL_SERVICE_KEY}
