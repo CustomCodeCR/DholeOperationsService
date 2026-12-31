@@ -20,7 +20,7 @@ namespace Dhole.Operations.Api.Endpoints;
 /// cannot enter the transversal projection until ownership is verified.</summary>
 public static class OperationsDocumentEndpoints
 {
-    public sealed record RegisterRequest(Guid OwnerStageId, Guid StorageFileId, string DocumentTypeCode, long ExpectedVersion, string? DocumentDepartmentCode = null, string? Comment = null, Guid? DocumentId = null, Guid? ExpectedLatestVersionId = null, string? DocumentNumber = null, Guid? MasterDocumentId = null);
+    public sealed record RegisterRequest(Guid OwnerStageId, Guid StorageFileId, string DocumentTypeCode, long ExpectedVersion, string? DocumentDepartmentCode = null, string? Comment = null, Guid? DocumentId = null, Guid? ExpectedLatestVersionId = null, string? DocumentNumber = null, Guid? MasterDocumentId = null, string? Operation = null);
     public sealed record ReviewRequest(long ExpectedVersion, string Decision, string Reason);
     public sealed record RemoveVersionRequest(long ExpectedVersion, string Reason);
     public sealed record LinkRequest(long ExpectedVersion, Guid LinkedCaseId);
@@ -315,11 +315,13 @@ public static class OperationsDocumentEndpoints
         return activeIds.ToArray();
     }
 
-    private static async Task ReconcileDocuments(OperationsDbContext db, Guid caseId, Guid[] linkedCases, CancellationToken ct)
+    private static async Task ReconcileDocuments(OperationsDbContext db, Guid caseId, Guid[] linkedCases, CancellationToken ct,
+        OperationsDocument? beforeRemoval = null)
     {
         await db.SaveChangesAsync(ct);
-        await OperationsChecklistSynchronizer.ReconcileAsync(db, caseId, ct);
-        foreach (var linked in linkedCases.Order()) await OperationsChecklistSynchronizer.ReconcileAsync(db, linked, ct);
+        await OperationsChecklistSynchronizer.ReconcileAsync(db, caseId, ct, removedDocument: beforeRemoval);
+        foreach (var linked in linkedCases.Order())
+            await OperationsChecklistSynchronizer.ReconcileAsync(db, linked, ct, removedDocument: beforeRemoval);
         await db.SaveChangesAsync(ct);
     }
 
@@ -500,10 +502,10 @@ public static class OperationsDocumentEndpoints
                 return new { d.Id, d.DocumentTypeCode, d.OwnerStageId, sourceCaseId = d.CaseId,
                     departmentCode = d.DocumentDepartmentCode ?? d.OwnerStage!.DepartmentCode,
                     d.Status, d.Version, d.CreatedAtUtc, d.DocumentNumber, d.MasterDocumentId,
-                    currentVersionId = current?.Id, canRemove,
+                    currentVersionId = current?.Id, nextVersionNumber = OperationsDocumentCatalog.NextVersionNumber(d), canRemove,
                     canReview = sourceWrite && CanReview(http),
                     canComment = sourceWrite && (OperationsCaseAccess.HasScope(http.User, "operations.document.manage") || OperationsCaseAccess.HasScope(http.User, "operations.document.upload")),
-                    canReplace = sourceWrite && OperationsDocumentCatalog.IsVersioned(d.DocumentTypeCode) &&
+                    canReplace = sourceWrite && d.Status != "ANNULLED" && OperationsDocumentCatalog.IsVersioned(d.DocumentTypeCode) &&
                         OperationsCaseAccess.HasScope(http.User, "operations.document.upload") && OperationsCaseAccess.HasScope(http.User, "dhole.operations.documents.create"),
                     linkedCaseIds = links.Where(l => l.DocumentId == d.Id && readableLinkedCases.Contains(l.CaseId)).Select(l => l.CaseId).ToArray(),
                     history = historyByDoc[d.Id].Where(h => includeRemoved || h.Action is not ("operations.document.removed" or "operations.document.version.removed"))
@@ -553,9 +555,17 @@ public static class OperationsDocumentEndpoints
             if (comment is { Length: > 2000 })
                 return Results.BadRequest(new { code = "OPERATIONS_DOCUMENT_COMMENT_TOO_LONG" });
             var type = OperationsDocumentPolicy.NormalizeType(input.DocumentTypeCode);
+            // On legacy requests MasterDocumentId links transport documents; on NEW_VERSION it identifies the family.
+            var newFamily = input.Operation == "NEW_DOCUMENT";
+            var explicitVersion = input.Operation == "NEW_VERSION";
+            var targetId = explicitVersion ? input.MasterDocumentId : input.DocumentId;
+            var linkedMasterId = explicitVersion ? null : input.MasterDocumentId;
             if (type is null || input.StorageFileId == Guid.Empty || input.ExpectedVersion < 1 ||
-                input.DocumentId.HasValue != input.ExpectedLatestVersionId.HasValue ||
-                input.DocumentId == Guid.Empty || input.ExpectedLatestVersionId == Guid.Empty)
+                input.Operation is not (null or "NEW_DOCUMENT" or "NEW_VERSION") ||
+                input.DocumentId == Guid.Empty || targetId == Guid.Empty || input.ExpectedLatestVersionId == Guid.Empty ||
+                newFamily && input.DocumentId.HasValue ||
+                explicitVersion && (!targetId.HasValue || input.DocumentId.HasValue && input.DocumentId != targetId) ||
+                targetId.HasValue != input.ExpectedLatestVersionId.HasValue)
                 return Results.BadRequest(new { code = "OPERATIONS_DOCUMENT_INVALID" });
             if (type == "COMMERCIAL_INVOICE" && (string.IsNullOrWhiteSpace(input.DocumentNumber) || input.DocumentNumber.Trim().Length > 160))
                 return Results.BadRequest(new { code = "OPERATIONS_DOCUMENT_NUMBER_REQUIRED", field = "invoiceReference" });
@@ -566,62 +576,68 @@ public static class OperationsDocumentEndpoints
             if (department is null || (owner.Routing ? department != owner.DepartmentCode :
                 !(await CaseDocumentDepartments(db, id, ct)).Contains(department, StringComparer.Ordinal)))
                 return Results.BadRequest(new { code = "OPERATIONS_DOCUMENT_DEPARTMENT_INVALID" });
-            var metadata = await ReadStorageMetadata(input, http, factory, config, ct);
-            if (metadata is null || metadata.UploadedByUserId != actor.Value || metadata.CreatedAtUtc is null) return Results.Conflict(new { code = "OPERATIONS_DOCUMENT_STORAGE_UNVERIFIED" });
-
-            if (type == "IMAGES" && !OperationsDocumentPolicy.SupportsImageMime(metadata.MimeType))
-                return Results.BadRequest(new { code = "OPERATIONS_DOCUMENT_IMAGE_REQUIRED" });
-
             await using var tx = await db.Database.BeginTransactionAsync(ct);
             var key = "operations-document:" + input.StorageFileId.ToString("N");
             await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0));", ct);
             if (!await CanUpload(input.OwnerStageId, http, access, db, ct)) return Results.Forbid();
             var previous = await db.DocumentVersions.AsNoTracking().Where(v => v.StorageFileId == input.StorageFileId)
                 .Select(v => new { v.Id, v.DocumentId, v.Document.CaseId, OwnerStageId = v.StorageOwnerStageId ?? v.Document.OwnerStageId,
-                    v.Comment, v.Document.DocumentTypeCode, v.Document.DocumentNumber, v.Document.AccessClass, Department = v.DepartmentCode ?? v.Document.DocumentDepartmentCode ?? v.Document.OwnerStage!.DepartmentCode }).SingleOrDefaultAsync(ct);
+                    v.UploadedBy, v.VersionNumber, v.Comment, v.Document.DocumentTypeCode, v.Document.DocumentNumber,
+                    v.Document.MasterDocumentId, v.Document.AccessClass, Department = v.Document.DocumentDepartmentCode ?? v.Document.OwnerStage!.DepartmentCode,
+                    CaseVersion = v.Document.Case.Version }).SingleOrDefaultAsync(ct);
             if (previous is not null)
             {
-                if (previous.CaseId != id || previous.OwnerStageId != input.OwnerStageId ||
+                if (previous.UploadedBy != actor.Value || previous.CaseId != id || previous.OwnerStageId != input.OwnerStageId ||
                     previous.DocumentTypeCode != type || previous.AccessClass != OperationsDocumentPolicy.Operational || previous.Comment != comment ||
                     (type == "COMMERCIAL_INVOICE" && !string.Equals(previous.DocumentNumber, input.DocumentNumber?.Trim(), StringComparison.Ordinal)) ||
-                    (input.DocumentId.HasValue && previous.DocumentId != input.DocumentId.Value))
+                    (input.Operation is not null && previous.Department != department) ||
+                    (targetId.HasValue && previous.DocumentId != targetId.Value) || newFamily && (previous.VersionNumber != 1 || previous.MasterDocumentId != linkedMasterId))
                     return Results.Conflict(new { code = "OPERATIONS_DOCUMENT_ALREADY_REGISTERED" });
-                await tx.CommitAsync(ct);
-                return Results.Ok(new { documentId = previous.DocumentId, versionId = previous.Id, duplicate = true });
+                return Results.Ok(new { documentId = previous.DocumentId, versionId = previous.Id, caseVersion = previous.CaseVersion, duplicate = true });
             }
+            var metadata = await ReadStorageMetadata(input, http, factory, config, ct);
+            if (metadata is null || metadata.UploadedByUserId != actor.Value || metadata.CreatedAtUtc is null) return Results.Conflict(new { code = "OPERATIONS_DOCUMENT_STORAGE_UNVERIFIED" });
+
+            if (type == "IMAGES" && !OperationsDocumentPolicy.SupportsImageMime(metadata.MimeType))
+                return Results.BadRequest(new { code = "OPERATIONS_DOCUMENT_IMAGE_REQUIRED" });
+
             await OperationsStageChecklistGate.LockAsync(db, id, ct);
             var operation = await db.Cases.SingleOrDefaultAsync(c => c.Id == id, ct);
-            if (operation is null || operation.Status is "COMPLETED" or "CANCELLED") return Results.Forbid();
-            if (operation.Version != input.ExpectedVersion && (input.DocumentId.HasValue || !OperationsDocumentCatalog.IsVersioned(type)))
-                return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT", currentVersion = operation.Version });
+            if (operation is null || IsTerminalCase(operation.Status) ||
+                !await CanUpload(input.OwnerStageId, http, access, db, ct)) return Results.Forbid();
             OperationsDocument? doc = null;
-            if (input.DocumentId is Guid documentId)
+            if (targetId is Guid documentId)
             {
-                doc = await db.Documents.Include(x => x.Versions).SingleOrDefaultAsync(x => x.Id == documentId && x.CaseId == id &&
-                    x.AccessClass == OperationsDocumentPolicy.Operational && x.DocumentTypeCode == type, ct);
-                if (doc is null) return Results.NotFound();
-                if (doc.OwnerStageId != input.OwnerStageId && (owner.Routing ||
-                    await db.RoutingExecutionStages.AnyAsync(s => s.Id == doc.OwnerStageId, ct))) return Results.Forbid();
+                doc = await db.Documents.Include(x => x.OwnerStage).Include(x => x.Versions).SingleOrDefaultAsync(x => x.Id == documentId && x.CaseId == id &&
+                    x.AccessClass == OperationsDocumentPolicy.Operational && x.OwnerStage != null && x.OwnerStage.CaseId == id, ct);
+                if (doc is null) return Results.NotFound(new { code = "OPERATIONS_DOCUMENT_NOT_FOUND" });
+                if (!await CanModifyDocumentAsync(db, id, doc.OwnerStageId, http, access, ct) ||
+                    doc.OwnerStageId != input.OwnerStageId && (owner.Routing || doc.OwnerStage is OperationsRoutingExecutionStage))
+                    return Results.Forbid();
+                if (doc.DocumentTypeCode != type || explicitVersion && (doc.DocumentDepartmentCode ?? doc.OwnerStage!.DepartmentCode) != department)
+                    return Results.BadRequest(new { code = "OPERATIONS_DOCUMENT_MASTER_INVALID" });
                 if (doc.Status == "REMOVED") return Results.Conflict(new { code = "OPERATIONS_DOCUMENT_REMOVED" });
+                if (doc.Status == "ANNULLED" && explicitVersion) return Results.Conflict(new { code = "OPERATIONS_DOCUMENT_ANNULLED" });
                 if (!OperationsDocumentCatalog.IsVersioned(type)) return Results.Conflict(new { code = "OPERATIONS_DOCUMENT_UNLIMITED" });
                 if (OperationsDocumentCatalog.CurrentVersion(doc)?.Id != input.ExpectedLatestVersionId)
                     return Results.Conflict(new { code = "OPERATIONS_DOCUMENT_VERSION_CONFLICT" });
             }
-            else if (OperationsDocumentCatalog.IsVersioned(type) && !OperationsDocumentCatalog.RequiresExplicitVersion(type))
+            else if (!newFamily && OperationsDocumentCatalog.IsVersioned(type) && !OperationsDocumentCatalog.RequiresExplicitVersion(type))
             {
-                // The case-scoped transaction lock serializes discovery and append, even for distinct Storage IDs.
                 var candidates = await db.Documents.Include(x => x.Versions).Where(x => x.CaseId == id &&
                     x.AccessClass == OperationsDocumentPolicy.Operational && x.DocumentTypeCode == type &&
                     x.OwnerStageId != null && x.OwnerStage!.CaseId == id &&
                     (owner.Routing ? x.OwnerStageId == input.OwnerStageId : !(x.OwnerStage is OperationsRoutingExecutionStage)))
-                    .OrderByDescending(x => x.Status != "REMOVED").ThenByDescending(x => x.CreatedAtUtc)
-                    .ThenBy(x => x.Id).ToArrayAsync(ct);
-                if (candidates.Count(x => x.Status != "REMOVED") > 1)
-                    return Results.Conflict(new { code = "OPERATIONS_DOCUMENT_AMBIGUOUS", documentIds = candidates.Where(x => x.Status != "REMOVED").Select(x => x.Id) });
-                doc = candidates.FirstOrDefault();
+                    .OrderBy(x => x.Id).ToArrayAsync(ct);
+                var active = candidates.Where(x => x.Status != "REMOVED").ToArray();
+                if (active.Length > 1)
+                    return Results.Conflict(new { code = "OPERATIONS_DOCUMENT_AMBIGUOUS", documentIds = active.Select(x => x.Id) });
+                doc = active.SingleOrDefault() ?? (candidates.Length == 1 ? candidates[0] : null);
             }
             var numberField = OperationsDocumentCatalog.NumberField(type);
-            var documentNumber = string.IsNullOrWhiteSpace(input.DocumentNumber) ? doc?.DocumentNumber : input.DocumentNumber.Trim();
+            var documentNumber = input.DocumentNumber?.Trim();
+            if ((explicitVersion && doc?.DocumentNumber is not null) || string.IsNullOrEmpty(documentNumber))
+                documentNumber = doc?.DocumentNumber;
             if (numberField is not null && string.IsNullOrWhiteSpace(documentNumber))
             {
                 var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
@@ -639,7 +655,7 @@ public static class OperationsDocumentEndpoints
                 if (existingNumbers.Any(n => !string.Equals(n, documentNumber, StringComparison.OrdinalIgnoreCase)))
                     return Results.Conflict(new { code = "OPERATIONS_DOCUMENT_NUMBER_CONFLICT", field = numberField });
             }
-            if (input.MasterDocumentId is Guid masterId)
+            if (linkedMasterId is Guid masterId)
             {
                 var category = OperationsDocumentCatalog.Find(type)?.Category;
                 if (!OperationsDocumentCatalog.IsChild(type) || !await Transversal(db, id).AnyAsync(x => x.Id == masterId &&
@@ -652,7 +668,7 @@ public static class OperationsDocumentEndpoints
             {
                 doc = new OperationsDocument { CaseId = id, OwnerStageId = input.OwnerStageId,
                     AccessClass = OperationsDocumentPolicy.Operational, DocumentTypeCode = type, DocumentDepartmentCode = department,
-                    MasterDocumentId = input.MasterDocumentId };
+                    MasterDocumentId = linkedMasterId };
                 db.Documents.Add(doc);
             }
             else
@@ -667,7 +683,7 @@ public static class OperationsDocumentEndpoints
                 await db.DocumentCaseLinks.AnyAsync(l => l.DocumentId == doc.Id, ct))
                 return Results.Conflict(new { code = "OPERATIONS_DOCUMENT_LINKED_NUMBER_IMMUTABLE" });
             doc.DocumentNumber = documentNumber;
-            if (input.MasterDocumentId.HasValue) doc.MasterDocumentId = input.MasterDocumentId;
+            if (linkedMasterId.HasValue) doc.MasterDocumentId = linkedMasterId;
             if (numberField is not null)
             {
                 var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
@@ -743,12 +759,13 @@ public static class OperationsDocumentEndpoints
             if (doc.Version != input.ExpectedVersion)
                 return Results.Conflict(new { code = "OPERATIONS_DOCUMENT_VERSION_CONFLICT", currentVersion = doc.Version });
             var current = OperationsDocumentCatalog.CurrentVersion(doc);
-            if (current is null) return Results.Conflict(new { code = "OPERATIONS_DOCUMENT_NO_VERSION" });
+            if (current is null && decision != "REMOVED") return Results.Conflict(new { code = "OPERATIONS_DOCUMENT_NO_VERSION" });
             // Preserve review decisions as audit evidence; no file or past version is removed.
-            var before = new { doc.Status, current.ReviewStatus, doc.Version };
+            var before = new { doc.Status, reviewStatus = current?.ReviewStatus, doc.Version };
+            var beforeRemoval = decision == "REMOVED" ? (OperationsDocument)db.Entry(doc).OriginalValues.ToObject() : null;
             doc.Status = decision;
             // Logical removal preserves all binaries and review history. Storage checks active visibility for every read.
-            if (decision != "REMOVED") current.ReviewStatus = decision;
+            if (decision != "REMOVED") current!.ReviewStatus = decision;
             else
             {
                 var now = DateTimeOffset.UtcNow;
@@ -759,15 +776,15 @@ public static class OperationsDocumentEndpoints
             operation.Version++;
             operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
             OperationsAuditWriter.Case(db, id, visible.OwnerStageId, actor.Value, decision == "REMOVED" ? "operations.document.removed" : "operations.document.reviewed", before,
-                new { documentId, versionId = current.Id, decision, reason = input.Reason.Trim(), doc.Version, actorName = ActorName(http), operation.Idtra, doc.DocumentTypeCode, doc.DocumentNumber, current.FileName, current.VersionNumber, doc.DocumentDepartmentCode, actorTeamIds = await ActorDocumentTeamsAsync(db, id, actor.Value, ct), impersonatorId = http.User.FindFirst("impersonator_id")?.Value, correlationId = http.TraceIdentifier });
+                new { documentId, versionId = current?.Id, decision, reason = input.Reason.Trim(), doc.Version, actorName = ActorName(http), operation.Idtra, doc.DocumentTypeCode, doc.DocumentNumber, fileName = current?.FileName, versionNumber = current?.VersionNumber, doc.DocumentDepartmentCode, actorTeamIds = await ActorDocumentTeamsAsync(db, id, actor.Value, ct), impersonatorId = http.User.FindFirst("impersonator_id")?.Value, correlationId = http.TraceIdentifier });
             // Only IDs/versions in realtime; no names, bytes or review reasons.
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1", JsonSerializer.Serialize(new { caseId = id, version = operation.Version })));
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.document.reviewed.v1",
-                JsonSerializer.Serialize(new { caseId = id, documentId, versionId = current.Id, version = doc.Version })));
+                JsonSerializer.Serialize(new { caseId = id, documentId, versionId = current?.Id, version = doc.Version })));
             try
             {
                 var linkedCases = await NotifyLinkedCases(db, doc, null, actor.Value, ct);
-                await ReconcileDocuments(db, id, linkedCases, ct);
+                await ReconcileDocuments(db, id, linkedCases, ct, beforeRemoval);
                 await tx.CommitAsync(ct);
             }
             catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code = "OPERATIONS_DOCUMENT_VERSION_CONFLICT" }); }
@@ -798,6 +815,7 @@ public static class OperationsDocumentEndpoints
             if (input.ExpectedVersion != doc.Version) return Results.Conflict(new { code = "OPERATIONS_DOCUMENT_VERSION_CONFLICT", currentVersion = doc.Version });
             var current = OperationsDocumentCatalog.CurrentVersion(doc);
             var before = new { doc.Status, doc.Version, currentVersionId = current?.Id };
+            var beforeRemoval = (OperationsDocument)db.Entry(doc).OriginalValues.ToObject();
             OperationsDocumentCatalog.RemoveVersion(doc, target, actor.Value, DateTimeOffset.UtcNow);
             doc.Version++; operation.Version++; operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
             OperationsAuditWriter.Case(db, id, doc.OwnerStageId, actor.Value, "operations.document.version.removed", before,
@@ -812,7 +830,9 @@ public static class OperationsDocumentEndpoints
             try
             {
                 var linkedCases = await NotifyLinkedCases(db, doc, null, actor.Value, ct);
-                await ReconcileDocuments(db, id, linkedCases, ct);
+                if (beforeRemoval.Status != doc.Status)
+                    await ReconcileDocuments(db, id, linkedCases, ct, beforeRemoval);
+                else await db.SaveChangesAsync(ct);
                 await tx.CommitAsync(ct);
             }
             catch (DbUpdateConcurrencyException) { return Results.Conflict(new { code = "OPERATIONS_DOCUMENT_VERSION_CONFLICT" }); }

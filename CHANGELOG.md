@@ -1,3 +1,7 @@
+## [1.45.40] - 2026-12-31
+
+- Registra familias y versiones explícitas, reutiliza asociaciones de Storage y conserva la auditoría al retirar documentos.
+
 ## [1.45.38] - 2026-12-30
 
 - Autoriza la consulta financiera por IDTRA y resuelve la vinculación vigente de la QUO.
