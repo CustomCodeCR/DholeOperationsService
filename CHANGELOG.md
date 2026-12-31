@@ -1,3 +1,7 @@
+## [1.45.43] - 2026-12-31
+
+- Autoriza la lectura de la referencia financiera de QUO con el nuevo permiso o los permisos anteriores, sujeto al acceso al trámite.
+
 ## [1.45.42] - 2026-12-31
 
 - Habilita en el preflight de staging la migración aditiva del versionado documental.

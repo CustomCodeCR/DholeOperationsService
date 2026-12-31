@@ -36,6 +36,13 @@ public sealed class OperationsCaseAccess(OperationsDbContext db)
         user.Identity?.IsAuthenticated == true &&
         (IsSystemAdministrator(user) || HasGrantedScope(user, scope));
 
+    internal static bool CanViewQuoteFinancialDetail(ClaimsPrincipal user) =>
+        HasScope(user, "operations.case.read") &&
+        (HasScope(user, "dhole.operations.quotes.view-financial-detail") ||
+            (HasScope(user, "dhole.operations.costs.view") &&
+             HasScope(user, "operations.cost.read") &&
+             HasScope(user, "operations.finance.manage")));
+
     private static bool HasGrantedScope(ClaimsPrincipal user, string scope) =>
         user.Claims.Where(x => x.Type is "scope" or "scp" or "scopes")
             .SelectMany(x => x.Value.Split([' ', ',', ';'], StringSplitOptions.RemoveEmptyEntries))
