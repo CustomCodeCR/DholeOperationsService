@@ -24,7 +24,7 @@ def applied(root, name):
     return {row["caseId"] for batch in pages(root, name) for row in batch["applied"] if row["changed"]}
 
 
-def verified_requested_routes(root):
+def verified_requested_routes(root, rows):
     expected = {
         "IDTRA13153": [("ORIGIN", "shanghai"), ("HUB", "balboa"), ("DESTINATION", "san jose")],
         "IDTRA99912877": [("ORIGIN", "shanghai"), ("HUB", "balboa"), ("HUB", "san jose"),
@@ -34,7 +34,8 @@ def verified_requested_routes(root):
     def normalize(value):
         return "".join(c for c in unicodedata.normalize("NFD", value.casefold()) if not unicodedata.combining(c))
 
-    outcomes = dict.fromkeys(expected, "ausente")
+    outcomes = {key: {"resultado": "ausente"} for key in expected}
+    diagnostics = {re.sub(r"[^A-Z0-9]", "", row["idtra"].upper()): row for row in rows.values()}
     for case in json.loads((root / "requested-plans.json").read_text()):
         key = re.sub(r"[^A-Z0-9]", "", case["idtra"].upper())
         plan = case.get("plan") or {}
@@ -42,12 +43,16 @@ def verified_requested_routes(root):
         route = expected.get(key, [])
         if key not in expected:
             continue
-        outcomes[key] = "plan distinto" if plan else "presente sin plan"
-        if len(route) == len(stages) and all(
-            kind == stage["Kind"] and location in normalize(stage["LocationLabel"]) and stage.get("TeamId")
-            for (kind, location), stage in zip(route, stages)
-        ):
-            outcomes[key] = "verificado"
+        matches = [kind == stage["Kind"] and location in normalize(stage["LocationLabel"]) and bool(stage.get("TeamId"))
+                   for (kind, location), stage in zip(route, stages)]
+        verified = len(route) == len(stages) and all(matches)
+        outcomes[key] = {
+            "resultado": "verificado" if verified else "plan distinto" if plan else "presente sin plan",
+            "estado": case["caseStatus"],
+            "etapas": [(stage["Kind"], stage["Country"]) for stage in stages],
+            "coincidencias": matches,
+            "motivos": [reason.split(":", 1)[0] for reason in diagnostics.get(key, {}).get("reasons", [])],
+        }
     return list(outcomes.values())
 
 
@@ -75,8 +80,8 @@ def main():
     pending_statuses = Counter(row.get("caseStatus") or "SIN_ESTADO" for key, row in after.items() if key not in correct)
     print(f"- Pendientes por estado: {dict(sorted(pending_statuses.items()))}")
     if applied_mode:
-        outcomes = verified_requested_routes(root)
-        targets = outcomes.count("verificado")
+        outcomes = verified_requested_routes(root, after)
+        targets = sum(outcome["resultado"] == "verificado" for outcome in outcomes)
         print(f"- Rutas objetivo verificadas en el plan persistido: {targets}/2")
         print(f"- Objetivo A: {outcomes[0]}. Objetivo B: {outcomes[1]}.")
         after_first, _ = inventory(root, "after")
