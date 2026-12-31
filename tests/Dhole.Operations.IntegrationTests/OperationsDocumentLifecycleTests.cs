@@ -75,6 +75,7 @@ public sealed class OperationsDocumentLifecycleTests
         }
         var file1 = Guid.NewGuid(); var file2 = Guid.NewGuid(); var file3 = Guid.NewGuid();
         var first = await Register(file1, initial.Version);
+        Assert.AreEqual(1, first.GetProperty("versionNumber").GetInt32());
         var id = first.GetProperty("documentId").GetGuid();
         await Task.WhenAll(Register(file2, initial.Version), Register(file3, initial.Version));
         Assert.IsTrue((await Register(file1, initial.Version)).GetProperty("duplicate").GetBoolean());
@@ -104,10 +105,11 @@ public sealed class OperationsDocumentLifecycleTests
         Assert.AreEqual(HttpStatusCode.OK, removed.StatusCode, await removed.Content.ReadAsStringAsync());
         Assert.AreEqual(0, (await Get()).GetArrayLength());
         var newVersion = await Register(Guid.NewGuid(), initial.Version);
-        Assert.AreEqual(id, newVersion.GetProperty("documentId").GetGuid());
-        Assert.AreEqual(5, (await Get())[0].GetProperty("versions")[0].GetProperty("versionNumber").GetInt32());
+        Assert.AreNotEqual(id, newVersion.GetProperty("documentId").GetGuid());
+        Assert.AreEqual(5, newVersion.GetProperty("versionNumber").GetInt32());
+        Assert.AreEqual(5, (await Get())[0].GetProperty("versions")[0].GetProperty("sequenceNumber").GetInt32());
         var stored = await seed.DocumentVersions.AsNoTracking().Where(v => v.DocumentId == id).ToArrayAsync();
-        Assert.HasCount(5, stored);
+        Assert.HasCount(4, stored);
         Assert.AreEqual(4, stored.Count(v => v.RemovedAtUtc != null));
         Assert.AreEqual(file1, stored.Single(v => v.VersionNumber == 1).StorageFileId);
         using var removedRead = await client.GetAsync($"/api/operations/document-stages/{owner.Id}/files/{file1}/read-access");
@@ -151,11 +153,9 @@ public sealed class OperationsDocumentLifecycleTests
             documentTypeCode = "IMAGES", expectedVersion = initial.Version });
         Assert.AreEqual(HttpStatusCode.BadRequest, notImage.StatusCode);
         var imageResults = await Task.WhenAll(imageIds.Select(file => Register(file, initial.Version, "IMAGES")));
-        Assert.AreEqual(10, imageResults.Select(r => r.GetProperty("documentId").GetGuid()).Distinct().Count());
-        var images = (await Get()).EnumerateArray().Where(d => d.GetProperty("documentTypeCode").GetString() == "IMAGES").ToArray();
-        Assert.HasCount(10, images);
-        Assert.IsTrue(images.All(d => d.GetProperty("versions").GetArrayLength() == 1 &&
-            d.GetProperty("versions")[0].GetProperty("versionNumber").GetInt32() == 1));
+        Assert.AreEqual(1, imageResults.Select(r => r.GetProperty("documentId").GetGuid()).Distinct().Count());
+        CollectionAssert.AreEquivalent(Enumerable.Range(1, 10).ToArray(),
+            imageResults.Select(r => r.GetProperty("versionNumber").GetInt32()).ToArray());
         async Task<HttpResponseMessage> Submit(Guid file, string? operation, Guid? master = null, Guid? latest = null,
             string? comment = null, string department = "DOCUMENTACION") =>
             await client.PostAsJsonAsync(path, new { ownerStageId = owner.Id, storageFileId = file,
@@ -198,23 +198,31 @@ public sealed class OperationsDocumentLifecycleTests
         Assert.AreEqual(HttpStatusCode.Forbidden, deniedResponse.StatusCode);
         var restoredFile = Guid.NewGuid();
         const string versionComment = "Cambio de fecha";
-        using var ambiguous = await Submit(restoredFile, null, comment: versionComment);
-        Assert.AreEqual(HttpStatusCode.Conflict, ambiguous.StatusCode);
-        Assert.AreEqual("OPERATIONS_DOCUMENT_AMBIGUOUS",
-            (await ambiguous.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
         using var unknown = await Submit(restoredFile, "NEW_VERSION", foreignFamily.Id, firstVersion, versionComment);
         Assert.AreEqual(HttpStatusCode.NotFound, unknown.StatusCode);
         using var wrongArea = await Submit(restoredFile, "NEW_VERSION", master1, firstVersion, versionComment, "APERTURAS");
         Assert.AreEqual(HttpStatusCode.BadRequest, wrongArea.StatusCode);
-        var simultaneous = await Task.WhenAll(Submit(restoredFile, "NEW_VERSION", master1, firstVersion, versionComment),
-            Submit(restoredFile, "NEW_VERSION", master1, firstVersion, versionComment),
-            Submit(Guid.NewGuid(), "NEW_VERSION", master2, family2.GetProperty("versionId").GetGuid()));
+        var simultaneous = await Task.WhenAll(Submit(restoredFile, null, comment: versionComment),
+            Submit(restoredFile, null, comment: versionComment), Submit(Guid.NewGuid(), null));
         try
         {
             Assert.AreEqual(2, simultaneous.Count(response => response.StatusCode == HttpStatusCode.Created));
             Assert.AreEqual(1, simultaneous.Count(response => response.StatusCode == HttpStatusCode.OK));
+            foreach (var response in simultaneous)
+                Assert.AreEqual(master2, (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("documentId").GetGuid());
         }
         finally { foreach (var response in simultaneous) response.Dispose(); }
+        using var separateArea = await Submit(Guid.NewGuid(), null, department: "APERTURAS");
+        Assert.AreEqual(HttpStatusCode.Created, separateArea.StatusCode);
+        Assert.AreEqual(1, (await separateArea.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("versionNumber").GetInt32());
+        using var anotherCase = await client.PostAsJsonAsync($"/api/operations/cases/{other.Id}/documents/v2", new {
+            ownerStageId = foreignOwner.Id, storageFileId = Guid.NewGuid(), documentTypeCode = "CERTIFICATE_OF_ORIGIN",
+            expectedVersion = 1, documentDepartmentCode = "DOCUMENTACION"
+        });
+        Assert.AreEqual(HttpStatusCode.Created, anotherCase.StatusCode, await anotherCase.Content.ReadAsStringAsync());
+        Assert.AreEqual(1, (await anotherCase.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("versionNumber").GetInt32());
+        using var explicitVersion = await Submit(Guid.NewGuid(), "NEW_VERSION", master1, firstVersion);
+        Assert.AreEqual(HttpStatusCode.Created, explicitVersion.StatusCode, await explicitVersion.Content.ReadAsStringAsync());
         using var stale = await Submit(Guid.NewGuid(), "NEW_VERSION", master1, firstVersion);
         Assert.AreEqual("OPERATIONS_DOCUMENT_VERSION_CONFLICT",
             (await stale.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
@@ -233,12 +241,105 @@ public sealed class OperationsDocumentLifecycleTests
         var retained = await seed.DocumentVersions.AsNoTracking().Where(v => v.DocumentId == master1).ToArrayAsync();
         Assert.HasCount(2, retained);
         Assert.IsTrue(retained.All(v => v.RemovedAtUtc != null));
-        Assert.AreEqual(versionComment, retained.Single(v => v.StorageFileId == restoredFile).Comment);
+        var currentFamily = (await Get()).EnumerateArray().Single(d => d.GetProperty("id").GetGuid() == master2);
+        var withComment = currentFamily.GetProperty("versions").EnumerateArray().Single(v => v.GetProperty("storageFileId").GetGuid() == restoredFile);
+        Assert.AreEqual(versionComment, withComment.GetProperty("comment").GetString());
+        Assert.AreEqual("QA", withComment.GetProperty("uploadedByName").GetString());
+        using var removeCommented = await client.PostAsJsonAsync($"{path}/{master2}/versions/{withComment.GetProperty("id").GetGuid()}/remove",
+            new { expectedVersion = currentFamily.GetProperty("version").GetInt64(), reason = "QA" });
+        Assert.AreEqual(HttpStatusCode.OK, removeCommented.StatusCode, await removeCommented.Content.ReadAsStringAsync());
+        Assert.AreEqual(versionComment, (await seed.DocumentVersions.AsNoTracking().SingleAsync(v => v.StorageFileId == restoredFile)).Comment);
         var audit = await seed.CaseAuditEntries.AsNoTracking().SingleAsync(a => a.CaseId == created.Id && a.ActionCode == "operations.document.comment.added");
         Assert.AreEqual("Revisión documental", JsonSerializer.Deserialize<JsonElement>(audit.AfterJson!).GetProperty("comment").GetString());
         Assert.IsTrue((await Get()).EnumerateArray().Any(d => d.GetProperty("id").GetGuid() == master2));
-        using var replayAfterDelete = await Submit(restoredFile, "NEW_VERSION", master1, firstVersion, versionComment);
+        using var replayAfterDelete = await Submit(restoredFile, null, comment: versionComment);
         Assert.AreEqual(HttpStatusCode.OK, replayAfterDelete.StatusCode);
+
+        var now = DateTimeOffset.UtcNow;
+        var legacyBooking = new OperationsDocument { CaseId = created.Id, OwnerStageId = owner.Id,
+            DocumentTypeCode = "BOOKING", AccessClass = OperationsDocumentPolicy.Operational };
+        var legacyBooking2 = new OperationsDocument { CaseId = created.Id, OwnerStageId = owner.Id,
+            DocumentTypeCode = "BOOKING", AccessClass = OperationsDocumentPolicy.Operational };
+        OperationsDocumentVersion LegacyVersion(OperationsDocument parent, int number, DateTimeOffset uploadedAt, string comment) => new()
+        {
+            DocumentId = parent.Id, VersionNumber = number, StorageFileId = Guid.NewGuid(), FileName = $"booking-{number}.pdf",
+            MimeType = "application/pdf", UploadedBy = actor, UploadedAtUtc = uploadedAt, Comment = comment
+        };
+        var earlier = LegacyVersion(legacyBooking, 1, now.AddMinutes(1), "Reserva inicial");
+        var later = LegacyVersion(legacyBooking2, 1, now, "Reserva corregida");
+        legacyBooking.Versions.Add(earlier);
+        legacyBooking2.Versions.Add(later);
+        seed.Documents.AddRange(legacyBooking, legacyBooking2);
+        seed.CaseAuditEntries.AddRange(new OperationsCaseAuditEntry {
+            CaseId = created.Id, EventId = Guid.NewGuid(), ActionCode = "operations.document.registered",
+            OccurredAtUtc = now, AfterJson = JsonSerializer.Serialize(new { documentId = legacyBooking.Id, versionId = earlier.Id })
+        }, new OperationsCaseAuditEntry {
+            CaseId = created.Id, EventId = Guid.NewGuid(), ActionCode = "operations.document.registered",
+            OccurredAtUtc = now.AddMinutes(1), AfterJson = JsonSerializer.Serialize(new { documentId = legacyBooking2.Id, versionId = later.Id })
+        });
+        await seed.SaveChangesAsync();
+        var continued = await Register(Guid.NewGuid(), initial.Version, "BOOKING");
+        Assert.AreEqual(3, continued.GetProperty("versionNumber").GetInt32());
+        Assert.AreEqual(legacyBooking2.Id, continued.GetProperty("documentId").GetGuid());
+        var booking = (await Get()).EnumerateArray().Where(d => d.GetProperty("documentTypeCode").GetString() == "BOOKING")
+            .SelectMany(d => d.GetProperty("versions").EnumerateArray()).OrderBy(v => v.GetProperty("sequenceNumber").GetInt32()).ToArray();
+        CollectionAssert.AreEqual(new[] { 1, 2, 3 }, booking.Select(v => v.GetProperty("sequenceNumber").GetInt32()).ToArray());
+        Assert.AreEqual("Reserva inicial", booking[0].GetProperty("comment").GetString());
+        Assert.AreEqual("Reserva corregida", booking[1].GetProperty("comment").GetString());
+
+        var batchFiles = new[] { Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid() };
+        var batch = new { ownerStageId = owner.Id, storageFileId = batchFiles[0], additionalStorageFileIds = batchFiles[1..],
+            documentTypeCode = "BOOKING", expectedVersion = initial.Version, documentDepartmentCode = "DOCUMENTACION",
+            comment = "Tres revisiones de reserva" };
+        var concurrent = Register(Guid.NewGuid(), initial.Version, "BOOKING");
+        using var batchResponse = await client.PostAsJsonAsync(path, batch);
+        await concurrent;
+        Assert.AreEqual(HttpStatusCode.Created, batchResponse.StatusCode, await batchResponse.Content.ReadAsStringAsync());
+        var numbers = (await batchResponse.Content.ReadFromJsonAsync<JsonElement>()).EnumerateArray()
+            .Select(v => v.GetProperty("versionNumber").GetInt32()).ToArray();
+        CollectionAssert.AreEqual(Enumerable.Range(numbers[0], batchFiles.Length).ToArray(), numbers);
+        var storedBatch = await seed.DocumentVersions.AsNoTracking().Where(v => batchFiles.Contains(v.StorageFileId))
+            .OrderBy(v => v.CanonicalVersionNumber).ToArrayAsync();
+        CollectionAssert.AreEqual(batchFiles, storedBatch.Select(v => v.StorageFileId).ToArray());
+        Assert.IsTrue(storedBatch.All(v => v.Comment == batch.comment));
+        using var batchReplay = await client.PostAsJsonAsync(path, batch);
+        Assert.AreEqual(HttpStatusCode.OK, batchReplay.StatusCode, await batchReplay.Content.ReadAsStringAsync());
+        CollectionAssert.AreEqual(numbers, (await batchReplay.Content.ReadFromJsonAsync<JsonElement>()).EnumerateArray()
+            .Select(v => v.GetProperty("versionNumber").GetInt32()).ToArray());
+
+        OperationsRoutingExecutionStage Transit(Guid planId, int sequence) => new()
+        {
+            CaseId = created.Id, DepartmentCode = "TRANSITO", Kind = "TRANSIT", Status = "READY",
+            PlanStageId = planId, Sequence = sequence
+        };
+        var plannedStage = Guid.NewGuid();
+        var originalStage = Transit(plannedStage, 1);
+        seed.Add(originalStage);
+        await seed.SaveChangesAsync();
+        Task<HttpResponseMessage> RegisterTransit(Guid stageId, Guid file) => client.PostAsJsonAsync(path, new {
+            ownerStageId = stageId, storageFileId = file, documentTypeCode = "BOOKING",
+            expectedVersion = initial.Version, documentDepartmentCode = "TRANSITO"
+        });
+        var transitFile = Guid.NewGuid();
+        using var originalTransit = await RegisterTransit(originalStage.Id, transitFile);
+        Assert.AreEqual(HttpStatusCode.Created, originalTransit.StatusCode, await originalTransit.Content.ReadAsStringAsync());
+        Assert.AreEqual(1, (await originalTransit.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("versionNumber").GetInt32());
+        originalStage.Status = "SUPERSEDED";
+        await seed.SaveChangesAsync();
+        var successor = Transit(plannedStage, 1);
+        var otherLeg = Transit(Guid.NewGuid(), 2);
+        seed.AddRange(successor, otherLeg);
+        await seed.SaveChangesAsync();
+        using var successorDocument = await RegisterTransit(successor.Id, Guid.NewGuid());
+        Assert.AreEqual(HttpStatusCode.Created, successorDocument.StatusCode, await successorDocument.Content.ReadAsStringAsync());
+        Assert.AreEqual(2, (await successorDocument.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("versionNumber").GetInt32());
+        using var isolatedTransit = await RegisterTransit(otherLeg.Id, Guid.NewGuid());
+        Assert.AreEqual(HttpStatusCode.Created, isolatedTransit.StatusCode, await isolatedTransit.Content.ReadAsStringAsync());
+        Assert.AreEqual(1, (await isolatedTransit.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("versionNumber").GetInt32());
+        using var originalRead = await client.GetAsync($"/api/operations/document-stages/{originalStage.Id}/files/{transitFile}/read-access");
+        Assert.AreEqual(HttpStatusCode.NoContent, originalRead.StatusCode);
+        var transitItem = (await Get()).EnumerateArray().Single(d => d.GetProperty("ownerStageId").GetGuid() == originalStage.Id);
+        Assert.AreEqual(successor.Id, transitItem.GetProperty("effectiveOwnerStageId").GetGuid());
 
         // Opening attachments can be detached; commercial snapshot IDs cannot.
         seed.ChangeTracker.Clear();

@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "1.45.40",
-  "ecosystemVersion": "7.47.47",
-  "releaseId": "DH-20261231-DOCUMENT-MANAGEMENT-P0-74747",
+  "version": "1.45.41",
+  "ecosystemVersion": "7.47.49",
+  "releaseId": "DH-20261231-DOCUMENT-VERSION-BY-TYPE-74749",
   "releaseStatus": "candidate-ci-production-pending",
-  "businessReleaseId": "DH-20261231-DOCUMENT-MANAGEMENT-P0-74747"
+  "businessReleaseId": "DH-20261231-DOCUMENT-VERSION-BY-TYPE-74749"
 }
