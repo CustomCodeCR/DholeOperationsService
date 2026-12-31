@@ -8,6 +8,10 @@ on:
         description: "Deploy and reconcile the 7.48.3 candidate on staging"
         type: boolean
         default: false
+      inspect_reconciliation_run:
+        description: "Read the aggregate evidence from a completed 7.48.3 staging run"
+        type: string
+        required: false
       report_recipient:
         description: "Base64 of the public certificate for the existing reconciliation report"
         type: string
@@ -39,7 +43,7 @@ env:
 jobs:
   build:
     if: >-
-      github.event_name == 'push' || (inputs.report_recipient == '' &&
+      github.event_name == 'push' || (inputs.report_recipient == '' && inputs.inspect_reconciliation_run == '' &&
       (github.ref == 'refs/heads/develop' ||
       (github.ref == 'refs/heads/fix/operational-routing-13153' && inputs.reconcile_candidate)))
     runs-on: ubuntu-latest
@@ -381,3 +385,17 @@ jobs:
           path: ${{ runner.temp }}/routing-reconciliation.cms
           if-no-files-found: error
           retention-days: 3
+
+  inspect-reconciliation:
+    if: >-
+      github.repository == 'CustomCodeCR/DholeOperationsService' && github.ref == 'refs/heads/fix/operational-routing-13153' &&
+      github.event_name == 'workflow_dispatch' && inputs.inspect_reconciliation_run != '' && inputs.report_recipient == ''
+    runs-on: dhole-staging
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+      - name: Inspect checkpoint totals and automatic quote evidence without writes
+        env:
+          SOURCE_RUN: ${{ inputs.inspect_reconciliation_run }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/inspect_routing_batches_staging.sh

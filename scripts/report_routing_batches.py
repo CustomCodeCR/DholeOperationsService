@@ -34,25 +34,29 @@ def verified_requested_routes(root):
     def normalize(value):
         return "".join(c for c in unicodedata.normalize("NFD", value.casefold()) if not unicodedata.combining(c))
 
-    verified = set()
+    outcomes = dict.fromkeys(expected, "ausente")
     for case in json.loads((root / "requested-plans.json").read_text()):
         key = re.sub(r"[^A-Z0-9]", "", case["idtra"].upper())
         plan = case.get("plan") or {}
         stages = [stage for stage in plan.get("Stages", []) if stage["Kind"] in ("ORIGIN", "HUB", "DESTINATION")]
         route = expected.get(key, [])
-        if route and len(route) == len(stages) and all(
+        if key not in expected:
+            continue
+        outcomes[key] = "plan distinto" if plan else "presente sin plan"
+        if len(route) == len(stages) and all(
             kind == stage["Kind"] and location in normalize(stage["LocationLabel"]) and stage.get("TeamId")
             for (kind, location), stage in zip(route, stages)
         ):
-            verified.add(key)
-    return len(verified)
+            outcomes[key] = "verificado"
+    return list(outcomes.values())
 
 
 def main():
     root, mode = Path(sys.argv[1]), sys.argv[2]
     before, before_total = inventory(root, "before")
-    after, total = inventory(root, "verified") if mode == "apply" else (before, before_total)
-    first, second = (applied(root, "before-applied"), applied(root, "after-applied")) if mode == "apply" else (set(), set())
+    applied_mode = mode in ("apply", "inspect")
+    after, total = inventory(root, "verified") if applied_mode else (before, before_total)
+    first, second = (applied(root, "before-applied"), applied(root, "after-applied")) if applied_mode else (set(), set())
     correct = {key for key, row in after.items()
                if row["result"] in ("CORRECTO", "HISTORICO_CONSERVADO") and not row["reasons"]}
     errors = {key for key, row in after.items() if row["result"] == "ERROR"}
@@ -68,15 +72,19 @@ def main():
     pending_reasons = Counter(reason.split(":", 1)[0] for key, row in after.items()
                               if key not in correct for reason in row["reasons"])
     print(f"- Motivos de revisión: {dict(sorted(pending_reasons.items()))}")
-    if mode == "apply":
-        targets = verified_requested_routes(root)
+    pending_statuses = Counter(row.get("caseStatus") or "SIN_ESTADO" for key, row in after.items() if key not in correct)
+    print(f"- Pendientes por estado: {dict(sorted(pending_statuses.items()))}")
+    if applied_mode:
+        outcomes = verified_requested_routes(root)
+        targets = outcomes.count("verificado")
         print(f"- Rutas objetivo verificadas en el plan persistido: {targets}/2")
+        print(f"- Objetivo A: {outcomes[0]}. Objetivo B: {outcomes[1]}.")
         after_first, _ = inventory(root, "after")
         already_correct = {key for key, row in after_first.items()
                            if row["result"] in ("CORRECTO", "HISTORICO_CONSERVADO") and not row["reasons"]}
         print(f"- Cambios en segunda ejecución: {len(second)}")
         print(f"- Cambios en expedientes ya correctos en segunda ejecución: {len(second & already_correct)}")
-        if errors or omitted or len(correct) != len(after) or second or targets != 2:
+        if mode == "apply" and (errors or omitted or len(correct) != len(after) or second or targets != 2):
             raise SystemExit("Cobertura o idempotencia pendiente. El detalle permanece en staging.")
 
 
