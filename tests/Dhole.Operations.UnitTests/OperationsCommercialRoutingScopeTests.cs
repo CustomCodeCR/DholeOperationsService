@@ -49,6 +49,18 @@ public sealed class OperationsCommercialRoutingScopeTests
     }
 
     [TestMethod]
+    public void LocalDestinationScopeUsesPodWithoutRequiringAnInlandLeg()
+    {
+        var quote = Quote("CIF", "Fcl", "MARITIME", Point("CN"), Point("CR"), Point("CR"));
+
+        var result = OperationsCommercialRoutingScope.Resolve(quote);
+
+        Assert.IsFalse(result.RequiresReview);
+        Assert.AreEqual(quote.Pod!.Id, result.OperationalEnd!.Id);
+        Assert.AreEqual(quote.Poe.Id, result.Applicable.Single(stage => stage.Kind == "TRANSIT").End.Id);
+    }
+
+    [TestMethod]
     [DataRow("CIF")]
     [DataRow("CFR")]
     public void ExternalFreightWithContractedOnwardTracksTransitAndUsesHub(string term)
