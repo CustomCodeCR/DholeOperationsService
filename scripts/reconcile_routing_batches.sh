@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+mode="${1:?backup, diagnose or apply}"
+[[ "$(jq -r .releaseId version.json)" == DH-20261231-OPERATIONAL-ROUTING-7483 ]] || exit 0
+[[ "${GITHUB_REPOSITORY:-}" == CustomCodeCR/DholeOperationsService ]]
+[[ "${COMPOSE_PROJECT:-}" == dhole-staging && "${DHOLE_NETWORK:-}" == dhole-staging ]]
+[[ "${GITHUB_REF:-}" == refs/heads/develop ||
+    ( "${GITHUB_EVENT_NAME:-}" == workflow_dispatch && "${GITHUB_REF:-}" == refs/heads/fix/operational-routing-13153 ) ]]
+[[ "${DHOLE_ENV_FILE##*/}" == .env.staging && -r "$DHOLE_ENV_FILE" ]]
+[[ "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ && "${GITHUB_RUN_ID:-}" =~ ^[0-9]+$ ]]
+
+report_directory="${XDG_STATE_HOME:-$HOME/.local/state}/dhole-operations-routing"
+root="$report_directory/$GITHUB_SHA-$GITHUB_RUN_ID"
+mkdir -m 700 -p -- "$root"
+[[ ! -L "$report_directory" && ! -L "$root" && "$(stat -c %a "$root")" == 700 ]]
+exec 9>"$report_directory/.staging-batches.lock"
+flock -n 9
+lease() {
+    [[ -f "${DHOLE_DEPLOY_LEASE_READY:?}" && "$(awk '{print $22}' "/proc/${DHOLE_DEPLOY_LEASE_PID:?}/stat")" == "${DHOLE_DEPLOY_LEASE_START:?}" ]]
+}
+lease
+
+read_key() { sed -n "s/^$1=//p" "$DHOLE_ENV_FILE" | head -n1 | tr -d '\r'; }
+db_name="$(read_key OPERATIONS_DB)"
+db_name="${db_name:-dhole_operations}"
+db_user="$(read_key POSTGRES_USER)"
+[[ "$db_name" =~ ^[a-z][a-z0-9_]{0,62}$ && -n "$db_user" ]]
+mapfile -t pg < <(docker ps -q --filter 'label=com.docker.compose.project=dhole-staging-infra' --filter 'label=com.docker.compose.service=postgres')
+[[ "${#pg[@]}" == 1 ]]
+psql=(docker exec -i -e 'PGOPTIONS=-c default_transaction_read_only=on' "${pg[0]}" psql -wXqAt -v ON_ERROR_STOP=1 -U "$db_user" -d "$db_name")
+identity="$("${psql[@]}" -c 'SELECT current_database(), system_identifier FROM pg_control_system()')"
+[[ "$identity" == "$db_name|"* ]]
+if [[ "$mode" == backup && ! -s "$root/backup.sha256" ]]; then
+    printf '%s\n' "$identity" > "$root/database"
+    docker exec -e 'PGOPTIONS=-c default_transaction_read_only=on' "${pg[0]}" pg_dump -wFc -U "$db_user" -d "$db_name" > "$root/operations.dump.tmp"
+    docker exec -i "${pg[0]}" pg_restore --list < "$root/operations.dump.tmp" | grep 'TABLE DATA operations operations_cases' > "$root/archive-check"
+    docker exec -i "${pg[0]}" pg_restore --file=/dev/null < "$root/operations.dump.tmp"
+    mv -- "$root/operations.dump.tmp" "$root/operations.dump"
+    (cd "$root" && sha256sum operations.dump > backup.sha256.tmp && mv backup.sha256.tmp backup.sha256)
+fi
+[[ "$(cat "$root/database")" == "$identity" ]]
+(cd "$root" && sha256sum --status -c backup.sha256)
+if [[ "$mode" == backup ]]; then
+    printf 'Respaldo verificado de Operations en staging para la ejecución %s.\n' "$GITHUB_RUN_ID"
+    exit 0
+fi
+[[ "$mode" == diagnose || "$mode" == apply ]]
+
+mapfile -t workers < <(docker ps -q --filter 'label=com.docker.compose.project=dhole-staging' --filter 'label=com.docker.compose.service=operations-workers')
+[[ "${#workers[@]}" == 1 ]]
+test "$(docker inspect --format '{{.Image}}' "${workers[0]}")" = "$(docker image inspect --format '{{.Id}}' "dhole/operations-workers:staging-${GITHUB_SHA::12}")"
+worker() {
+    local action="$1" cursor="${2:-}"
+    lease
+    docker exec -i -e DHOLE_ROUTING_RECONCILIATION_STAGING=1 -e DHOLE_ROUTING_BATCHED=1 \
+        -e "DHOLE_ROUTING_AFTER_CASE=$cursor" "${workers[0]}" \
+        dotnet /app/Dhole.Operations.Workers.dll --reconcile-routing-staging "$action"
+}
+scan() {
+    local pass="$1" cursor='' output
+    mkdir -p -- "$root/$pass"
+    while true; do
+        output="$root/$pass/${cursor:-first}.json"
+        if [[ ! -s "$output" ]]; then
+            worker diagnose "$cursor" </dev/null > "$output.tmp"
+            jq -e '(.rows | type == "array") and (.total | type == "number")' "$output.tmp" >/dev/null
+            mv -- "$output.tmp" "$output"
+        fi
+        cursor="$(jq -r '.rows[-1].caseId // empty' "$output")"
+        [[ -n "$cursor" ]] || break
+    done
+}
+apply_batches() {
+    local pass="$1" input output
+    mkdir -p -- "$root/$pass-applied"
+    for input in "$root/$pass/"*.json; do
+        output="$root/$pass-applied/${input##*/}"
+        [[ ! -s "$output" ]] || continue
+        jq '.rows' "$input" | worker apply > "$output.tmp"
+        jq -e '(.applied | type == "array") and (.evidence | all(.audit and .outboxCount == 1))' "$output.tmp" >/dev/null
+        mv -- "$output.tmp" "$output"
+    done
+}
+
+scan before
+if [[ "$mode" == apply ]]; then
+    apply_batches before
+    scan after
+    apply_batches after
+    scan verified
+    "${psql[@]}" > "$root/requested-plans.json" <<'SQL'
+SELECT coalesce(jsonb_agg(jsonb_build_object(
+    'idtra', c.idtra, 'caseVersion', c.version, 'caseStatus', c.status,
+    'plan', coalesce(h.after_json, r.plan_json), 'routingState', r.state)), '[]'::jsonb)
+FROM operations.operations_cases c
+LEFT JOIN operations.operations_routing_executions r ON r.case_id = c.id
+LEFT JOIN LATERAL (
+    SELECT a.after_json FROM operations.operations_case_audit_entries a
+    WHERE a.case_id = c.id AND a.action_code = 'operations.routing.historical-plan-recorded'
+    ORDER BY a.occurred_at_utc DESC, a.id DESC LIMIT 1
+) h ON true
+WHERE regexp_replace(upper(c.idtra), '[^A-Z0-9]', '', 'g') IN ('IDTRA13153','IDTRA99912877');
+SQL
+    tar -C "$root" -czf "$report_directory/$GITHUB_SHA.tar.gz.tmp" before before-applied after after-applied verified requested-plans.json
+    mv -- "$report_directory/$GITHUB_SHA.tar.gz.tmp" "$report_directory/$GITHUB_SHA.tar.gz"
+fi
+python3 scripts/report_routing_batches.py "$root" "$mode" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"

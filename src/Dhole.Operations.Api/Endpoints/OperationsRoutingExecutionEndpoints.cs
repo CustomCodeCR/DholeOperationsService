@@ -44,7 +44,7 @@ public static class OperationsRoutingExecutionEndpoints
             var current = await db.Cases.SingleAsync(c=>c.Id==operation.Id,ct);
             if (current.Version != plan.CaseVersion || (await OperationsRoutingExecutionStore.CurrentSnapshotAsync(db,current,ct) ?? Guid.Empty) != snapshotId)
                 return Results.Conflict(new {code="OPERATIONS_CASE_VERSION_CONFLICT"});
-            if (current.Status is "CANCELLED" or "COMPLETED") return Results.Conflict(new {code="ROUTING_CASE_CLOSED"});
+            if (current.Status is "CANCELLED" or "COMPLETED" or "CLOSED") return Results.Conflict(new {code="ROUTING_CASE_CLOSED"});
             if (!await OperationsRoutingExecutionStore.TeamsValidAsync(db,current.CompanyId,plan.Stages.Select(s=>s.TeamId!.Value),ct))
                 return Results.Conflict(new {code="ROUTING_TEAM_REVIEW_REQUIRED"});
             if (!await OperationsRoutingExecutionStore.HasPlanAsync(db, current.Id, ct) &&
@@ -108,6 +108,7 @@ public static class OperationsRoutingExecutionEndpoints
             http.Response.Headers.CacheControl="private, no-store";
             var stages = await ReadNavigationAsync(id, db, access, http, ct);
             var visible = new List<object>();
+            var terminal = operation.Status is "CANCELLED" or "COMPLETED" or "CLOSED";
             var requiresReview = !await OperationsRoutingExecutionStore.CurrentAsync(db,operation,route,ct);
             OperationsDestinationCommonEndpoints.CaseData? destination = null;
             foreach (var (stage, canReadWorkspace, canEdit) in stages)
@@ -117,7 +118,7 @@ public static class OperationsRoutingExecutionEndpoints
                 var checks = canReadWorkspace ? await ChecksWithOperationalEvidenceAsync(db, operation, stage, ct) : [];
                 if (canReadWorkspace && destination is not null)
                     checks = WithDestinationChecks(operation, stage, checks, destination);
-                var executable = canEdit && (route.State == "ACTIVE" || stage.Kind == OperationsDynamicRoutingPlan.Transversal && route.State == "COMPLETED") && !requiresReview && stage.TeamId is Guid team &&
+                var executable = !terminal && canEdit && (route.State == "ACTIVE" || stage.Kind == OperationsDynamicRoutingPlan.Transversal && route.State == "COMPLETED") && !requiresReview && stage.TeamId is Guid team &&
                     await OperationsRoutingExecutionStore.TeamsValidAsync(db, operation.CompanyId, [team], ct);
                 var canAssign = executable && await CanAssignAsync(db, stage, http, access, ct);
                 var canTransfer = executable && CanTransfer(http, stage);
@@ -148,7 +149,7 @@ public static class OperationsRoutingExecutionEndpoints
                     assignmentPendingReason = stage.AssigneeId is null && stage.Status is ("READY" or "IN_PROGRESS")
                         ? await OperationsRoutingExecutionStore.PendingOperatorReasonAsync(db, id, stage.Id, ct) : null,
                     plan = JsonSerializer.Deserialize<DynamicRoutingStage>(stage.PlanJson),
-                    canReadWorkspace, canEdit, canAssign, assignmentOptions, canTransfer, transferBlockers = blockers,
+                    canReadWorkspace, canEdit = canEdit && !terminal, canAssign, assignmentOptions, canTransfer, transferBlockers = blockers,
                     canCheck = executable && Has(http,"dhole.operations.collaboration.complete-task"), checklist = checks });
             }
             return Results.Ok(new {caseId=id,caseVersion=operation.Version,route.State,route.Version,requiresReview, stages=visible});
@@ -299,7 +300,7 @@ public static class OperationsRoutingExecutionEndpoints
             if(input.Action=="CHECK" && input.Completed && ReadChecks(stage).Any(c=>c.Code==input.RuleCode && c.CompletedBy==actor &&
                 c.Evidence==input.Evidence?.Trim() && c.ActualAt==input.ActualAt))
                 return Results.Ok(new {caseId=id,caseVersion=operation.Version,stageVersion=stage.Version,duplicate=true});
-            if(operation.Status is "CANCELLED" or "COMPLETED" ||
+            if(operation.Status is "CANCELLED" or "COMPLETED" or "CLOSED" ||
                 (route.State != "ACTIVE" && !(route.State == "COMPLETED" && stage.Kind == OperationsDynamicRoutingPlan.Transversal)) || stage.Status is not ("READY" or "IN_PROGRESS"))
                 return Results.Conflict(new {code="ROUTING_STAGE_NOT_ACTIVE"});
             if(!await access.CanAccessRoutingStageAsync(stage,http.User,true,ct)) return Results.Forbid();

@@ -29,7 +29,10 @@ internal static class OperationsRouteSummary
         OperationsItineraryCalendarPolicy.SeedMissing(opening, legs);
         var saved = await db.RoutingExecutions.AsNoTracking().Where(r => r.CaseId == operation.Id)
             .Select(r => r.PlanJson).SingleOrDefaultAsync(ct);
-        var plan = saved is null ? null : JsonSerializer.Deserialize<DynamicRoutingPlan>(saved);
+        var terminal = operation.Status is "COMPLETED" or "CANCELLED" or "CLOSED";
+        var recorded = terminal
+            ? await Persistence.Cases.OperationsRoutingReconciliation.ReadHistoricalPlanAsync(db, operation.Id, ct) : null;
+        var plan = recorded ?? (saved is null ? null : JsonSerializer.Deserialize<DynamicRoutingPlan>(saved));
         if (plan is null || plan.Stages.Length == 0 || legs.Any(leg => !plan.Segments.Any(s => s.Id == leg.Id)))
         {
             // Rebuild the read model for historical cases without changing stage ownership or operational records.
@@ -54,7 +57,7 @@ internal static class OperationsRouteSummary
 
         var instances = await db.RoutingExecutionStages.AsNoTracking()
             .Where(s => s.CaseId == operation.Id && s.Status != "SUPERSEDED").ToDictionaryAsync(s => s.PlanStageId, ct);
-        var legacy = saved is null ? await db.CaseStages.AsNoTracking()
+        var legacy = saved is null || terminal ? await db.CaseStages.AsNoTracking()
             .Where(s => s.CaseId == operation.Id && s.Status != "SKIPPED" && s.Status != "CANCELLED").ToArrayAsync(ct) : [];
         var teamIds = instances.Values.Select(s => s.TeamId).Concat(legacy.Select(s => s.TeamId)).OfType<Guid>().Distinct().ToArray();
         var teams = await db.Teams.AsNoTracking().Where(t => t.CompanyId == operation.CompanyId && teamIds.Contains(t.Id))
@@ -72,7 +75,7 @@ internal static class OperationsRouteSummary
             return new Stage(live?.Id ?? p.Id, p.Kind, p.Department, p.LocationLabel,
                 live?.TeamId is Guid team ? teams.GetValueOrDefault(team) ?? p.TeamName : p.TeamName,
                 p.Kind == OperationsDynamicRoutingPlan.Transversal && p.LegId is null && live is not null &&
-                    operation.Status is ("ACTIVE" or "OPEN" or "APERTURA_VALIDADA") ? "TRANSVERSAL" : live?.Status ?? "PENDING", live?.StartedAtUtc, live?.CompletedAtUtc);
+                    operation.Status is ("ACTIVE" or "OPEN" or "APERTURA_VALIDADA") ? "TRANSVERSAL" : live?.Status ?? (terminal ? "SKIPPED" : "PENDING"), live?.StartedAtUtc, live?.CompletedAtUtc);
         }).ToArray();
 
         var locations = plan.Stages.GroupBy(p => p.LocationId).ToDictionary(g => g.Key, g => g.First().LocationLabel);
@@ -103,7 +106,7 @@ internal static class OperationsRouteSummary
             }
             return new Leg(segment.Id, segment.Sequence, null, null, "NONE",
                 locations.GetValueOrDefault(segment.FromLocationId, segment.FromCountry),
-                locations.GetValueOrDefault(segment.ToLocationId, segment.ToCountry), stage?.ActualEnd is not null ? "COMPLETED" : live?.Status ?? "PENDING", segment.Transport,
+                locations.GetValueOrDefault(segment.ToLocationId, segment.ToCountry), stage?.ActualEnd is not null ? "COMPLETED" : live?.Status ?? (terminal ? "SKIPPED" : "PENDING"), segment.Transport,
                 stage?.EstimatedStart ?? stage?.PlannedStart, stage?.EstimatedEnd ?? stage?.PlannedEnd,
                 stage?.EstimatedStartOffsetMinutes, stage?.EstimatedEndOffsetMinutes, stage?.ActualStart, stage?.ActualEnd);
         }).ToArray();

@@ -2,6 +2,9 @@
 set -euo pipefail
 mode="${1:?diagnose or apply}"
 [[ "$mode" == diagnose || "$mode" == apply ]]
+if [[ "$(jq -r .releaseId version.json)" == DH-20261231-OPERATIONAL-ROUTING-7483 ]]; then
+  exec bash scripts/reconcile_routing_batches.sh "$mode"
+fi
 [[ "${GITHUB_REF:-}" == refs/heads/develop && "${COMPOSE_PROJECT:-}" == dhole-staging && "${DHOLE_NETWORK:-}" == dhole-staging ]]
 [[ "${DHOLE_ENV_FILE##*/}" == .env.staging && -r "$DHOLE_ENV_FILE" ]]
 [[ "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ ]]
@@ -14,7 +17,7 @@ case "$release" in
   DH-20261227-OPERATIONS-RECONCILIATION-7468)
     destination_only=1
     target_case=edb8ea1b-0833-45f0-9355-ff3bacca418b ;;
-  DH-20261230-OPERATIONS-ROUTE-CORRECTION-74743|DH-20261231-OPERATIONAL-OPENING-P0-74746|DH-20261231-OPERATIONAL-ROUTING-7483)
+  DH-20261230-OPERATIONS-ROUTE-CORRECTION-74743|DH-20261231-OPERATIONAL-OPENING-P0-74746)
     [[ "$mode" == diagnose ]] || exit 0
     destination_only=0 ;;
   *) exit 0 ;;

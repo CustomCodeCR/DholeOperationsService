@@ -262,6 +262,47 @@ public sealed class OperationsDynamicRoutingPlanTests
             "FCL", null, null, true, serviceId));
     }
 
+    public static IEnumerable<object[]> IncotermTransportMatrix()
+    {
+        foreach (var term in new[] { "EXW", "FCA", "FAS", "FOB", "CFR", "CIF", "CPT", "CIP", "DAP", "DPU", "DDP" })
+        foreach (var direction in new[] { "IMPORT", "EXPORT" })
+        foreach (var (transport, shipment) in new[] { ("MARITIME", "FCL"), ("MARITIME", "LCL"), ("AIR", "AIR"), ("ROAD", "FTL"), ("ROAD", "LTL") })
+        foreach (var freight in new[] { false, true })
+            yield return [term, direction, transport, shipment, freight];
+    }
+
+    [TestMethod]
+    [DynamicData(nameof(IncotermTransportMatrix), DynamicDataSourceType.Method)]
+    public void IncotermScopeFollowsTheAcceptedServicesAndTransport(
+        string term, string direction, string transport, string shipment, bool freight)
+    {
+        var s = new Scenario();
+        var terminal = transport == "AIR" ? "APT" : transport == "ROAD" ? "SD" : "CY";
+        var foreign = transport == "ROAD" ? "GT" : "CN";
+        var pol = s.Point(direction == "IMPORT" ? foreign : "CR", terminal);
+        var poe = s.Point(direction == "IMPORT" ? "CR" : foreign, terminal);
+        s.Case.ModalityCode = shipment;
+        s.Case.OriginCountryCode = pol.Country;
+        s.Case.DestinationCountryCode = poe.Country;
+        s.Case.OpeningDataJson = JsonSerializer.Serialize(new
+        {
+            incoterm = term, operationDirection = direction, transportType = transport, shipmentType = shipment,
+            polCatalogId = pol.Id, poeCatalogId = poe.Id
+        });
+        var scope = OperationsCommercialRoutingScope.FromOpening(s.Case, freight
+            ? [new("INT_TRANSPORT", "Flete"), new("RECEPTION", "Recepción")]
+            : [new("RECEPTION", "Recepción")]);
+        var commercial = scope.Commercial!;
+
+        Assert.AreEqual(term, commercial.Incoterm);
+        Assert.AreEqual(freight, commercial.International);
+        Assert.AreEqual(term == "EXW", commercial.Pickup);
+        Assert.AreEqual(term == "EXW" || freight, scope.Applicable.Any(stage => stage.Kind == "ORIGIN"));
+        Assert.AreEqual(transport != "MARITIME" && term is ("FOB" or "FAS" or "CFR" or "CIF"),
+            scope.ReviewReasons.Contains("INCOTERM_TRANSPORT_CONFLICT"));
+        Assert.AreEqual(poe.Id, scope.Applicable.Single(stage => stage.Kind == "DESTINATION").End.Id);
+    }
+
     [TestMethod]
     [DataRow("EXW", "IMPORT", "FCL", "MARITIME", "CN,CR", "ORIGIN,TRANSIT,DESTINATION")]
     [DataRow("EXW", "IMPORT", "FCL", "MULTIMODAL", "CN,PA,CR", "ORIGIN,HUB,DESTINATION,TRANSVERSAL")]

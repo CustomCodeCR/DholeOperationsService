@@ -14,6 +14,15 @@ public static class OperationsRoutingReconciliation
 {
     public const string RegionalDirectStageSplit = "REGIONAL_DIRECT_STAGE_SPLIT";
     public const string AuditAction = "operations.routing.reconciled";
+    public const string HistoricalAuditAction = "operations.routing.historical-plan-recorded";
+
+    public static async Task<DynamicRoutingPlan?> ReadHistoricalPlanAsync(OperationsDbContext db, Guid caseId, CancellationToken ct)
+    {
+        var json = await db.CaseAuditEntries.AsNoTracking().Where(e => e.CaseId == caseId && e.ActionCode == HistoricalAuditAction)
+            .OrderByDescending(e => e.OccurredAtUtc).ThenByDescending(e => e.Id)
+            .Select(e => e.AfterJson).FirstOrDefaultAsync(ct);
+        return json is null ? null : JsonSerializer.Deserialize<DynamicRoutingPlan>(json);
+    }
 
     public sealed record Owner(Guid? TeamId, string? Team, string? Department, Guid? OperatorId);
     public sealed record Row(Guid CaseId, string Idtra, long Version, Owner Before, Owner Expected, Owner After,
@@ -37,6 +46,50 @@ public static class OperationsRoutingReconciliation
     }
     public static IQueryable<OperationsCase> Active(OperationsDbContext db) =>
         db.Cases.Where(c => c.Status == "ACTIVE" || c.Status == "OPEN" || c.Status == "APERTURA_VALIDADA");
+
+    public static async Task<Row?> ReconcileHistoricalAsync(OperationsDbContext db, Guid id, bool apply,
+        Func<OperationsCase, CancellationToken, Task<OpeningRoutingPlan>> resolve, CancellationToken ct, long expectedVersion)
+    {
+        await using var transaction = await db.Database.BeginTransactionAsync(
+            apply ? IsolationLevel.ReadCommitted : IsolationLevel.RepeatableRead, ct);
+        if (apply)
+            await OperationsChecklistSynchronizer.LockAsync(db, id, ct);
+        else
+            await db.Database.ExecuteSqlRawAsync("SET TRANSACTION READ ONLY", ct);
+
+        var operation = await db.Cases.SingleOrDefaultAsync(c => c.Id == id && c.Version == expectedVersion &&
+            (c.Status == "COMPLETED" || c.Status == "CANCELLED" || c.Status == "CLOSED"), ct);
+        if (operation is null) return null;
+
+        var owner = new Owner(null, null, null, null);
+        Row Result(string status, string[] reasons, bool changed = false) =>
+            new(id, operation.Idtra, operation.Version, owner, owner, owner,
+                changed ? "RUTA_HISTORICA_INCOMPLETA" : status, status, reasons, changed);
+        var routing = await resolve(operation, ct);
+        var plan = routing.Plan.ForPlanning();
+        if (plan.RequiresReview || plan.OpeningWarnings.Length > 0 || plan.Stages.Length == 0)
+            return Result("REVISION_HISTORICA_PENDIENTE",
+                plan.ReviewReasons.Length + plan.OpeningWarnings.Length == 0
+                    ? ["ROUTING_NO_OPERATIONAL_STAGE"] : [.. plan.ReviewReasons, .. plan.OpeningWarnings]);
+
+        var previous = await ReadHistoricalPlanAsync(db, id, ct);
+        if (previous is null)
+        {
+            var stored = await db.RoutingExecutions.AsNoTracking().Where(r => r.CaseId == id)
+                .Select(r => r.PlanJson).SingleOrDefaultAsync(ct);
+            previous = stored is null ? null : JsonSerializer.Deserialize<DynamicRoutingPlan>(stored);
+        }
+        if (previous is not null && JsonNode.DeepEquals(JsonSerializer.SerializeToNode(previous with { CaseVersion = plan.CaseVersion }),
+                JsonSerializer.SerializeToNode(plan)))
+            return Result("HISTORICO_CONSERVADO", []);
+        if (!apply) return Result("RUTA_HISTORICA_INCOMPLETA", ["HISTORICAL_PLAN_RECOVERY"]);
+
+        // Terminal aggregates retain their original case and execution rows, including the cancellation guard.
+        OperationsAuditWriter.Case(db, id, null, null, HistoricalAuditAction, previous, plan);
+        await db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
+        return Result("HISTORICO_CONSERVADO", [], true);
+    }
 
     public static async Task<Row?> ReconcileAsync(OperationsDbContext db, Guid id, Guid? actor, bool apply,
         Func<OperationsCase, CancellationToken, Task<OpeningRoutingPlan>> resolve,
