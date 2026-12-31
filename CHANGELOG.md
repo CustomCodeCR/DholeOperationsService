@@ -1,3 +1,11 @@
+## [1.45.42] - 2026-12-31
+
+- Habilita en el preflight de staging la migración aditiva del versionado documental.
+
+## [1.45.41] - 2026-12-31
+
+- Asigna versiones documentales por tipo y ámbito de forma atómica, con trazabilidad de los registros históricos.
+
 ## [1.45.40] - 2026-12-31
 
 - Registra familias y versiones explícitas, reutiliza asociaciones de Storage y conserva la auditoría al retirar documentos.
