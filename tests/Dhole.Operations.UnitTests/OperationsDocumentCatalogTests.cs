@@ -11,24 +11,28 @@ public sealed class OperationsDocumentCatalogTests
     {
         var official = OperationsDocumentCatalog.Entries.Where(e => !e.Legacy).ToArray();
         Assert.HasCount(71, official);
-        Assert.AreEqual(62, official.Count(e => e.Versioned));
-        Assert.AreEqual(9, official.Count(e => !e.Versioned));
+        Assert.AreEqual(60, official.Count(e => e.Versioned));
+        Assert.AreEqual(11, official.Count(e => !e.Versioned));
         Assert.AreEqual(11, official.Count(e => e.GeneratedBySystem));
         Assert.AreEqual(OperationsDocumentCatalog.Entries.Length, OperationsDocumentCatalog.Entries.Select(e => e.Code).Distinct().Count());
         Assert.AreEqual("Booking (Interno)", OperationsDocumentCatalog.Find("BOOKING")!.Label);
         Assert.AreEqual("Sea Waybill/Original BL(Naviera)", OperationsDocumentCatalog.Find("SEA_WAYBILL")!.Label);
         Assert.AreEqual("Original MAWB (Aerolinea)", OperationsDocumentCatalog.Find("EXTERNAL_ORIGINAL_MAWB")!.Label);
         Assert.IsTrue(OperationsDocumentCatalog.Find("GENERATED_PRE_ALERT")!.Legacy);
-        Assert.IsTrue(OperationsDocumentCatalog.IsVersioned("COMMERCIAL_INVOICE"));
-        Assert.IsTrue(OperationsDocumentCatalog.IsVersioned("IMAGES"));
+        Assert.IsFalse(OperationsDocumentCatalog.IsVersioned("COMMERCIAL_INVOICE"));
+        Assert.IsFalse(OperationsDocumentCatalog.IsVersioned("IMAGES"));
         Assert.AreEqual("Información contacto Shipper", OperationsDocumentCatalog.Find("SHIPPER_CONTACT_INFORMATION")!.Label);
         Assert.IsTrue(OperationsDocumentCatalog.IsVersioned("SHIPPER_CONTACT_INFORMATION"));
-        Assert.IsTrue(OperationsDocumentCatalog.RequiresExplicitVersion("SHIPPER_CONTACT_INFORMATION"));
         Assert.IsTrue(OperationsDocumentPolicy.SupportsMime("application/octet-stream"));
-        Assert.IsTrue(OperationsDocumentCatalog.RequiresExplicitVersion("IMAGES"));
-        Assert.IsTrue(OperationsDocumentCatalog.RequiresExplicitVersion("COMMERCIAL_INVOICE"));
         Assert.IsFalse(OperationsDocumentCatalog.IsVersioned("PACKING_LIST"));
         Assert.IsTrue(OperationsDocumentCatalog.IsVersioned("BOOKING"));
+        Assert.IsFalse(OperationsDocumentCatalog.IsVersioned("UNKNOWN"));
+        CollectionAssert.AreEquivalent(new[]
+        {
+            "COMMERCIAL_INVOICE", "PACKING_LIST", "PURCHASE_ORDER", "CUSTOMS_DECLARATION", "CUSTOMS_RELEASE",
+            "DOCUMENTARY_RELEASE", "PA_EXTRA_COST_AUTHORIZATION", "OTHER", "IMAGES",
+            "DRAFT_CERTIFICATE_OF_ORIGIN", "DRAFT_REEXPORT_CERTIFICATE"
+        }, official.Where(e => !e.Versioned).Select(e => e.Code).ToArray());
     }
 
     [TestMethod]
