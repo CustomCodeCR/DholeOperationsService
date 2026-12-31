@@ -256,8 +256,13 @@ public static class OperationsRoutingExecutionEndpoints
     private static async Task<string[]> TransferBlockersAsync(OperationsDbContext db, OperationsCase operation, OperationsRoutingExecution route,
         OperationsRoutingExecutionStage stage, RoutingExecutionCheck[] checks, CancellationToken ct)
     {
-        if (JsonSerializer.Deserialize<DynamicRoutingPlan>(route.PlanJson)?.OpeningWarnings is { Length: > 0 } warnings)
-            return warnings;
+        if (JsonSerializer.Deserialize<DynamicRoutingPlan>(route.PlanJson) is { OpeningWarnings.Length: > 0 } plan)
+        {
+            var handoffToEntry = stage.Kind == "ORIGIN" && plan.Stages.Any(next =>
+                next.PreviousStageId == stage.PlanStageId && next.Kind == "HUB" && next.LocationRole == "POE");
+            var blockers = plan.OpeningWarnings.Where(warning => warning != "ONWARD_PHYSICAL_ROUTE_REQUIRED" || !handoffToEntry).ToArray();
+            if (blockers.Length > 0) return blockers;
+        }
         var last = !await db.RoutingExecutionStages.AnyAsync(s => s.CaseId == operation.Id &&
             s.Sequence > stage.Sequence && s.Status == "PENDING" && s.Kind != OperationsDynamicRoutingPlan.Transversal, ct);
         var commercial = await OperationsTransitCommercialGate.BlockerAsync(db, operation,

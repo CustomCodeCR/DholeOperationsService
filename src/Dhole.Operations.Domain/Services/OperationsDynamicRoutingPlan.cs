@@ -60,8 +60,9 @@ public static class OperationsDynamicRoutingPlan
         review.AddRange(scope.ReviewReasons);
         var commercialMode = scope.TransportType == "AIR" ? "AIR" : OperationsOriginRouting.RoutingModality(scope.ShipmentMode);
         if (commercialMode is not ("FCL" or "LCL" or "AIR" or "FTL" or "LTL")) return Invalid("UNSUPPORTED_SHIPMENT");
-        if (!locations.TryGetValue(scope.Pol.Id, out var pol) || !locations.TryGetValue(scope.Poe.Id, out var poe) ||
-            !locations.TryGetValue(scope.Pod?.Id ?? scope.Poe.Id, out var pod)) return Invalid("LOCATION_UNVERIFIED");
+        if (!locations.TryGetValue(scope.Pol.Id, out var pol)) return Invalid("LOCATION_UNVERIFIED:POL");
+        if (!locations.TryGetValue(scope.Poe.Id, out var poe)) return Invalid("LOCATION_UNVERIFIED:POE");
+        if (!locations.TryGetValue(scope.Pod?.Id ?? scope.Poe.Id, out var pod)) return Invalid("LOCATION_UNVERIFIED:POD");
         static Guid Canonical(OperationsItineraryPolicy.Location p) => p.CanonicalId ?? p.Id;
         static bool Same(OperationsItineraryPolicy.Location a, OperationsItineraryPolicy.Location b) => Canonical(a) == Canonical(b);
         var hubCountries = OperationsItineraryPolicy.StandardHubCountries(commercialMode, pol.CountryCode, poe.CountryCode, pod.CountryCode);

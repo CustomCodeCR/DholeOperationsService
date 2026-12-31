@@ -78,8 +78,7 @@ public static class OperationsRoutingReconciliation
             .Select(t => t.Name).SingleOrDefaultAsync(ct);
         var before = new Owner(teamId, teamName, stage?.DepartmentCode, operatorId);
         var planned = await resolve(operation, ct);
-        if (operation.Status != "PENDING_VALIDATION")
-            planned = planned with { Plan = planned.Plan.ForPlanning() };
+        planned = planned with { Plan = planned.Plan.ForPlanning() };
         var proposed = planned.Plan.Stages;
         var sequential = proposed.Where(p => p.Kind != OperationsDynamicRoutingPlan.Transversal).ToArray();
         var expectedStage = sequential.FirstOrDefault(p => stage is OperationsRoutingExecutionStage active &&
@@ -173,7 +172,7 @@ public static class OperationsRoutingReconciliation
             saved.All(row => row.Status == "PENDING" && row.AssigneeId == null))
         {
             const string openingFinding = "RUTA_INCOMPLETA";
-            if (!apply) return Result(openingFinding, openingFinding, savedPlan?.ReviewReasons ?? []);
+            if (!apply) return Result(openingFinding, openingFinding, ["OPENING_PLAN_RECOVERY", .. savedPlan?.ReviewReasons ?? []]);
             if (!await OperationsRoutingExecutionStore.TeamsValidAsync(db, operation.CompanyId, planned.Plan.ParticipatingTeamIds, ct))
                 return Result(openingFinding, "REVISION_POR_PROGRESO", ["ROUTING_TEAM_REVIEW_REQUIRED"]);
             operation.Version++;

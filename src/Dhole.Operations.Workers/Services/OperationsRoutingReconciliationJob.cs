@@ -36,8 +36,8 @@ internal static class OperationsRoutingReconciliationJob
             foreach (var row in baseline.Where(row => regionalOnly
                 ? row.Reasons.Contains(OperationsRoutingReconciliation.RegionalDirectStageSplit)
                 : row.Reasons.Contains("MISSING_DESTINATION_SUFFIX") || !destinationOnly && row.Reasons.Any(reason =>
-                    reason is "RECONCILIATION_REQUIRED" or "MISSING_PLANNED_INSTANCES")))
-                changes.Add(await InspectAsync(services, new(row.CaseId, row.Idtra, "ACTIVE", row.Version), true, ct, destinationOnly));
+                    reason is "RECONCILIATION_REQUIRED" or "MISSING_PLANNED_INSTANCES" or "OPENING_PLAN_RECOVERY")))
+                changes.Add(await InspectAsync(services, new(row.CaseId, row.Idtra, row.CaseStatus ?? "ACTIVE", row.Version), true, ct, destinationOnly));
             applied = changes.ToArray();
         }
 
@@ -128,6 +128,15 @@ internal static class OperationsRoutingReconciliationJob
         var empty = new OperationsRoutingReconciliation.Owner(null, null, null, null);
         Row Pending(string result, params string[] reasons) =>
             new(candidate.Id, candidate.Idtra, candidate.Version, empty, empty, empty, result, result, reasons, false);
+        static List<string> MissingOpeningFields(OperationsCase record)
+        {
+            var missing = OperationsOpeningDraftPolicy.MissingFields(record.ModalityCode, record.OpeningDataJson,
+                record.ApertureType == "MANUAL").Select(field => "MISSING_OPENING_FIELD:" + field).ToList();
+            if (record.AccountId == Guid.Empty) missing.Add("MISSING_OPENING_FIELD:accountId");
+            if (record.ExecutiveUserId == Guid.Empty) missing.Add("MISSING_OPENING_FIELD:executiveUserId");
+            return missing;
+        }
+
         using var scope = services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<OperationsDbContext>();
         var resolver = scope.ServiceProvider.GetRequiredService<IOperationsRouteCountryResolver>();
@@ -142,6 +151,18 @@ internal static class OperationsRoutingReconciliationJob
                 return await OperationsRoutingReconciliation.ReconcileAsync(db, candidate.Id, null, apply, Resolve,
                     scope.ServiceProvider.GetRequiredService<IOperationsAssignmentEligibility>(), ct, candidate.Version, destinationOnly)
                     ?? Pending("REVISION_POR_PROGRESO", "CONCURRENT_CASE_UPDATE");
+
+            if (candidate.Status == "PENDING_VALIDATION" && !destinationOnly)
+            {
+                var draft = await db.Cases.AsNoTracking().SingleOrDefaultAsync(c =>
+                    c.Id == candidate.Id && c.Version == candidate.Version && c.Status == candidate.Status, ct);
+                if (draft is null) return Pending("REVISION_POR_PROGRESO", "CONCURRENT_CASE_UPDATE");
+                var prerequisites = MissingOpeningFields(draft);
+                if (prerequisites.Count > 0) return Pending("DATOS_INSUFICIENTES", prerequisites.ToArray());
+                return await OperationsRoutingReconciliation.ReconcileAsync(db, candidate.Id, null, apply, Resolve,
+                    scope.ServiceProvider.GetRequiredService<IOperationsAssignmentEligibility>(), ct, candidate.Version,
+                    missingInstancesOnly: true) ?? Pending("REVISION_POR_PROGRESO", "CONCURRENT_CASE_UPDATE");
+            }
 
             await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
             await db.Database.ExecuteSqlRawAsync("SET TRANSACTION READ ONLY", ct);
@@ -159,10 +180,7 @@ internal static class OperationsRoutingReconciliationJob
                     return Pending("REVISION_HISTORICA_PENDIENTE", "HISTORICAL_PLAN_DIFFERS");
                 return Pending("HISTORICO_CONSERVADO");
             }
-            var missing = OperationsOpeningDraftPolicy.MissingFields(record.ModalityCode, record.OpeningDataJson,
-                record.ApertureType == "MANUAL").Select(field => "MISSING_OPENING_FIELD:" + field).ToList();
-            if (record.AccountId == Guid.Empty) missing.Add("MISSING_OPENING_FIELD:accountId");
-            if (record.ExecutiveUserId == Guid.Empty) missing.Add("MISSING_OPENING_FIELD:executiveUserId");
+            var missing = MissingOpeningFields(record);
             if (missing.Count == 0)
             {
                 var plan = await Resolve(record, ct);

@@ -312,7 +312,8 @@ public sealed class OperationsRoutingExecutionPostgresTests
         Assert.AreEqual(HttpStatusCode.OK, saved.StatusCode, await saved.Content.ReadAsStringAsync(ct));
         var receipt = await saved.Content.ReadFromJsonAsync<JsonElement>(ct);
         Assert.AreEqual(12, receipt.GetProperty("version").GetInt64());
-        CollectionAssert.AreEquivalent(departed ? new[] { "SERVICE_LOCATION_UNRESOLVED" } : plan.OpeningWarnings,
+        CollectionAssert.AreEquivalent(departed ? new[] { "SERVICE_LOCATION_UNRESOLVED" } :
+            new[] { "SERVICE_LOCATION_UNRESOLVED", "ONWARD_PHYSICAL_ROUTE_REQUIRED" },
             receipt.GetProperty("warnings").Deserialize<string[]>()!);
         using var stale = await Save(11);
         Assert.AreEqual(HttpStatusCode.Conflict, stale.StatusCode);
@@ -325,7 +326,7 @@ public sealed class OperationsRoutingExecutionPostgresTests
         Assert.AreEqual(quote, persisted.SourceQuoteId);
         Assert.IsTrue(await db.CaseQuoteLinks.AnyAsync(q => q.CaseId == operation.Id && q.QuoteOptionId == option && q.IsPrimary, ct));
         var rows = await db.RoutingExecutionStages.Where(s => s.CaseId == operation.Id && s.Status != "SUPERSEDED").OrderBy(s => s.Sequence).ToArrayAsync(ct);
-        CollectionAssert.AreEqual(departed ? new[] { originTeam.Id, panama.Id, regional.Id, regional.Id, transit.Id } : new[] { originTeam.Id, panama.Id, destination.Id, transit.Id }, rows.Select(s => s.TeamId!.Value).ToArray());
+        CollectionAssert.AreEqual(departed ? new[] { originTeam.Id, panama.Id, regional.Id, regional.Id, transit.Id } : new[] { originTeam.Id, panama.Id, regional.Id, transit.Id }, rows.Select(s => s.TeamId!.Value).ToArray());
         CollectionAssert.AreEqual(departed ? new[] { "ORIGIN", "HUB", "HUB", "DESTINATION", "TRANSVERSAL" } : new[] { "ORIGIN", "HUB", "DESTINATION", "TRANSVERSAL" }, rows.Select(s => s.Kind).ToArray());
         Assert.AreEqual(stage.Id, rows[0].Id);
         Assert.AreEqual(actor, rows[0].AssigneeId);
@@ -339,8 +340,9 @@ public sealed class OperationsRoutingExecutionPostgresTests
         var persistedPlan = JsonSerializer.Deserialize<DynamicRoutingPlan>(persistedRoute.PlanJson)!;
         Assert.AreEqual(shanghai.Id, persistedPlan.Stages[0].LocationId);
         Assert.AreEqual(shanghai.Id, persistedPlan.Segments[0].FromLocationId);
-        Assert.AreEqual(honduras.Id, persistedPlan.Segments[^1].ToLocationId);
-        Assert.AreEqual(!departed, persistedPlan.Segments[^1].Provisional);
+        Assert.AreEqual(honduras.Id, persistedPlan.Stages.Single(s => s.Kind == "DESTINATION").LocationId);
+        Assert.AreEqual(departed ? honduras.Id : balboa.Id, persistedPlan.Segments[^1].ToLocationId);
+        Assert.IsFalse(persistedPlan.Segments[^1].Provisional);
         if (departed)
         {
             Assert.HasCount(3, persistedPlan.Segments);

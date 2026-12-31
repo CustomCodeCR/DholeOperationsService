@@ -418,9 +418,10 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
     }
 
     [TestMethod]
-    [DataRow(false)]
-    [DataRow(true)]
-    public async Task CifManualAndAutomaticOpeningsPersistEquivalentRoutes(bool viaPanama)
+    [DataRow("CIF", false)]
+    [DataRow("CIF", true)]
+    [DataRow("FOB", true)]
+    public async Task ManualAndAutomaticOpeningsPersistEquivalentRoutes(string term, bool viaPanama)
     {
         await using var db = Db();
         await db.Database.MigrateAsync();
@@ -431,45 +432,59 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         var poe = viaPanama ? new RoutingScopePoint(Guid.NewGuid(), "Colón", "PAONX", "PA") : pod;
         var catalog = new ApertureRouteCatalog(new[] { pol, poe, pod }.DistinctBy(p => p.Id).ToDictionary(p => p.Id,
             p => new OperationsItineraryPolicy.Location(p.Id, p.Name, p.Country!, viaPanama && p == pod ? "SD" : "CY")));
+        var freight = term == "FOB";
+        var shipment = freight ? "LCL" : "FCL";
         var serviceId = Guid.NewGuid();
-        const string code = "CUSTOMS_CR";
-        const string name = "Aduana Costa Rica";
+        var code = freight ? "INT_TRANSPORT" : "CUSTOMS_CR";
+        var name = freight ? "Flete internacional" : "Aduana Costa Rica";
         var command = Quote(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), company,
             Guid.NewGuid(), [serviceId]);
         db.Teams.AddRange(new() { CompanyId = company, DepartmentCode = "TRANSITO", Name = "Tránsito" },
             new() { CompanyId = company, DepartmentCode = "PANAMA", Name = "Operaciones Panamá" },
-            new() { CompanyId = company, DepartmentCode = "COSTA_RICA", Name = "Operaciones Costa Rica" });
+            new() { CompanyId = company, DepartmentCode = "COSTA_RICA", Name = "Operaciones Costa Rica" },
+            new() { CompanyId = company, DepartmentCode = "COORDINACION_ORIGEN", Name = OperationsOriginRouting.LclAirTeam });
         await db.SaveChangesAsync(ct);
 
         var accepted = System.Text.Json.Nodes.JsonNode.Parse(command.CommercialSnapshotJson)!.AsObject();
-        accepted["incoterm"] = "CIF";
+        accepted["incoterm"] = term;
+        accepted["shipmentMode"] = shipment;
         accepted["transportType"] = "MARITIME";
         accepted["route"] = JsonSerializer.SerializeToNode(new { polId = pol.Id, polName = pol.Name, polCode = pol.Code,
             poeId = poe.Id, poeName = poe.Name, poeCode = poe.Code, podId = pod.Id, podName = pod.Name, podCode = pod.Code,
             originCountryCode = pol.Country, destinationCountryCode = pod.Country });
         accepted["services"] = JsonSerializer.SerializeToNode(new[] { new { serviceId, serviceCode = code, serviceName = name } });
         accepted["costLines"] = new System.Text.Json.Nodes.JsonArray();
-        var scope = new QuotedRoutingScope(1, "CIF", null, "Import", "Fcl", "MARITIME", pol, poe, pod,
-            null, null, null, null, [code], [], false, false, false, true, false, false, true, []);
+        var scope = new QuotedRoutingScope(1, term, null, "Import", shipment, "MARITIME", pol, poe, pod,
+            null, null, null, null, [code], [], false, false, freight, !freight, false, false, !freight, []);
         accepted["commercialRoutingScope"] = JsonSerializer.SerializeToNode(scope, new JsonSerializerOptions(JsonSerializerDefaults.Web));
         var store = new OperationsCaseStore(db, routeCountries: catalog);
-        var automatic = await store.CreateAcceptedQuoteAsync(command with { CommercialSnapshotJson = accepted.ToJsonString() }, ct);
+        var automatic = await store.CreateAcceptedQuoteAsync(command with { ModalityCode = shipment, CommercialSnapshotJson = accepted.ToJsonString() }, ct);
 
         var draft = new Dhole.Operations.Domain.Models.OperationsCase
         {
-            CompanyId = company, ModalityCode = "FCL", OriginCountryCode = "CN", DestinationCountryCode = "CR",
-            OpeningDataJson = JsonSerializer.Serialize(new { incoterm = "CIF", transportType = "MARITIME", shipmentType = "FCL",
+            CompanyId = company, ModalityCode = shipment, OriginCountryCode = "CN", DestinationCountryCode = "CR",
+            OpeningDataJson = JsonSerializer.Serialize(new { incoterm = term, transportType = "MARITIME", shipmentType = shipment,
                 operationDirection = "IMPORT", polCatalogId = pol.Id, poeCatalogId = poe.Id, podCatalogId = pod.Id,
                 serviceSelections = new[] { new { id = serviceId, code, label = name } } })
         };
         var proposal = await Dhole.Operations.Persistence.Cases.OperationsOpeningRouting.ResolveAsync(db, draft, (_, _, token) => catalog.ResolveLocationsAsync([], token), ct, draft: true);
         Assert.IsFalse(proposal.Plan.RequiresReview, string.Join(",", proposal.Plan.ReviewReasons));
         var manual = await store.CreateManualAsync(new CreateManualCaseCommand(company, command.AccountId, command.ExecutiveUserId,
-            "FCL", 1, 1m, command.ActorUserId, "CN", "CR", draft.OpeningDataJson, Routing: proposal), ct);
+            shipment, 1, 1m, command.ActorUserId, "CN", "CR", draft.OpeningDataJson, Routing: proposal), ct);
 
         var stages = await db.RoutingExecutionStages.AsNoTracking().Where(s => s.CaseId == manual.Id || s.CaseId == automatic.Id)
             .OrderBy(s => s.Sequence).ToArrayAsync(ct);
-        Assert.HasCount(viaPanama ? 6 : 4, stages);
+        Assert.HasCount(freight ? 8 : viaPanama ? 6 : 4, stages);
+        var saved = await db.RoutingExecutions.AsNoTracking().Where(r => r.CaseId == manual.Id || r.CaseId == automatic.Id)
+            .Select(r => r.PlanJson).ToArrayAsync(ct);
+        Assert.HasCount(2, saved);
+        foreach (var json in saved)
+        {
+            var plan = JsonSerializer.Deserialize<DynamicRoutingPlan>(json)!;
+            Assert.HasCount(viaPanama ? 2 : 1, plan.Segments);
+            Assert.AreEqual(pod.Id, plan.Stages.Single(s => s.Kind == "DESTINATION").LocationId);
+            Assert.AreEqual(freight, plan.Stages.Any(s => s.Kind == "ORIGIN"));
+        }
         var normalized = stages.Select(row =>
         {
             var stage = JsonSerializer.Deserialize<DynamicRoutingStage>(row.PlanJson)!;
