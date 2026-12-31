@@ -28,6 +28,7 @@ public sealed class OperationsDocumentVersion
     public Guid DocumentId { get; set; }
     public OperationsDocument Document { get; set; } = null!;
     public int VersionNumber { get; set; }
+    public int? CanonicalVersionNumber { get; set; }
     public Guid StorageFileId { get; set; }
     public Guid? StorageArtifactVersionId { get; init; }
     public Guid? CargoSnapshotId { get; init; }
