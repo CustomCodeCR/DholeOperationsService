@@ -1,0 +1,9 @@
+{
+  "releaseId": "DH-20261231-DOCUMENT-IDENTITY-VERSIONING-7481",
+  "ecosystemVersion": "7.48.1",
+  "component": "DholeOperationsService",
+  "previousVersion": "1.45.43",
+  "version": "1.45.44",
+  "status": "candidate-ci-staging-pending",
+  "candidateBranch": "fix/document-identity-versioning-7481"
+}
