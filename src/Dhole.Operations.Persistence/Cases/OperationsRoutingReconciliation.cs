@@ -22,6 +22,7 @@ public static class OperationsRoutingReconciliation
         public string? ApertureType { get; init; }
         public string? CaseStatus { get; init; }
         public bool WithQuote { get; init; }
+        public bool HasPlan { get; init; }
 
         public string? ResolutionAction => Result switch
         {
@@ -309,6 +310,7 @@ public static class OperationsRoutingReconciliation
         }
 
         string? error;
+        var adopted = false;
         if (editsOperator)
         {
             var replacement = await OperationsRoutingExecutionStore.AssignOperatorAsync(db, operation, owner!, eligibility, ct);
@@ -343,6 +345,7 @@ public static class OperationsRoutingReconciliation
             await OperationsRoutingExecutionStore.HasProgressAsync(db, id, legacy, ct))
         {
             (owner, error) = await AdoptLegacyAsync(db, operation, planned, route, legacy, stage, actor, eligibility, ct, preserveOwners: adoptLegacy);
+            adopted = error is null;
         }
         else
         {
@@ -357,10 +360,11 @@ public static class OperationsRoutingReconciliation
                 await db.SaveChangesAsync(ct);
             }
             // A changed active step starts at the first stage only if the earlier route never executed.
-            var firstOperator = expectedStage.Id == proposed[0].Id ? preserveOperator : null;
+            var firstOperator = expectedStage.Id == sequential[0].Id ? preserveOperator : null;
             error = await OperationsRoutingExecutionStore.StartOpeningAsync(db, operation, planned, actor, ct,
                 eligibility, reconcile: true, preserveOperator: firstOperator);
-            owner = error is null ? db.Set<OperationsRoutingExecutionStage>().Local.Single(s => s.CaseId == id && s.Status == "READY") : owner;
+            owner = error is null ? db.Set<OperationsRoutingExecutionStage>().Local.Single(s => s.CaseId == id &&
+                s.Kind != OperationsDynamicRoutingPlan.Transversal && s.Status == "READY") : owner;
         }
         if (error is not null) return Result(finding, "REVISION_POR_PROGRESO", [error]);
 
@@ -371,7 +375,7 @@ public static class OperationsRoutingReconciliation
         operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
         OperationsAuditWriter.Case(db, id, owner.Id, actor, AuditAction, before,
             new { owner = after, finding, operation.Version, source = actor.HasValue ? "AUTHORIZED_RECONCILIATION" : "STAGING_RECONCILIATION" });
-        if (prefixPreserved || editsOperator || (owner is not null && legacyIds.Contains(owner.Id)))
+        if (prefixPreserved || editsOperator || adopted)
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
                 JsonSerializer.Serialize(new { caseId = id, stageId = owner.Id, version = operation.Version, companyId = operation.CompanyId })));
         await db.SaveChangesAsync(ct);
@@ -406,7 +410,7 @@ public static class OperationsRoutingReconciliation
             var used = row.Id == current.Id || row.Status == "COMPLETED";
             var ownsLeg = legs.Where(l => LegOwner(l) == row.Id || l.DestinationStageId == row.Id).ToArray();
             var matches = proposed.Where(p =>
-                p.Kind is ("TRANSIT" or "REGIONAL") && ownsLeg.Any(l => LegOwner(l) == row.Id && l.Id == p.LegId) ||
+                p.Kind is ("TRANSIT" or "REGIONAL" or OperationsDynamicRoutingPlan.Transversal) && ownsLeg.Any(l => LegOwner(l) == row.Id && l.Id == p.LegId) ||
                 p.Kind is ("HUB" or "DESTINATION") && ownsLeg.Any(l => l.DestinationStageId == row.Id && l.Id == p.LegId) ||
                 p.Kind == "ORIGIN" && row.DepartmentCode == p.Department && ownsLeg.Length == 0 &&
                     (p.LocationId == routing.Commercial!.Pol.Id || directRegional && row.Id == current.Id)
@@ -512,6 +516,19 @@ public static class OperationsRoutingReconciliation
             .Select(p => p.ActualDepartureAtUtc).SingleOrDefaultAsync(ct);
         if (owner.Kind == "ORIGIN" && departure.HasValue)
             await OperationsRoutingExecutionStore.StartTransversalTransitAsync(db, owner, departure.Value, ct);
+        if (owner.Kind == OperationsDynamicRoutingPlan.Transversal)
+        {
+            // Keep the historical tracking row and activate the first local responsibility.
+            var next = await db.RoutingExecutionStages.Where(s => s.CaseId == operation.Id &&
+                s.Kind != OperationsDynamicRoutingPlan.Transversal && s.Status == "PENDING")
+                .OrderBy(s => s.Sequence).FirstOrDefaultAsync(ct);
+            if (next is null) return (null, "ROUTING_NO_OPERATIONAL_STAGE");
+            next.Status = "READY";
+            next.StartedAtUtc = now;
+            next.Version++;
+            next.AssigneeId ??= await OperationsRoutingExecutionStore.AssignOperatorAsync(db, operation, next, eligibility, ct);
+            owner = next;
+        }
         route.State = "ACTIVE"; route.Version++;
         return (owner, null);
     }

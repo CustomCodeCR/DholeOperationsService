@@ -309,7 +309,8 @@ public static class OperationsRoutingExecutionStore
         OperationsDbContext db, OperationsCase operation, OpeningRoutingPlan routing,
         CancellationToken ct, bool reconcile, Guid? preserveOperator)
     {
-        if (routing.Plan.RequiresReview || routing.Commercial is null || routing.Plan.Stages.FirstOrDefault()?.TeamId is not Guid receiver)
+        if (routing.Plan.RequiresReview || routing.Commercial is null ||
+            routing.Plan.Stages.FirstOrDefault(s => s.Kind != OperationsDynamicRoutingPlan.Transversal)?.TeamId is not Guid receiver)
             return ("ROUTING_PLAN_REVIEW_REQUIRED", [], [], null);
         if (!await TeamsValidAsync(db, operation.CompanyId, routing.Plan.ParticipatingTeamIds, ct))
             return ("ROUTING_TEAM_REVIEW_REQUIRED", [], [], null);
@@ -348,7 +349,7 @@ public static class OperationsRoutingExecutionStore
             return ("ROUTING_LEGACY_PROGRESS_REVIEW_REQUIRED", legacy, assignments, preserveOperator);
         foreach (var assignment in assignments)
         {
-            if (preserveOperator == assignment.UserId && assignment.TeamId == routing.Plan.Stages[0].TeamId) continue;
+            if (preserveOperator == assignment.UserId && assignment.TeamId == receiver) continue;
             var evidence = JsonSerializer.Serialize(new { assignment.TeamId, assignment.UserId });
             if (!await db.CaseAuditEntries.AnyAsync(a => a.CaseStageId == assignment.CaseStageId &&
                 a.OccurredAtUtc >= assignment.AssignedAtUtc && a.ActionCode == "operations.stage.assigned" &&

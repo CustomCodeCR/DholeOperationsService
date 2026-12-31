@@ -15,6 +15,8 @@ public sealed record QuotedRoutingScope(
     bool DefaultFreightExcluded, string[] ReviewReasons)
 {
     public bool TracksTransit => International || Incoterm is "CFR" or "CIF";
+    public bool ExternalCifImport => Incoterm == "CIF" && string.Equals(OperationType, "IMPORT", StringComparison.OrdinalIgnoreCase) &&
+        !Origin && !International;
 }
 public sealed record RoutingScopeStage(string Kind, RoutingScopePoint Start, RoutingScopePoint End, string? TeamHint);
 public sealed record ResolvedRoutingScope(
@@ -193,7 +195,8 @@ public static class OperationsCommercialRoutingScope
             Add("DESTINATION", end, end, DestinationTeam(end.Country));
         }
         if (stages.Count == 0) review.Add("NO_LOCATED_OPERATIONAL_SERVICE");
-        return new(scope, stages.FirstOrDefault()?.Start, stages.LastOrDefault()?.End, stages.ToArray(),
+        var start = scope.ExternalCifImport ? stages.FirstOrDefault(stage => stage.Kind != "TRANSIT") : stages.FirstOrDefault();
+        return new(scope, start?.Start, stages.LastOrDefault()?.End, stages.ToArray(),
             review.Count == 0 ? StageKinds.Except(stages.Select(x => x.Kind), StringComparer.Ordinal).ToArray() : [], review.Distinct().ToArray());
     }
 

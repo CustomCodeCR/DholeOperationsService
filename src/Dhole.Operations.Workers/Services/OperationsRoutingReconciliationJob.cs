@@ -15,7 +15,7 @@ namespace Dhole.Operations.Workers.Services;
 internal static class OperationsRoutingReconciliationJob
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
-    internal sealed record Candidate(Guid Id, string Idtra, string Status, long Version, string? ApertureType = null, bool WithQuote = false);
+    internal sealed record Candidate(Guid Id, string Idtra, string Status, long Version, string? ApertureType = null, bool WithQuote = false, bool HasPlan = false);
 
     internal static async Task RunAsync(IServiceProvider services, bool apply, CancellationToken ct)
     {
@@ -42,12 +42,14 @@ internal static class OperationsRoutingReconciliationJob
 
         var candidates = await db.Cases.AsNoTracking().OrderBy(c => c.Id)
             .Select(c => new Candidate(c.Id, c.Idtra, c.Status, c.Version, c.ApertureType,
-                c.SourceQuoteId.HasValue || db.CaseQuoteLinks.Any(l => l.CaseId == c.Id && l.Status == "ACCEPTED"))).ToArrayAsync(ct);
+                c.SourceQuoteId.HasValue || db.CaseQuoteLinks.Any(l => l.CaseId == c.Id && l.Status == "ACCEPTED"),
+                db.RoutingExecutions.Any(r => r.CaseId == c.Id))).ToArrayAsync(ct);
         var diagnosis = new List<Row>(candidates.Length);
         foreach (var candidate in candidates)
             diagnosis.Add((await InspectAsync(services, candidate, false, ct, destinationOnly)) with
             {
-                ApertureType = candidate.ApertureType, CaseStatus = candidate.Status, WithQuote = candidate.WithQuote
+                ApertureType = candidate.ApertureType, CaseStatus = candidate.Status,
+                WithQuote = candidate.WithQuote, HasPlan = candidate.HasPlan
             });
 
         if (!apply)

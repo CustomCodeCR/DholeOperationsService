@@ -67,6 +67,9 @@ lines = [f"### Recuperación operativa en staging ({mode})", f"Expedientes revis
 lines += [f"Aperturas {kind}: {count}" for kind, count in sorted(Counter(
     row.get("apertureType") or "SIN_TIPO" for row in rows).items())]
 lines.append(f"Expedientes con QUO: {sum(bool(row.get('withQuote')) for row in rows)}")
+lines.append(f"Expedientes sin plan persistido: {sum(not row.get('hasPlan') for row in rows)}")
+lines += [f"Estado {state}: {count}" for state, count in sorted(Counter(
+    row.get("caseStatus") or "SIN_ESTADO" for row in rows).items())]
 lines += [f"{result}: {count}" for result, count in sorted(Counter(row["result"] for row in rows).items())]
 lines += ["Motivos (por tipo): " + str(dict(sorted(Counter(
     reason.split(":", 1)[0] for row in rows for reason in row["reasons"]).items())))]

@@ -88,8 +88,7 @@ public static class OperationsDynamicRoutingPlan
                 commercialMode == "FCL" && OperationsDestinationCommonPolicy.RegionalCountry(pod.CountryCode));
         var tracksMainLeg = scope.TracksTransit || operationalHub;
         var trackedHub = standardHub && scope.TracksTransit && !scope.International;
-        var externalCif = scope is { Incoterm: "CIF", OperationType: "IMPORT", Origin: false, International: false } &&
-            (scope.Destination || trackedHub);
+        var externalCif = scope.ExternalCifImport && (scope.Destination || trackedHub);
         var directRoad = opening && scope.TransportType == "ROAD" && Same(poe, pod);
         var verifiedDirectDelivery = scope.Delivery && itinerary is [{ TransportCode: "ROAD", DestinationKind: "NONE" or "FINAL" } delivery] &&
             locations.TryGetValue(delivery.FromLocationId, out var deliveryFrom) && Same(deliveryFrom, pol) &&
