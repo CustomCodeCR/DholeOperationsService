@@ -119,6 +119,14 @@ public sealed class OperationsConfigSchemaMigrationTests
                     await createTable.ExecuteNonQueryAsync();
                 }
                 await using (var cmd = new NpgsqlCommand("""
+                    ALTER TABLE public.operations_documents
+                        ADD COLUMN case_id uuid, ADD COLUMN document_type_code varchar(60), ADD COLUMN status varchar(30);
+                    ALTER TABLE public.operations_document_versions
+                        ADD COLUMN document_id uuid, ADD COLUMN version_number integer,
+                        ADD COLUMN uploaded_at_utc timestamptz, ADD COLUMN review_status varchar(30);
+                    ALTER TABLE public.operations_case_audit_entries
+                        ADD COLUMN case_id uuid, ADD COLUMN action_code varchar(100),
+                        ADD COLUMN after_json jsonb, ADD COLUMN occurred_at_utc timestamptz;
                     INSERT INTO public.operations_outbox
                       ("Id","EventName","PayloadJson","OccurredAtUtc","PublishedAtUtc","RetryCount","LastError")
                     VALUES (@pending,'operations.changed','{"caseId":"pending"}',now(),NULL,0,NULL),
@@ -200,6 +208,7 @@ public sealed class OperationsConfigSchemaMigrationTests
                            AND (SELECT count(*) FROM operations.operations_documents) = 1
                            AND (SELECT count(*) FROM operations.operations_document_versions) = 1
                            AND (SELECT count(*) FROM operations.operations_document_case_links) = 0
+                           AND (SELECT count(*) FROM operations.operations_document_sequence) = 0
                            AND to_regclass('operations.ix_operations_cases_created_at_utc_id') IS NOT NULL
                            AND to_regclass('operations.ix_operations_cases_updated_at_utc_id') IS NOT NULL;
                     """, sql);
