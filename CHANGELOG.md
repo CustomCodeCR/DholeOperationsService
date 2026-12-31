@@ -1,3 +1,8 @@
+## [1.45.45] - 2026-12-31
+
+- Genera HUB, Destino y seguimiento transversal para el corredor FOB/LCL desde la apertura, incluso con flete contratado.
+- Conserva las etapas de ubicación conocida mientras se verifica el itinerario y procesa la reconciliación por lotes.
+
 ## [1.45.44] - 2026-12-31
 
 - Corrige la identidad de carga documental, aplica el catálogo al versionado y añade recuperación histórica auditable.

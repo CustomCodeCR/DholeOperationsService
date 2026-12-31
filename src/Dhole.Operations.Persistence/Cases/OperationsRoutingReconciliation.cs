@@ -78,7 +78,7 @@ public static class OperationsRoutingReconciliation
             .Select(t => t.Name).SingleOrDefaultAsync(ct);
         var before = new Owner(teamId, teamName, stage?.DepartmentCode, operatorId);
         var planned = await resolve(operation, ct);
-        if (operation.Status != "PENDING_VALIDATION" && (missingInstancesOnly || !apply))
+        if (operation.Status != "PENDING_VALIDATION")
             planned = planned with { Plan = planned.Plan.ForPlanning() };
         var proposed = planned.Plan.Stages;
         var sequential = proposed.Where(p => p.Kind != OperationsDynamicRoutingPlan.Transversal).ToArray();
@@ -246,6 +246,7 @@ public static class OperationsRoutingReconciliation
                 OperationsRoutingExecutionStore.ChecklistMatches(pair.First, pair.Second, planned)));
         var routeMatches = route is not null && structureMatches && legacy.Length == 0 &&
             savedPlan?.Segments.SequenceEqual(planned.Plan.Segments) == true &&
+            savedPlan.OpeningWarnings.SequenceEqual(planned.Plan.OpeningWarnings) &&
             await OperationsRoutingExecutionStore.CurrentAsync(db, operation, route, ct);
         var teamMatches = before.TeamId == expected.TeamId && before.Department == expected.Department &&
             (assignment is null || assignment.TeamId == expected.TeamId) &&

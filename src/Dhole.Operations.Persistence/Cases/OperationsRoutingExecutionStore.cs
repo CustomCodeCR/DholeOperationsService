@@ -401,7 +401,7 @@ public static class OperationsRoutingExecutionStore
         OpeningRoutingPlan routing, Guid? actor, CancellationToken ct, bool reconcile = false)
     {
         var route = await db.RoutingExecutions.SingleOrDefaultAsync(r => r.CaseId == operation.Id, ct);
-        var plan = routing.Plan with { CaseId = operation.Id, CaseVersion = operation.Version };
+        var plan = routing.Plan.ForPlanning() with { CaseId = operation.Id, CaseVersion = operation.Version };
         var materialize = !plan.RequiresReview && plan.Stages.Length > 0 && routing.Commercial is not null;
         var prior = await db.RoutingExecutionStages.Where(s => s.CaseId == operation.Id && s.Status != "SUPERSEDED").ToArrayAsync(ct);
         if (route?.State == "COMPLETED") return "ROUTING_ALREADY_COMPLETED";

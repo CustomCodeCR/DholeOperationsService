@@ -35,22 +35,31 @@ internal static class OperationsRoutingReconciliationJob
             var changes = new List<Row>();
             foreach (var row in baseline.Where(row => regionalOnly
                 ? row.Reasons.Contains(OperationsRoutingReconciliation.RegionalDirectStageSplit)
-                : row.Reasons.Contains("MISSING_DESTINATION_SUFFIX") || !destinationOnly && row.Reasons.Contains("RECONCILIATION_REQUIRED")))
+                : row.Reasons.Contains("MISSING_DESTINATION_SUFFIX") || !destinationOnly && row.Reasons.Any(reason =>
+                    reason is "RECONCILIATION_REQUIRED" or "MISSING_PLANNED_INSTANCES")))
                 changes.Add(await InspectAsync(services, new(row.CaseId, row.Idtra, "ACTIVE", row.Version), true, ct, destinationOnly));
             applied = changes.ToArray();
         }
 
-        var candidates = await db.Cases.AsNoTracking().OrderBy(c => c.Id)
-            .Select(c => new Candidate(c.Id, c.Idtra, c.Status, c.Version, c.ApertureType,
-                c.SourceQuoteId.HasValue || db.CaseQuoteLinks.Any(l => l.CaseId == c.Id && l.Status == "ACCEPTED"),
-                db.RoutingExecutions.Any(r => r.CaseId == c.Id))).ToArrayAsync(ct);
-        var diagnosis = new List<Row>(candidates.Length);
-        foreach (var candidate in candidates)
-            diagnosis.Add((await InspectAsync(services, candidate, false, ct, destinationOnly)) with
-            {
-                ApertureType = candidate.ApertureType, CaseStatus = candidate.Status,
-                WithQuote = candidate.WithQuote, HasPlan = candidate.HasPlan
-            });
+        Guid? cursor = null;
+        var diagnosis = new List<Row>();
+        while (true)
+        {
+            var page = db.Cases.AsNoTracking();
+            if (cursor is Guid lastId) page = page.Where(c => c.Id.CompareTo(lastId) > 0);
+            var candidates = await page.OrderBy(c => c.Id).Take(200)
+                .Select(c => new Candidate(c.Id, c.Idtra, c.Status, c.Version, c.ApertureType,
+                    c.SourceQuoteId.HasValue || db.CaseQuoteLinks.Any(l => l.CaseId == c.Id && l.Status == "ACCEPTED"),
+                    db.RoutingExecutions.Any(r => r.CaseId == c.Id))).ToArrayAsync(ct);
+            if (candidates.Length == 0) break;
+            foreach (var candidate in candidates)
+                diagnosis.Add((await InspectAsync(services, candidate, false, ct, destinationOnly)) with
+                {
+                    ApertureType = candidate.ApertureType, CaseStatus = candidate.Status,
+                    WithQuote = candidate.WithQuote, HasPlan = candidate.HasPlan
+                });
+            cursor = candidates[^1].Id;
+        }
 
         if (!apply)
         {
