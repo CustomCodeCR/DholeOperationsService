@@ -159,6 +159,90 @@ public sealed class OperationsDocumentLifecycleTests
         Assert.HasCount(10, images);
         Assert.IsTrue(images.All(d => d.GetProperty("versions").GetArrayLength() == 1 &&
             d.GetProperty("versions")[0].GetProperty("versionNumber").GetInt32() == 1));
+        async Task<HttpResponseMessage> Submit(Guid file, string? operation, Guid? master = null, Guid? latest = null,
+            string? comment = null, string department = "DOCUMENTACION") =>
+            await client.PostAsJsonAsync(path, new { ownerStageId = owner.Id, storageFileId = file,
+                documentTypeCode = "CERTIFICATE_OF_ORIGIN", operation, expectedVersion = initial.Version,
+                masterDocumentId = master, expectedLatestVersionId = latest, comment, documentDepartmentCode = department });
+        using var familyResponse1 = await Submit(Guid.NewGuid(), "NEW_DOCUMENT");
+        using var familyResponse2 = await Submit(Guid.NewGuid(), "NEW_DOCUMENT");
+        Assert.AreEqual(HttpStatusCode.Created, familyResponse1.StatusCode, await familyResponse1.Content.ReadAsStringAsync());
+        Assert.AreEqual(HttpStatusCode.Created, familyResponse2.StatusCode, await familyResponse2.Content.ReadAsStringAsync());
+        var family1 = await familyResponse1.Content.ReadFromJsonAsync<JsonElement>();
+        var family2 = await familyResponse2.Content.ReadFromJsonAsync<JsonElement>();
+        var master1 = family1.GetProperty("documentId").GetGuid();
+        var master2 = family2.GetProperty("documentId").GetGuid();
+        var firstVersion = family1.GetProperty("versionId").GetGuid();
+        Assert.AreNotEqual(master1, master2);
+        var other = await handler.HandleAsync(new CreateManualCaseCommand(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), "FCL", 1, 2m, actor, "CN", "CR"), CancellationToken.None);
+        var foreignOwner = await seed.CaseStages.SingleAsync(stage => stage.CaseId == other.Id && stage.DepartmentCode == "DOCUMENTACION");
+        var foreignFamily = new OperationsDocument { CaseId = other.Id, OwnerStageId = foreignOwner.Id,
+            DocumentTypeCode = "CERTIFICATE_OF_ORIGIN", AccessClass = OperationsDocumentPolicy.Operational };
+        seed.Documents.Add(foreignFamily);
+        var legacy = new OperationsDocument { CaseId = created.Id, OwnerStageId = owner.Id,
+            DocumentTypeCode = "DRAFT_BOOKING_REQUEST", AccessClass = OperationsDocumentPolicy.Operational };
+        legacy.Versions.Add(new OperationsDocumentVersion { DocumentId = legacy.Id, VersionNumber = 1,
+            StorageFileId = Guid.NewGuid(), FileName = "legacy.pdf", MimeType = "application/pdf",
+            UploadedBy = actor, Comment = "Comentario histórico" });
+        seed.Documents.Add(legacy);
+        await seed.SaveChangesAsync();
+        using var removeLegacy = await client.PostAsJsonAsync($"{path}/{legacy.Id}/review",
+            new { expectedVersion = legacy.Version, decision = "REMOVED", reason = "QA" });
+        Assert.AreEqual(HttpStatusCode.OK, removeLegacy.StatusCode, await removeLegacy.Content.ReadAsStringAsync());
+        var retainedLegacy = await seed.DocumentVersions.AsNoTracking().SingleAsync(v => v.DocumentId == legacy.Id);
+        Assert.AreEqual("Comentario histórico", retainedLegacy.Comment);
+        Assert.IsNotNull(retainedLegacy.RemovedAtUtc);
+        using var deniedDelete = new HttpRequestMessage(HttpMethod.Post, $"{path}/{master2}/review")
+        {
+            Content = JsonContent.Create(new { expectedVersion = 1, decision = "REMOVED", reason = "QA" })
+        };
+        deniedDelete.Headers.Add("X-Test-No-Scope", "1");
+        using var deniedResponse = await client.SendAsync(deniedDelete);
+        Assert.AreEqual(HttpStatusCode.Forbidden, deniedResponse.StatusCode);
+        var restoredFile = Guid.NewGuid();
+        const string versionComment = "Cambio de fecha";
+        using var ambiguous = await Submit(restoredFile, null, comment: versionComment);
+        Assert.AreEqual(HttpStatusCode.Conflict, ambiguous.StatusCode);
+        Assert.AreEqual("OPERATIONS_DOCUMENT_AMBIGUOUS",
+            (await ambiguous.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
+        using var unknown = await Submit(restoredFile, "NEW_VERSION", foreignFamily.Id, firstVersion, versionComment);
+        Assert.AreEqual(HttpStatusCode.NotFound, unknown.StatusCode);
+        using var wrongArea = await Submit(restoredFile, "NEW_VERSION", master1, firstVersion, versionComment, "APERTURAS");
+        Assert.AreEqual(HttpStatusCode.BadRequest, wrongArea.StatusCode);
+        var simultaneous = await Task.WhenAll(Submit(restoredFile, "NEW_VERSION", master1, firstVersion, versionComment),
+            Submit(restoredFile, "NEW_VERSION", master1, firstVersion, versionComment),
+            Submit(Guid.NewGuid(), "NEW_VERSION", master2, family2.GetProperty("versionId").GetGuid()));
+        try
+        {
+            Assert.AreEqual(2, simultaneous.Count(response => response.StatusCode == HttpStatusCode.Created));
+            Assert.AreEqual(1, simultaneous.Count(response => response.StatusCode == HttpStatusCode.OK));
+        }
+        finally { foreach (var response in simultaneous) response.Dispose(); }
+        using var stale = await Submit(Guid.NewGuid(), "NEW_VERSION", master1, firstVersion);
+        Assert.AreEqual("OPERATIONS_DOCUMENT_VERSION_CONFLICT",
+            (await stale.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
+        var family = (await Get()).EnumerateArray().Single(d => d.GetProperty("id").GetGuid() == master1);
+        Assert.AreEqual(2, family.GetProperty("versions").GetArrayLength());
+        var docVersion = family.GetProperty("version").GetInt64();
+        using var discussion = await client.PostAsJsonAsync($"{path}/{master1}/comments",
+            new { expectedVersion = docVersion, comment = "Revisión documental", requestId = Guid.NewGuid() });
+        Assert.AreEqual(HttpStatusCode.OK, discussion.StatusCode, await discussion.Content.ReadAsStringAsync());
+        using var staleDelete = await client.PostAsJsonAsync($"{path}/{master1}/review",
+            new { expectedVersion = docVersion, decision = "REMOVED", reason = "QA" });
+        Assert.AreEqual(HttpStatusCode.Conflict, staleDelete.StatusCode);
+        using var deleteFamily = await client.PostAsJsonAsync($"{path}/{master1}/review",
+            new { expectedVersion = docVersion + 1, decision = "REMOVED", reason = "QA" });
+        Assert.AreEqual(HttpStatusCode.OK, deleteFamily.StatusCode, await deleteFamily.Content.ReadAsStringAsync());
+        var retained = await seed.DocumentVersions.AsNoTracking().Where(v => v.DocumentId == master1).ToArrayAsync();
+        Assert.HasCount(2, retained);
+        Assert.IsTrue(retained.All(v => v.RemovedAtUtc != null));
+        Assert.AreEqual(versionComment, retained.Single(v => v.StorageFileId == restoredFile).Comment);
+        var audit = await seed.CaseAuditEntries.AsNoTracking().SingleAsync(a => a.CaseId == created.Id && a.ActionCode == "operations.document.comment.added");
+        Assert.AreEqual("Revisión documental", JsonSerializer.Deserialize<JsonElement>(audit.AfterJson!).GetProperty("comment").GetString());
+        Assert.IsTrue((await Get()).EnumerateArray().Any(d => d.GetProperty("id").GetGuid() == master2));
+        using var replayAfterDelete = await Submit(restoredFile, "NEW_VERSION", master1, firstVersion, versionComment);
+        Assert.AreEqual(HttpStatusCode.OK, replayAfterDelete.StatusCode);
+
         // Opening attachments can be detached; commercial snapshot IDs cannot.
         seed.ChangeTracker.Clear();
         var openingCase = await seed.Cases.SingleAsync(c => c.Id == created.Id);
@@ -205,7 +289,7 @@ public sealed class OperationsDocumentLifecycleTests
         {
             var actor = Request.Headers.Authorization.ToString().Replace("Bearer ", "");
             if (!Guid.TryParse(actor, out _)) return Task.FromResult(AuthenticateResult.Fail("Missing actor"));
-            var identity = new ClaimsIdentity([new Claim("sub", actor), new Claim("role", "SuperAdmin"), new Claim("name", "QA")], Scheme.Name);
+            var identity = new ClaimsIdentity([new Claim("sub", actor), new Claim("role", Request.Headers.ContainsKey("X-Test-No-Scope") ? "User" : "SuperAdmin"), new Claim("name", "QA")], Scheme.Name);
             return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(identity), Scheme.Name)));
         }
     }

@@ -1,3 +1,7 @@
+## [1.45.40] - 2026-12-31
+
+- Registra familias y versiones explícitas, reutiliza asociaciones de Storage y conserva la auditoría al retirar documentos.
+
 ## [1.45.39] - 2026-12-31
 
 - Conserva las medidas y condiciones aceptadas, activa el seguimiento CIF externo de forma transversal, valida el WHS cuando corresponde y diagnostica el plan de expedientes históricos.
