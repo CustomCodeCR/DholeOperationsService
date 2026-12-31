@@ -223,6 +223,7 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         var builder=WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
         builder.Configuration["Config:ApiBaseUrl"]="http://config.test";
+        builder.Configuration["OperationsClosure:Enabled"]="true";
         builder.Services.AddDbContext<OperationsDbContext>(x=>x.UseNpgsql(connection));
         builder.Services.AddScoped<OperationsCaseAccess>();
         builder.Services.AddScoped<OperationsOpeningCatalogValidator>();
@@ -235,6 +236,7 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         builder.Services.AddHttpClient("config-operations-opening").ConfigurePrimaryHttpMessageHandler(()=>new RecoveryAirportCatalog(pol,poe));
         await using var app=builder.Build();
         app.UseAuthentication();app.UseAuthorization();app.MapOperationsCaseWorkspaceEndpoints();app.MapOperationsCargoDetailEndpoints();
+        app.MapOperationsClosureEndpoints();
         await app.StartAsync();
         using var client=app.GetTestClient();
         client.DefaultRequestHeaders.Authorization=new("Bearer",input.ActorUserId.ToString());
@@ -245,6 +247,47 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         var referencePath = $"/api/operations/cases/{op.Id}/commercial/quote-reference?caseVersion=";
         using var deniedReference = await forbidden.GetAsync(referencePath + version);
         Assert.AreEqual(HttpStatusCode.Forbidden, deniedReference.StatusCode);
+        const string caseRead = "operations.case.read operations.case.read-all";
+        const string legacyFinancial = "dhole.operations.costs.view operations.cost.read operations.finance.manage";
+        const string quoteFinancial = "dhole.operations.quotes.view-financial-detail";
+        foreach (var (scopes, company, expected) in new[]
+        {
+            (caseRead + " " + quoteFinancial, op.CompanyId, HttpStatusCode.OK),
+            (caseRead + " " + legacyFinancial, op.CompanyId, HttpStatusCode.OK),
+            (caseRead + " operations.cost.read", op.CompanyId, HttpStatusCode.Forbidden),
+            (caseRead + " operations.finance.manage", op.CompanyId, HttpStatusCode.Forbidden),
+            ("operations.case.read " + quoteFinancial, op.CompanyId, HttpStatusCode.Forbidden),
+            (quoteFinancial, op.CompanyId, HttpStatusCode.Forbidden),
+            (caseRead + " " + quoteFinancial, Guid.NewGuid(), HttpStatusCode.Forbidden),
+            (caseRead, op.CompanyId, HttpStatusCode.Forbidden)
+        })
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, referencePath + version);
+            request.Headers.Add("X-QA-Company", company.ToString());
+            request.Headers.Add("X-QA-Scopes", scopes);
+            using var scopedReference = await forbidden.SendAsync(request);
+            Assert.AreEqual(expected, scopedReference.StatusCode, scopes);
+        }
+
+        foreach (var role in new[] { "SuperAdmin", "SuperUsuario", "SuperUser" })
+        {
+            using var adminRequest = new HttpRequestMessage(HttpMethod.Get, referencePath + version);
+            adminRequest.Headers.Add("X-QA-Role", role);
+            using var adminReference = await forbidden.SendAsync(adminRequest);
+            Assert.AreEqual(HttpStatusCode.OK, adminReference.StatusCode, role);
+        }
+
+        forbidden.DefaultRequestHeaders.Add("X-QA-Company", op.CompanyId.ToString());
+        forbidden.DefaultRequestHeaders.Add("X-QA-Scopes", caseRead + " " + quoteFinancial);
+        using var costWrite = await forbidden.PutAsJsonAsync(
+            $"/api/operations/cases/{op.Id}/commercial/cost-checks/{Guid.NewGuid()}",
+            new OperationsCostCheckEndpoints.CheckInput(version, Guid.NewGuid(), 7, "MATCH", null, null));
+        Assert.AreEqual(HttpStatusCode.Forbidden, costWrite.StatusCode);
+        using var financialApproval = await forbidden.PostAsJsonAsync($"/api/operations/cases/{op.Id}/closure/approvals",
+            new OperationsClosureEndpoints.ApprovalRequest(Guid.NewGuid(), version, "FINANCIAL",
+                Dhole.Operations.Domain.Services.OperationsClosurePolicy.RequiredChecks("FINANCIAL"), "Validación QA"));
+        Assert.AreEqual(HttpStatusCode.Forbidden, financialApproval.StatusCode);
+
         using var staleReference = await client.GetAsync(referencePath + (version + 1));
         Assert.AreEqual(HttpStatusCode.Conflict, staleReference.StatusCode);
         using var reference = await client.GetAsync(referencePath + version);
@@ -265,6 +308,9 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         Assert.IsFalse((await retry.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("recovered").GetBoolean());
         await db.Entry(op).ReloadAsync();
         Assert.AreEqual("AIR",op.ModalityCode);Assert.AreEqual(version+1,op.Version);
+        using var correctedReference = await forbidden.GetAsync(referencePath + op.Version);
+        Assert.AreEqual(HttpStatusCode.OK, correctedReference.StatusCode);
+
         using var opening=JsonDocument.Parse(op.OpeningDataJson);
         Assert.AreEqual("AIR",opening.RootElement.GetProperty("transportType").GetString());
         Assert.AreEqual("AIR",opening.RootElement.GetProperty("shipmentType").GetString());
@@ -290,7 +336,12 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
             var actor=Request.Headers.Authorization.ToString().Replace("Bearer ","");
             if (!Guid.TryParse(actor,out _)) return Task.FromResult(AuthenticateResult.Fail("Missing actor"));
             var claims=new List<Claim>{new("sub",actor),new("name","QA"),new("full_name","Ana Mora")};
-            if(!Request.Headers.ContainsKey("X-QA-No-Role"))claims.Add(new("role","SuperAdmin"));
+            if (Request.Headers.TryGetValue("X-QA-Role", out var role))
+                claims.Add(new("role", role.ToString()));
+            else if (!Request.Headers.ContainsKey("X-QA-No-Role"))
+                claims.Add(new("role", "SuperAdmin"));
+            if (Request.Headers.TryGetValue("X-QA-Scopes", out var scopes))
+                claims.Add(new("scope", scopes.ToString()));
             if (Guid.TryParse(Request.Headers["X-QA-Company"].ToString(), out var company))
                 claims.Add(new("company_id", company.ToString()));
             return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(new ClaimsIdentity(claims,Scheme.Name)),Scheme.Name)));
