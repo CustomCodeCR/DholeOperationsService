@@ -272,7 +272,7 @@ public sealed class OperationsDynamicRoutingPlanTests
     }
 
     [TestMethod]
-    [DynamicData(nameof(IncotermTransportMatrix), DynamicDataSourceType.Method)]
+    [DynamicData(nameof(IncotermTransportMatrix))]
     public void IncotermScopeFollowsTheAcceptedServicesAndTransport(
         string term, string direction, string transport, string shipment, bool freight)
     {
