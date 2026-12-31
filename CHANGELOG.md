@@ -1,3 +1,7 @@
+## [1.45.44] - 2026-12-31
+
+- Resuelve el nombre del cargador con Auth y separa las cargas ilimitadas de las cadenas de versiones. Añade recuperación histórica auditable.
+
 ## [1.45.43] - 2026-12-31
 
 - Autoriza la lectura de la referencia financiera de QUO con el nuevo permiso o los permisos anteriores, sujeto al acceso al trámite.

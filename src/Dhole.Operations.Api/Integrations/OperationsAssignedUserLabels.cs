@@ -1,3 +1,4 @@
+using System.Net.Http.Headers;
 using System.Text.Json;
 
 namespace Dhole.Operations.Api.Integrations;
@@ -41,7 +42,7 @@ public sealed class OperationsAssignedUserLabels(IHttpClientFactory clients, ICo
     }
     // The caller supplies only actor IDs already visible in an authorized case.
     // Historical/deactivated identities are resolved through the trusted internal service contract.
-    public async Task<Dictionary<Guid, string>> ReadDocumentActorsAsync(IEnumerable<Guid> authorizedIds, CancellationToken ct)
+    public async Task<Dictionary<Guid, string>> ReadDocumentActorsAsync(IEnumerable<Guid> authorizedIds, CancellationToken ct, bool useEligibilityFallback = true)
     {
         var ids = authorizedIds.Where(x => x != Guid.Empty).Distinct().ToArray();
         var result = new Dictionary<Guid, string>();
@@ -69,7 +70,45 @@ public sealed class OperationsAssignedUserLabels(IHttpClientFactory clients, ICo
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or JsonException or InvalidOperationException) { }
         }
-        foreach (var pair in await ReadAsync(ids.Where(id => !result.ContainsKey(id)), ct)) result[pair.Key] = pair.Value;
+        if (useEligibilityFallback)
+            foreach (var pair in await ReadAsync(ids.Where(id => !result.ContainsKey(id)), ct)) result[pair.Key] = pair.Value;
+        return result;
+    }
+    public async Task<Dictionary<string, string>> ReadHistoricalDocumentUsernamesAsync(
+        IEnumerable<string?> historicalNames, HttpContext http, CancellationToken ct)
+    {
+        var unresolved = historicalNames.OfType<string>().Select(x => x.Trim())
+            .Where(x => x.Length is > 0 and <= 80 && !x.Any(char.IsWhiteSpace))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (unresolved.Count == 0 ||
+            !Uri.TryCreate(configuration["Auth:ApiBaseUrl"], UriKind.Absolute, out var uri) ||
+            uri.Scheme is not ("http" or "https") || !string.IsNullOrEmpty(uri.UserInfo) ||
+            !AuthenticationHeaderValue.TryParse(http.Request.Headers.Authorization, out var bearer) ||
+            !string.Equals(bearer.Scheme, "Bearer", StringComparison.OrdinalIgnoreCase)) return result;
+
+        // Only consult the existing permission-filtered directory and exact usernames.
+        try
+        {
+            const int pageSize = 100;
+            for (var page = 1; unresolved.Count > 0; page++)
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(new Uri(uri.AbsoluteUri.TrimEnd('/') + "/"),
+                    $"api/auth/users/operations-directory?page={page}&pageSize={pageSize}"));
+                request.Headers.Authorization = bearer;
+                using var response = await clients.CreateClient("auth-operations-users").SendAsync(request, ct);
+                if (!response.IsSuccessStatusCode) break;
+                using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
+                var items = json.RootElement.GetProperty("items");
+                foreach (var item in items.EnumerateArray())
+                    if (item.GetProperty("userName").GetString() is { } username &&
+                        item.GetProperty("displayName").GetString() is { Length: > 0 and <= 255 } displayName &&
+                        unresolved.Remove(username)) result[username] = displayName;
+                if (items.GetArrayLength() < pageSize || (long)page * pageSize >= json.RootElement.GetProperty("total").GetInt32()) break;
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or JsonException or InvalidOperationException or KeyNotFoundException) { }
         return result;
     }
 }

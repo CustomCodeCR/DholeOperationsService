@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "ecosystem": "Dhole",
   "component": "DholeOperationsService",
-  "version": "1.45.43",
-  "ecosystemVersion": "7.47.51",
-  "releaseId": "DH-20261231-QUO-FINANCIAL-READ-74751",
+  "version": "1.45.44",
+  "ecosystemVersion": "7.47.52",
+  "releaseId": "DH-20261231-DOCUMENT-IDENTITY-VERSION-74752",
   "releaseStatus": "candidate-ci-staging-pending",
-  "businessReleaseId": "DH-20261231-QUO-FINANCIAL-READ-74751"
+  "businessReleaseId": "DH-20261231-DOCUMENT-IDENTITY-VERSION-74752"
 }

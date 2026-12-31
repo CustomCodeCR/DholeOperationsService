@@ -5,7 +5,7 @@ namespace Dhole.Operations.Domain.Services;
 public sealed record OperationsDocumentType(string Code, string Label, string Category,
     bool Versioned, bool GeneratedBySystem, string Classification, bool Legacy = false);
 
-/// <summary>Canonical document catalog from Catalogo_documentos_Dhole(1).xlsx, Catálogo.
+/// <summary>Canonical document catalog from Catalogo_documentos_Dhole, Catálogo / Tipo.
 /// Existing non-catalog variants remain explicit legacy entries; historical IDs never change.
 /// Classification for maritime/air transport documents comes from operational rules.
 /// </summary>
@@ -13,7 +13,7 @@ public static class OperationsDocumentCatalog
 {
     public static readonly OperationsDocumentType[] Entries =
     [
-        new("COMMERCIAL_INVOICE", "Factura comercial", "Comerciales", true, false, "GENERAL", false),
+        new("COMMERCIAL_INVOICE", "Factura comercial", "Comerciales", false, false, "GENERAL", false),
         new("PACKING_LIST", "Lista de empaque", "Comerciales", false, false, "GENERAL", false),
         new("PURCHASE_ORDER", "Orden de compra", "Comerciales", false, false, "GENERAL", false),
         new("CERTIFICATE_OF_ORIGIN", "Certificado de origen(Original)", "Comerciales", true, false, "GENERAL", false),
@@ -72,7 +72,7 @@ public static class OperationsDocumentCatalog
         new("PA_SETTLEMENT_SUPPORT", "Soporte de liquidacion", "Panamá", true, false, "GENERAL", false),
         new("PA_EXTRA_COST_AUTHORIZATION", "Soporte de autorizacion de cargos extraordinarios", "Panamá", false, false, "GENERAL", false),
         new("SHIPPER_CONTACT_INFORMATION", "Información contacto Shipper", "Operativa general", true, false, "GENERAL", false),
-        new("IMAGES", "Imágenes", "Otros", true, false, "GENERAL", false),
+        new("IMAGES", "Imágenes", "Otros", false, false, "GENERAL", false),
         new("OTHER", "Otro documentos", "Otros", false, false, "GENERAL", false),
         new("DRAFT_CERTIFICATE_OF_ORIGIN", "Draft Certificado de origen", "Comerciales", false, false, "GENERAL", false),
         new("CLIENT_BOOKING", "Booking (Cliente)", "Transporte marítimo", true, true, "GENERAL", false),
@@ -114,7 +114,6 @@ public static class OperationsDocumentCatalog
     public static OperationsDocumentType? Find(string? code) =>
         code is not null && ByCode.TryGetValue(code, out var type) ? type : null;
 
-    public static bool RequiresExplicitVersion(string? code) => code is "IMAGES" or "COMMERCIAL_INVOICE" or "SHIPPER_CONTACT_INFORMATION";
     public static bool IsVersioned(string? code) => Find(code)?.Versioned == true;
     public static bool IsMaster(string? code) => Find(code)?.Classification == "MASTER";
     public static bool IsChild(string? code) => Find(code)?.Classification == "CHILD";
