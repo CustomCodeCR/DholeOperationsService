@@ -1,3 +1,7 @@
+## [1.45.39] - 2026-12-31
+
+- Conserva las medidas y condiciones aceptadas, activa el seguimiento CIF externo de forma transversal, valida el WHS cuando corresponde y diagnostica el plan de expedientes históricos.
+
 ## [1.45.38] - 2026-12-30
 
 - Autoriza la consulta financiera por IDTRA y resuelve la vinculación vigente de la QUO.

@@ -15,7 +15,7 @@ namespace Dhole.Operations.Workers.Services;
 internal static class OperationsRoutingReconciliationJob
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
-    internal sealed record Candidate(Guid Id, string Idtra, string Status, long Version);
+    internal sealed record Candidate(Guid Id, string Idtra, string Status, long Version, string? ApertureType = null, bool WithQuote = false, bool HasPlan = false);
 
     internal static async Task RunAsync(IServiceProvider services, bool apply, CancellationToken ct)
     {
@@ -41,10 +41,16 @@ internal static class OperationsRoutingReconciliationJob
         }
 
         var candidates = await db.Cases.AsNoTracking().OrderBy(c => c.Id)
-            .Select(c => new Candidate(c.Id, c.Idtra, c.Status, c.Version)).ToArrayAsync(ct);
+            .Select(c => new Candidate(c.Id, c.Idtra, c.Status, c.Version, c.ApertureType,
+                c.SourceQuoteId.HasValue || db.CaseQuoteLinks.Any(l => l.CaseId == c.Id && l.Status == "ACCEPTED"),
+                db.RoutingExecutions.Any(r => r.CaseId == c.Id))).ToArrayAsync(ct);
         var diagnosis = new List<Row>(candidates.Length);
         foreach (var candidate in candidates)
-            diagnosis.Add(await InspectAsync(services, candidate, false, ct, destinationOnly));
+            diagnosis.Add((await InspectAsync(services, candidate, false, ct, destinationOnly)) with
+            {
+                ApertureType = candidate.ApertureType, CaseStatus = candidate.Status,
+                WithQuote = candidate.WithQuote, HasPlan = candidate.HasPlan
+            });
 
         if (!apply)
         {
@@ -113,9 +119,6 @@ internal static class OperationsRoutingReconciliationJob
         var empty = new OperationsRoutingReconciliation.Owner(null, null, null, null);
         Row Pending(string result, params string[] reasons) =>
             new(candidate.Id, candidate.Idtra, candidate.Version, empty, empty, empty, result, result, reasons, false);
-        if (candidate.Status is "COMPLETED" or "CANCELLED" or "CLOSED")
-            return Pending("HISTORICO_CONSERVADO");
-
         using var scope = services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<OperationsDbContext>();
         var resolver = scope.ServiceProvider.GetRequiredService<IOperationsRouteCountryResolver>();
@@ -135,6 +138,18 @@ internal static class OperationsRoutingReconciliationJob
             await db.Database.ExecuteSqlRawAsync("SET TRANSACTION READ ONLY", ct);
             var record = await db.Cases.AsNoTracking().SingleOrDefaultAsync(c => c.Id == candidate.Id && c.Version == candidate.Version, ct);
             if (record is null) return Pending("REVISION_POR_PROGRESO", "CONCURRENT_CASE_UPDATE");
+            if (record.Status is "COMPLETED" or "CANCELLED" or "CLOSED")
+            {
+                var plan = (await Resolve(record, ct)).Plan;
+                var stages = await db.RoutingExecutionStages.AsNoTracking()
+                    .Where(s => s.CaseId == record.Id && s.Status != "SUPERSEDED" && s.Status != "SKIPPED")
+                    .OrderBy(s => s.Sequence).Select(s => new { s.PlanStageId, s.TeamId }).ToArrayAsync(ct);
+                if (plan.RequiresReview) return Pending("REVISION_HISTORICA_PENDIENTE", plan.ReviewReasons);
+                if (stages.Length == 0) return Pending("REVISION_HISTORICA_PENDIENTE", "HISTORICAL_PLAN_MISSING");
+                if (!stages.Select(s => (s.PlanStageId, s.TeamId)).SequenceEqual(plan.Stages.Select(s => (s.Id, s.TeamId))))
+                    return Pending("REVISION_HISTORICA_PENDIENTE", "HISTORICAL_PLAN_DIFFERS");
+                return Pending("HISTORICO_CONSERVADO");
+            }
             var missing = OperationsOpeningDraftPolicy.MissingFields(record.ModalityCode, record.OpeningDataJson,
                 record.ApertureType == "MANUAL").Select(field => "MISSING_OPENING_FIELD:" + field).ToList();
             if (record.AccountId == Guid.Empty) missing.Add("MISSING_OPENING_FIELD:accountId");
