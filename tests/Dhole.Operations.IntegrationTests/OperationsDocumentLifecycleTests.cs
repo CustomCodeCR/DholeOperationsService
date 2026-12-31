@@ -113,10 +113,7 @@ public sealed class OperationsDocumentLifecycleTests
         using var removedRead = await client.GetAsync($"/api/operations/document-stages/{owner.Id}/files/{file1}/read-access");
         Assert.AreEqual(HttpStatusCode.Forbidden, removedRead.StatusCode);
         for (var i = 0; i < 5; i++)
-        {
-            var latest = await seed.Cases.AsNoTracking().SingleAsync(c => c.Id == created.Id);
-            await Register(Guid.NewGuid(), latest.Version, "COMMERCIAL_INVOICE", $"000{i}-A");
-        }
+            await Register(Guid.NewGuid(), initial.Version, "COMMERCIAL_INVOICE", $"000{i}-A");
         var invoiceData = OperationsCargoMeasurements.Parse((await seed.Cases.AsNoTracking().SingleAsync(c => c.Id == created.Id)).OpeningDataJson);
         Assert.AreEqual(5, invoiceData["invoiceReferences"]!.AsArray().Count);
         Assert.AreEqual("0000-A", invoiceData["invoiceReference"]!.ToString());

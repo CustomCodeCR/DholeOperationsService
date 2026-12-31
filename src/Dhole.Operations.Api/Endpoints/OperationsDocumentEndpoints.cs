@@ -605,9 +605,6 @@ public static class OperationsDocumentEndpoints
             var operation = await db.Cases.SingleOrDefaultAsync(c => c.Id == id, ct);
             if (operation is null || IsTerminalCase(operation.Status) ||
                 !await CanUpload(input.OwnerStageId, http, access, db, ct)) return Results.Forbid();
-            if (input.Operation is null && operation.Version != input.ExpectedVersion &&
-                (input.DocumentId.HasValue || !OperationsDocumentCatalog.IsVersioned(type)))
-                return Results.Conflict(new { code = "OPERATIONS_CASE_VERSION_CONFLICT", currentVersion = operation.Version });
             OperationsDocument? doc = null;
             if (targetId is Guid documentId)
             {
