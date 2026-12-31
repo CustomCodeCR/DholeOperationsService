@@ -446,8 +446,11 @@ public sealed class OperationsDynamicRoutingPlanTests
         var s=new Scenario(); s.Pools(); var cn=s.Point("CN"); var pa=s.Point("PA"); var cr=s.Point("CR");
         s.Leg(cn,pa,"MARITIME"); s.Leg(pa,cr,"MARITIME","FINAL");
         var result=s.Plan(cn,cr,cr,false);
-        CollectionAssert.AreEqual(new[] { "TRANSIT", "TRANSIT", "DESTINATION" }, result.Stages.Select(s => s.Kind).ToArray());
-        Assert.AreEqual("Operaciones Costa Rica",result.Stages[^1].TeamName);
+        CollectionAssert.AreEqual(new[] { OperationsDynamicRoutingPlan.Transversal, OperationsDynamicRoutingPlan.Transversal, "DESTINATION" },
+            result.Stages.Select(s => s.Kind).ToArray());
+        Assert.HasCount(2, result.Segments);
+        Assert.IsTrue(result.Stages.All(s => s.PreviousStageId is null));
+        Assert.AreEqual("Operaciones Costa Rica", result.Stages[^1].TeamName);
     }
 
     [TestMethod]
