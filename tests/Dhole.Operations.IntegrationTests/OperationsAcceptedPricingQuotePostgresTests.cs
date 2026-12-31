@@ -245,6 +245,28 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         var referencePath = $"/api/operations/cases/{op.Id}/commercial/quote-reference?caseVersion=";
         using var deniedReference = await forbidden.GetAsync(referencePath + version);
         Assert.AreEqual(HttpStatusCode.Forbidden, deniedReference.StatusCode);
+        const string caseRead = "operations.case.read operations.case.read-all";
+        const string legacyFinancial = "dhole.operations.costs.view operations.cost.read operations.finance.manage";
+        const string quoteFinancial = "dhole.operations.quotes.view-financial-detail";
+        foreach (var (scopes, company, expected) in new[]
+        {
+            (caseRead + " " + quoteFinancial, op.CompanyId, HttpStatusCode.OK),
+            (caseRead + " " + legacyFinancial, op.CompanyId, HttpStatusCode.OK),
+            (caseRead + " operations.cost.read", op.CompanyId, HttpStatusCode.Forbidden),
+            (caseRead + " operations.finance.manage", op.CompanyId, HttpStatusCode.Forbidden),
+            ("operations.case.read " + quoteFinancial, op.CompanyId, HttpStatusCode.Forbidden),
+            (quoteFinancial, op.CompanyId, HttpStatusCode.Forbidden),
+            (caseRead + " " + quoteFinancial, Guid.NewGuid(), HttpStatusCode.Forbidden),
+            (caseRead, op.CompanyId, HttpStatusCode.Forbidden)
+        })
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, referencePath + version);
+            request.Headers.Add("X-QA-Company", company.ToString());
+            request.Headers.Add("X-QA-Scopes", scopes);
+            using var scopedReference = await forbidden.SendAsync(request);
+            Assert.AreEqual(expected, scopedReference.StatusCode, scopes);
+        }
+
         using var staleReference = await client.GetAsync(referencePath + (version + 1));
         Assert.AreEqual(HttpStatusCode.Conflict, staleReference.StatusCode);
         using var reference = await client.GetAsync(referencePath + version);
@@ -291,6 +313,8 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
             if (!Guid.TryParse(actor,out _)) return Task.FromResult(AuthenticateResult.Fail("Missing actor"));
             var claims=new List<Claim>{new("sub",actor),new("name","QA"),new("full_name","Ana Mora")};
             if(!Request.Headers.ContainsKey("X-QA-No-Role"))claims.Add(new("role","SuperAdmin"));
+            if (Request.Headers.TryGetValue("X-QA-Scopes", out var scopes))
+                claims.Add(new("scope", scopes.ToString()));
             if (Guid.TryParse(Request.Headers["X-QA-Company"].ToString(), out var company))
                 claims.Add(new("company_id", company.ToString()));
             return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(new ClaimsIdentity(claims,Scheme.Name)),Scheme.Name)));

@@ -511,9 +511,7 @@ public static class OperationsCaseWorkspaceEndpoints
             Guid id, long caseVersion, HttpContext http, OperationsCaseAccess access,
             OperationsDbContext db, CancellationToken ct) =>
         {
-            if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.costs.view") ||
-                !OperationsCaseAccess.HasScope(http.User, "operations.cost.read") ||
-                !OperationsCaseAccess.HasScope(http.User, "operations.finance.manage") ||
+            if (!OperationsCaseAccess.CanViewQuoteFinancialDetail(http.User) ||
                 !await access.CanReadAsync(id, http.User, ct)) return Results.Forbid();
 
             var bindings = await (from operation in db.Cases.AsNoTracking()
@@ -544,7 +542,7 @@ public static class OperationsCaseWorkspaceEndpoints
 
             http.Response.Headers.CacheControl = "no-store";
             return Results.Ok(new { binding.caseId, binding.caseVersion, binding.QuoteId, binding.optionId,
-                binding.revision, acceptedLines });
+                binding.revision, acceptedLines, conditions = OperationsCommercialSnapshotReader.Conditions(binding.acceptedSnapshot) });
         });
 
         // Provisional read-only Origin cost contract. The legacy contract remains
