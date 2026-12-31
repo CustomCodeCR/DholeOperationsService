@@ -173,7 +173,7 @@ public static class OperationsOpeningDraftPolicy
                 Required("equipment", false, "This shipment must not contain full containers or trailers");
             else NotApplicable("equipment", "Shipment does not require full equipment");
 
-            var warehouseApplies = WarehouseApplies(basicManual ? shipment : "",
+            var warehouseApplies = WarehouseApplies(basicManual || incoterm == "FCA" ? shipment : "",
                 Text("warehouseId"), Text("warehouseAddress"), Text("whsName"));
             var requiresLinkedWarehouse = warehouseApplies && basicManual && revision >= 7;
             if (requiresLinkedWarehouse)
