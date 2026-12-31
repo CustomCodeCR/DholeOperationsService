@@ -1,3 +1,7 @@
+## [1.45.44] - 2026-12-31
+
+- Corrige la identidad de carga documental, aplica el catálogo al versionado y añade recuperación histórica auditable.
+
 ## [1.45.43] - 2026-12-31
 
 - Autoriza la lectura de la referencia financiera de QUO con el nuevo permiso o los permisos anteriores, sujeto al acceso al trámite.

@@ -66,6 +66,10 @@ public static class OperationsDocumentEndpoints
         (http.User.FindFirst("name")?.Value ?? http.User.FindFirst(ClaimTypes.Name)?.Value)?.Trim()
             is { Length: > 0 and <= 255 } value ? value : null;
 
+    private static string? AuthenticatedDocumentName(HttpContext http) =>
+        (http.User.FindFirst("display_name")?.Value ?? http.User.FindFirst("full_name")?.Value ?? ActorName(http))?.Trim()
+            is { Length: > 0 and <= 255 } name ? name : null;
+
     private static bool CanReview(HttpContext http) => OperationsCaseAccess.HasScope(http.User, "dhole.operations.documents.review") &&
         OperationsCaseAccess.HasScope(http.User, "operations.document.validate");
     private static bool CanRemove(HttpContext http) => OperationsCaseAccess.HasScope(http.User, "operations.document.delete");
@@ -88,14 +92,14 @@ public static class OperationsDocumentEndpoints
             l.CaseId == caseId && l.DocumentId == d.Id && l.Case.CompanyId == d.Case.CompanyId));
 
     private sealed record DocumentSequence(Guid CaseId, Guid DocumentId, string DocumentTypeCode,
-        string DepartmentCode, Guid? PlanStageId, Guid VersionId, int SequenceNumber, bool Active);
+        string DepartmentCode, Guid ScopeStageId, Guid VersionId, int SequenceNumber, bool Active, int? CanonicalNumber);
 
     private static IQueryable<DocumentSequence> DocumentSequences(OperationsDbContext db) =>
         db.Database.SqlQueryRaw<DocumentSequence>("""
             SELECT case_id AS "CaseId", document_id AS "DocumentId", document_type_code AS "DocumentTypeCode",
-                   department_code AS "DepartmentCode", plan_stage_id AS "PlanStageId", version_id AS "VersionId",
-                   sequence_number AS "SequenceNumber", active AS "Active"
-              FROM operations.operations_document_sequence
+                   department_code AS "DepartmentCode", scope_stage_id AS "ScopeStageId", version_id AS "VersionId",
+                   sequence_number AS "SequenceNumber", active AS "Active", canonical_version_number AS "CanonicalNumber"
+              FROM operations.operations_document_stage_sequence
             """);
 
     private static Guid? DocumentPlanStage(OperationsCaseStage stage) =>
@@ -173,7 +177,7 @@ public static class OperationsDocumentEndpoints
                 entry.ActorUserId, entry.ActionCode, entry.OccurredAtUtc,
                 item.TryGetProperty("reason", out var reason) && reason.ValueKind == JsonValueKind.String ? reason.GetString() : null,
                 item.TryGetProperty("decision", out var decision) && decision.ValueKind == JsonValueKind.String ? decision.GetString() : null,
-                item.TryGetProperty("actorName", out var actorName) && actorName.ValueKind == JsonValueKind.String ? actorName.GetString() : null,
+                (item.TryGetProperty("actorName", out var actorName) || item.TryGetProperty("uploadedByName", out actorName)) && actorName.ValueKind == JsonValueKind.String ? actorName.GetString() : null,
                 item.TryGetProperty("comment", out var comment) && comment.ValueKind == JsonValueKind.String ? comment.GetString() : null,
                 item.TryGetProperty("requestId", out var requestId) && requestId.TryGetGuid(out var requestGuid) ? requestGuid : null);
         }
@@ -514,19 +518,36 @@ public static class OperationsDocumentEndpoints
                  a.ActionCode == "operations.document.master.linked" || a.ActionCode == "operations.document.master.unlinked" ||
                  a.ActionCode == "operations.document.reference.updated" || a.ActionCode == "operations.document.comment.added"))
                 .OrderByDescending(a => a.OccurredAtUtc).ToArrayAsync(ct);
+            var documentByVersion = documents.SelectMany(d => d.Versions.Select(v => (v.Id, DocumentId: d.Id)))
+                .ToDictionary(v => v.Id, v => v.DocumentId);
             var history = auditRows.Select(ReadDocumentHistory).OfType<DocumentHistory>()
+                .Select(a => a.VersionId is Guid version && documentByVersion.TryGetValue(version, out var owner)
+                    ? a with { DocumentId = owner } : a)
                 .Where(a => documentIds.Contains(a.DocumentId)).ToArray();
             var historyByDoc = history.ToLookup(a => a.DocumentId);
             var sequenceCases = sourceCases.Append(id).Distinct().ToArray();
-            var sequences = await DocumentSequences(db).Where(s => sequenceCases.Contains(s.CaseId)).ToArrayAsync(ct);
+            var versionedTypes = OperationsDocumentCatalog.Entries.Where(t => t.Versioned).Select(t => t.Code).ToArray();
+            var sequences = await DocumentSequences(db)
+                .Where(s => sequenceCases.Contains(s.CaseId) && versionedTypes.Contains(s.DocumentTypeCode)).ToArrayAsync(ct);
             var sequenceByVersion = sequences.ToDictionary(s => s.VersionId);
             var historicUploaders = history.Where(a => a.Action == "operations.document.registered" && a.VersionId.HasValue && a.ActorId.HasValue && a.ActorId != Guid.Empty)
                 .GroupBy(a => a.VersionId!.Value).Where(g => g.Select(a => a.ActorId).Distinct().Count() == 1)
                 .ToDictionary(g => g.Key, g => g.First().ActorId!.Value);
             Guid? Uploader(OperationsDocumentVersion v) => v.UploadedBy != Guid.Empty ? v.UploadedBy : historicUploaders.TryGetValue(v.Id, out var fromAudit) ? fromAudit : null;
-            var userNames = await labels.ReadDocumentActorsAsync(documents.SelectMany(d => d.Versions)
-                .Where(v => string.IsNullOrWhiteSpace(v.UploadedByName)).Select(Uploader).OfType<Guid>()
-                .Concat(history.Where(a => a.ActorName is null).Select(a => a.ActorId).OfType<Guid>()), ct);
+            var registrations = history.Where(a => a.Action == "operations.document.registered" && a.VersionId.HasValue)
+                .OrderBy(a => a.OccurredAtUtc).ToLookup(a => a.VersionId!.Value);
+            string? HistoricName(OperationsDocumentVersion v) => v.UploadedByName ?? registrations[v.Id].FirstOrDefault()?.ActorName;
+            var versions = documents.SelectMany(d => d.Versions).ToArray();
+            var userNames = await labels.ReadDocumentActorsAsync(versions.Select(Uploader).OfType<Guid>()
+                .Concat(history.Select(a => a.ActorId).OfType<Guid>()), ct, useEligibilityFallback: false);
+            var legacyNames = await labels.ReadDocumentUsernamesAsync(versions.Where(v => Uploader(v) is null)
+                .Select(HistoricName), http.Request.Headers.Authorization.ToString(), ct);
+            string? UploaderName(OperationsDocumentVersion v)
+            {
+                var stored = HistoricName(v);
+                if (Uploader(v) is Guid user) return userNames.GetValueOrDefault(user) ?? stored ?? user.ToString();
+                return stored is null ? null : legacyNames.GetValueOrDefault(stored.Trim()) ?? stored;
+            }
             var links = await db.DocumentCaseLinks.AsNoTracking().Where(l => documentIds.Contains(l.DocumentId) && l.Document.CaseId == id)
                 .Select(l => new { l.DocumentId, l.CaseId }).ToArrayAsync(ct);
             var readableLinkedCases = new HashSet<Guid>();
@@ -544,6 +565,7 @@ public static class OperationsDocumentEndpoints
             var items = documents.Select(d =>
             {
                 var current = OperationsDocumentCatalog.CurrentVersion(d);
+                var versioned = OperationsDocumentCatalog.IsVersioned(d.DocumentTypeCode);
                 var sourceWrite = d.CaseId == id && d.Status != "REMOVED" &&
                     (d.OwnerStage is OperationsRoutingExecutionStage stage ? editableRoutingOwners.Contains(stage.Id) : canModify);
                 var canRemove = sourceWrite && CanRemove(http);
@@ -552,20 +574,20 @@ public static class OperationsDocumentEndpoints
                     planStageId = DocumentPlanStage(d.OwnerStage!),
                     effectiveOwnerStageId = routingOwners.GetValueOrDefault(d.OwnerStageId!.Value, d.OwnerStageId.Value),
                     d.Status, d.Version, d.CreatedAtUtc, d.DocumentNumber, d.MasterDocumentId,
-                    currentVersionId = current?.Id, nextVersionNumber = OperationsDocumentCatalog.NextVersionNumber(d), canRemove,
+                    currentVersionId = current?.Id, nextVersionNumber = versioned ? OperationsDocumentCatalog.NextVersionNumber(d) : (int?)null, canRemove,
                     canReview = sourceWrite && CanReview(http),
                     canComment = sourceWrite && (OperationsCaseAccess.HasScope(http.User, "operations.document.manage") || OperationsCaseAccess.HasScope(http.User, "operations.document.upload")),
-                    canReplace = sourceWrite && d.Status != "ANNULLED" &&
+                    canReplace = versioned && sourceWrite && d.Status != "ANNULLED" &&
                         OperationsCaseAccess.HasScope(http.User, "operations.document.upload") && OperationsCaseAccess.HasScope(http.User, "dhole.operations.documents.create"),
                     linkedCaseIds = links.Where(l => l.DocumentId == d.Id && readableLinkedCases.Contains(l.CaseId)).Select(l => l.CaseId).ToArray(),
                     history = historyByDoc[d.Id].Where(h => includeRemoved || h.Action is not ("operations.document.removed" or "operations.document.version.removed"))
                         .Select(h => new { h.VersionId, h.ActorId, h.Action, h.OccurredAtUtc, h.Reason, h.Decision, h.Comment,
-                            actorName = h.ActorName ?? (h.ActorId.HasValue ? userNames.GetValueOrDefault(h.ActorId.Value) : null) }).ToArray(),
+                            actorName = (h.ActorId is Guid actorId ? userNames.GetValueOrDefault(actorId) : null) ?? h.ActorName }).ToArray(),
                     versions = d.Versions.Where(v => includeRemoved || v.RemovedAtUtc == null)
                         .OrderByDescending(v => v.Id == current?.Id).ThenByDescending(v => v.VersionNumber)
-                        .Select(v => new { v.Id, v.VersionNumber, sequenceNumber = sequenceByVersion.GetValueOrDefault(v.Id)?.SequenceNumber,
-                            sequenceActive = sequenceByVersion.GetValueOrDefault(v.Id)?.Active, v.StorageFileId, v.StorageArtifactVersionId, v.CargoSnapshotId, v.FileName, v.MimeType, v.SizeInBytes,
-                            uploadedBy = Uploader(v), uploadedByName = v.UploadedByName ?? (Uploader(v) is Guid user ? userNames.GetValueOrDefault(user) : null),
+                        .Select(v => new { v.Id, v.VersionNumber, sequenceNumber = versioned ? sequenceByVersion.GetValueOrDefault(v.Id)?.SequenceNumber : null,
+                            sequenceActive = versioned ? sequenceByVersion.GetValueOrDefault(v.Id)?.Active : null, v.StorageFileId, v.StorageArtifactVersionId, v.CargoSnapshotId, v.FileName, v.MimeType, v.SizeInBytes,
+                            uploadedBy = Uploader(v), uploadedByName = UploaderName(v),
                             v.UploadedAtUtc, v.ReviewStatus, v.Comment, storageOwnerStageId = v.StorageOwnerStageId ?? d.OwnerStageId,
                             departmentCode = v.DepartmentCode ?? d.DocumentDepartmentCode, v.RemovedAtUtc, v.RemovedBy,
                             canRemove = canRemove && v.RemovedAtUtc == null }).ToArray() };
@@ -590,10 +612,12 @@ public static class OperationsDocumentEndpoints
                 .Select(n => n?.ToString()).Append(invoiceData["invoiceReference"]?.ToString())
                 .Where(n => !string.IsNullOrWhiteSpace(n)).Distinct(StringComparer.Ordinal).ToArray();
             var documentDepartments = await CaseDocumentDepartments(db, id, ct);
-            var nextVersions = sequences.Where(s => s.CaseId == id && uploadOwners.Any(o => o.PlanStageId == s.PlanStageId &&
+            var nextVersions = sequences.Where(s => s.CaseId == id && uploadOwners.Any(o =>
+                (o.PlanStageId ?? o.StageId) == s.ScopeStageId &&
                 (o.PlanStageId.HasValue ? o.DepartmentCode == s.DepartmentCode : documentDepartments.Contains(s.DepartmentCode))))
-                .GroupBy(s => new { s.DocumentTypeCode, s.DepartmentCode, s.PlanStageId })
-                .Select(g => new { g.Key.DocumentTypeCode, g.Key.DepartmentCode, g.Key.PlanStageId,
+                .GroupBy(s => new { s.DocumentTypeCode, s.DepartmentCode, s.ScopeStageId })
+                .Select(g => new { g.Key.DocumentTypeCode, g.Key.DepartmentCode, g.Key.ScopeStageId,
+                    planStageId = uploadOwners.First(o => (o.PlanStageId ?? o.StageId) == g.Key.ScopeStageId).PlanStageId,
                     nextVersionNumber = checked(g.Max(s => s.SequenceNumber) + 1) });
             return Results.Ok(new { caseId = id, enabled = true, items,
                 uploadOwners = uploadOwners.Select(o => new { o.StageId, o.DepartmentCode, o.PlanStageId }), nextVersions,
@@ -772,15 +796,19 @@ public static class OperationsDocumentEndpoints
     }
 
     private static async Task<IResult> RegisterDocumentsAsync(Guid id, RegisterRequest input, HttpContext http,
-        OperationsCaseAccess access, OperationsDbContext db, IConfiguration config, IHttpClientFactory factory, CancellationToken ct)
+        OperationsCaseAccess access, OperationsDbContext db, IConfiguration config, IHttpClientFactory factory, OperationsAssignedUserLabels labels, CancellationToken ct)
     {
-        if (!Enabled(config) || !await access.CanReadDocumentAsync(id, http.User, ct) ||
+        var actor = OperationsCaseAccess.UserId(http.User);
+        if (!Enabled(config) || actor is null || !OperationsCaseAccess.HasScope(http.User, "dhole.operations.documents.create") ||
+            !await access.CanReadDocumentAsync(id, http.User, ct) ||
             !await CanUpload(input.OwnerStageId, http, access, db, ct)) return Results.Forbid();
         Guid[] files = [input.StorageFileId, .. input.AdditionalStorageFileIds ?? []];
         if (files.Any(file => file == Guid.Empty) || files.Distinct().Count() != files.Length ||
             (files.Length > 1 && (input.Operation is not null || input.DocumentId.HasValue || input.ExpectedLatestVersionId.HasValue)))
             return Results.BadRequest(new { code = "OPERATIONS_DOCUMENT_INVALID" });
 
+        var uploaderName = (await labels.ReadDocumentActorsAsync([actor.Value], ct, useEligibilityFallback: false))
+            .GetValueOrDefault(actor.Value) ?? AuthenticatedDocumentName(http);
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         // Keep Storage idempotency and case mutations in the same lock order for single and multiple uploads.
         foreach (var file in files.Order())
@@ -795,7 +823,7 @@ public static class OperationsDocumentEndpoints
         {
             foreach (var file in files)
             {
-                result = await RegisterDocumentAsync(id, input with { StorageFileId = file }, http, access, db, config, factory, ct);
+                result = await RegisterDocumentAsync(id, input with { StorageFileId = file }, http, access, db, config, factory, uploaderName, ct);
                 if (result is not IValueHttpResult { Value: RegisteredDocument receipt }) return result;
                 receipts.Add(receipt);
             }
@@ -807,7 +835,7 @@ public static class OperationsDocumentEndpoints
     }
 
     private static async Task<IResult> RegisterDocumentAsync(Guid id, RegisterRequest input, HttpContext http,
-        OperationsCaseAccess access, OperationsDbContext db, IConfiguration config, IHttpClientFactory factory, CancellationToken ct)
+        OperationsCaseAccess access, OperationsDbContext db, IConfiguration config, IHttpClientFactory factory, string? uploaderName, CancellationToken ct)
     {
         if (!OperationsCaseAccess.HasScope(http.User, "dhole.operations.documents.create")) return Results.Forbid();
         var actor = OperationsCaseAccess.UserId(http.User);
@@ -818,17 +846,18 @@ public static class OperationsDocumentEndpoints
             return Results.BadRequest(new { code = "OPERATIONS_DOCUMENT_COMMENT_TOO_LONG" });
         var type = OperationsDocumentPolicy.NormalizeType(input.DocumentTypeCode);
         // On legacy requests MasterDocumentId links transport documents; on NEW_VERSION it identifies the family.
-        var newFamily = input.Operation == "NEW_DOCUMENT";
+        var versioned = OperationsDocumentCatalog.IsVersioned(type);
         var explicitVersion = input.Operation == "NEW_VERSION";
         var targetId = explicitVersion ? input.MasterDocumentId : input.DocumentId;
         var linkedMasterId = explicitVersion ? null : input.MasterDocumentId;
         if (type is null || input.StorageFileId == Guid.Empty || input.ExpectedVersion < 1 ||
             input.Operation is not (null or "NEW_DOCUMENT" or "NEW_VERSION") ||
             input.DocumentId == Guid.Empty || targetId == Guid.Empty || input.ExpectedLatestVersionId == Guid.Empty ||
-            newFamily && input.DocumentId.HasValue ||
+            input.Operation == "NEW_DOCUMENT" && input.DocumentId.HasValue ||
             explicitVersion && (!targetId.HasValue || input.DocumentId.HasValue && input.DocumentId != targetId) ||
             targetId.HasValue != input.ExpectedLatestVersionId.HasValue)
             return Results.BadRequest(new { code = "OPERATIONS_DOCUMENT_INVALID" });
+        if (!versioned && targetId.HasValue) return Results.Conflict(new { code = "OPERATIONS_DOCUMENT_UNLIMITED" });
         if (type == "COMMERCIAL_INVOICE" && (input.DocumentNumber?.Trim().Length > 160 ||
             (input.DocumentNumber is not null || input.Operation is not null || targetId.HasValue) && string.IsNullOrWhiteSpace(input.DocumentNumber)))
             return Results.BadRequest(new { code = "OPERATIONS_DOCUMENT_NUMBER_REQUIRED", field = "invoiceReference" });
@@ -859,8 +888,10 @@ public static class OperationsDocumentEndpoints
                 previous.Department != department || (targetId.HasValue && previous.DocumentId != targetId.Value) ||
                 (linkedMasterId.HasValue && previous.MasterDocumentId != linkedMasterId))
                 return Results.Conflict(new { code = "OPERATIONS_DOCUMENT_ALREADY_REGISTERED" });
-            var sequence = await DocumentSequences(db).Where(s => s.CaseId == id && s.VersionId == previous.Id).SingleAsync(ct);
-            return Results.Ok(new RegisteredDocument(previous.DocumentId, previous.Id, sequence.SequenceNumber, previous.CaseVersion, true));
+            var number = versioned
+                ? await DocumentSequences(db).Where(s => s.CaseId == id && s.VersionId == previous.Id).Select(s => s.SequenceNumber).SingleAsync(ct)
+                : 1;
+            return Results.Ok(new RegisteredDocument(previous.DocumentId, previous.Id, number, previous.CaseVersion, true));
         }
         var metadata = await ReadStorageMetadata(input, http, factory, config, ct);
         if (metadata is null || metadata.UploadedByUserId != actor.Value || metadata.CreatedAtUtc is null) return Results.Conflict(new { code = "OPERATIONS_DOCUMENT_STORAGE_UNVERIFIED" });
@@ -871,9 +902,12 @@ public static class OperationsDocumentEndpoints
         var operation = await db.Cases.SingleOrDefaultAsync(c => c.Id == id, ct);
         if (operation is null || IsTerminalCase(operation.Status) ||
             !await CanUpload(input.OwnerStageId, http, access, db, ct)) return Results.Forbid();
-        var sequenceRows = await DocumentSequences(db).Where(s => s.CaseId == id && s.DocumentTypeCode == type &&
-            s.DepartmentCode == department && s.PlanStageId == planStageId).OrderByDescending(s => s.SequenceNumber).ToArrayAsync(ct);
+        var sequenceRows = versioned ? await DocumentSequences(db).Where(s => s.CaseId == id && s.DocumentTypeCode == type &&
+            s.DepartmentCode == department && s.ScopeStageId == (planStageId ?? owner.Id)).OrderByDescending(s => s.SequenceNumber).ToArrayAsync(ct) : [];
+        var latest = sequenceRows.FirstOrDefault(s => s.Active);
         var nextVersionNumber = checked((sequenceRows.FirstOrDefault()?.SequenceNumber ?? 0) + 1);
+        var canonicalNumber = versioned ? checked(Math.Max(nextVersionNumber - 1, sequenceRows
+            .Select(s => s.CanonicalNumber.GetValueOrDefault()).DefaultIfEmpty().Max()) + 1) : (int?)null;
         OperationsDocument? doc = null;
         if (targetId is Guid documentId)
         {
@@ -881,26 +915,21 @@ public static class OperationsDocumentEndpoints
                 x.AccessClass == OperationsDocumentPolicy.Operational && x.OwnerStage != null && x.OwnerStage.CaseId == id, ct);
             if (doc is null) return Results.NotFound(new { code = "OPERATIONS_DOCUMENT_NOT_FOUND" });
             if (!await CanModifyDocumentAsync(db, id, doc.OwnerStageId, http, access, ct) ||
-                (planStageId.HasValue || doc.OwnerStage is OperationsRoutingExecutionStage) &&
-                DocumentPlanStage(doc.OwnerStage!) != planStageId)
+                (DocumentPlanStage(doc.OwnerStage!) ?? doc.OwnerStageId) != (planStageId ?? owner.Id))
                 return Results.Forbid();
             if (doc.DocumentTypeCode != type || (doc.DocumentDepartmentCode ?? doc.OwnerStage!.DepartmentCode) != department)
                 return Results.BadRequest(new { code = "OPERATIONS_DOCUMENT_MASTER_INVALID" });
             if (doc.Status == "REMOVED") return Results.Conflict(new { code = "OPERATIONS_DOCUMENT_REMOVED" });
             if (doc.Status == "ANNULLED" && explicitVersion) return Results.Conflict(new { code = "OPERATIONS_DOCUMENT_ANNULLED" });
-            if (!OperationsDocumentCatalog.IsVersioned(type)) return Results.Conflict(new { code = "OPERATIONS_DOCUMENT_UNLIMITED" });
-            if (OperationsDocumentCatalog.CurrentVersion(doc)?.Id != input.ExpectedLatestVersionId)
+            if (latest?.DocumentId != doc.Id || OperationsDocumentCatalog.CurrentVersion(doc)?.Id != input.ExpectedLatestVersionId)
                 return Results.Conflict(new { code = "OPERATIONS_DOCUMENT_VERSION_CONFLICT" });
         }
-        else if (!newFamily && sequenceRows.FirstOrDefault(s => s.Active) is { } latest)
+        else if (latest is not null)
         {
             doc = await db.Documents.Include(x => x.Versions).SingleAsync(x => x.Id == latest.DocumentId, ct);
             if (!await CanModifyDocumentAsync(db, id, doc.OwnerStageId, http, access, ct)) return Results.Forbid();
-            // A business reference can retain its own record while sharing the area's version sequence.
-            if ((type == "COMMERCIAL_INVOICE" && input.DocumentNumber is not null &&
-                !string.Equals(doc.DocumentNumber, input.DocumentNumber.Trim(), StringComparison.Ordinal)) ||
-                linkedMasterId.HasValue && doc.MasterDocumentId != linkedMasterId)
-                doc = null;
+            if (linkedMasterId.HasValue && doc.MasterDocumentId != linkedMasterId)
+                return Results.Conflict(new { code = "OPERATIONS_DOCUMENT_MASTER_INVALID" });
         }
         var numberField = OperationsDocumentCatalog.NumberField(type);
         var documentNumber = input.DocumentNumber?.Trim();
@@ -965,8 +994,8 @@ public static class OperationsDocumentEndpoints
             operation.OpeningDataJson = opening.ToJsonString();
         }
         var version = new OperationsDocumentVersion { DocumentId = doc.Id, StorageFileId = metadata.Id,
-            StorageOwnerStageId = input.OwnerStageId, DepartmentCode = owner.DepartmentCode, UploadedByName = ActorName(http),
-            VersionNumber = OperationsDocumentCatalog.NextVersionNumber(doc), CanonicalVersionNumber = nextVersionNumber, StorageArtifactVersionId = metadata.StorageArtifactVersionId,
+            StorageOwnerStageId = input.OwnerStageId, DepartmentCode = owner.DepartmentCode, UploadedByName = uploaderName,
+            VersionNumber = OperationsDocumentCatalog.NextVersionNumber(doc), CanonicalVersionNumber = canonicalNumber, StorageArtifactVersionId = metadata.StorageArtifactVersionId,
             FileName = metadata.FileName, MimeType = metadata.MimeType, SizeInBytes = metadata.SizeInBytes,
             Sha256 = metadata.Sha256, UploadedBy = actor.Value, UploadedAtUtc = metadata.CreatedAtUtc!.Value, Comment = comment };
         doc.Versions.Add(version);
