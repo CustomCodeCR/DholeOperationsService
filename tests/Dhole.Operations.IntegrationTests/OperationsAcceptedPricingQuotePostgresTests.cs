@@ -374,6 +374,13 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         var eventId=Guid.NewGuid(); var retryEventId=Guid.NewGuid();
         var input=Quote(eventId,quoteId,option,account,actor,company,executive,
             [Guid.NewGuid(),Guid.NewGuid()]);
+        var accepted = System.Text.Json.Nodes.JsonNode.Parse(input.CommercialSnapshotJson)!.AsObject();
+        accepted["freeDays"] = 0;
+        accepted["cargo"]!["weightKg"] = null;
+        accepted["cargo"]!["volumeCbm"] = 0;
+        accepted["cargo"]!["isImo"] = false;
+        accepted["cargo"]!["chargeableVolumeCbm"] = 24.75m;
+        input = input with { CommercialSnapshotJson = accepted.ToJsonString() };
         AcceptedQuoteCaseCreatedResult created;
         await using(var db=Db())
         {
@@ -411,6 +418,19 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
                 .OrderBy(x=>x.EquipmentCode).ToArrayAsync();
             Assert.HasCount(2,lines);
             Assert.AreEqual(3,lines.Sum(x=>x.Quantity));
+            CollectionAssert.AreEqual(new[] { 1000m }, JsonSerializer.Deserialize<decimal[]>(lines[0].UnitWeightsKgJson)!);
+            CollectionAssert.AreEqual(new[] { 10000m, 9000m }, JsonSerializer.Deserialize<decimal[]>(lines[1].UnitWeightsKgJson)!);
+            var operation = await db.Cases.SingleAsync(x => x.Id == created.Id);
+            using var opening = JsonDocument.Parse(operation.OpeningDataJson);
+            var fields = opening.RootElement;
+            Assert.AreEqual(0m, fields.GetProperty("freeDays").GetDecimal());
+            Assert.AreEqual(0m, fields.GetProperty("volumeCbm").GetDecimal());
+            Assert.AreEqual(JsonValueKind.Null, fields.GetProperty("estimatedWeightKg").ValueKind);
+            Assert.IsFalse(fields.GetProperty("isImo").GetBoolean());
+            Assert.AreEqual(24.75m, fields.GetProperty("quotedChargeableVolumeCbm").GetDecimal());
+            Assert.AreEqual(quoteId, fields.GetProperty("quoteId").GetGuid());
+            Assert.AreEqual(option, fields.GetProperty("acceptedOptionId").GetGuid());
+            Assert.AreEqual(7, fields.GetProperty("commercialRevision").GetInt32());
             Assert.AreEqual(2,await db.CaseQuoteCosts.CountAsync(x=>x.QuoteLink.CaseId==created.Id));
             Assert.AreEqual(2,await db.InboxMessages.CountAsync(x=>
                 x.ConsumerService=="operations-pricing-quote" && x.EventName=="pricing.quote.accepted.v1" &&

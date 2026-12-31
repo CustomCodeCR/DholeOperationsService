@@ -948,7 +948,8 @@ public sealed class OperationsRoutingExecutionPostgresTests
         db.ChangeTracker.Clear();
         Assert.AreEqual(operation.Id, created.Id);
         var stages = await db.RoutingExecutionStages.Where(s => s.CaseId == created.Id).OrderBy(s => s.Sequence).ToArrayAsync();
-        CollectionAssert.AreEqual(new[] { "TRANSIT", "HUB", "DESTINATION" }, stages.Select(s => s.Kind).ToArray());
+        CollectionAssert.AreEqual(new[] { OperationsDynamicRoutingPlan.Transversal, "HUB", "DESTINATION" },
+            stages.Select(s => s.Kind).ToArray());
         CollectionAssert.AreEqual(new[] { team.Id, panama.Id, costaRica.Id }, stages.Select(s => s.TeamId).ToArray());
         Assert.IsTrue(stages.All(s => s.Status == "PENDING" && s.AssigneeId is null));
         Assert.IsTrue(await db.CaseStages.AnyAsync(s => s.Id == created.InitialStageId && s.Status == "PENDING"));
@@ -959,6 +960,9 @@ public sealed class OperationsRoutingExecutionPostgresTests
         await tx.CommitAsync();
         var persisted = stages[0];
         Assert.AreEqual("READY", persisted.Status);
+        Assert.AreEqual("READY", stages[1].Status);
+        Assert.AreEqual("PENDING", stages[2].Status);
+        Assert.IsNull(JsonSerializer.Deserialize<DynamicRoutingStage>(persisted.PlanJson)!.ActualStart);
         Assert.AreEqual(weightedOperator, persisted.AssigneeId);
         Assert.IsTrue(JsonSerializer.Deserialize<RoutingExecutionCheck[]>(persisted.ChecklistJson)!
             .Any(c => c.Code == "TRANSIT_TRACKING"));

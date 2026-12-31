@@ -19,6 +19,10 @@ public static class OperationsRoutingReconciliation
     public sealed record Row(Guid CaseId, string Idtra, long Version, Owner Before, Owner Expected, Owner After,
         string Finding, string Result, string[] Reasons, bool Changed)
     {
+        public string? ApertureType { get; init; }
+        public string? CaseStatus { get; init; }
+        public bool WithQuote { get; init; }
+
         public string? ResolutionAction => Result switch
         {
             "CORRECTO" or "HISTORICO_CONSERVADO" => null,
@@ -76,9 +80,10 @@ public static class OperationsRoutingReconciliation
         if (operation.Status != "PENDING_VALIDATION" && (missingInstancesOnly || !apply))
             planned = planned with { Plan = planned.Plan.ForPlanning() };
         var proposed = planned.Plan.Stages;
-        var expectedStage = proposed.FirstOrDefault(p => stage is OperationsRoutingExecutionStage active &&
+        var sequential = proposed.Where(p => p.Kind != OperationsDynamicRoutingPlan.Transversal).ToArray();
+        var expectedStage = sequential.FirstOrDefault(p => stage is OperationsRoutingExecutionStage active &&
             p.Id == active.PlanStageId && p.Sequence == active.Sequence) ??
-            proposed.Skip(legacy.Count(s => s.Status == "COMPLETED")).FirstOrDefault() ?? proposed.FirstOrDefault();
+            sequential.Skip(legacy.Count(s => s.Status == "COMPLETED")).FirstOrDefault() ?? sequential.FirstOrDefault();
         var expected = new Owner(expectedStage?.TeamId, expectedStage?.TeamName, expectedStage?.Department, null);
         Row Result(string finding, string result, string[] reasons, bool changed = false, Owner? after = null) =>
             new(id, operation.Idtra, operation.Version, before, expected, after ?? before, finding, result, reasons, changed);

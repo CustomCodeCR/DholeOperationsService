@@ -67,7 +67,7 @@ public static class OperationsCommercialRoutingScope
             if (poe.Id == Guid.Empty && poe.Name.Length == 0 && poe.Code.Length == 0) poe = accepted.Poe;
             if (pod.Id == Guid.Empty && pod.Name.Length == 0 && pod.Code.Length == 0 && accepted.Pod is { } acceptedPod) pod = acceptedPod;
         }
-        if (pod.Id == Guid.Empty && Text("pod") is null) poe = poe with { Country = poe.Country ?? operation.DestinationCountryCode };
+        if (pod.Id == Guid.Empty && pod.Name.Length == 0 && pod.Code.Length == 0) poe = poe with { Country = poe.Country ?? operation.DestinationCountryCode };
         var currentShipment = Text("shipmentType");
         var modality = OperationsOriginRouting.RoutingModality(operation.ModalityCode);
         var shipment = currentShipment is null ? modality : OperationsOriginRouting.RoutingModality(currentShipment);
@@ -131,7 +131,7 @@ public static class OperationsCommercialRoutingScope
         if (accepted is not null)
             review.AddRange(accepted.ReviewReasons.Where(r => r is "SERVICE_LOCATION_UNRESOLVED" or "UNCLASSIFIED_SERVICE"));
         return Resolve(new(1, term, Text("incotermName"), direction, shipment, transport, pol, poe,
-            pod.Id != Guid.Empty || Text("pod") is not null ? pod : null, Text("carrierRoute"), Text("pickupAddress"),
+            pod.Id != Guid.Empty || pod.Name.Length != 0 || pod.Code.Length != 0 ? pod : null, Text("carrierRoute"), Text("pickupAddress"),
             opening["pickupLocations"]?.ToJsonString(), opening["deliveryLocations"]?.ToJsonString(),
             codes, costs, pickup, origin, freight, destination, delivery, delivery || costs.Contains("InlandTransport") || (!modification && accepted?.Inland == true),
             !freight && term is ("CFR" or "CIF"), review.ToArray()));

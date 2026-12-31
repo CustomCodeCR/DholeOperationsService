@@ -54,7 +54,6 @@ public static class OperationsAirChecklistPolicy
         "ORIGIN_2027_AER_01" => (PastDate(data["airCargoReceivedDate"]) || PastDate(data["warehouseEntryDate"])) &&
             (!PickupApplies(data, services ?? []) || PastDate(data["actualPickupDate"])) &&
             (!(Id(data["warehouseId"]) || Present(data["warehouseAddress"]) ||
-                OperationsOpeningDraftPolicy.RequiresManualWarehouse("AIR", Text(data["incoterm"]), 9) ||
                 services?.Any(s => s.Code.Trim().ToUpperInvariant() is "STORAGE" or "WAREHOUSE" or "BONDED_WAREHOUSE") == true) ||
                 PastDate(data["warehouseEntryDate"])),
         "ORIGIN_2027_FLIGHT" => Id(data["airlineId"]) && Present(data["bookingNumber"]) &&

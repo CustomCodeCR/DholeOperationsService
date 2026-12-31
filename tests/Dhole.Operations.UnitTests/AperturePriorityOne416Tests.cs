@@ -11,10 +11,10 @@ public sealed class AperturePriorityOne416Tests
         """;
 
     [TestMethod]
-    public void FcaAlwaysRequiresWarehouseEvenForFullContainer()
+    public void FcaWithoutAnAgreedWarehouseDoesNotBlockFullContainerOpening()
     {
         var opening = Base.Replace("FOB", "FCA");
-        CollectionAssert.Contains(
+        CollectionAssert.DoesNotContain(
             OperationsOpeningDraftValidator.MissingFields("FCL", opening),
             "whsName");
         CollectionAssert.DoesNotContain(

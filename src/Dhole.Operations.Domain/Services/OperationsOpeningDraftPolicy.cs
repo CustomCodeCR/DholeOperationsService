@@ -13,14 +13,9 @@ public static class OperationsOpeningDraftPolicy
 {
     public sealed record FieldStatus(string FieldCode, string CompletionStatus, string? Reason = null);
 
-    public static bool RequiresManualWarehouse(string shipment, string? incoterm, int revision)
-    {
-        var mode = shipment.Trim().ToUpperInvariant();
-        var term = Regex.Match((incoterm ?? "").ToUpperInvariant(),
-            @"\b(EXW|FCA|FAS|FOB|CFR|CIF|CPT|CIP|DAP|DPU|DDP)\b", RegexOptions.CultureInvariant);
-        return (mode is "LCL" or "LTL") ||
-            (term.Value == "FCA" && (revision >= 9 || (revision >= 6 && (mode is "FCL" or "FTL"))));
-    }
+    public static bool WarehouseApplies(string shipment, params string?[] warehouseFields) =>
+        shipment.Trim().ToUpperInvariant() is "LCL" or "LTL" ||
+        warehouseFields.Any(value => !string.IsNullOrWhiteSpace(value));
 
     public static bool IsPickupService(params string?[] values) => Regex.IsMatch(string.Join(" ", values), @"recolec|pick[\s_-]*up", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
@@ -178,20 +173,19 @@ public static class OperationsOpeningDraftPolicy
                 Required("equipment", false, "This shipment must not contain full containers or trailers");
             else NotApplicable("equipment", "Shipment does not require full equipment");
 
-            // V6 manual openings require WHS for consolidated cargo and full equipment under FCA.
-            // V9 extends FCA to every modality; prior revisions retain their original contract.
-            var requiresLinkedWarehouse = basicManual && revision >= 7 && RequiresManualWarehouse(shipment, incoterm, revision);
+            var warehouseApplies = WarehouseApplies(basicManual ? shipment : "",
+                Text("warehouseId"), Text("warehouseAddress"), Text("whsName"));
+            var requiresLinkedWarehouse = warehouseApplies && basicManual && revision >= 7;
             if (requiresLinkedWarehouse)
             {
                 Required("whsName", Guid.TryParse(Text("warehouseId"), out var warehouseId) && warehouseId != Guid.Empty && HasValue("whsName"));
                 Required("agentReference", Guid.TryParse(Text("agentId"), out var agentId) && agentId != Guid.Empty && HasValue("agentReference"));
             }
-            else if (basicManual && RequiresManualWarehouse(shipment, incoterm, revision))
+            else if (warehouseApplies && (basicManual || pricingParity))
                 Required("whsName", (HasValue("warehouseId") || HasValue("warehouseAddress")) && HasValue("whsName"));
-            else if (basicManual) NotApplicable("whsName", "Warehouse applies to consolidated shipments or applicable FCA");
-            else if (incoterm == "FCA" && (pricingParity || !strictManual || !Flag("requiresPickup")))
-                Required("whsName", pricingParity ? (HasValue("warehouseId") || HasValue("warehouseAddress")) && HasValue("whsName") : HasValue("whsName") || (!strictManual && HasValue("warehouseId")));
-            else NotApplicable("whsName", "Incoterm does not require FCA warehouse");
+            else if (warehouseApplies)
+                Required("whsName", HasValue("whsName") || (!strictManual && HasValue("warehouseId")));
+            else NotApplicable("whsName", "No origin warehouse indicated for this shipment");
 
             bool ContainsPickupService(string key) =>
                 data.TryGetProperty(key, out var list) && list.ValueKind == JsonValueKind.Array &&

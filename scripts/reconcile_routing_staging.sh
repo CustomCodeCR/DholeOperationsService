@@ -14,7 +14,7 @@ case "$release" in
   DH-20261227-OPERATIONS-RECONCILIATION-7468)
     destination_only=1
     target_case=edb8ea1b-0833-45f0-9355-ff3bacca418b ;;
-  DH-20261230-OPERATIONS-ROUTE-CORRECTION-74743)
+  DH-20261230-OPERATIONS-ROUTE-CORRECTION-74743|DH-20261231-OPERATIONAL-OPENING-P0-74746)
     [[ "$mode" == diagnose ]] || exit 0
     destination_only=0 ;;
   *) exit 0 ;;
@@ -64,6 +64,9 @@ mode = sys.argv[2]
 rows = report if mode == "diagnose" else report["diagnosis"]
 assert all(not row["changed"] for row in rows), "El diagnóstico efectuó cambios"
 lines = [f"### Recuperación operativa en staging ({mode})", f"Expedientes revisados: {len(rows)}"]
+lines += [f"Aperturas {kind}: {count}" for kind, count in sorted(Counter(
+    row.get("apertureType") or "SIN_TIPO" for row in rows).items())]
+lines.append(f"Expedientes con QUO: {sum(bool(row.get('withQuote')) for row in rows)}")
 lines += [f"{result}: {count}" for result, count in sorted(Counter(row["result"] for row in rows).items())]
 lines += ["Motivos (por tipo): " + str(dict(sorted(Counter(
     reason.split(":", 1)[0] for row in rows for reason in row["reasons"]).items())))]

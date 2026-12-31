@@ -502,10 +502,21 @@ public static class OperationsRoutingExecutionStore
             s.DepartmentCode != "DOCUMENTACION" && s.DepartmentCode != "FINANZAS" && s.Status != "SKIPPED" && s.Status != "CANCELLED",ct)) return "ROUTING_LEGACY_EXECUTION_EXISTS";
         var stages = await db.RoutingExecutionStages.Where(s => s.CaseId == operation.Id && s.Status != "SUPERSEDED")
             .OrderBy(s => s.Sequence).ToArrayAsync(ct);
-        if (stages.Length == 0 || stages.Any(s => s.Status != "PENDING") ||
+        var first = stages.FirstOrDefault(s => s.Kind != OperationsDynamicRoutingPlan.Transversal);
+        if (first is null || stages.Any(s => s.Status != "PENDING") ||
             !await TeamsValidAsync(db,operation.CompanyId,stages.Select(s=>s.TeamId!.Value),ct)) return "ROUTING_TEAM_REVIEW_REQUIRED";
-        var first = stages.First(s => s.Kind != OperationsDynamicRoutingPlan.Transversal); first.Status = "READY"; first.StartedAtUtc = DateTimeOffset.UtcNow; first.Version++;
+        var now = DateTimeOffset.UtcNow;
+        first.Status = "READY"; first.StartedAtUtc = now; first.Version++;
         first.AssigneeId = await AssignOperatorAsync(db, operation, first, eligibility, ct, preserveOperator);
+        // External freight has no Origin handoff to activate transit monitoring.
+        if (first.Kind != "ORIGIN")
+            foreach (var monitoring in stages.TakeWhile(s => s.Id != first.Id))
+            {
+                monitoring.Status = "READY";
+                monitoring.StartedAtUtc = now;
+                monitoring.Version++;
+                monitoring.AssigneeId = await AssignOperatorAsync(db, operation, monitoring, eligibility, ct);
+            }
         route.State = "ACTIVE"; route.Version++;
         OperationsAuditWriter.Case(db,operation.Id,null,actor,"operations.routing.activated",null,
             new { routingStageId = first.Id,first.TeamId,first.AssigneeId, assignmentPending = first.AssigneeId is null, route.Version });

@@ -88,6 +88,8 @@ public static class OperationsDynamicRoutingPlan
                 commercialMode == "FCL" && OperationsDestinationCommonPolicy.RegionalCountry(pod.CountryCode));
         var tracksMainLeg = scope.TracksTransit || operationalHub;
         var trackedHub = standardHub && scope.TracksTransit && !scope.International;
+        var externalCif = scope is { Incoterm: "CIF", OperationType: "IMPORT", Origin: false, International: false } &&
+            (scope.Destination || trackedHub);
         var directRoad = opening && scope.TransportType == "ROAD" && Same(poe, pod);
         var verifiedDirectDelivery = scope.Delivery && itinerary is [{ TransportCode: "ROAD", DestinationKind: "NONE" or "FINAL" } delivery] &&
             locations.TryGetValue(delivery.FromLocationId, out var deliveryFrom) && Same(deliveryFrom, pol) &&
@@ -302,9 +304,12 @@ public static class OperationsDynamicRoutingPlan
                 if (!verifiedStandardHub && leg.TransportCode == "ROAD" && PanamaRoad(from.CountryCode,to.CountryCode) &&
                     from.CountryCode != "CR" && to.CountryCode != "CR") review.Add("PANAMA_CR_HUB_REQUIRED");
                 var regionalLeg = leg.TransportCode == "ROAD" && RoadRegional(from.CountryCode,to.CountryCode);
+                var externalArrival = externalCif && i < entryIndex;
                 var transversePanamaArrival = transversalHub &&
                     leg.TransportCode == "MARITIME" && Same(to, poe);
-                if (!localFinalLeg && !transversePanamaArrival &&
+                if (externalArrival && !transversePanamaArrival)
+                    Add(Transversal, to, leg.TransportCode, mode, from.CountryCode, to.CountryCode, leg, true);
+                else if (!externalArrival && !localFinalLeg && !transversePanamaArrival &&
                     (regionalLeg || !(panamaDirect || verifiedStandardHub && leg.TransportCode == "ROAD")))
                     Add(regionalLeg ? "REGIONAL" : "TRANSIT", to,leg.TransportCode,mode,from.CountryCode,to.CountryCode,leg,true);
             }
