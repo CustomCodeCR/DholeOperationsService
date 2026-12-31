@@ -50,4 +50,18 @@ SELECT json_build_object(
       AND jsonb_array_length(CASE WHEN jsonb_typeof(plan->'Stages') = 'array' THEN plan->'Stages' ELSE '[]'::jsonb END) > 0
       AND NOT jsonb_path_exists(plan, '$.Stages[*] ? (@.TeamId == null)'))
 ) FROM automatic;
+SELECT json_build_object(
+    'objetivo', 'B',
+    'alcance_en_quo', q.snapshot_json->'commercialRoutingScope'->>'schemaVersion' = '1',
+    'pol_cotizado_coincide', lower(q.snapshot_json->'route'->>'polName') LIKE '%shanghai%',
+    'poe_cotizado_coincide', lower(q.snapshot_json->'route'->>'poeName') LIKE '%balboa%',
+    'pod_cotizado_coincide', lower(q.snapshot_json->'route'->>'podName') LIKE '%san pedro sula%',
+    'rutas_fisicas_registradas', (SELECT count(*) FROM operations.operations_itinerary_legs l
+        WHERE l.case_id = c.id AND l.status <> 'CANCELLED')
+)
+FROM operations.operations_cases c
+LEFT JOIN operations.operations_accepted_quote_snapshots q ON q.case_id = c.id
+    AND q.quote_id = c.source_quote_id AND q.accepted_option_id = c.source_quote_option_id
+WHERE regexp_replace(upper(c.idtra), '[^A-Z0-9]', '', 'g') = 'IDTRA99912877';
+
 SQL

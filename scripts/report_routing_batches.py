@@ -51,7 +51,8 @@ def verified_requested_routes(root, rows):
             "estado": case["caseStatus"],
             "etapas": [(stage["Kind"], stage["Country"]) for stage in stages],
             "coincidencias": matches,
-            "motivos": [reason.split(":", 1)[0] for reason in diagnostics.get(key, {}).get("reasons", [])],
+            "motivos": [reason if re.fullmatch(r"MISSING_OPENING_FIELD:[A-Za-z0-9_]{1,64}", reason)
+                        else reason.split(":", 1)[0] for reason in diagnostics.get(key, {}).get("reasons", [])],
         }
     return list(outcomes.values())
 
