@@ -166,6 +166,26 @@ public sealed class OperationsRoutingExecutionPostgresTests
         Assert.IsFalse(checks.Any(c => c.Code == "OLD_TRANSFER"));
         Assert.AreEqual("recibido", checks.Single(c => c.Code == "OLD_REPORT").Evidence);
         Assert.IsFalse((await OperationsRoutingReconciliation.ReconcileAsync(db, operation.Id, actor, true, Resolve, eligibility, ct))!.Changed);
+
+        if (!destinationCharge) return;
+        var persisted = await db.RoutingExecutions.SingleAsync(r => r.CaseId == operation.Id, ct);
+        var current = JsonSerializer.Deserialize<DynamicRoutingPlan>(persisted.PlanJson)!;
+        persisted.PlanJson = JsonSerializer.Serialize(current with
+        {
+            Stages = current.Stages.Select(stage => stage.Kind == "DESTINATION"
+                ? stage with { PreviousStageId = current.Stages[1].Id }
+                : stage).ToArray()
+        });
+        await db.SaveChangesAsync(ct);
+        db.ChangeTracker.Clear();
+
+        var stale = await OperationsRoutingReconciliation.ReconcileAsync(db, operation.Id, actor, false, Resolve, eligibility, ct);
+        CollectionAssert.Contains(stale!.Reasons, "DIRECT_MODE_PLAN_RECOVERY");
+        Assert.IsTrue((await OperationsRoutingReconciliation.ReconcileAsync(db, operation.Id, actor, true, Resolve, eligibility, ct))!.Changed);
+        db.ChangeTracker.Clear();
+        var corrected = await db.RoutingExecutions.SingleAsync(r => r.CaseId == operation.Id, ct);
+        Assert.AreEqual(definitions[0].Id, JsonSerializer.Deserialize<DynamicRoutingPlan>(corrected.PlanJson)!.Stages[2].PreviousStageId);
+        Assert.IsFalse((await OperationsRoutingReconciliation.ReconcileAsync(db, operation.Id, actor, true, Resolve, eligibility, ct))!.Changed);
     }
 
     [TestMethod]
