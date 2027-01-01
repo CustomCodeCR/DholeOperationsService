@@ -81,9 +81,10 @@ public sealed class OperationsRoutingExecutionPostgresTests
     }
 
     [TestMethod]
-    [DataRow(false)]
-    [DataRow(true)]
-    public async Task ManualLegacyAcceptedDestinationChargeRecoversAndReplaysWithoutReplacingStages(bool explicitPod)
+    [DataRow(false, true)]
+    [DataRow(true, true)]
+    [DataRow(false, false)]
+    public async Task ManualLegacyRouteRecoversAndReplaysWithoutReplacingStages(bool explicitPod, bool destinationCharge)
     {
         var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
         if (string.IsNullOrWhiteSpace(connection)) Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
@@ -111,7 +112,9 @@ public sealed class OperationsRoutingExecutionPostgresTests
             Name = OperationsOriginRouting.CentralAmericaTeam, Members = [new() { UserId = actor }] };
         var quote = new OperationsAcceptedQuoteSnapshot { CaseId = operation.Id, QuoteId = operation.SourceQuoteId!.Value,
             AcceptedOptionId = operation.SourceQuoteOptionId!.Value, EventId = Guid.NewGuid(), CommercialRevision = 1,
-            SnapshotJson = """{"costLines":[{"costDetailType":"Freight"},{"costDetailType":"DestinationCharge"}]}""" };
+            SnapshotJson = destinationCharge
+                ? """{"costLines":[{"costDetailType":"Freight"},{"costDetailType":"DestinationCharge"}]}"""
+                : """{"costLines":[{"costDetailType":"Freight"}]}""" };
         db.AddRange(operation, team, quote,
             new OperationsCaseQuoteLink { CaseId = operation.Id, QuoteId = quote.QuoteId, QuoteOptionId = quote.AcceptedOptionId,
                 IsPrimary = true, Status = "ACCEPTED" },
@@ -125,7 +128,8 @@ public sealed class OperationsRoutingExecutionPostgresTests
         var recovered = await Resolve(operation, ct);
         Assert.IsFalse(recovered.Plan.RequiresReview, string.Join(",", recovered.Plan.ReviewReasons));
         var definitions = recovered.Plan.Stages;
-        CollectionAssert.AreEqual(new[] { "ORIGIN", "TRANSVERSAL", "DESTINATION" }, definitions.Select(s => s.Kind).ToArray());
+        var kinds = destinationCharge ? new[] { "ORIGIN", "TRANSVERSAL", "DESTINATION" } : new[] { "ORIGIN", "TRANSVERSAL" };
+        CollectionAssert.AreEqual(kinds, definitions.Select(s => s.Kind).ToArray());
         Assert.AreEqual(pod.Id, recovered.Plan.NormalizedPodId);
         var legacyTransit = definitions[1] with { Id = Guid.NewGuid(), Kind = "REGIONAL", Department = team.DepartmentCode };
         var oldPlan = recovered.Plan with { Stages = [definitions[0], legacyTransit], NormalizedPodId = null };
@@ -136,7 +140,11 @@ public sealed class OperationsRoutingExecutionPostgresTests
             Status = "READY", PlanJson = JsonSerializer.Serialize(definitions[0]) };
         var transit = new OperationsRoutingExecutionStage { CaseId = operation.Id, PlanStageId = legacyTransit.Id, Sequence = 2,
             Kind = "REGIONAL", DepartmentCode = team.DepartmentCode, TeamId = team.Id, Status = "PENDING",
-            PlanJson = JsonSerializer.Serialize(legacyTransit) };
+            PlanJson = JsonSerializer.Serialize(legacyTransit),
+            ChecklistJson = JsonSerializer.Serialize(new[] {
+                new RoutingExecutionCheck("OLD_TRANSFER", "Transferencia anterior", true, true, false),
+                new RoutingExecutionCheck("OLD_REPORT", "Evidencia anterior", false, false, false, "recibido", actor)
+            }) };
         var task = new OperationsCaseTask { CaseId = operation.Id, CaseStageId = transit.Id, Title = "Seguimiento", Status = "COMPLETED" };
         db.AddRange(route, origin, transit, task);
         await db.SaveChangesAsync(ct);
@@ -148,11 +156,15 @@ public sealed class OperationsRoutingExecutionPostgresTests
         Assert.IsTrue(applied?.Changed);
         db.ChangeTracker.Clear();
         var rows = await db.RoutingExecutionStages.Where(s => s.CaseId == operation.Id).OrderBy(s => s.Sequence).ToArrayAsync(ct);
-        CollectionAssert.AreEqual(new[] { "ORIGIN", "TRANSVERSAL", "DESTINATION" }, rows.Select(s => s.Kind).ToArray());
+        CollectionAssert.AreEqual(kinds, rows.Select(s => s.Kind).ToArray());
         Assert.AreEqual(actor, rows[0].AssigneeId);
         Assert.AreEqual(transit.Id, rows[1].Id);
         Assert.AreEqual(transit.Id, (await db.CaseTasks.SingleAsync(t => t.Id == task.Id, ct)).CaseStageId);
-        Assert.AreEqual(pod.Id, JsonSerializer.Deserialize<DynamicRoutingStage>(rows[2].PlanJson)!.LocationId);
+        if (destinationCharge)
+            Assert.AreEqual(pod.Id, JsonSerializer.Deserialize<DynamicRoutingStage>(rows[2].PlanJson)!.LocationId);
+        var checks = JsonSerializer.Deserialize<RoutingExecutionCheck[]>(rows[1].ChecklistJson)!;
+        Assert.IsFalse(checks.Any(c => c.Code == "OLD_TRANSFER"));
+        Assert.AreEqual("recibido", checks.Single(c => c.Code == "OLD_REPORT").Evidence);
         Assert.IsFalse((await OperationsRoutingReconciliation.ReconcileAsync(db, operation.Id, actor, true, Resolve, eligibility, ct))!.Changed);
     }
 

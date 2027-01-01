@@ -24,7 +24,7 @@ else
     [[ "$environment" == staging ]]
     case "$(jq -r .releaseId version.json)" in
         DH-20261231-OPERATIONAL-ROUTING-7483) ;;
-        DH-20261231-OPERATIONAL-ROUTING-MODE-7485) export DHOLE_ROUTING_BY_MODE=1 ;;
+        DH-20261231-OPERATIONAL-ROUTING-MODE-748[56]) export DHOLE_ROUTING_BY_MODE=1 ;;
         *) exit 0 ;;
     esac
     [[ "${GITHUB_REPOSITORY:-}" == CustomCodeCR/DholeOperationsService ]]
