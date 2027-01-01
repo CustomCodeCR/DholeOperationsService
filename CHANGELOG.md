@@ -1,3 +1,28 @@
+## [1.45.49] - 2026-12-31
+
+- Incorpora a la promoción productiva el contrato de alcance CIF, tránsito transversal y captura de apertura ya validados en develop.
+
+## [1.45.48] - 2026-12-31
+
+- Proyecta el corredor FOB regional verificado con dos HUB, Destino y tránsito transversal cuando la QUO clasifica la operación como tránsito doméstico.
+- Comprueba el artefacto productivo exacto y los tres casos críticos antes de activar su imagen.
+
+## [1.45.47] - 2026-12-31
+
+- Aísla rutas CIF con recepción y continuidad sin confirmar aunque un servicio operativo haya inferido Origen.
+
+## [1.45.46] - 2026-12-31
+
+- Aísla recepciones CIF con alcance pendiente, conserva el historial y verifica la evidencia de auditoría de expedientes terminales.
+- Incluye los planes candidatos de los expedientes críticos en el diagnóstico productivo cifrado.
+
+## [1.45.45] - 2026-12-31
+
+- Impide materializar el Destino en el POE cuando existe un POD transfronterizo y falta confirmar el alcance posterior.
+- Prepara la reconciliación productiva explícita, por lotes y con respaldo y diagnóstico comprobados.
+- Genera HUB, Destino y seguimiento transversal para el corredor FOB/LCL desde la apertura, incluso con flete contratado.
+- Conserva las etapas de ubicación conocida mientras se verifica el itinerario y procesa la reconciliación por lotes.
+
 ## [1.45.44] - 2026-12-31
 
 - Corrige la identidad de carga documental, aplica el catálogo al versionado y añade recuperación histórica auditable.

@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # Staging-only. No migrations, schema writes, backfills, flag changes or data repair.
 set -euo pipefail
-[[ "${GITHUB_REF:-}" == refs/heads/develop && "${COMPOSE_PROJECT:-}" == dhole-staging && "${DHOLE_NETWORK:-}" == dhole-staging ]]
+[[ "${COMPOSE_PROJECT:-}" == dhole-staging && "${DHOLE_NETWORK:-}" == dhole-staging ]]
+[[ "${GITHUB_REF:-}" == refs/heads/develop ||
+    ( "${GITHUB_EVENT_NAME:-}" == workflow_dispatch && "${GITHUB_REF:-}" == refs/heads/fix/operational-routing-13153 &&
+      "${GITHUB_REPOSITORY:-}" == CustomCodeCR/DholeOperationsService &&
+      "$(jq -r .releaseId version.json)" == DH-20261231-OPERATIONAL-ROUTING-7483 ) ]]
 [[ "${DHOLE_ENV_FILE##*/}" == .env.staging && -r "$DHOLE_ENV_FILE" ]]
 read_key() { grep -m1 "^$1=" "$DHOLE_ENV_FILE" | cut -d= -f2- | tr -d '\r' || true; }
 db="$(read_key OPERATIONS_DB)"

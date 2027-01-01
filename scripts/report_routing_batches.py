@@ -1,0 +1,102 @@
+import json
+import sys
+import re
+import unicodedata
+from collections import Counter
+from pathlib import Path
+
+
+def pages(root, name):
+    return [json.loads(path.read_text()) for path in (root / name).glob("*.json")]
+
+
+def inventory(root, name):
+    batches = pages(root, name)
+    rows = [row for batch in batches for row in batch["rows"]]
+    cases = {row["caseId"]: row for row in rows}
+    if len(cases) != len(rows) or not batches:
+        raise RuntimeError(f"Invalid inventory: {name}")
+    total = max(batch["total"] for batch in batches)
+    return cases, total
+
+
+def applied(root, name):
+    batches = pages(root, name)
+    if not batches or any(row["result"] == "ERROR" for batch in batches for row in batch["applied"]):
+        raise RuntimeError(f"Missing batches or apply errors: {name}")
+    return {row["caseId"] for batch in batches for row in batch["applied"] if row["changed"]}
+
+
+def verified_requested_routes(root, rows):
+    expected = {
+        "IDTRA13153": [("ORIGIN", "shanghai"), ("HUB", "balboa"), ("DESTINATION", "san jose")],
+        "IDTRA99912877": [("ORIGIN", "shanghai"), ("HUB", "balboa"), ("HUB", "san jose"),
+                         ("DESTINATION", "san pedro sula")],
+    }
+
+    def normalize(value):
+        return "".join(c for c in unicodedata.normalize("NFD", value.casefold()) if not unicodedata.combining(c))
+
+    outcomes = {key: {"resultado": "ausente"} for key in expected}
+    diagnostics = {re.sub(r"[^A-Z0-9]", "", row["idtra"].upper()): row for row in rows.values()}
+    for case in json.loads((root / "requested-plans.json").read_text()):
+        key = re.sub(r"[^A-Z0-9]", "", case["idtra"].upper())
+        plan = case.get("plan") or {}
+        stages = [stage for stage in plan.get("Stages", []) if stage["Kind"] in ("ORIGIN", "HUB", "DESTINATION")]
+        route = expected.get(key, [])
+        if key not in expected:
+            continue
+        matches = [kind == stage["Kind"] and location in normalize(stage["LocationLabel"]) and bool(stage.get("TeamId"))
+                   for (kind, location), stage in zip(route, stages)]
+        verified = len(route) == len(stages) and all(matches)
+        outcomes[key] = {
+            "resultado": "verificado" if verified else "plan distinto" if plan else "presente sin plan",
+            "estado": case["caseStatus"],
+            "etapas": [(stage["Kind"], stage["Country"]) for stage in stages],
+            "coincidencias": matches,
+            "motivos": [reason if re.fullmatch(r"MISSING_OPENING_FIELD:[A-Za-z0-9_]{1,64}", reason)
+                        else reason.split(":", 1)[0] for reason in diagnostics.get(key, {}).get("reasons", [])],
+        }
+    return list(outcomes.values())
+
+
+def main():
+    root, mode = Path(sys.argv[1]), sys.argv[2]
+    environment = sys.argv[3] if len(sys.argv) > 3 else "staging"
+    before, before_total = inventory(root, "before")
+    applied_mode = mode in ("apply", "inspect")
+    after, total = inventory(root, "verified") if applied_mode else (before, before_total)
+    first, second = (applied(root, "before-applied"), applied(root, "after-applied")) if applied_mode else (set(), set())
+    correct = {key for key, row in after.items()
+               if row["result"] in ("CORRECTO", "HISTORICO_CONSERVADO") and not row["reasons"]}
+    errors = {key for key, row in after.items() if row["result"] == "ERROR"}
+    omitted = max(total - len(after), len(before.keys() - after.keys()), 0)
+    print(f"### Reconciliación de rutas en {environment} ({mode})")
+    print(f"- Total de expedientes: {total}")
+    print(f"- Inspeccionados: {len(after)}")
+    print(f"- Corregidos y verificados: {len(correct & (first | second))}")
+    print(f"- Ya correctos: {len(correct - first - second)}")
+    print(f"- Pendientes: {len(after) - len(correct) - len(errors)}")
+    print(f"- Errores: {len(errors)}")
+    print(f"- Omitidos: {omitted}")
+    pending_reasons = Counter(reason.split(":", 1)[0] for key, row in after.items()
+                              if key not in correct for reason in row["reasons"])
+    print(f"- Motivos de revisión: {dict(sorted(pending_reasons.items()))}")
+    pending_statuses = Counter(row.get("caseStatus") or "SIN_ESTADO" for key, row in after.items() if key not in correct)
+    print(f"- Pendientes por estado: {dict(sorted(pending_statuses.items()))}")
+    if applied_mode:
+        outcomes = verified_requested_routes(root, after)
+        targets = sum(outcome["resultado"] == "verificado" for outcome in outcomes)
+        print(f"- Rutas objetivo verificadas en el plan persistido: {targets}/2")
+        print(f"- Objetivo A: {outcomes[0]}. Objetivo B: {outcomes[1]}.")
+        after_first, _ = inventory(root, "after")
+        already_correct = {key for key, row in after_first.items()
+                           if row["result"] in ("CORRECTO", "HISTORICO_CONSERVADO") and not row["reasons"]}
+        print(f"- Cambios en segunda ejecución: {len(second)}")
+        print(f"- Cambios en expedientes ya correctos en segunda ejecución: {len(second & already_correct)}")
+        if mode == "apply" and (errors or omitted or second or (environment == "production" and targets != 2)):
+            raise SystemExit("Cobertura o idempotencia pendiente. Consulte la evidencia de la ejecución.")
+
+
+if __name__ == "__main__":
+    main()

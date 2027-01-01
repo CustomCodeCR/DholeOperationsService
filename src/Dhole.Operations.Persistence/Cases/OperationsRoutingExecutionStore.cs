@@ -309,7 +309,8 @@ public static class OperationsRoutingExecutionStore
         OperationsDbContext db, OperationsCase operation, OpeningRoutingPlan routing,
         CancellationToken ct, bool reconcile, Guid? preserveOperator)
     {
-        if (routing.Plan.RequiresReview || routing.Commercial is null || routing.Plan.Stages.FirstOrDefault()?.TeamId is not Guid receiver)
+        if (routing.Plan.RequiresReview || routing.Commercial is null ||
+            routing.Plan.Stages.FirstOrDefault(s => s.Kind != OperationsDynamicRoutingPlan.Transversal)?.TeamId is not Guid receiver)
             return ("ROUTING_PLAN_REVIEW_REQUIRED", [], [], null);
         if (!await TeamsValidAsync(db, operation.CompanyId, routing.Plan.ParticipatingTeamIds, ct))
             return ("ROUTING_TEAM_REVIEW_REQUIRED", [], [], null);
@@ -348,7 +349,7 @@ public static class OperationsRoutingExecutionStore
             return ("ROUTING_LEGACY_PROGRESS_REVIEW_REQUIRED", legacy, assignments, preserveOperator);
         foreach (var assignment in assignments)
         {
-            if (preserveOperator == assignment.UserId && assignment.TeamId == routing.Plan.Stages[0].TeamId) continue;
+            if (preserveOperator == assignment.UserId && assignment.TeamId == receiver) continue;
             var evidence = JsonSerializer.Serialize(new { assignment.TeamId, assignment.UserId });
             if (!await db.CaseAuditEntries.AnyAsync(a => a.CaseStageId == assignment.CaseStageId &&
                 a.OccurredAtUtc >= assignment.AssignedAtUtc && a.ActionCode == "operations.stage.assigned" &&
@@ -400,7 +401,7 @@ public static class OperationsRoutingExecutionStore
         OpeningRoutingPlan routing, Guid? actor, CancellationToken ct, bool reconcile = false)
     {
         var route = await db.RoutingExecutions.SingleOrDefaultAsync(r => r.CaseId == operation.Id, ct);
-        var plan = routing.Plan with { CaseId = operation.Id, CaseVersion = operation.Version };
+        var plan = routing.Plan.ForPlanning() with { CaseId = operation.Id, CaseVersion = operation.Version };
         var materialize = !plan.RequiresReview && plan.Stages.Length > 0 && routing.Commercial is not null;
         var prior = await db.RoutingExecutionStages.Where(s => s.CaseId == operation.Id && s.Status != "SUPERSEDED").ToArrayAsync(ct);
         if (route?.State == "COMPLETED") return "ROUTING_ALREADY_COMPLETED";
@@ -502,10 +503,21 @@ public static class OperationsRoutingExecutionStore
             s.DepartmentCode != "DOCUMENTACION" && s.DepartmentCode != "FINANZAS" && s.Status != "SKIPPED" && s.Status != "CANCELLED",ct)) return "ROUTING_LEGACY_EXECUTION_EXISTS";
         var stages = await db.RoutingExecutionStages.Where(s => s.CaseId == operation.Id && s.Status != "SUPERSEDED")
             .OrderBy(s => s.Sequence).ToArrayAsync(ct);
-        if (stages.Length == 0 || stages.Any(s => s.Status != "PENDING") ||
+        var first = stages.FirstOrDefault(s => s.Kind != OperationsDynamicRoutingPlan.Transversal);
+        if (first is null || stages.Any(s => s.Status != "PENDING") ||
             !await TeamsValidAsync(db,operation.CompanyId,stages.Select(s=>s.TeamId!.Value),ct)) return "ROUTING_TEAM_REVIEW_REQUIRED";
-        var first = stages.First(s => s.Kind != OperationsDynamicRoutingPlan.Transversal); first.Status = "READY"; first.StartedAtUtc = DateTimeOffset.UtcNow; first.Version++;
+        var now = DateTimeOffset.UtcNow;
+        first.Status = "READY"; first.StartedAtUtc = now; first.Version++;
         first.AssigneeId = await AssignOperatorAsync(db, operation, first, eligibility, ct, preserveOperator);
+        // External freight has no Origin handoff to activate transit monitoring.
+        if (first.Kind != "ORIGIN")
+            foreach (var monitoring in stages.TakeWhile(s => s.Id != first.Id))
+            {
+                monitoring.Status = "READY";
+                monitoring.StartedAtUtc = now;
+                monitoring.Version++;
+                monitoring.AssigneeId = await AssignOperatorAsync(db, operation, monitoring, eligibility, ct);
+            }
         route.State = "ACTIVE"; route.Version++;
         OperationsAuditWriter.Case(db,operation.Id,null,actor,"operations.routing.activated",null,
             new { routingStageId = first.Id,first.TeamId,first.AssigneeId, assignmentPending = first.AssigneeId is null, route.Version });

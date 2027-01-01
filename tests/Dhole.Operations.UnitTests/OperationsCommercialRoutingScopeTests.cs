@@ -42,10 +42,22 @@ public sealed class OperationsCommercialRoutingScopeTests
         Assert.IsFalse(result.RequiresReview);
         Assert.AreEqual("DESTINATION", result.Applicable.Last().Kind);
         Assert.AreEqual("Operaciones Costa Rica", result.Applicable.Last().TeamHint);
-        Assert.AreEqual(quote.Pol.Id, result.OperationalStart!.Id);
+        Assert.AreEqual(term == "CIF" ? quote.Poe.Id : quote.Pol.Id, result.OperationalStart!.Id);
         Assert.AreEqual(quote.Poe.Id, result.OperationalEnd!.Id);
         CollectionAssert.Contains(result.NotApplicable, "ORIGIN");
         Assert.AreEqual("TRANSIT", result.Applicable.First().Kind);
+    }
+
+    [TestMethod]
+    public void LocalDestinationScopeUsesPodWithoutRequiringAnInlandLeg()
+    {
+        var quote = Quote("CIF", "Fcl", "MARITIME", Point("CN"), Point("CR"), Point("CR"));
+
+        var result = OperationsCommercialRoutingScope.Resolve(quote);
+
+        Assert.IsFalse(result.RequiresReview);
+        Assert.AreEqual(quote.Pod!.Id, result.OperationalEnd!.Id);
+        Assert.AreEqual(quote.Poe.Id, result.Applicable.Single(stage => stage.Kind == "TRANSIT").End.Id);
     }
 
     [TestMethod]
@@ -56,7 +68,7 @@ public sealed class OperationsCommercialRoutingScopeTests
         var quote = Quote(term, "Fcl", "MARITIME", Point("CN"), Point("PA"), Point("CR"))
             with { Delivery = true, Inland = true };
         var result = OperationsCommercialRoutingScope.Resolve(quote);
-        Assert.AreEqual(quote.Pol.Id, result.OperationalStart!.Id);
+        Assert.AreEqual(term == "CIF" ? quote.Poe.Id : quote.Pol.Id, result.OperationalStart!.Id);
         Assert.AreEqual("HUB", result.Applicable[1].Kind);
         Assert.AreEqual("Operaciones Panamá", result.Applicable[1].TeamHint);
         Assert.AreEqual(quote.Pod!.Id, result.OperationalEnd!.Id);
@@ -66,7 +78,13 @@ public sealed class OperationsCommercialRoutingScopeTests
 
     [TestMethod]
     [DataRow("EXW", "Fcl", "MARITIME", "CN", "CR", OperationsOriginRouting.FclTeam)]
+    [DataRow("FCA", "Fcl", "MARITIME", "CN", "CR", OperationsOriginRouting.FclTeam)]
+    [DataRow("FAS", "Fcl", "MARITIME", "CN", "CR", OperationsOriginRouting.FclTeam)]
     [DataRow("FOB", "Fcl", "MARITIME", "CN", "CR", OperationsOriginRouting.FclTeam)]
+    [DataRow("CIP", "Fcl", "MARITIME", "CN", "CR", OperationsOriginRouting.FclTeam)]
+    [DataRow("DAP", "Fcl", "MARITIME", "CN", "CR", OperationsOriginRouting.FclTeam)]
+    [DataRow("DPU", "Fcl", "MARITIME", "CN", "CR", OperationsOriginRouting.FclTeam)]
+    [DataRow("DDP", "Fcl", "MARITIME", "CN", "CR", OperationsOriginRouting.FclTeam)]
     [DataRow("CPT", "Fcl", "MARITIME", "CR", "CN", OperationsOriginRouting.CostaRicaOriginTeam)]
     [DataRow("CPT", "AirConsol", "AIR", "CR", "HN", OperationsOriginRouting.CostaRicaOriginTeam)]
     [DataRow("CPT", "Ftl", "ROAD", "CR", "HN", OperationsOriginRouting.CentralAmericaTeam)]

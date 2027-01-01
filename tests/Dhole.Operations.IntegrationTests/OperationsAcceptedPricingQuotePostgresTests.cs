@@ -141,7 +141,7 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         payload["shipmentMode"] = mode;
         if (catalogEvidence) payload["transportType"] = "MARITIME";
         payload["costLines"] = JsonSerializer.SerializeToNode(new[] { new { rateDetailId = Guid.NewGuid(), sourceCostId = Guid.NewGuid(), description = "Flete aéreo", costType = "Freight", costDetailType = "Freight", chargeBasis = "PerKg", currencyCode = "USD", quantity = 300m, unitCost = 1m, unitSale = 2m } });
-        payload["incoterm"] = "EXW";
+        payload["incoterm"] = catalogEvidence ? "INC-QA-EXW" : "EXW";
         payload["equipment"] = new System.Text.Json.Nodes.JsonArray();
         payload["route"] = JsonSerializer.SerializeToNode(new { polId = pol, polName = catalogEvidence ? "Miami" : "Miami (MIA)", polCode = catalogEvidence ? "US_MIA_APT" : "",
             poeId = poe, poeName = catalogEvidence ? "Tocumen" : "Tocumen (PTY)", poeCode = catalogEvidence ? "PA_PTY_APT" : "" });
@@ -160,6 +160,11 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         Assert.AreEqual("US", operation.OriginCountryCode);
         Assert.AreEqual("PA", operation.DestinationCountryCode);
         Assert.IsTrue(opening.RootElement.GetProperty("requiresPickup").GetBoolean());
+        if (catalogEvidence)
+        {
+            Assert.AreEqual("INC-QA-EXW", opening.RootElement.GetProperty("incoterm").GetString());
+            Assert.AreEqual("EXW", opening.RootElement.GetProperty("incotermName").GetString());
+        }
         var route = await db.RoutingExecutions.SingleAsync(r => r.CaseId == created.Id, ct);
         Assert.AreEqual("PREPARED", route.State);
         CollectionAssert.AreEqual(new[] { "LOCATION_CATALOG_UNAVAILABLE" },
@@ -357,6 +362,9 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
     }
     private sealed class ExactAirRouteCountries(Guid pol, Guid poe) : IOperationsRouteCountryResolver
     {
+        public Task<IReadOnlyDictionary<string, string>> ResolveRoutingIncotermsAsync(CancellationToken ct, string?[] documents) =>
+            Task.FromResult<IReadOnlyDictionary<string, string>>(new Dictionary<string, string> { ["INC-QA-EXW"] = "EXW" });
+
         public Task<string?> ResolveAsync(Guid locationId, string role, CancellationToken ct) =>
             Task.FromResult<string?>(locationId == pol && role == "pol" ? "US" :
                 locationId == poe && role == "poe" ? "PA" : null);
@@ -418,6 +426,94 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
     }
 
     [TestMethod]
+    [DataRow("CIF", false)]
+    [DataRow("CIF", true)]
+    [DataRow("FOB", true)]
+    public async Task ManualAndAutomaticOpeningsPersistEquivalentRoutes(string term, bool viaPanama)
+    {
+        await using var db = Db();
+        await db.Database.MigrateAsync();
+        var ct = CancellationToken.None;
+        var company = Guid.NewGuid();
+        var pol = new RoutingScopePoint(Guid.NewGuid(), "Ningbo", "CNNGB", "CN");
+        var pod = new RoutingScopePoint(Guid.NewGuid(), viaPanama ? "San José" : "Moín", viaPanama ? "CRSJO" : "CRPMN", "CR");
+        var poe = viaPanama ? new RoutingScopePoint(Guid.NewGuid(), "Colón", "PAONX", "PA") : pod;
+        var catalog = new ApertureRouteCatalog(new[] { pol, poe, pod }.DistinctBy(p => p.Id).ToDictionary(p => p.Id,
+            p => new OperationsItineraryPolicy.Location(p.Id, p.Name, p.Country!, viaPanama && p == pod ? "SD" : "CY")));
+        var freight = term == "FOB";
+        var shipment = freight ? "LCL" : "FCL";
+        var serviceId = Guid.NewGuid();
+        var code = freight ? "INT_TRANSPORT" : "CUSTOMS_CR";
+        var name = freight ? "Flete internacional" : "Aduana Costa Rica";
+        var command = Quote(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), company,
+            Guid.NewGuid(), [serviceId]);
+        db.Teams.AddRange(new() { CompanyId = company, DepartmentCode = "TRANSITO", Name = "Tránsito" },
+            new() { CompanyId = company, DepartmentCode = "PANAMA", Name = "Operaciones Panamá" },
+            new() { CompanyId = company, DepartmentCode = "COSTA_RICA", Name = "Operaciones Costa Rica" },
+            new() { CompanyId = company, DepartmentCode = "COORDINACION_ORIGEN", Name = OperationsOriginRouting.LclAirTeam });
+        await db.SaveChangesAsync(ct);
+
+        var accepted = System.Text.Json.Nodes.JsonNode.Parse(command.CommercialSnapshotJson)!.AsObject();
+        accepted["incoterm"] = term;
+        accepted["shipmentMode"] = shipment;
+        accepted["transportType"] = "MARITIME";
+        accepted["route"] = JsonSerializer.SerializeToNode(new { polId = pol.Id, polName = pol.Name, polCode = pol.Code,
+            poeId = poe.Id, poeName = poe.Name, poeCode = poe.Code, podId = pod.Id, podName = pod.Name, podCode = pod.Code,
+            originCountryCode = pol.Country, destinationCountryCode = pod.Country });
+        accepted["services"] = JsonSerializer.SerializeToNode(new[] { new { serviceId, serviceCode = code, serviceName = name } });
+        accepted["costLines"] = new System.Text.Json.Nodes.JsonArray();
+        var scope = new QuotedRoutingScope(1, term, null, "Import", shipment, "MARITIME", pol, poe, pod,
+            null, null, null, null, [code], [], false, false, freight, !freight, false, false, !freight, []);
+        accepted["commercialRoutingScope"] = JsonSerializer.SerializeToNode(scope, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        var store = new OperationsCaseStore(db, routeCountries: catalog);
+        var automatic = await store.CreateAcceptedQuoteAsync(command with { ModalityCode = shipment, CommercialSnapshotJson = accepted.ToJsonString() }, ct);
+
+        var draft = new Dhole.Operations.Domain.Models.OperationsCase
+        {
+            CompanyId = company, ModalityCode = shipment, OriginCountryCode = "CN", DestinationCountryCode = "CR",
+            OpeningDataJson = JsonSerializer.Serialize(new { incoterm = term, transportType = "MARITIME", shipmentType = shipment,
+                operationDirection = "IMPORT", polCatalogId = pol.Id, poeCatalogId = poe.Id, podCatalogId = pod.Id,
+                serviceSelections = new[] { new { id = serviceId, code, label = name } } })
+        };
+        var proposal = await Dhole.Operations.Persistence.Cases.OperationsOpeningRouting.ResolveAsync(db, draft, (_, _, token) => catalog.ResolveLocationsAsync([], token), ct, draft: true);
+        Assert.IsFalse(proposal.Plan.RequiresReview, string.Join(",", proposal.Plan.ReviewReasons));
+        var manual = await store.CreateManualAsync(new CreateManualCaseCommand(company, command.AccountId, command.ExecutiveUserId,
+            shipment, 1, 1m, command.ActorUserId, "CN", "CR", draft.OpeningDataJson, Routing: proposal), ct);
+
+        var stages = await db.RoutingExecutionStages.AsNoTracking().Where(s => s.CaseId == manual.Id || s.CaseId == automatic.Id)
+            .OrderBy(s => s.Sequence).ToArrayAsync(ct);
+        Assert.HasCount(freight ? 8 : viaPanama ? 6 : 4, stages);
+        var saved = await db.RoutingExecutions.AsNoTracking().Where(r => r.CaseId == manual.Id || r.CaseId == automatic.Id)
+            .Select(r => r.PlanJson).ToArrayAsync(ct);
+        Assert.HasCount(2, saved);
+        foreach (var json in saved)
+        {
+            var plan = JsonSerializer.Deserialize<DynamicRoutingPlan>(json)!;
+            Assert.HasCount(viaPanama ? 2 : 1, plan.Segments);
+            Assert.AreEqual(pod.Id, plan.Stages.Single(s => s.Kind == "DESTINATION").LocationId);
+            Assert.AreEqual(freight, plan.Stages.Any(s => s.Kind == "ORIGIN"));
+        }
+        var normalized = stages.Select(row =>
+        {
+            var stage = JsonSerializer.Deserialize<DynamicRoutingStage>(row.PlanJson)!;
+            var checks = JsonSerializer.Deserialize<RoutingExecutionCheck[]>(row.ChecklistJson)!;
+            return (row.CaseId, Shape: (stage.Kind, stage.LocationId, stage.TeamId, stage.RequiresTeamTransfer,
+                Checks: string.Join(",", checks.Select(c => c.Code))));
+        }).ToArray();
+        CollectionAssert.AreEqual(normalized.Where(s => s.CaseId == manual.Id).Select(s => s.Shape).ToArray(),
+            normalized.Where(s => s.CaseId == automatic.Id).Select(s => s.Shape).ToArray());
+    }
+
+    private sealed class ApertureRouteCatalog(IReadOnlyDictionary<Guid, OperationsItineraryPolicy.Location> points) : IOperationsRouteCountryResolver
+    {
+        public Task<IReadOnlyDictionary<Guid, OperationsItineraryPolicy.Location>?> ResolveLocationsAsync(Guid[] ids, CancellationToken ct) =>
+            Task.FromResult<IReadOnlyDictionary<Guid, OperationsItineraryPolicy.Location>?>(points);
+
+        public Task<string?> ResolveAsync(Guid locationId, string role, CancellationToken ct) =>
+            Task.FromResult(points.GetValueOrDefault(locationId)?.CountryCode);
+    }
+
+    [TestMethod]
     public async Task ExactlyOneIdtraForRepeatedEventAndSameParentQuote()
     {
         var company=Guid.NewGuid(); var quoteId=Guid.NewGuid();var option=Guid.NewGuid();
@@ -425,6 +521,13 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         var eventId=Guid.NewGuid(); var retryEventId=Guid.NewGuid();
         var input=Quote(eventId,quoteId,option,account,actor,company,executive,
             [Guid.NewGuid(),Guid.NewGuid()]);
+        var accepted = System.Text.Json.Nodes.JsonNode.Parse(input.CommercialSnapshotJson)!.AsObject();
+        accepted["freeDays"] = 0;
+        accepted["cargo"]!["weightKg"] = null;
+        accepted["cargo"]!["volumeCbm"] = 0;
+        accepted["cargo"]!["isImo"] = false;
+        accepted["cargo"]!["chargeableVolumeCbm"] = 24.75m;
+        input = input with { CommercialSnapshotJson = accepted.ToJsonString() };
         AcceptedQuoteCaseCreatedResult created;
         await using(var db=Db())
         {
@@ -462,6 +565,19 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
                 .OrderBy(x=>x.EquipmentCode).ToArrayAsync();
             Assert.HasCount(2,lines);
             Assert.AreEqual(3,lines.Sum(x=>x.Quantity));
+            CollectionAssert.AreEqual(new[] { 1000m }, JsonSerializer.Deserialize<decimal[]>(lines[0].UnitWeightsKgJson)!);
+            CollectionAssert.AreEqual(new[] { 10000m, 9000m }, JsonSerializer.Deserialize<decimal[]>(lines[1].UnitWeightsKgJson)!);
+            var operation = await db.Cases.SingleAsync(x => x.Id == created.Id);
+            using var opening = JsonDocument.Parse(operation.OpeningDataJson);
+            var fields = opening.RootElement;
+            Assert.AreEqual(0m, fields.GetProperty("freeDays").GetDecimal());
+            Assert.AreEqual(0m, fields.GetProperty("volumeCbm").GetDecimal());
+            Assert.AreEqual(JsonValueKind.Null, fields.GetProperty("estimatedWeightKg").ValueKind);
+            Assert.IsFalse(fields.GetProperty("isImo").GetBoolean());
+            Assert.AreEqual(24.75m, fields.GetProperty("quotedChargeableVolumeCbm").GetDecimal());
+            Assert.AreEqual(quoteId, fields.GetProperty("quoteId").GetGuid());
+            Assert.AreEqual(option, fields.GetProperty("acceptedOptionId").GetGuid());
+            Assert.AreEqual(7, fields.GetProperty("commercialRevision").GetInt32());
             Assert.AreEqual(2,await db.CaseQuoteCosts.CountAsync(x=>x.QuoteLink.CaseId==created.Id));
             Assert.AreEqual(2,await db.InboxMessages.CountAsync(x=>
                 x.ConsumerService=="operations-pricing-quote" && x.EventName=="pricing.quote.accepted.v1" &&

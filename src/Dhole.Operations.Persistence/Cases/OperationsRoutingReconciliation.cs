@@ -14,11 +14,27 @@ public static class OperationsRoutingReconciliation
 {
     public const string RegionalDirectStageSplit = "REGIONAL_DIRECT_STAGE_SPLIT";
     public const string AuditAction = "operations.routing.reconciled";
+    public const string HistoricalAuditAction = "operations.routing.historical-plan-recorded";
+
+    public static async Task<DynamicRoutingPlan?> ReadHistoricalPlanAsync(OperationsDbContext db, Guid caseId, CancellationToken ct)
+    {
+        var json = await db.CaseAuditEntries.AsNoTracking().Where(e => e.CaseId == caseId && e.ActionCode == HistoricalAuditAction)
+            .OrderByDescending(e => e.OccurredAtUtc).ThenByDescending(e => e.Id)
+            .Select(e => e.AfterJson).FirstOrDefaultAsync(ct);
+        return json is null ? null : JsonSerializer.Deserialize<DynamicRoutingPlan>(json);
+    }
 
     public sealed record Owner(Guid? TeamId, string? Team, string? Department, Guid? OperatorId);
     public sealed record Row(Guid CaseId, string Idtra, long Version, Owner Before, Owner Expected, Owner After,
         string Finding, string Result, string[] Reasons, bool Changed)
     {
+        public string? ApertureType { get; init; }
+        public string? CaseStatus { get; init; }
+        public bool WithQuote { get; init; }
+        public bool HasPlan { get; init; }
+        public RoutingInput? VerifiedItinerary { get; init; }
+        public DynamicRoutingPlan? ProposedPlan { get; init; }
+
         public string? ResolutionAction => Result switch
         {
             "CORRECTO" or "HISTORICO_CONSERVADO" => null,
@@ -33,9 +49,53 @@ public static class OperationsRoutingReconciliation
     public static IQueryable<OperationsCase> Active(OperationsDbContext db) =>
         db.Cases.Where(c => c.Status == "ACTIVE" || c.Status == "OPEN" || c.Status == "APERTURA_VALIDADA");
 
+    public static async Task<Row?> ReconcileHistoricalAsync(OperationsDbContext db, Guid id, bool apply,
+        Func<OperationsCase, CancellationToken, Task<OpeningRoutingPlan>> resolve, CancellationToken ct, long expectedVersion)
+    {
+        await using var transaction = await db.Database.BeginTransactionAsync(
+            apply ? IsolationLevel.ReadCommitted : IsolationLevel.RepeatableRead, ct);
+        if (apply)
+            await OperationsChecklistSynchronizer.LockAsync(db, id, ct);
+        else
+            await db.Database.ExecuteSqlRawAsync("SET TRANSACTION READ ONLY", ct);
+
+        var operation = await db.Cases.SingleOrDefaultAsync(c => c.Id == id && c.Version == expectedVersion &&
+            (c.Status == "COMPLETED" || c.Status == "CANCELLED" || c.Status == "CLOSED"), ct);
+        if (operation is null) return null;
+
+        var owner = new Owner(null, null, null, null);
+        Row Result(string status, string[] reasons, bool changed = false) =>
+            new(id, operation.Idtra, operation.Version, owner, owner, owner,
+                changed ? "RUTA_HISTORICA_INCOMPLETA" : status, status, reasons, changed);
+        var routing = await resolve(operation, ct);
+        var plan = routing.Plan.ForPlanning();
+        if (plan.RequiresReview || plan.OpeningWarnings.Length > 0 || plan.Stages.Length == 0)
+            return Result("REVISION_HISTORICA_PENDIENTE",
+                plan.ReviewReasons.Length + plan.OpeningWarnings.Length == 0
+                    ? ["ROUTING_NO_OPERATIONAL_STAGE"] : [.. plan.ReviewReasons, .. plan.OpeningWarnings]);
+
+        var previous = await ReadHistoricalPlanAsync(db, id, ct);
+        if (previous is null)
+        {
+            var stored = await db.RoutingExecutions.AsNoTracking().Where(r => r.CaseId == id)
+                .Select(r => r.PlanJson).SingleOrDefaultAsync(ct);
+            previous = stored is null ? null : JsonSerializer.Deserialize<DynamicRoutingPlan>(stored);
+        }
+        if (previous is not null && JsonNode.DeepEquals(JsonSerializer.SerializeToNode(previous with { CaseVersion = plan.CaseVersion }),
+                JsonSerializer.SerializeToNode(plan)))
+            return Result("HISTORICO_CONSERVADO", []);
+        if (!apply) return Result("RUTA_HISTORICA_INCOMPLETA", ["HISTORICAL_PLAN_RECOVERY"]);
+
+        // Terminal aggregates retain their original case and execution rows, including the cancellation guard.
+        OperationsAuditWriter.Case(db, id, null, null, HistoricalAuditAction, previous, plan);
+        await db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
+        return Result("HISTORICO_CONSERVADO", [], true);
+    }
+
     public static async Task<Row?> ReconcileAsync(OperationsDbContext db, Guid id, Guid? actor, bool apply,
         Func<OperationsCase, CancellationToken, Task<OpeningRoutingPlan>> resolve,
-        IOperationsAssignmentEligibility eligibility, CancellationToken ct, long? expectedVersion = null, bool destinationOnly = false, bool missingInstancesOnly = false)
+        IOperationsAssignmentEligibility eligibility, CancellationToken ct, long? expectedVersion = null, bool destinationOnly = false, bool missingInstancesOnly = false, bool production = false)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(
             apply ? IsolationLevel.ReadCommitted : IsolationLevel.RepeatableRead, ct);
@@ -73,15 +133,24 @@ public static class OperationsRoutingReconciliation
             .Select(t => t.Name).SingleOrDefaultAsync(ct);
         var before = new Owner(teamId, teamName, stage?.DepartmentCode, operatorId);
         var planned = await resolve(operation, ct);
-        if (operation.Status != "PENDING_VALIDATION" && (missingInstancesOnly || !apply))
-            planned = planned with { Plan = planned.Plan.ForPlanning() };
+        planned = planned with { Plan = planned.Plan.ForPlanning() };
         var proposed = planned.Plan.Stages;
-        var expectedStage = proposed.FirstOrDefault(p => stage is OperationsRoutingExecutionStage active &&
+        var sequential = proposed.Where(p => p.Kind != OperationsDynamicRoutingPlan.Transversal).ToArray();
+        var expectedStage = sequential.FirstOrDefault(p => stage is OperationsRoutingExecutionStage active &&
             p.Id == active.PlanStageId && p.Sequence == active.Sequence) ??
-            proposed.Skip(legacy.Count(s => s.Status == "COMPLETED")).FirstOrDefault() ?? proposed.FirstOrDefault();
+            sequential.Skip(legacy.Count(s => s.Status == "COMPLETED")).FirstOrDefault() ?? sequential.FirstOrDefault();
         var expected = new Owner(expectedStage?.TeamId, expectedStage?.TeamName, expectedStage?.Department, null);
         Row Result(string finding, string result, string[] reasons, bool changed = false, Owner? after = null) =>
-            new(id, operation.Idtra, operation.Version, before, expected, after ?? before, finding, result, reasons, changed);
+            new(id, operation.Idtra, operation.Version, before, expected, after ?? before, finding, result, reasons, changed)
+            {
+                ProposedPlan = production && !apply && operation.Idtra is ("IDTRA13153" or "IDTRA999.12877" or "IDTRA13151")
+                    ? planned.Plan : null
+            };
+
+        if (planned.Commercial is { Incoterm: "CIF" } commercial &&
+            planned.Plan.OpeningWarnings.Contains("SERVICE_LOCATION_UNRESOLVED") &&
+            (commercial.ExternalCifImport || planned.Plan.OpeningWarnings.Contains("ONWARD_SCOPE_UNRESOLVED")))
+            return Result("DATOS_INSUFICIENTES", "DATOS_INSUFICIENTES", ["CONTRACTED_RECEPTION_LOCATION_UNRESOLVED"]);
 
         if (planned.Plan.RequiresReview || expectedStage?.TeamId is null || planned.Commercial is null)
             return Result("DATOS_INSUFICIENTES", "DATOS_INSUFICIENTES",
@@ -167,7 +236,7 @@ public static class OperationsRoutingReconciliation
             saved.All(row => row.Status == "PENDING" && row.AssigneeId == null))
         {
             const string openingFinding = "RUTA_INCOMPLETA";
-            if (!apply) return Result(openingFinding, openingFinding, savedPlan?.ReviewReasons ?? []);
+            if (!apply) return Result(openingFinding, openingFinding, ["OPENING_PLAN_RECOVERY", .. savedPlan?.ReviewReasons ?? []]);
             if (!await OperationsRoutingExecutionStore.TeamsValidAsync(db, operation.CompanyId, planned.Plan.ParticipatingTeamIds, ct))
                 return Result(openingFinding, "REVISION_POR_PROGRESO", ["ROUTING_TEAM_REVIEW_REQUIRED"]);
             operation.Version++;
@@ -240,6 +309,7 @@ public static class OperationsRoutingReconciliation
                 OperationsRoutingExecutionStore.ChecklistMatches(pair.First, pair.Second, planned)));
         var routeMatches = route is not null && structureMatches && legacy.Length == 0 &&
             savedPlan?.Segments.SequenceEqual(planned.Plan.Segments) == true &&
+            savedPlan.OpeningWarnings.SequenceEqual(planned.Plan.OpeningWarnings) &&
             await OperationsRoutingExecutionStore.CurrentAsync(db, operation, route, ct);
         var teamMatches = before.TeamId == expected.TeamId && before.Department == expected.Department &&
             (assignment is null || assignment.TeamId == expected.TeamId) &&
@@ -304,6 +374,7 @@ public static class OperationsRoutingReconciliation
         }
 
         string? error;
+        var adopted = false;
         if (editsOperator)
         {
             var replacement = await OperationsRoutingExecutionStore.AssignOperatorAsync(db, operation, owner!, eligibility, ct);
@@ -338,6 +409,7 @@ public static class OperationsRoutingReconciliation
             await OperationsRoutingExecutionStore.HasProgressAsync(db, id, legacy, ct))
         {
             (owner, error) = await AdoptLegacyAsync(db, operation, planned, route, legacy, stage, actor, eligibility, ct, preserveOwners: adoptLegacy);
+            adopted = error is null;
         }
         else
         {
@@ -352,10 +424,11 @@ public static class OperationsRoutingReconciliation
                 await db.SaveChangesAsync(ct);
             }
             // A changed active step starts at the first stage only if the earlier route never executed.
-            var firstOperator = expectedStage.Id == proposed[0].Id ? preserveOperator : null;
+            var firstOperator = expectedStage.Id == sequential[0].Id ? preserveOperator : null;
             error = await OperationsRoutingExecutionStore.StartOpeningAsync(db, operation, planned, actor, ct,
                 eligibility, reconcile: true, preserveOperator: firstOperator);
-            owner = error is null ? db.Set<OperationsRoutingExecutionStage>().Local.Single(s => s.CaseId == id && s.Status == "READY") : owner;
+            owner = error is null ? db.Set<OperationsRoutingExecutionStage>().Local.Single(s => s.CaseId == id &&
+                s.Kind != OperationsDynamicRoutingPlan.Transversal && s.Status == "READY") : owner;
         }
         if (error is not null) return Result(finding, "REVISION_POR_PROGRESO", [error]);
 
@@ -365,8 +438,8 @@ public static class OperationsRoutingReconciliation
         operation.Version++;
         operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
         OperationsAuditWriter.Case(db, id, owner.Id, actor, AuditAction, before,
-            new { owner = after, finding, operation.Version, source = actor.HasValue ? "AUTHORIZED_RECONCILIATION" : "STAGING_RECONCILIATION" });
-        if (prefixPreserved || editsOperator || (owner is not null && legacyIds.Contains(owner.Id)))
+            new { owner = after, finding, operation.Version, source = production ? "PRODUCTION_RECONCILIATION" : actor.HasValue ? "AUTHORIZED_RECONCILIATION" : "STAGING_RECONCILIATION" });
+        if (prefixPreserved || editsOperator || adopted)
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
                 JsonSerializer.Serialize(new { caseId = id, stageId = owner.Id, version = operation.Version, companyId = operation.CompanyId })));
         await db.SaveChangesAsync(ct);
@@ -401,7 +474,7 @@ public static class OperationsRoutingReconciliation
             var used = row.Id == current.Id || row.Status == "COMPLETED";
             var ownsLeg = legs.Where(l => LegOwner(l) == row.Id || l.DestinationStageId == row.Id).ToArray();
             var matches = proposed.Where(p =>
-                p.Kind is ("TRANSIT" or "REGIONAL") && ownsLeg.Any(l => LegOwner(l) == row.Id && l.Id == p.LegId) ||
+                p.Kind is ("TRANSIT" or "REGIONAL" or OperationsDynamicRoutingPlan.Transversal) && ownsLeg.Any(l => LegOwner(l) == row.Id && l.Id == p.LegId) ||
                 p.Kind is ("HUB" or "DESTINATION") && ownsLeg.Any(l => l.DestinationStageId == row.Id && l.Id == p.LegId) ||
                 p.Kind == "ORIGIN" && row.DepartmentCode == p.Department && ownsLeg.Length == 0 &&
                     (p.LocationId == routing.Commercial!.Pol.Id || directRegional && row.Id == current.Id)
@@ -507,6 +580,19 @@ public static class OperationsRoutingReconciliation
             .Select(p => p.ActualDepartureAtUtc).SingleOrDefaultAsync(ct);
         if (owner.Kind == "ORIGIN" && departure.HasValue)
             await OperationsRoutingExecutionStore.StartTransversalTransitAsync(db, owner, departure.Value, ct);
+        if (owner.Kind == OperationsDynamicRoutingPlan.Transversal)
+        {
+            // Keep the historical tracking row and activate the first local responsibility.
+            var next = await db.RoutingExecutionStages.Where(s => s.CaseId == operation.Id &&
+                s.Kind != OperationsDynamicRoutingPlan.Transversal && s.Status == "PENDING")
+                .OrderBy(s => s.Sequence).FirstOrDefaultAsync(ct);
+            if (next is null) return (null, "ROUTING_NO_OPERATIONAL_STAGE");
+            next.Status = "READY";
+            next.StartedAtUtc = now;
+            next.Version++;
+            next.AssigneeId ??= await OperationsRoutingExecutionStore.AssignOperatorAsync(db, operation, next, eligibility, ct);
+            owner = next;
+        }
         route.State = "ACTIVE"; route.Version++;
         return (owner, null);
     }

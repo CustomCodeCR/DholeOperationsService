@@ -4,6 +4,14 @@ on:
     branches: [develop]
   workflow_dispatch:
     inputs:
+      reconcile_candidate:
+        description: "Deploy and reconcile the 7.48.3 candidate on staging"
+        type: boolean
+        default: false
+      inspect_reconciliation_run:
+        description: "Read the aggregate evidence from a completed 7.48.3 staging run"
+        type: string
+        required: false
       report_recipient:
         description: "Base64 of the public certificate for the existing reconciliation report"
         type: string
@@ -34,7 +42,10 @@ env:
   COMPOSE_PROJECT: dhole-staging
 jobs:
   build:
-    if: github.event_name == 'push' || inputs.report_recipient == ''
+    if: >-
+      github.event_name == 'push' || (inputs.report_recipient == '' && inputs.inspect_reconciliation_run == '' &&
+      (github.ref == 'refs/heads/develop' ||
+      (github.ref == 'refs/heads/fix/operational-routing-13153' && inputs.reconcile_candidate)))
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
@@ -189,6 +200,9 @@ jobs:
         run: |
           [[ -n "${DHOLE_DEPLOY_LEASE_PID:-}" && -f "${DHOLE_DEPLOY_LEASE_READY:-/nonexistent}" ]] && kill -0 "$DHOLE_DEPLOY_LEASE_PID" 2>/dev/null && [[ "$(awk '{print $22}' "/proc/$DHOLE_DEPLOY_LEASE_PID/stat" 2>/dev/null)" == "$DHOLE_DEPLOY_LEASE_START" ]] || { echo "::error::Deployment lease lost; refusing host changes"; exit 1; }
           bash scripts/verify_assignment_recovery.sh before
+      - name: Back up Operations before the route reconciliation
+        timeout-minutes: 10
+        run: bash scripts/reconcile_routing_batches.sh backup
       - name: Deploy Operations
         run: |
           [[ -n "${DHOLE_DEPLOY_LEASE_PID:-}" && -f "${DHOLE_DEPLOY_LEASE_READY:-/nonexistent}" ]] && kill -0 "$DHOLE_DEPLOY_LEASE_PID" 2>/dev/null && [[ "$(awk '{print $22}' "/proc/$DHOLE_DEPLOY_LEASE_PID/stat" 2>/dev/null)" == "$DHOLE_DEPLOY_LEASE_START" ]] || { echo "::error::Deployment lease lost; refusing host changes"; exit 1; }
@@ -295,11 +309,13 @@ jobs:
             dotnet /app/Dhole.Operations.Workers.dll --reconcile-regional-case a502f116-1ecd-4bb1-a54c-a1e2520af2ad IDTRA13121
 
       - name: Diagnose all cases in staging (read only)
+        timeout-minutes: 30
         run: |
           [[ -n "${DHOLE_DEPLOY_LEASE_PID:-}" && -f "${DHOLE_DEPLOY_LEASE_READY:-/nonexistent}" ]] && kill -0 "$DHOLE_DEPLOY_LEASE_PID" 2>/dev/null && [[ "$(awk '{print $22}' "/proc/$DHOLE_DEPLOY_LEASE_PID/stat" 2>/dev/null)" == "$DHOLE_DEPLOY_LEASE_START" ]] || { echo "::error::Deployment lease lost; refusing host changes"; exit 1; }
           bash scripts/reconcile_routing_staging.sh diagnose
 
       - name: Apply only versioned recovery candidates in staging
+        timeout-minutes: 60
         run: |
           [[ -n "${DHOLE_DEPLOY_LEASE_PID:-}" && -f "${DHOLE_DEPLOY_LEASE_READY:-/nonexistent}" ]] && kill -0 "$DHOLE_DEPLOY_LEASE_PID" 2>/dev/null && [[ "$(awk '{print $22}' "/proc/$DHOLE_DEPLOY_LEASE_PID/stat" 2>/dev/null)" == "$DHOLE_DEPLOY_LEASE_START" ]] || { echo "::error::Deployment lease lost; refusing host changes"; exit 1; }
           bash scripts/reconcile_routing_staging.sh apply
@@ -341,7 +357,10 @@ jobs:
           if (( elapsed >= 300 )); then echo "::warning::Deployment SLO exceeded: ${elapsed}s"; fi
 
   export-reconciliation:
-    if: github.repository == 'CustomCodeCR/DholeOperationsService' && github.ref == 'refs/heads/develop' && github.event_name == 'workflow_dispatch' && inputs.report_recipient != ''
+    if: >-
+      github.repository == 'CustomCodeCR/DholeOperationsService' &&
+      (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/fix/operational-routing-13153') &&
+      github.event_name == 'workflow_dispatch' && inputs.report_recipient != ''
     runs-on: dhole-staging
     timeout-minutes: 3
     steps:
@@ -366,3 +385,17 @@ jobs:
           path: ${{ runner.temp }}/routing-reconciliation.cms
           if-no-files-found: error
           retention-days: 3
+
+  inspect-reconciliation:
+    if: >-
+      github.repository == 'CustomCodeCR/DholeOperationsService' && github.ref == 'refs/heads/fix/operational-routing-13153' &&
+      github.event_name == 'workflow_dispatch' && inputs.inspect_reconciliation_run != '' && inputs.report_recipient == ''
+    runs-on: dhole-staging
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+      - name: Inspect checkpoint totals and automatic quote evidence without writes
+        env:
+          SOURCE_RUN: ${{ inputs.inspect_reconciliation_run }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/inspect_routing_batches_staging.sh

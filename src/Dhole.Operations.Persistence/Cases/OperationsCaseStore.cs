@@ -724,7 +724,15 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         var description = CargoDescription(cargo);
         var pickups = QuotePickupPoints(accepted);
         var incoterm = StringProperty(accepted, "incoterm");
-        var requiresPickup = incoterm.Equals("EXW", StringComparison.OrdinalIgnoreCase) || services.Any(item => OperationsOpeningDraftPolicy.IsPickupService(item.Code, item.Name));
+        var incotermName = StringProperty(accepted, "incotermName");
+        if (string.IsNullOrWhiteSpace(incotermName) && !string.IsNullOrWhiteSpace(incoterm) && routeCountries is not null)
+        {
+            var catalog = await routeCountries.ResolveRoutingIncotermsAsync(ct, [accepted.GetRawText()]);
+            incotermName = catalog.GetValueOrDefault(incoterm.Trim()) ?? incotermName;
+        }
+        var requiresPickup = incoterm.Equals("EXW", StringComparison.OrdinalIgnoreCase) ||
+            incotermName.Equals("EXW", StringComparison.OrdinalIgnoreCase) ||
+            services.Any(item => OperationsOpeningDraftPolicy.IsPickupService(item.Code, item.Name));
         var requiresDelivery = services.Any(item => OperationsOpeningDraftPolicy.IsDeliveryService(item.Code, item.Name));
         var deliveries = requiresDelivery ? QuoteDeliveryPoints(accepted) : Array.Empty<OpeningPickupPoint>();
         var opening = new {
@@ -740,8 +748,8 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             shipmentType = execution.Shipment,
             quotedShipmentMode = input.ModalityCode,
             operationDirection = StringProperty(accepted, "operationType").Trim().ToUpperInvariant(),
-            incoterm = StringProperty(accepted, "incoterm"),
-            incotermName = StringProperty(accepted, "incotermName"),
+            incoterm,
+            incotermName,
             provenance = StringProperty(accepted, "operationType"),
             pickupAddress = requiresPickup ? pickups.FirstOrDefault()?.address ?? "" : "",
             pickupLocations = requiresPickup ? pickups : [],
@@ -764,6 +772,9 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             warehouseId = StringProperty(accepted, "warehouseId"),
             carrierRoute = StringProperty(accepted, "carrierRoute"),
             transitTime = StringProperty(accepted, "transitTime"),
+            freeDays = OptionalDecimalProperty(accepted, "freeDays"),
+            validFrom = StringProperty(accepted, "validFrom"),
+            validTo = StringProperty(accepted, "validTo"),
             quoteReferences = StringProperty(accepted, "otherReferences"),
             institutionalExecutive = input.InstitutionalExecutive,
             executiveName = input.InstitutionalExecutive ? input.ExecutiveName : StringProperty(accepted, "commercialExecutiveName"),
@@ -779,15 +790,15 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             pod = execution.Transport == "AIR" ? "" : StringProperty(route, "podName"),
             poe = StringProperty(route, "poeName"),
             cargoDescription = description,
-            volumeCbm = DecimalProperty(cargo, "volumeCbm"),
-            volumeValue = DecimalProperty(cargo, "volumeCbm"),
+            volumeCbm = OptionalDecimalProperty(cargo, "volumeCbm"),
+            volumeValue = OptionalDecimalProperty(cargo, "volumeCbm"),
             volumeUnit = "CBM",
-            quotedWeightKg = DecimalProperty(cargo, "weightKg"),
-            estimatedWeightValue = DecimalProperty(cargo, "weightKg"),
+            quotedWeightKg = OptionalDecimalProperty(cargo, "weightKg"),
+            estimatedWeightValue = OptionalDecimalProperty(cargo, "weightKg"),
             estimatedWeightUnit = "KG",
-            estimatedWeightKg = DecimalProperty(cargo, "weightKg"),
-            packageCount = DecimalProperty(cargo, "packages"),
-            packages = DecimalProperty(cargo, "packages"),
+            estimatedWeightKg = OptionalDecimalProperty(cargo, "weightKg"),
+            packageCount = OptionalDecimalProperty(cargo, "packages"),
+            packages = OptionalDecimalProperty(cargo, "packages"),
             carrierId = StringProperty(providers, "carrierId"),
             carrierReference = StringProperty(providers, "carrierName"),
             agentId = StringProperty(providers, "agentId"),
@@ -797,6 +808,8 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             merchantReference = StringProperty(providers, "merchantName"),
             palletCount = OptionalDecimalProperty(cargo, "pallets"),
             chargeableQuantity = OptionalDecimalProperty(cargo, "chargeableQuantity"),
+            quotedChargeableVolumeCbm = OptionalDecimalProperty(cargo, "chargeableVolumeCbm"),
+            quotedChargeableWeightKg = OptionalDecimalProperty(cargo, "chargeableWeightKg"),
             quotedAirChargeableWeightKg = OptionalDecimalProperty(cargo, "airChargeableWeightKg"),
             services = services.Select(item => new {
                 serviceId = item.Id, serviceCode = item.Code,
