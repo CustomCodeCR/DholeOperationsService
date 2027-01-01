@@ -150,7 +150,7 @@ if [[ "$mode" != apply || "$environment" == staging ]]; then
     if [[ "$environment" == production ]]; then
         if [[ ! -e "$root/itineraries.json" ]]; then
             if [[ -n "${DHOLE_ROUTING_INPUTS_FILE:-}" ]]; then
-                jq -e 'type == "object"' "$DHOLE_ROUTING_INPUTS_FILE" > "$root/itineraries.json.tmp"
+                jq -e 'objects' "$DHOLE_ROUTING_INPUTS_FILE" > "$root/itineraries.json.tmp"
             else
                 printf '{}\n' > "$root/itineraries.json.tmp"
             fi

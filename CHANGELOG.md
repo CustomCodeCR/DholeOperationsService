@@ -1,3 +1,7 @@
+## [1.45.50] - 2026-12-31
+
+- Conserva el objeto de itinerarios verificados al preparar los checkpoints de producción.
+
 ## [1.45.48] - 2026-12-31
 
 - Proyecta el corredor FOB regional verificado con dos HUB, Destino y tránsito transversal cuando la QUO clasifica la operación como tránsito doméstico.
