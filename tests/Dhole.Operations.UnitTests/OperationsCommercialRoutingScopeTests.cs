@@ -78,7 +78,13 @@ public sealed class OperationsCommercialRoutingScopeTests
 
     [TestMethod]
     [DataRow("EXW", "Fcl", "MARITIME", "CN", "CR", OperationsOriginRouting.FclTeam)]
+    [DataRow("FCA", "Fcl", "MARITIME", "CN", "CR", OperationsOriginRouting.FclTeam)]
+    [DataRow("FAS", "Fcl", "MARITIME", "CN", "CR", OperationsOriginRouting.FclTeam)]
     [DataRow("FOB", "Fcl", "MARITIME", "CN", "CR", OperationsOriginRouting.FclTeam)]
+    [DataRow("CIP", "Fcl", "MARITIME", "CN", "CR", OperationsOriginRouting.FclTeam)]
+    [DataRow("DAP", "Fcl", "MARITIME", "CN", "CR", OperationsOriginRouting.FclTeam)]
+    [DataRow("DPU", "Fcl", "MARITIME", "CN", "CR", OperationsOriginRouting.FclTeam)]
+    [DataRow("DDP", "Fcl", "MARITIME", "CN", "CR", OperationsOriginRouting.FclTeam)]
     [DataRow("CPT", "Fcl", "MARITIME", "CR", "CN", OperationsOriginRouting.CostaRicaOriginTeam)]
     [DataRow("CPT", "AirConsol", "AIR", "CR", "HN", OperationsOriginRouting.CostaRicaOriginTeam)]
     [DataRow("CPT", "Ftl", "ROAD", "CR", "HN", OperationsOriginRouting.CentralAmericaTeam)]

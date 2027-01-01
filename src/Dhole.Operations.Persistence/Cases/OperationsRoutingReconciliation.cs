@@ -33,6 +33,7 @@ public static class OperationsRoutingReconciliation
         public bool WithQuote { get; init; }
         public bool HasPlan { get; init; }
         public RoutingInput? VerifiedItinerary { get; init; }
+        public DynamicRoutingPlan? ProposedPlan { get; init; }
 
         public string? ResolutionAction => Result switch
         {
@@ -140,7 +141,14 @@ public static class OperationsRoutingReconciliation
             sequential.Skip(legacy.Count(s => s.Status == "COMPLETED")).FirstOrDefault() ?? sequential.FirstOrDefault();
         var expected = new Owner(expectedStage?.TeamId, expectedStage?.TeamName, expectedStage?.Department, null);
         Row Result(string finding, string result, string[] reasons, bool changed = false, Owner? after = null) =>
-            new(id, operation.Idtra, operation.Version, before, expected, after ?? before, finding, result, reasons, changed);
+            new(id, operation.Idtra, operation.Version, before, expected, after ?? before, finding, result, reasons, changed)
+            {
+                ProposedPlan = production && !apply && operation.Idtra is ("IDTRA13153" or "IDTRA999.12877" or "IDTRA13151")
+                    ? planned.Plan : null
+            };
+
+        if (planned.Commercial?.ExternalCifImport == true && planned.Plan.OpeningWarnings.Contains("SERVICE_LOCATION_UNRESOLVED"))
+            return Result("DATOS_INSUFICIENTES", "DATOS_INSUFICIENTES", ["CONTRACTED_RECEPTION_LOCATION_UNRESOLVED"]);
 
         if (planned.Plan.RequiresReview || expectedStage?.TeamId is null || planned.Commercial is null)
             return Result("DATOS_INSUFICIENTES", "DATOS_INSUFICIENTES",

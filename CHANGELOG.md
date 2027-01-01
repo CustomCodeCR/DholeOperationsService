@@ -1,3 +1,8 @@
+## [1.45.46] - 2026-12-31
+
+- Aísla recepciones CIF con alcance pendiente, conserva el historial y verifica la evidencia de auditoría de expedientes terminales.
+- Incluye los planes candidatos de los expedientes críticos en el diagnóstico productivo cifrado.
+
 ## [1.45.45] - 2026-12-31
 
 - Impide materializar el Destino en el POE cuando existe un POD transfronterizo y falta confirmar el alcance posterior.

@@ -64,7 +64,7 @@ internal static class OperationsRoutingReconciliationJob
                 {
                     var candidate = candidates[i];
                     var itinerary = itineraries.GetValueOrDefault(candidate.Id);
-                    inspected[i] = (await InspectAsync(services, candidate, false, token, destinationOnly, itinerary)) with
+                    inspected[i] = (await InspectAsync(services, candidate, false, token, destinationOnly, itinerary, production)) with
                     {
                         ApertureType = candidate.ApertureType, CaseStatus = candidate.Status,
                         WithQuote = candidate.WithQuote, HasPlan = candidate.HasPlan, VerifiedItinerary = itinerary
@@ -88,12 +88,14 @@ internal static class OperationsRoutingReconciliationJob
         {
             if (row.Finding == "RUTA_HISTORICA_INCOMPLETA")
             {
-                var events = await db.CaseAuditEntries.AsNoTracking().Where(a => a.CaseId == row.CaseId &&
+                var auditEvent = await db.CaseAuditEntries.AsNoTracking().Where(a => a.CaseId == row.CaseId &&
                     a.ActionCode == OperationsRoutingReconciliation.HistoricalAuditAction)
-                    .OrderByDescending(a => a.OccurredAtUtc).ThenByDescending(a => a.Id).Select(a => a.EventId).Take(1).ToArrayAsync(ct);
-                var messages = await db.OutboxMessages.AsNoTracking().Where(m => events.Contains(m.EventId))
+                    .OrderByDescending(a => a.OccurredAtUtc).ThenByDescending(a => a.Id).Select(a => (Guid?)a.EventId).FirstOrDefaultAsync(ct);
+                var historicalPayload = JsonSerializer.Serialize(new { eventId = auditEvent });
+                var messages = await db.OutboxMessages.AsNoTracking()
+                    .Where(m => m.EventName == "audit.event.registered" && EF.Functions.JsonContains(m.PayloadJson, historicalPayload))
                     .Select(m => m.ProcessedAtUtc).ToArrayAsync(ct);
-                evidence.Add(new { row.CaseId, row.Version, audit = events.Length == 1, outboxCount = messages.Length,
+                evidence.Add(new { row.CaseId, row.Version, audit = auditEvent.HasValue, outboxCount = messages.Length,
                     published = messages.Length == 1 && messages[0].HasValue });
                 continue;
             }

@@ -640,6 +640,7 @@ public sealed class OperationsRoutingExecutionPostgresTests
     [DataRow("legacy-progress", "EQUIPO_INCORRECTO", "CORRECTO")]
     [DataRow("legacy-future", "EQUIPO_INCORRECTO", "CORRECTO")]
     [DataRow("draft", "", "")]
+    [DataRow("unverified-reception", "DATOS_INSUFICIENTES", "DATOS_INSUFICIENTES")]
     public async Task ReconciliationChecksOccupiedStagesAndIsIdempotent(string scenario, string finding, string result)
     {
         var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
@@ -672,6 +673,8 @@ public sealed class OperationsRoutingExecutionPostgresTests
         var plan = OperationsDynamicRoutingPlan.Build(operation, scope, legacyProgress ? [leg] : [], locations,
             [origin, transit, panama], [], new HashSet<Guid>(), opening: true);
         Assert.IsFalse(plan.RequiresReview, string.Join(",", plan.ReviewReasons));
+        if (scenario == "unverified-reception")
+            plan = plan with { ReviewReasons = ["SERVICE_LOCATION_UNRESOLVED"] };
         var routing = new OpeningRoutingPlan(plan, scope.Commercial, [], Guid.Empty);
         db.AddRange(operation, transit, origin, panama);
 
@@ -765,6 +768,13 @@ public sealed class OperationsRoutingExecutionPostgresTests
         Assert.IsNotNull(row);
         Assert.AreEqual(finding, row.Finding);
         Assert.AreEqual(result, row.Result);
+        if (scenario == "unverified-reception")
+        {
+            Assert.IsFalse(row.Changed);
+            CollectionAssert.AreEqual(new[] { "CONTRACTED_RECEPTION_LOCATION_UNRESOLVED" }, row.Reasons);
+            Assert.IsFalse(await db.CaseAuditEntries.AnyAsync(a => a.CaseId == operation.Id, ct));
+            return;
+        }
         if (scenario == "progress")
         {
             Assert.IsFalse(row.Changed);

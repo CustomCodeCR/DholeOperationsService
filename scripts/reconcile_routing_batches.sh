@@ -142,7 +142,7 @@ LEFT JOIN LATERAL (
     WHERE a.case_id = c.id AND a.action_code = 'operations.routing.historical-plan-recorded'
     ORDER BY a.occurred_at_utc DESC, a.id DESC LIMIT 1
 ) h ON true
-WHERE regexp_replace(upper(c.idtra), '[^A-Z0-9]', '', 'g') IN ('IDTRA13153','IDTRA99912877');
+WHERE regexp_replace(upper(c.idtra), '[^A-Z0-9]', '', 'g') IN ('IDTRA13153','IDTRA99912877','IDTRA13151');
 SQL
 }
 
