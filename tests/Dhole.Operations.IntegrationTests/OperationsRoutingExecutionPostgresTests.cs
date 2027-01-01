@@ -29,6 +29,58 @@ public sealed class OperationsRoutingExecutionPostgresTests
     }
 
     [TestMethod]
+    [DataRow("COMPLETED")]
+    [DataRow("CLOSED")]
+    [DataRow("CANCELLED")]
+    public async Task ReconcileTerminalCaseKeepsExecutionHistoryAndIsIdempotent(string status)
+    {
+        var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
+        if (string.IsNullOrWhiteSpace(connection)) Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
+        await using var db = new OperationsDbContext(new DbContextOptionsBuilder<OperationsDbContext>().UseNpgsql(connection!).Options);
+        await db.Database.MigrateAsync();
+        var ct = CancellationToken.None;
+        var actor = Guid.NewGuid();
+        var operation = new OperationsCase { CompanyId = Guid.NewGuid(), AccountId = Guid.NewGuid(), ExecutiveUserId = actor,
+            CreatedBy = actor, Idtra = "QA" + Guid.NewGuid().ToString("N")[..24], SeriesCode = "IDTRA",
+            Status = status, ModalityCode = "LCL", OpeningDataJson = """{"booking":"histórico"}""" };
+        var preserved = new OperationsCaseStage { CaseId = operation.Id, DepartmentCode = "COORDINACION_ORIGEN", Status = "COMPLETED" };
+        operation.Status = "ACTIVE";
+        db.AddRange(operation, preserved);
+        await db.SaveChangesAsync(ct);
+        operation.Status = status;
+        await db.SaveChangesAsync(ct);
+        var stage = new DynamicRoutingStage(Guid.NewGuid(), 1, "DESTINATION", Guid.NewGuid(), "San José", "CR",
+            null, "ROAD", "LTL", "COSTA_RICA", Guid.NewGuid(), "Operaciones Costa Rica", "PLANNED",
+            null, null, null, null, null, false, null);
+        Task<OpeningRoutingPlan> Resolve(OperationsCase current, CancellationToken _) =>
+            Task.FromResult(new OpeningRoutingPlan(new(current.Id, current.Version, [stage], [stage.TeamId!.Value], []), null, [], Guid.Empty));
+        var baseline = operation.Version;
+        var diagnosis = await OperationsRoutingReconciliation.ReconcileHistoricalAsync(db, operation.Id, false, Resolve, ct, baseline);
+        Assert.AreEqual("RUTA_HISTORICA_INCOMPLETA", diagnosis?.Result);
+        Assert.IsFalse(await db.RoutingExecutions.AnyAsync(r => r.CaseId == operation.Id, ct));
+
+        var apply = await OperationsRoutingReconciliation.ReconcileHistoricalAsync(db, operation.Id, true, Resolve, ct, baseline);
+        Assert.IsTrue(apply?.Changed);
+        db.ChangeTracker.Clear();
+
+        var persisted = await db.Cases.SingleAsync(c => c.Id == operation.Id, ct);
+        Assert.AreEqual(status, persisted.Status);
+        Assert.AreEqual(baseline, persisted.Version);
+        Assert.AreEqual("histórico", JsonSerializer.Deserialize<JsonElement>(persisted.OpeningDataJson).GetProperty("booking").GetString());
+        Assert.AreEqual("COMPLETED", (await db.CaseStages.SingleAsync(s => s.Id == preserved.Id, ct)).Status);
+        Assert.IsFalse(await db.RoutingExecutionStages.AnyAsync(s => s.CaseId == operation.Id, ct));
+        Assert.IsFalse(await db.RoutingExecutions.AnyAsync(r => r.CaseId == operation.Id, ct));
+        Assert.AreEqual(stage, (await OperationsRoutingReconciliation.ReadHistoricalPlanAsync(db, operation.Id, ct))!.Stages.Single());
+
+        var replay = await OperationsRoutingReconciliation.ReconcileHistoricalAsync(db, operation.Id, true, Resolve, ct, persisted.Version);
+        Assert.AreEqual("HISTORICO_CONSERVADO", replay?.Result);
+        Assert.IsFalse(replay!.Changed);
+        Assert.IsNull(await OperationsRoutingReconciliation.ReconcileHistoricalAsync(db, operation.Id, true, Resolve, ct, baseline + 1));
+        Assert.AreEqual(1, await db.CaseAuditEntries.CountAsync(a => a.CaseId == operation.Id &&
+            a.ActionCode == OperationsRoutingReconciliation.HistoricalAuditAction, ct));
+    }
+
+    [TestMethod]
     [DataRow("EXW", "GT", "Ciudad de Guatemala", "REGIONAL")]
     [DataRow("DAP", "HN", "San Pedro Sula", "REGIONAL")]
     [DataRow("DAP", "HN", "San Pedro Sula", "ORIGIN")]
@@ -312,7 +364,8 @@ public sealed class OperationsRoutingExecutionPostgresTests
         Assert.AreEqual(HttpStatusCode.OK, saved.StatusCode, await saved.Content.ReadAsStringAsync(ct));
         var receipt = await saved.Content.ReadFromJsonAsync<JsonElement>(ct);
         Assert.AreEqual(12, receipt.GetProperty("version").GetInt64());
-        CollectionAssert.AreEquivalent(departed ? new[] { "SERVICE_LOCATION_UNRESOLVED" } : plan.OpeningWarnings,
+        CollectionAssert.AreEquivalent(departed ? new[] { "SERVICE_LOCATION_UNRESOLVED" } :
+            new[] { "SERVICE_LOCATION_UNRESOLVED", "ONWARD_PHYSICAL_ROUTE_REQUIRED" },
             receipt.GetProperty("warnings").Deserialize<string[]>()!);
         using var stale = await Save(11);
         Assert.AreEqual(HttpStatusCode.Conflict, stale.StatusCode);
@@ -325,7 +378,7 @@ public sealed class OperationsRoutingExecutionPostgresTests
         Assert.AreEqual(quote, persisted.SourceQuoteId);
         Assert.IsTrue(await db.CaseQuoteLinks.AnyAsync(q => q.CaseId == operation.Id && q.QuoteOptionId == option && q.IsPrimary, ct));
         var rows = await db.RoutingExecutionStages.Where(s => s.CaseId == operation.Id && s.Status != "SUPERSEDED").OrderBy(s => s.Sequence).ToArrayAsync(ct);
-        CollectionAssert.AreEqual(departed ? new[] { originTeam.Id, panama.Id, regional.Id, regional.Id, transit.Id } : new[] { originTeam.Id, panama.Id, destination.Id, transit.Id }, rows.Select(s => s.TeamId!.Value).ToArray());
+        CollectionAssert.AreEqual(departed ? new[] { originTeam.Id, panama.Id, regional.Id, regional.Id, transit.Id } : new[] { originTeam.Id, panama.Id, regional.Id, transit.Id }, rows.Select(s => s.TeamId!.Value).ToArray());
         CollectionAssert.AreEqual(departed ? new[] { "ORIGIN", "HUB", "HUB", "DESTINATION", "TRANSVERSAL" } : new[] { "ORIGIN", "HUB", "DESTINATION", "TRANSVERSAL" }, rows.Select(s => s.Kind).ToArray());
         Assert.AreEqual(stage.Id, rows[0].Id);
         Assert.AreEqual(actor, rows[0].AssigneeId);
@@ -339,8 +392,9 @@ public sealed class OperationsRoutingExecutionPostgresTests
         var persistedPlan = JsonSerializer.Deserialize<DynamicRoutingPlan>(persistedRoute.PlanJson)!;
         Assert.AreEqual(shanghai.Id, persistedPlan.Stages[0].LocationId);
         Assert.AreEqual(shanghai.Id, persistedPlan.Segments[0].FromLocationId);
-        Assert.AreEqual(honduras.Id, persistedPlan.Segments[^1].ToLocationId);
-        Assert.AreEqual(!departed, persistedPlan.Segments[^1].Provisional);
+        Assert.AreEqual(honduras.Id, persistedPlan.Stages.Single(s => s.Kind == "DESTINATION").LocationId);
+        Assert.AreEqual(departed ? honduras.Id : balboa.Id, persistedPlan.Segments[^1].ToLocationId);
+        Assert.IsFalse(persistedPlan.Segments[^1].Provisional);
         if (departed)
         {
             Assert.HasCount(3, persistedPlan.Segments);
@@ -586,6 +640,8 @@ public sealed class OperationsRoutingExecutionPostgresTests
     [DataRow("legacy-progress", "EQUIPO_INCORRECTO", "CORRECTO")]
     [DataRow("legacy-future", "EQUIPO_INCORRECTO", "CORRECTO")]
     [DataRow("draft", "", "")]
+    [DataRow("unverified-reception", "DATOS_INSUFICIENTES", "DATOS_INSUFICIENTES")]
+    [DataRow("unverified-reception-with-origin", "DATOS_INSUFICIENTES", "DATOS_INSUFICIENTES")]
     public async Task ReconciliationChecksOccupiedStagesAndIsIdempotent(string scenario, string finding, string result)
     {
         var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
@@ -617,6 +673,13 @@ public sealed class OperationsRoutingExecutionPostgresTests
         var plan = OperationsDynamicRoutingPlan.Build(operation, scope, legacyProgress ? [leg] : [], locations,
             [origin, transit, panama], [], new HashSet<Guid>(), opening: true);
         Assert.IsFalse(plan.RequiresReview, string.Join(",", plan.ReviewReasons));
+        if (scenario == "unverified-reception")
+            plan = plan with { ReviewReasons = ["SERVICE_LOCATION_UNRESOLVED"] };
+        if (scenario == "unverified-reception-with-origin")
+        {
+            plan = plan with { ReviewReasons = ["SERVICE_LOCATION_UNRESOLVED", "ONWARD_SCOPE_UNRESOLVED"] };
+            scope = scope with { Commercial = scope.Commercial! with { Origin = true } };
+        }
         var routing = new OpeningRoutingPlan(plan, scope.Commercial, [], Guid.Empty);
         db.AddRange(operation, transit, origin, panama);
 
@@ -710,6 +773,13 @@ public sealed class OperationsRoutingExecutionPostgresTests
         Assert.IsNotNull(row);
         Assert.AreEqual(finding, row.Finding);
         Assert.AreEqual(result, row.Result);
+        if (scenario is "unverified-reception" or "unverified-reception-with-origin")
+        {
+            Assert.IsFalse(row.Changed);
+            CollectionAssert.AreEqual(new[] { "CONTRACTED_RECEPTION_LOCATION_UNRESOLVED" }, row.Reasons);
+            Assert.IsFalse(await db.CaseAuditEntries.AnyAsync(a => a.CaseId == operation.Id, ct));
+            return;
+        }
         if (scenario == "progress")
         {
             Assert.IsFalse(row.Changed);

@@ -2,6 +2,9 @@
 set -euo pipefail
 mode="${1:?diagnose or apply}"
 [[ "$mode" == diagnose || "$mode" == apply ]]
+if [[ "$(jq -r .releaseId version.json)" == DH-20261231-OPERATIONAL-ROUTING-7483 ]]; then
+  exec bash scripts/reconcile_routing_batches.sh "$mode"
+fi
 [[ "${GITHUB_REF:-}" == refs/heads/develop && "${COMPOSE_PROJECT:-}" == dhole-staging && "${DHOLE_NETWORK:-}" == dhole-staging ]]
 [[ "${DHOLE_ENV_FILE##*/}" == .env.staging && -r "$DHOLE_ENV_FILE" ]]
 [[ "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ ]]

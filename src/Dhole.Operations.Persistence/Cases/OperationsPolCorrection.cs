@@ -12,6 +12,8 @@ namespace Dhole.Operations.Persistence.Cases;
 /// Caller must authorize the correction and verify the new catalog identity.</summary>
 public static class OperationsPolCorrection
 {
+    internal const string AuditAction = "operations.origin.pol.corrected";
+
     public static async Task<string?> ApplyAsync(OperationsDbContext db, OperationsCase operation, OperationsCaseStage origin,
         Guid actor, Guid polId, string code, string label, string country, string terminal, string reason, CancellationToken ct)
     {
@@ -65,7 +67,7 @@ public static class OperationsPolCorrection
             first.FromLocationId = polId; first.FromLabel = label.Trim(); first.Version++;
         }
         operation.Version++; operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
-        OperationsAuditWriter.Case(db, operation.Id, origin.Id, actor, "operations.origin.pol.corrected", before,
+        OperationsAuditWriter.Case(db, operation.Id, origin.Id, actor, AuditAction, before,
             new { id = polId, label = label.Trim(), code = code.Trim(), country, reason = reason.Trim(), legId = first?.Id,
                 actualDepartureAtUtc = first?.ActualDepartureAtUtc, actualArrivalAtUtc = first?.ActualArrivalAtUtc, operation.Version });
         db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",

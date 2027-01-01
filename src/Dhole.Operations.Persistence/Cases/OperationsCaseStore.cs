@@ -724,7 +724,15 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         var description = CargoDescription(cargo);
         var pickups = QuotePickupPoints(accepted);
         var incoterm = StringProperty(accepted, "incoterm");
-        var requiresPickup = incoterm.Equals("EXW", StringComparison.OrdinalIgnoreCase) || services.Any(item => OperationsOpeningDraftPolicy.IsPickupService(item.Code, item.Name));
+        var incotermName = StringProperty(accepted, "incotermName");
+        if (string.IsNullOrWhiteSpace(incotermName) && !string.IsNullOrWhiteSpace(incoterm) && routeCountries is not null)
+        {
+            var catalog = await routeCountries.ResolveRoutingIncotermsAsync(ct, [accepted.GetRawText()]);
+            incotermName = catalog.GetValueOrDefault(incoterm.Trim()) ?? incotermName;
+        }
+        var requiresPickup = incoterm.Equals("EXW", StringComparison.OrdinalIgnoreCase) ||
+            incotermName.Equals("EXW", StringComparison.OrdinalIgnoreCase) ||
+            services.Any(item => OperationsOpeningDraftPolicy.IsPickupService(item.Code, item.Name));
         var requiresDelivery = services.Any(item => OperationsOpeningDraftPolicy.IsDeliveryService(item.Code, item.Name));
         var deliveries = requiresDelivery ? QuoteDeliveryPoints(accepted) : Array.Empty<OpeningPickupPoint>();
         var opening = new {
@@ -740,8 +748,8 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             shipmentType = execution.Shipment,
             quotedShipmentMode = input.ModalityCode,
             operationDirection = StringProperty(accepted, "operationType").Trim().ToUpperInvariant(),
-            incoterm = StringProperty(accepted, "incoterm"),
-            incotermName = StringProperty(accepted, "incotermName"),
+            incoterm,
+            incotermName,
             provenance = StringProperty(accepted, "operationType"),
             pickupAddress = requiresPickup ? pickups.FirstOrDefault()?.address ?? "" : "",
             pickupLocations = requiresPickup ? pickups : [],

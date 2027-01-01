@@ -49,6 +49,18 @@ public sealed class OperationsCommercialRoutingScopeTests
     }
 
     [TestMethod]
+    public void LocalDestinationScopeUsesPodWithoutRequiringAnInlandLeg()
+    {
+        var quote = Quote("CIF", "Fcl", "MARITIME", Point("CN"), Point("CR"), Point("CR"));
+
+        var result = OperationsCommercialRoutingScope.Resolve(quote);
+
+        Assert.IsFalse(result.RequiresReview);
+        Assert.AreEqual(quote.Pod!.Id, result.OperationalEnd!.Id);
+        Assert.AreEqual(quote.Poe.Id, result.Applicable.Single(stage => stage.Kind == "TRANSIT").End.Id);
+    }
+
+    [TestMethod]
     [DataRow("CIF")]
     [DataRow("CFR")]
     public void ExternalFreightWithContractedOnwardTracksTransitAndUsesHub(string term)
@@ -66,7 +78,13 @@ public sealed class OperationsCommercialRoutingScopeTests
 
     [TestMethod]
     [DataRow("EXW", "Fcl", "MARITIME", "CN", "CR", OperationsOriginRouting.FclTeam)]
+    [DataRow("FCA", "Fcl", "MARITIME", "CN", "CR", OperationsOriginRouting.FclTeam)]
+    [DataRow("FAS", "Fcl", "MARITIME", "CN", "CR", OperationsOriginRouting.FclTeam)]
     [DataRow("FOB", "Fcl", "MARITIME", "CN", "CR", OperationsOriginRouting.FclTeam)]
+    [DataRow("CIP", "Fcl", "MARITIME", "CN", "CR", OperationsOriginRouting.FclTeam)]
+    [DataRow("DAP", "Fcl", "MARITIME", "CN", "CR", OperationsOriginRouting.FclTeam)]
+    [DataRow("DPU", "Fcl", "MARITIME", "CN", "CR", OperationsOriginRouting.FclTeam)]
+    [DataRow("DDP", "Fcl", "MARITIME", "CN", "CR", OperationsOriginRouting.FclTeam)]
     [DataRow("CPT", "Fcl", "MARITIME", "CR", "CN", OperationsOriginRouting.CostaRicaOriginTeam)]
     [DataRow("CPT", "AirConsol", "AIR", "CR", "HN", OperationsOriginRouting.CostaRicaOriginTeam)]
     [DataRow("CPT", "Ftl", "ROAD", "CR", "HN", OperationsOriginRouting.CentralAmericaTeam)]

@@ -3,7 +3,10 @@ using Dhole.Operations.Application.DependencyInjection;
 using Dhole.Operations.Persistence.DependencyInjection;
 using Dhole.Operations.Workers.Services;
 
-var reconcileRouting = args is ["--reconcile-routing-staging", "diagnose" or "apply"];
+var productionRouting = args is ["--reconcile-routing-production", "diagnose" or "apply"];
+var reconcileRouting = productionRouting || args is ["--reconcile-routing-staging", "diagnose" or "apply"];
+if (!reconcileRouting && args.FirstOrDefault() is ("--reconcile-routing-production" or "--reconcile-routing-staging"))
+    throw new ArgumentException("Expected diagnose or apply for routing reconciliation.");
 var reconcileRegionalCase = args is ["--reconcile-regional-case", _, _];
 var recoverRoadOwnership = args is ["--recover-road-ownership"] or ["--recover-road-ownership", _, _];
 var recoverWeights = args is ["--recover-equipment-review-staging", _, _];
@@ -35,13 +38,15 @@ if (recoverRoadOwnership)
 }
 if (reconcileRouting)
 {
-    if (Environment.GetEnvironmentVariable("DHOLE_ROUTING_RECONCILIATION_STAGING") != "1" ||
-        !builder.Configuration.GetValue<bool>("OperationsRoutingExecution:Enabled"))
-        throw new InvalidOperationException("The staging reconciliation invocation is invalid.");
+    var apply = args[1] == "apply";
+    var flag = productionRouting ? "DHOLE_ROUTING_RECONCILIATION_PRODUCTION" : "DHOLE_ROUTING_RECONCILIATION_STAGING";
+    if (Environment.GetEnvironmentVariable(flag) != "1" ||
+        ((!productionRouting || apply) && !builder.Configuration.GetValue<bool>("OperationsRoutingExecution:Enabled")))
+        throw new InvalidOperationException("The routing reconciliation invocation is invalid.");
     builder.Logging.ClearProviders();
     using var host = builder.Build();
     using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(12));
-    await OperationsRoutingReconciliationJob.RunAsync(host.Services, args[1] == "apply", timeout.Token);
+    await OperationsRoutingReconciliationJob.RunAsync(host.Services, apply, timeout.Token, productionRouting);
     return;
 }
 if (reconcileRegionalCase)
