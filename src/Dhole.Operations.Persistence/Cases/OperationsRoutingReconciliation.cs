@@ -147,7 +147,9 @@ public static class OperationsRoutingReconciliation
                     ? planned.Plan : null
             };
 
-        if (planned.Commercial?.ExternalCifImport == true && planned.Plan.OpeningWarnings.Contains("SERVICE_LOCATION_UNRESOLVED"))
+        if (planned.Commercial is { Incoterm: "CIF" } commercial &&
+            planned.Plan.OpeningWarnings.Contains("SERVICE_LOCATION_UNRESOLVED") &&
+            (commercial.ExternalCifImport || planned.Plan.OpeningWarnings.Contains("ONWARD_SCOPE_UNRESOLVED")))
             return Result("DATOS_INSUFICIENTES", "DATOS_INSUFICIENTES", ["CONTRACTED_RECEPTION_LOCATION_UNRESOLVED"]);
 
         if (planned.Plan.RequiresReview || expectedStage?.TeamId is null || planned.Commercial is null)

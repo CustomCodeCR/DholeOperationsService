@@ -1,3 +1,7 @@
+## [1.45.47] - 2026-12-31
+
+- Aísla rutas CIF con recepción y continuidad sin confirmar aunque un servicio operativo haya inferido Origen.
+
 ## [1.45.46] - 2026-12-31
 
 - Aísla recepciones CIF con alcance pendiente, conserva el historial y verifica la evidencia de auditoría de expedientes terminales.
