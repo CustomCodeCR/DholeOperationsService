@@ -32,6 +32,7 @@ public static class OperationsRoutingReconciliation
         public string? CaseStatus { get; init; }
         public bool WithQuote { get; init; }
         public bool HasPlan { get; init; }
+        public RoutingInput? VerifiedItinerary { get; init; }
 
         public string? ResolutionAction => Result switch
         {
@@ -93,7 +94,7 @@ public static class OperationsRoutingReconciliation
 
     public static async Task<Row?> ReconcileAsync(OperationsDbContext db, Guid id, Guid? actor, bool apply,
         Func<OperationsCase, CancellationToken, Task<OpeningRoutingPlan>> resolve,
-        IOperationsAssignmentEligibility eligibility, CancellationToken ct, long? expectedVersion = null, bool destinationOnly = false, bool missingInstancesOnly = false)
+        IOperationsAssignmentEligibility eligibility, CancellationToken ct, long? expectedVersion = null, bool destinationOnly = false, bool missingInstancesOnly = false, bool production = false)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(
             apply ? IsolationLevel.ReadCommitted : IsolationLevel.RepeatableRead, ct);
@@ -427,7 +428,7 @@ public static class OperationsRoutingReconciliation
         operation.Version++;
         operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
         OperationsAuditWriter.Case(db, id, owner.Id, actor, AuditAction, before,
-            new { owner = after, finding, operation.Version, source = actor.HasValue ? "AUTHORIZED_RECONCILIATION" : "STAGING_RECONCILIATION" });
+            new { owner = after, finding, operation.Version, source = production ? "PRODUCTION_RECONCILIATION" : actor.HasValue ? "AUTHORIZED_RECONCILIATION" : "STAGING_RECONCILIATION" });
         if (prefixPreserved || editsOperator || adopted)
             db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
                 JsonSerializer.Serialize(new { caseId = id, stageId = owner.Id, version = operation.Version, companyId = operation.CompanyId })));

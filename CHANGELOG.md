@@ -1,5 +1,7 @@
 ## [1.45.45] - 2026-12-31
 
+- Impide materializar el Destino en el POE cuando existe un POD transfronterizo y falta confirmar el alcance posterior.
+- Prepara la reconciliación productiva explícita, por lotes y con respaldo y diagnóstico comprobados.
 - Genera HUB, Destino y seguimiento transversal para el corredor FOB/LCL desde la apertura, incluso con flete contratado.
 - Conserva las etapas de ubicación conocida mientras se verifica el itinerario y procesa la reconciliación por lotes.
 

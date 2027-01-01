@@ -336,7 +336,7 @@ public static class OperationsDynamicRoutingPlan
         var persistedHubDestination = verifiedStandardHub && onward &&
             legs.LastOrDefault() is { DestinationKind: "FINAL", DestinationStageId: not null };
         if ((regionalDirect || scope.Destination || localFclArrival || trackedHub || operationalHub || configuredHubRoute || persistedLocalDestination || persistedHubDestination || panamaDirect && scope.TracksTransit) &&
-            !regionalOwnsFinal)
+            !regionalOwnsFinal && (scope.Pod is null || poe.CountryCode == pod.CountryCode || onward))
         {
             var last = awaitsOnwardItinerary ? null : legs.LastOrDefault();
             var transport = last?.TransportCode ?? scope.TransportType;

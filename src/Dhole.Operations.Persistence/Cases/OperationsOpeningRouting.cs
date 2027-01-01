@@ -101,13 +101,14 @@ public static class OperationsOpeningRouting
         }
         var registeredLegs = visibleItinerary ?? await db.ItineraryLegs.AsNoTracking()
             .Where(l => l.CaseId == operation.Id && l.Status != "CANCELLED").OrderBy(l => l.Sequence).ToArrayAsync(ct);
-        var input = proposed;
-        if (input is null && !draft)
+        DynamicRoutingPlan? prior = null;
+        if (!draft)
         {
             var saved = await db.RoutingExecutions.AsNoTracking().Where(r => r.CaseId == operation.Id)
                 .Select(r => r.PlanJson).SingleOrDefaultAsync(ct);
-            input = saved is null ? null : JsonSerializer.Deserialize<DynamicRoutingPlan>(saved)?.Input;
+            if (saved is not null) prior = JsonSerializer.Deserialize<DynamicRoutingPlan>(saved);
         }
+        var input = proposed ?? prior?.Input;
         if (previousOpening is not null && input is not null)
         {
             var before = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(previousOpening));
@@ -240,6 +241,23 @@ public static class OperationsOpeningRouting
         var plan = OperationsDynamicRoutingPlan.Build(operation, OperationsCommercialRoutingScope.Resolve(scope),
             legs, locations, teams, rules, rows.Select(s => s.Id).ToHashSet(), shipments,
             input?.EntryHubServiceLineId, opening: true) with { Input = input };
+        // An attested POL correction changes the location while retaining the operational stage and its evidence.
+        if (prior?.Stages.FirstOrDefault(s => s.Kind == "ORIGIN") is { LocationRole: "POL" } existingOrigin &&
+            plan.Stages.FirstOrDefault(s => s.Kind == "ORIGIN") is { LocationRole: "POL" } plannedOrigin &&
+            existingOrigin.LocationId == plannedOrigin.LocationId && existingOrigin.Id != plannedOrigin.Id)
+        {
+            var correction = JsonSerializer.Serialize(new { id = scope.Pol.Id });
+            if (await db.RoutingExecutionStages.AnyAsync(stage => stage.CaseId == operation.Id &&
+                stage.PlanStageId == existingOrigin.Id && (stage.Status == "READY" || stage.Status == "IN_PROGRESS" || stage.Status == "COMPLETED") &&
+                db.CaseAuditEntries.Any(a => a.CaseId == operation.Id && a.CaseStageId == stage.Id &&
+                    a.ActionCode == OperationsPolCorrection.AuditAction && a.AfterJson != null &&
+                    EF.Functions.JsonContains(a.AfterJson, correction)), ct))
+            {
+                plan = plan with { Stages = plan.Stages.Select(stage => stage.Id == plannedOrigin.Id
+                    ? stage with { Id = existingOrigin.Id }
+                    : stage.PreviousStageId == plannedOrigin.Id ? stage with { PreviousStageId = existingOrigin.Id } : stage).ToArray() };
+            }
+        }
         return new(plan, scope, services, snapshot?.Id ?? Guid.Empty);
     }
 

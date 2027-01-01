@@ -17,7 +17,7 @@ internal static class OperationsRoutingReconciliationJob
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     internal sealed record Candidate(Guid Id, string Idtra, string Status, long Version, string? ApertureType = null, bool WithQuote = false, bool HasPlan = false);
 
-    internal static async Task RunAsync(IServiceProvider services, bool apply, CancellationToken ct)
+    internal static async Task RunAsync(IServiceProvider services, bool apply, CancellationToken ct, bool production)
     {
         using var scope = services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<OperationsDbContext>();
@@ -26,11 +26,14 @@ internal static class OperationsRoutingReconciliationJob
         var batched = Environment.GetEnvironmentVariable("DHOLE_ROUTING_BATCHED") == "1";
         var after = Environment.GetEnvironmentVariable("DHOLE_ROUTING_AFTER_CASE");
         Guid? cursor = string.IsNullOrEmpty(after) ? null : Guid.Parse(after);
-        Row[]? baseline = null;
+        Dictionary<Guid, RoutingInput> itineraries = production && !apply
+            ? await JsonSerializer.DeserializeAsync<Dictionary<Guid, RoutingInput>>(Console.OpenStandardInput(), Json, ct)
+                ?? throw new InvalidOperationException("Expected verified itineraries or an empty object.")
+            : [];
         Row[] applied = [];
         if (apply)
         {
-            baseline = await JsonSerializer.DeserializeAsync<Row[]>(Console.OpenStandardInput(), Json, ct)
+            var baseline = await JsonSerializer.DeserializeAsync<Row[]>(Console.OpenStandardInput(), Json, ct)
                 ?? throw new InvalidOperationException("A read-only diagnosis is required.");
             if ((!batched && baseline.Length == 0) || (batched && baseline.Length > 200) || baseline.Any(row => row.Changed) ||
                 baseline.Select(row => row.CaseId).Distinct().Count() != baseline.Length)
@@ -39,8 +42,9 @@ internal static class OperationsRoutingReconciliationJob
             foreach (var row in baseline.Where(row => regionalOnly
                 ? row.Reasons.Contains(OperationsRoutingReconciliation.RegionalDirectStageSplit)
                 : row.Reasons.Contains("MISSING_DESTINATION_SUFFIX") || !destinationOnly && row.Reasons.Any(reason =>
-                    reason is "RECONCILIATION_REQUIRED" or "MISSING_PLANNED_INSTANCES" or "OPENING_PLAN_RECOVERY" or "HISTORICAL_PLAN_RECOVERY")))
-                changes.Add(await InspectAsync(services, new(row.CaseId, row.Idtra, row.CaseStatus ?? "ACTIVE", row.Version), true, ct, destinationOnly));
+                    reason is "RECONCILIATION_REQUIRED" or "MISSING_PLANNED_INSTANCES" or "OPENING_PLAN_RECOVERY" or "HISTORICAL_PLAN_RECOVERY" or OperationsRoutingReconciliation.RegionalDirectStageSplit)))
+                changes.Add(await InspectAsync(services, new(row.CaseId, row.Idtra, row.CaseStatus ?? "ACTIVE", row.Version),
+                    true, ct, destinationOnly, production ? row.VerifiedItinerary : null, production));
             applied = changes.ToArray();
         }
 
@@ -59,10 +63,11 @@ internal static class OperationsRoutingReconciliationJob
                 new ParallelOptions { MaxDegreeOfParallelism = batched ? 4 : 1, CancellationToken = ct }, async (i, token) =>
                 {
                     var candidate = candidates[i];
-                    inspected[i] = (await InspectAsync(services, candidate, false, token, destinationOnly)) with
+                    var itinerary = itineraries.GetValueOrDefault(candidate.Id);
+                    inspected[i] = (await InspectAsync(services, candidate, false, token, destinationOnly, itinerary)) with
                     {
                         ApertureType = candidate.ApertureType, CaseStatus = candidate.Status,
-                        WithQuote = candidate.WithQuote, HasPlan = candidate.HasPlan
+                        WithQuote = candidate.WithQuote, HasPlan = candidate.HasPlan, VerifiedItinerary = itinerary
                     };
                 });
             diagnosis.AddRange(inspected);
@@ -145,7 +150,7 @@ internal static class OperationsRoutingReconciliationJob
             result.Version, result.Changed }, Json));
     }
 
-    private static async Task<Row> InspectAsync(IServiceProvider services, Candidate candidate, bool apply, CancellationToken ct, bool destinationOnly)
+    private static async Task<Row> InspectAsync(IServiceProvider services, Candidate candidate, bool apply, CancellationToken ct, bool destinationOnly, RoutingInput? itinerary = null, bool production = false)
     {
         var empty = new OperationsRoutingReconciliation.Owner(null, null, null, null);
         Row Pending(string result, params string[] reasons) =>
@@ -165,13 +170,16 @@ internal static class OperationsRoutingReconciliationJob
         var incoterms = scope.ServiceProvider.GetRequiredService<OperationsIncotermCatalog>();
         Task<OpeningRoutingPlan> Resolve(OperationsCase operation, CancellationToken token) =>
             OperationsOpeningRouting.ResolveAsync(db, operation, resolver.ResolveRoutingLocationsAsync,
-                token, historical: true, resolveIncoterms: incoterms.ResolveRoutingAsync);
+                token, historical: true, resolveIncoterms: incoterms.ResolveRoutingAsync, proposed: itinerary);
+
+        if (itinerary is not null && (itinerary.Legs is not { Length: > 0 and <= 100 } || itinerary.Legs.Any(leg => leg is null)))
+            return Pending("DATOS_INSUFICIENTES", "INVALID_VERIFIED_ITINERARY");
 
         try
         {
             if (candidate.Status is "ACTIVE" or "OPEN" or "APERTURA_VALIDADA")
                 return await OperationsRoutingReconciliation.ReconcileAsync(db, candidate.Id, null, apply, Resolve,
-                    scope.ServiceProvider.GetRequiredService<IOperationsAssignmentEligibility>(), ct, candidate.Version, destinationOnly)
+                    scope.ServiceProvider.GetRequiredService<IOperationsAssignmentEligibility>(), ct, candidate.Version, destinationOnly, production: production)
                     ?? Pending("REVISION_POR_PROGRESO", "CONCURRENT_CASE_UPDATE");
 
             if (candidate.Status == "PENDING_VALIDATION" && !destinationOnly)
@@ -183,7 +191,7 @@ internal static class OperationsRoutingReconciliationJob
                 if (prerequisites.Count > 0) return Pending("DATOS_INSUFICIENTES", prerequisites.ToArray());
                 return await OperationsRoutingReconciliation.ReconcileAsync(db, candidate.Id, null, apply, Resolve,
                     scope.ServiceProvider.GetRequiredService<IOperationsAssignmentEligibility>(), ct, candidate.Version,
-                    missingInstancesOnly: true) ?? Pending("REVISION_POR_PROGRESO", "CONCURRENT_CASE_UPDATE");
+                    missingInstancesOnly: true, production: production) ?? Pending("REVISION_POR_PROGRESO", "CONCURRENT_CASE_UPDATE");
             }
 
             if (candidate.Status is "COMPLETED" or "CANCELLED" or "CLOSED")

@@ -3,32 +3,66 @@ set -euo pipefail
 umask 077
 
 mode="${1:?backup, diagnose or apply}"
-[[ "$(jq -r .releaseId version.json)" == DH-20261231-OPERATIONAL-ROUTING-7483 ]] || exit 0
-[[ "${GITHUB_REPOSITORY:-}" == CustomCodeCR/DholeOperationsService ]]
-[[ "${COMPOSE_PROJECT:-}" == dhole-staging && "${DHOLE_NETWORK:-}" == dhole-staging ]]
-[[ "${GITHUB_REF:-}" == refs/heads/develop ||
-    ( "${GITHUB_EVENT_NAME:-}" == workflow_dispatch && "${GITHUB_REF:-}" == refs/heads/fix/operational-routing-13153 ) ]]
-[[ "${DHOLE_ENV_FILE##*/}" == .env.staging && -r "$DHOLE_ENV_FILE" ]]
-[[ "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ && "${GITHUB_RUN_ID:-}" =~ ^[0-9]+$ ]]
-
+environment="${2:-staging}"
+[[ "$mode" == backup || "$mode" == diagnose || "$mode" == apply ]]
 report_directory="${XDG_STATE_HOME:-$HOME/.local/state}/dhole-operations-routing"
-root="$report_directory/$GITHUB_SHA-$GITHUB_RUN_ID"
+if [[ "$environment" == production ]]; then
+    [[ "${DHOLE_ROUTING_WORKER_SHA:-}" =~ ^[0-9a-f]{40}$ && "${DHOLE_ROUTING_RUN:-}" =~ ^[0-9]{8}-[0-9]{6}$ ]]
+    [[ "$(git rev-parse HEAD)" == "$DHOLE_ROUTING_WORKER_SHA" ]]
+    [[ "$mode" != apply || "${DHOLE_ROUTING_APPROVED_RUN:-}" == "$DHOLE_ROUTING_RUN" ]]
+    sha="$DHOLE_ROUTING_WORKER_SHA"
+    run="$DHOLE_ROUTING_RUN"
+    report_directory="$report_directory/production"
+    worker_project=dhole
+    worker_tag="latest-${sha::12}"
+    pg=(postgres)
+    lock_dir="$HOME/.local/state/dhole-deploy-locks"
+    mkdir -m 700 -p -- "$lock_dir"
+    exec 8>"$lock_dir/host-infrastructure.lock"
+    flock -x -n 8
+else
+    [[ "$environment" == staging ]]
+    [[ "$(jq -r .releaseId version.json)" == DH-20261231-OPERATIONAL-ROUTING-7483 ]] || exit 0
+    [[ "${GITHUB_REPOSITORY:-}" == CustomCodeCR/DholeOperationsService ]]
+    [[ "${COMPOSE_PROJECT:-}" == dhole-staging && "${DHOLE_NETWORK:-}" == dhole-staging ]]
+    [[ "${GITHUB_REF:-}" == refs/heads/develop ||
+        ( "${GITHUB_EVENT_NAME:-}" == workflow_dispatch && "${GITHUB_REF:-}" == refs/heads/fix/operational-routing-13153 ) ]]
+    [[ "${DHOLE_ENV_FILE##*/}" == .env.staging && -r "$DHOLE_ENV_FILE" ]]
+    [[ "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ && "${GITHUB_RUN_ID:-}" =~ ^[0-9]+$ ]]
+    sha="$GITHUB_SHA"
+    run="$GITHUB_RUN_ID"
+    worker_project=dhole-staging
+    worker_tag="staging-${sha::12}"
+    mapfile -t pg < <(docker ps -q --filter 'label=com.docker.compose.project=dhole-staging-infra' --filter 'label=com.docker.compose.service=postgres')
+    [[ "${#pg[@]}" == 1 ]]
+fi
+
+root="$report_directory/$sha-$run"
 mkdir -m 700 -p -- "$root"
 [[ ! -L "$report_directory" && ! -L "$root" && "$(stat -c %a "$root")" == 700 ]]
-exec 9>"$report_directory/.staging-batches.lock"
+exec 9>"$report_directory/.$environment-batches.lock"
 flock -n 9
 lease() {
-    [[ -f "${DHOLE_DEPLOY_LEASE_READY:?}" && "$(awk '{print $22}' "/proc/${DHOLE_DEPLOY_LEASE_PID:?}/stat")" == "${DHOLE_DEPLOY_LEASE_START:?}" ]]
+    [[ "$environment" == production ]] ||
+        [[ -f "${DHOLE_DEPLOY_LEASE_READY:?}" && "$(awk '{print $22}' "/proc/${DHOLE_DEPLOY_LEASE_PID:?}/stat")" == "${DHOLE_DEPLOY_LEASE_START:?}" ]]
 }
 lease
 
-read_key() { sed -n "s/^$1=//p" "$DHOLE_ENV_FILE" | head -n1 | tr -d '\r'; }
-db_name="$(read_key OPERATIONS_DB)"
-db_name="${db_name:-dhole_operations}"
-db_user="$(read_key POSTGRES_USER)"
+mapfile -t workers < <(docker ps -q --filter "label=com.docker.compose.project=$worker_project" --filter 'label=com.docker.compose.service=operations-workers')
+if [[ "$environment" == production ]]; then
+    [[ "${#workers[@]}" == 1 && "$(docker inspect --format '{{.State.Running}}' postgres)" == true ]]
+    db_name="$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "${workers[0]}" |
+        awk -F';' '/^ConnectionStrings__Postgres=Host=postgres;/ {
+            for (i = 2; i <= NF; i++) if ($i ~ /^Database=/) print substr($i, 10)
+        }')"
+    db_user="$(docker exec postgres sh -ec 'printf "%s" "$POSTGRES_USER"')"
+else
+    read_key() { sed -n "s/^$1=//p" "$DHOLE_ENV_FILE" | head -n1 | tr -d '\r'; }
+    db_name="$(read_key OPERATIONS_DB)"
+    db_name="${db_name:-dhole_operations}"
+    db_user="$(read_key POSTGRES_USER)"
+fi
 [[ "$db_name" =~ ^[a-z][a-z0-9_]{0,62}$ && -n "$db_user" ]]
-mapfile -t pg < <(docker ps -q --filter 'label=com.docker.compose.project=dhole-staging-infra' --filter 'label=com.docker.compose.service=postgres')
-[[ "${#pg[@]}" == 1 ]]
 psql=(docker exec -i -e 'PGOPTIONS=-c default_transaction_read_only=on' "${pg[0]}" psql -wXqAt -v ON_ERROR_STOP=1 -U "$db_user" -d "$db_name")
 identity="$("${psql[@]}" -c 'SELECT current_database(), system_identifier FROM pg_control_system()')"
 [[ "$identity" == "$db_name|"* ]]
@@ -43,20 +77,19 @@ fi
 [[ "$(cat "$root/database")" == "$identity" ]]
 (cd "$root" && sha256sum --status -c backup.sha256)
 if [[ "$mode" == backup ]]; then
-    printf 'Respaldo verificado de Operations en staging para la ejecución %s.\n' "$GITHUB_RUN_ID"
+    printf 'Respaldo verificado de Operations (%s, ejecución %s).\n' "$environment" "$run"
     exit 0
 fi
 [[ "$mode" == diagnose || "$mode" == apply ]]
 
-mapfile -t workers < <(docker ps -q --filter 'label=com.docker.compose.project=dhole-staging' --filter 'label=com.docker.compose.service=operations-workers')
 [[ "${#workers[@]}" == 1 ]]
-test "$(docker inspect --format '{{.Image}}' "${workers[0]}")" = "$(docker image inspect --format '{{.Id}}' "dhole/operations-workers:staging-${GITHUB_SHA::12}")"
+test "$(docker inspect --format '{{.Image}}' "${workers[0]}")" = "$(docker image inspect --format '{{.Id}}' "dhole/operations-workers:$worker_tag")"
 worker() {
     local action="$1" cursor="${2:-}"
     lease
-    docker exec -i -e DHOLE_ROUTING_RECONCILIATION_STAGING=1 -e DHOLE_ROUTING_BATCHED=1 \
+    docker exec -i -e "DHOLE_ROUTING_RECONCILIATION_${environment^^}=1" -e DHOLE_ROUTING_BATCHED=1 \
         -e "DHOLE_ROUTING_AFTER_CASE=$cursor" "${workers[0]}" \
-        dotnet /app/Dhole.Operations.Workers.dll --reconcile-routing-staging "$action"
+        dotnet /app/Dhole.Operations.Workers.dll "--reconcile-routing-$environment" "$action"
 }
 scan() {
     local pass="$1" cursor='' output
@@ -64,13 +97,26 @@ scan() {
     while true; do
         output="$root/$pass/${cursor:-first}.json"
         if [[ ! -s "$output" ]]; then
-            worker diagnose "$cursor" </dev/null > "$output.tmp"
+            if [[ "$environment" == production ]]; then
+                worker diagnose "$cursor" < "$root/itineraries.json" > "$output.tmp"
+            else
+                worker diagnose "$cursor" </dev/null > "$output.tmp"
+            fi
             jq -e '(.rows | type == "array") and (.total | type == "number")' "$output.tmp" >/dev/null
             mv -- "$output.tmp" "$output"
         fi
         cursor="$(jq -r '.rows[-1].caseId // empty' "$output")"
         [[ -n "$cursor" ]] || break
     done
+    if [[ "$environment" == production ]]; then
+        # Compare the actual IDs so inserts behind the cursor cannot silently disappear from the report.
+        jq -r '.rows[].caseId' "$root/$pass/"*.json | LC_ALL=C sort > "$root/$pass.ids.tmp"
+        "${psql[@]}" -c 'SELECT id FROM operations.operations_cases ORDER BY id' > "$root/$pass.current.tmp"
+        cmp -s "$root/$pass.ids.tmp" "$root/$pass.current.tmp" || {
+            printf 'El universo cambió durante %s. Conserve los puntos de control e inicie otra ejecución.\n' "$pass" >&2
+            return 1
+        }
+    fi
 }
 apply_batches() {
     local pass="$1" input output
@@ -84,13 +130,8 @@ apply_batches() {
     done
 }
 
-scan before
-if [[ "$mode" == apply ]]; then
-    apply_batches before
-    scan after
-    apply_batches after
-    scan verified
-    "${psql[@]}" > "$root/requested-plans.json" <<'SQL'
+capture_targets() {
+    "${psql[@]}" > "$1" <<'SQL'
 SELECT coalesce(jsonb_agg(jsonb_build_object(
     'idtra', c.idtra, 'caseVersion', c.version, 'caseStatus', c.status,
     'plan', coalesce(h.after_json, r.plan_json), 'routingState', r.state)), '[]'::jsonb)
@@ -103,7 +144,44 @@ LEFT JOIN LATERAL (
 ) h ON true
 WHERE regexp_replace(upper(c.idtra), '[^A-Z0-9]', '', 'g') IN ('IDTRA13153','IDTRA99912877');
 SQL
-    tar -C "$root" -czf "$report_directory/$GITHUB_SHA.tar.gz.tmp" before before-applied after after-applied verified requested-plans.json
-    mv -- "$report_directory/$GITHUB_SHA.tar.gz.tmp" "$report_directory/$GITHUB_SHA.tar.gz"
+}
+
+if [[ "$mode" != apply || "$environment" == staging ]]; then
+    if [[ "$environment" == production ]]; then
+        if [[ ! -e "$root/itineraries.json" ]]; then
+            if [[ -n "${DHOLE_ROUTING_INPUTS_FILE:-}" ]]; then
+                jq -e 'type == "object"' "$DHOLE_ROUTING_INPUTS_FILE" > "$root/itineraries.json.tmp"
+            else
+                printf '{}\n' > "$root/itineraries.json.tmp"
+            fi
+            mv -- "$root/itineraries.json.tmp" "$root/itineraries.json"
+        fi
+    fi
+    scan before
+    if [[ "$environment" == production ]]; then
+        jq -se 'all(.[].rows[]; .result != "ERROR")' "$root/before/"*.json >/dev/null
+        capture_targets "$root/requested-plans-before.json"
+        (cd "$root" && sha256sum itineraries.json requested-plans-before.json before/*.json > diagnosis.sha256.tmp && mv diagnosis.sha256.tmp diagnosis.sha256)
+    fi
 fi
-python3 scripts/report_routing_batches.py "$root" "$mode" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+if [[ "$mode" == apply ]]; then
+    if [[ "$environment" == production ]]; then
+        (cd "$root" && sha256sum --status -c diagnosis.sha256)
+    fi
+    apply_batches before
+    scan after
+    apply_batches after
+    scan verified
+    capture_targets "$root/requested-plans.json"
+    archive="$report_directory/$sha.tar.gz"
+    [[ "$environment" != production ]] || archive="$report_directory/$sha-$run.tar.gz"
+    files=(before before-applied after after-applied verified requested-plans.json)
+    [[ "$environment" != production ]] || files+=(requested-plans-before.json)
+    tar -C "$root" -czf "$archive.tmp" "${files[@]}"
+    mv -- "$archive.tmp" "$archive"
+fi
+if [[ "$environment" == production ]]; then
+    python3 scripts/report_routing_batches.py "$root" "$mode" "$environment" > "$root/summary.md"
+else
+    python3 scripts/report_routing_batches.py "$root" "$mode" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+fi

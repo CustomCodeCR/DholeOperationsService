@@ -59,6 +59,7 @@ def verified_requested_routes(root, rows):
 
 def main():
     root, mode = Path(sys.argv[1]), sys.argv[2]
+    environment = sys.argv[3] if len(sys.argv) > 3 else "staging"
     before, before_total = inventory(root, "before")
     applied_mode = mode in ("apply", "inspect")
     after, total = inventory(root, "verified") if applied_mode else (before, before_total)
@@ -67,7 +68,7 @@ def main():
                if row["result"] in ("CORRECTO", "HISTORICO_CONSERVADO") and not row["reasons"]}
     errors = {key for key, row in after.items() if row["result"] == "ERROR"}
     omitted = max(total - len(after), len(before.keys() - after.keys()), 0)
-    print(f"### Reconciliación de rutas en staging ({mode})")
+    print(f"### Reconciliación de rutas en {environment} ({mode})")
     print(f"- Total de expedientes: {total}")
     print(f"- Inspeccionados: {len(after)}")
     print(f"- Corregidos y verificados: {len(correct & (first | second))}")
@@ -91,7 +92,7 @@ def main():
         print(f"- Cambios en segunda ejecución: {len(second)}")
         print(f"- Cambios en expedientes ya correctos en segunda ejecución: {len(second & already_correct)}")
         if mode == "apply" and (errors or omitted or len(correct) != len(after) or second or targets != 2):
-            raise SystemExit("Cobertura o idempotencia pendiente. El detalle permanece en staging.")
+            raise SystemExit("Cobertura o idempotencia pendiente. Consulte la evidencia de la ejecución.")
 
 
 if __name__ == "__main__":

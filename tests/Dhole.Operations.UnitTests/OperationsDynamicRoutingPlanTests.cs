@@ -128,6 +128,24 @@ public sealed class OperationsDynamicRoutingPlanTests
     }
 
     [TestMethod]
+    public void CrossBorderDestinationIsNeverMaterializedAtEntryWhenOnwardScopeIsUnknown()
+    {
+        var s = new Scenario();
+        s.Pools();
+        var pol = s.Point("CN");
+        var poe = s.Point("PA");
+        var pod = s.Point("HN", "SD");
+        var scope = new QuotedRoutingScope(1, "CIF", null, "IMPORT", "FCL", "MARITIME", pol, poe, pod,
+            null, null, null, null, [], [], false, false, false, true, false, false, true, []);
+
+        var plan = OperationsDynamicRoutingPlan.Build(s.Case, OperationsCommercialRoutingScope.Resolve(scope),
+            [], s.Locations, s.Teams, [], s.Services, opening: true).ForPlanning();
+
+        CollectionAssert.Contains(plan.OpeningWarnings, "ONWARD_SCOPE_UNRESOLVED");
+        Assert.IsFalse(plan.Stages.Any(stage => stage.Kind == "DESTINATION" && stage.LocationId == poe.Id));
+    }
+
+    [TestMethod]
     public void RegionalFobPlansKnownStagesWithoutInventingAnIntermediateTerminal()
     {
         var s = new Scenario();
