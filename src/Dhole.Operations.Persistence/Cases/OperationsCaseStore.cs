@@ -1069,9 +1069,13 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             result[role + "CatalogCode"] = StringProperty(route, role + "Code");
             result[role + "TerminalType"] = "APT";
         }
-        FillText("pod", StringProperty(route, "podName"));
-        FillText("podCatalogId", StringProperty(route, "podId"));
-        FillText("podCatalogCode", StringProperty(route, "podCode"));
+        if (!OperationsCommercialRoutingScope.HasPod(result["pod"]?.ToString(), result["podCatalogCode"]?.ToString(),
+            result["podCatalogId"]?.ToString()))
+        {
+            result["pod"] = StringProperty(route, "podName");
+            result["podCatalogId"] = StringProperty(route, "podId");
+            result["podCatalogCode"] = StringProperty(route, "podCode");
+        }
         result["transportType"] = "AIR"; result["shipmentType"] = "AIR";
         FillText("quotedShipmentMode", StringProperty(accepted, "shipmentMode"));
         FillText("source", "PRICING");
