@@ -15,6 +15,8 @@ public sealed record QuotedRoutingScope(
     bool DefaultFreightExcluded, string[] ReviewReasons)
 {
     public bool TracksTransit => International || Incoterm is "CFR" or "CIF";
+    public bool ExternalCifImport => Incoterm == "CIF" && string.Equals(OperationType, "IMPORT", StringComparison.OrdinalIgnoreCase) &&
+        !Origin && !International;
 }
 public sealed record RoutingScopeStage(string Kind, RoutingScopePoint Start, RoutingScopePoint End, string? TeamHint);
 public sealed record ResolvedRoutingScope(
@@ -67,7 +69,7 @@ public static class OperationsCommercialRoutingScope
             if (poe.Id == Guid.Empty && poe.Name.Length == 0 && poe.Code.Length == 0) poe = accepted.Poe;
             if (pod.Id == Guid.Empty && pod.Name.Length == 0 && pod.Code.Length == 0 && accepted.Pod is { } acceptedPod) pod = acceptedPod;
         }
-        if (pod.Id == Guid.Empty && Text("pod") is null) poe = poe with { Country = poe.Country ?? operation.DestinationCountryCode };
+        if (pod.Id == Guid.Empty && pod.Name.Length == 0 && pod.Code.Length == 0) poe = poe with { Country = poe.Country ?? operation.DestinationCountryCode };
         var currentShipment = Text("shipmentType");
         var modality = OperationsOriginRouting.RoutingModality(operation.ModalityCode);
         var shipment = currentShipment is null ? modality : OperationsOriginRouting.RoutingModality(currentShipment);
@@ -131,7 +133,7 @@ public static class OperationsCommercialRoutingScope
         if (accepted is not null)
             review.AddRange(accepted.ReviewReasons.Where(r => r is "SERVICE_LOCATION_UNRESOLVED" or "UNCLASSIFIED_SERVICE"));
         return Resolve(new(1, term, Text("incotermName"), direction, shipment, transport, pol, poe,
-            pod.Id != Guid.Empty || Text("pod") is not null ? pod : null, Text("carrierRoute"), Text("pickupAddress"),
+            pod.Id != Guid.Empty || pod.Name.Length != 0 || pod.Code.Length != 0 ? pod : null, Text("carrierRoute"), Text("pickupAddress"),
             opening["pickupLocations"]?.ToJsonString(), opening["deliveryLocations"]?.ToJsonString(),
             codes, costs, pickup, origin, freight, destination, delivery, delivery || costs.Contains("InlandTransport") || (!modification && accepted?.Inland == true),
             !freight && term is ("CFR" or "CIF"), review.ToArray()));
@@ -192,7 +194,8 @@ public static class OperationsCommercialRoutingScope
             Add("DESTINATION", end, end, DestinationTeam(end.Country));
         }
         if (stages.Count == 0) review.Add("NO_LOCATED_OPERATIONAL_SERVICE");
-        return new(scope, stages.FirstOrDefault()?.Start, stages.LastOrDefault()?.End, stages.ToArray(),
+        var start = scope.ExternalCifImport ? stages.FirstOrDefault(stage => stage.Kind != "TRANSIT") : stages.FirstOrDefault();
+        return new(scope, start?.Start, stages.LastOrDefault()?.End, stages.ToArray(),
             review.Count == 0 ? StageKinds.Except(stages.Select(x => x.Kind), StringComparer.Ordinal).ToArray() : [], review.Distinct().ToArray());
     }
 

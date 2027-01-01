@@ -42,7 +42,7 @@ public sealed class OperationsCommercialRoutingScopeTests
         Assert.IsFalse(result.RequiresReview);
         Assert.AreEqual("DESTINATION", result.Applicable.Last().Kind);
         Assert.AreEqual("Operaciones Costa Rica", result.Applicable.Last().TeamHint);
-        Assert.AreEqual(quote.Pol.Id, result.OperationalStart!.Id);
+        Assert.AreEqual(term == "CIF" ? quote.Poe.Id : quote.Pol.Id, result.OperationalStart!.Id);
         Assert.AreEqual(quote.Poe.Id, result.OperationalEnd!.Id);
         CollectionAssert.Contains(result.NotApplicable, "ORIGIN");
         Assert.AreEqual("TRANSIT", result.Applicable.First().Kind);
@@ -68,7 +68,7 @@ public sealed class OperationsCommercialRoutingScopeTests
         var quote = Quote(term, "Fcl", "MARITIME", Point("CN"), Point("PA"), Point("CR"))
             with { Delivery = true, Inland = true };
         var result = OperationsCommercialRoutingScope.Resolve(quote);
-        Assert.AreEqual(quote.Pol.Id, result.OperationalStart!.Id);
+        Assert.AreEqual(term == "CIF" ? quote.Poe.Id : quote.Pol.Id, result.OperationalStart!.Id);
         Assert.AreEqual("HUB", result.Applicable[1].Kind);
         Assert.AreEqual("Operaciones Panamá", result.Applicable[1].TeamHint);
         Assert.AreEqual(quote.Pod!.Id, result.OperationalEnd!.Id);

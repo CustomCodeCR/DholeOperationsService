@@ -338,9 +338,9 @@ public sealed class OperationsDynamicRoutingPlanTests
     [DataRow("DAP", "IMPORT", "FCL", "MARITIME", "CN,CR", "ORIGIN,TRANSIT,DESTINATION")]
     [DataRow("DPU", "IMPORT", "FCL", "MARITIME", "CN,CR", "ORIGIN,TRANSIT,DESTINATION")]
     [DataRow("DDP", "IMPORT", "FCL", "MARITIME", "CN,CR", "ORIGIN,TRANSIT,DESTINATION")]
-    [DataRow("CIF", "IMPORT", "FCL", "MARITIME", "CN,CR", "TRANSIT,DESTINATION")]
-    [DataRow("CIF", "IMPORT", "FCL", "MULTIMODAL", "CN,PA,CR", "TRANSIT,HUB,DESTINATION")]
-    [DataRow("CIF", "IMPORT", "LCL", "MULTIMODAL", "CN,PA,CR,HN", "TRANSIT,HUB,HUB,REGIONAL")]
+    [DataRow("CIF", "IMPORT", "FCL", "MARITIME", "CN,CR", "TRANSVERSAL,DESTINATION")]
+    [DataRow("CIF", "IMPORT", "FCL", "MULTIMODAL", "CN,PA,CR", "TRANSVERSAL,HUB,DESTINATION")]
+    [DataRow("CIF", "IMPORT", "LCL", "MULTIMODAL", "CN,PA,CR,HN", "TRANSVERSAL,HUB,HUB,REGIONAL")]
     [DataRow("CPT", "EXPORT", "FCL", "MARITIME", "CR,CN", "ORIGIN,TRANSIT")]
     [DataRow("EXW", "EXPORT", "FTL", "ROAD", "CR,GT", "ORIGIN,TRANSVERSAL,DESTINATION")]
     [DataRow("CPT", "EXPORT", "FTL", "ROAD", "CR,GT", "ORIGIN,TRANSVERSAL,DESTINATION")]
@@ -421,6 +421,15 @@ public sealed class OperationsDynamicRoutingPlanTests
         Assert.IsFalse(plan.RequiresReview, string.Join(",", plan.ReviewReasons));
         Assert.AreEqual("Tránsito", plan.Stages[0].TeamName);
         Assert.AreEqual("Operaciones Costa Rica", plan.Stages[^1].TeamName);
+        Assert.AreEqual(pod.Id, plan.Stages[^1].LocationId);
+        if (term == "CIF")
+        {
+            Assert.AreEqual(OperationsDynamicRoutingPlan.Transversal, plan.Stages[0].Kind);
+            Assert.IsNull(plan.Stages[1].PreviousStageId);
+            Assert.IsFalse(plan.Stages[0].RequiresTeamTransfer);
+            Assert.AreEqual(pol.Id, scope.Commercial!.Pol.Id);
+            Assert.AreEqual(hub ? poe.Id : pod.Id, plan.Stages[1].LocationId);
+        }
         Assert.AreEqual(hub, plan.Stages.Any(stage => stage.Kind == "HUB" && stage.TeamName == "Operaciones Panamá"));
         Assert.IsFalse(plan.Stages.Any(stage => stage.Kind == "ORIGIN"));
         var checks = plan.Stages.SelectMany(stage => OperationsRoutingExecutionPolicy.Checklist(stage, scope.Commercial!, services)).ToArray();
@@ -547,8 +556,11 @@ public sealed class OperationsDynamicRoutingPlanTests
         var s=new Scenario(); s.Pools(); var cn=s.Point("CN"); var pa=s.Point("PA"); var cr=s.Point("CR");
         s.Leg(cn,pa,"MARITIME"); s.Leg(pa,cr,"MARITIME","FINAL");
         var result=s.Plan(cn,cr,cr,false);
-        CollectionAssert.AreEqual(new[] { "TRANSIT", "TRANSIT", "DESTINATION" }, result.Stages.Select(s => s.Kind).ToArray());
-        Assert.AreEqual("Operaciones Costa Rica",result.Stages[^1].TeamName);
+        CollectionAssert.AreEqual(new[] { OperationsDynamicRoutingPlan.Transversal, OperationsDynamicRoutingPlan.Transversal, "DESTINATION" },
+            result.Stages.Select(s => s.Kind).ToArray());
+        Assert.HasCount(2, result.Segments);
+        Assert.IsTrue(result.Stages.All(s => s.PreviousStageId is null));
+        Assert.AreEqual("Operaciones Costa Rica", result.Stages[^1].TeamName);
     }
 
     [TestMethod]

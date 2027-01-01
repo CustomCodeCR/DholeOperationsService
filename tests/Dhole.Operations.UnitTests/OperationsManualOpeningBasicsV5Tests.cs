@@ -67,26 +67,26 @@ public sealed class OperationsManualOpeningBasicsV5Tests
     }
 
     [TestMethod]
-    public void V6FcaFullContainerRequiresWarehouseWithoutChangingV5()
+    public void FcaFullContainerAcceptsAnOpeningWithoutAnOriginWarehouse()
     {
         var v6 = Fcl.Replace("\"openingValidationVersion\":5", "\"openingValidationVersion\":6");
-        CollectionAssert.Contains(OperationsOpeningDraftPolicy.MissingFields("FCL", v6, true), "whsName");
+        CollectionAssert.DoesNotContain(OperationsOpeningDraftPolicy.MissingFields("FCL", v6, true), "whsName");
         var complete = v6.Replace("\"carrierReference\":\"Carrier\"", "\"carrierReference\":\"Carrier\",\"warehouseAddress\":\"Origin warehouse\",\"whsName\":\"Origin warehouse\"");
         CollectionAssert.AreEqual(Array.Empty<string>(), OperationsOpeningDraftPolicy.MissingFields("FCL", complete, true));
         var cpt = v6.Replace("\"incoterm\":\"FCA\"", "\"incoterm\":\"CPT\"");
         CollectionAssert.AreEqual(Array.Empty<string>(), OperationsOpeningDraftPolicy.MissingFields("FCL", cpt, true));
     }
 
-    [DataRow("LCL", "EXW", true)]
-    [DataRow("LTL", "CPT", true)]
-    [DataRow("FCL", "FCA", true)]
-    [DataRow("FTL", "FCA", true)]
-    [DataRow("FCL", "FOB", false)]
-    [DataRow("FTL", "CPT", false)]
-    [DataRow("AIR", "FCA", false)]
+    [DataRow("LCL", null, true)]
+    [DataRow("LTL", null, true)]
+    [DataRow("FCL", null, false)]
+    [DataRow("FTL", null, false)]
+    [DataRow("AIR", null, false)]
+    [DataRow("FCL", "Origin warehouse", true)]
+    [DataRow("AIR", "Origin warehouse", true)]
     [TestMethod]
-    public void V6WarehouseMatrix(string shipment, string term, bool required)
-        => Assert.AreEqual(required, OperationsOpeningDraftPolicy.RequiresManualWarehouse(shipment, term, 6));
+    public void WarehouseApplicabilityUsesConsolidationOrARegisteredWarehouse(string shipment, string? warehouse, bool required)
+        => Assert.AreEqual(required, OperationsOpeningDraftPolicy.WarehouseApplies(shipment, warehouse));
 
     [TestMethod]
     public void V7RequiresWarehouseAndAgentCatalogIdsWhileV6RemainsCompatible()
@@ -156,16 +156,6 @@ public sealed class OperationsManualOpeningBasicsV5Tests
         Assert.IsFalse(Dhole.Operations.Api.Integrations.OperationsOpeningCatalogValidator.WarehouseAvailableToAgent(
             "{\"agentCode\":\"WWL\"}", "22222222-2222-4222-8222-222222222222", agent.RootElement));
     }
-    [DataRow("AIR", "FCA", true)]
-    [DataRow("AIR", "EXW", false)]
-    [DataRow("AIR", "CPT", false)]
-    [DataRow("LCL", "EXW", true)]
-    [DataRow("FCL", "FCA", true)]
-    [DataRow("FTL", "FCA", true)]
-    [TestMethod]
-    public void V9WarehouseMatrix(string shipment, string term, bool required)
-        => Assert.AreEqual(required, OperationsOpeningDraftPolicy.RequiresManualWarehouse(shipment, term, 9));
-
     [TestMethod]
     public void V9ExwRequiresPickupCatalogServiceWithoutChangingV5()
     {

@@ -1,3 +1,7 @@
+## [1.45.49] - 2026-12-31
+
+- Incorpora a la promoción productiva el contrato de alcance CIF, tránsito transversal y captura de apertura ya validados en develop.
+
 ## [1.45.48] - 2026-12-31
 
 - Proyecta el corredor FOB regional verificado con dos HUB, Destino y tránsito transversal cuando la QUO clasifica la operación como tránsito doméstico.
