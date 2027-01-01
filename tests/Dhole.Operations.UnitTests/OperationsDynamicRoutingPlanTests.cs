@@ -135,7 +135,7 @@ public sealed class OperationsDynamicRoutingPlanTests
         var pol = s.Point("CN");
         var poe = s.Point("PA");
         var pod = s.Point("HN", "SD");
-        var scope = new QuotedRoutingScope(1, "CIF", null, "IMPORT", "FCL", "MARITIME", pol, poe, pod,
+        var scope = new QuotedRoutingScope(1, "FAS", null, "IMPORT", "FCL", "MARITIME", pol, poe, pod,
             null, null, null, null, [], [], false, false, false, true, false, false, true, []);
 
         var plan = OperationsDynamicRoutingPlan.Build(s.Case, OperationsCommercialRoutingScope.Resolve(scope),
