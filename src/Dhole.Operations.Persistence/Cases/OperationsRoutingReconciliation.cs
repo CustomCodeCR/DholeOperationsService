@@ -179,6 +179,20 @@ public static class OperationsRoutingReconciliation
             if (!await OperationsRoutingExecutionStore.TeamsValidAsync(db, operation.CompanyId, planned.Plan.ParticipatingTeamIds, ct))
                 return Result(directFinding, "REVISION_POR_PROGRESO", ["ROUTING_TEAM_REVIEW_REQUIRED"]);
 
+            var updatedChecklists = new Dictionary<Guid, string>();
+            foreach (var (row, definition) in saved.Zip(proposed))
+            {
+                if (OperationsRoutingExecutionStore.ChecklistMatches(row, definition, planned)) continue;
+                var previousChecks = (JsonSerializer.Deserialize<RoutingExecutionCheck[]>(row.ChecklistJson) ?? []).Distinct().ToArray();
+                var currentChecks = OperationsRoutingExecutionPolicy.Checklist(definition, planned.Commercial, planned.Services);
+                if (previousChecks.Any(check => check.CompletedBy.HasValue && currentChecks.Any(current =>
+                    current.Code == check.Code && (current.TransitionOnly != check.TransitionOnly ||
+                        current.RequiresActual && !check.ActualAt.HasValue))))
+                    return Result(directFinding, "REVISION_POR_PROGRESO", ["ROUTING_ACTIVE_CHECKLIST_EVIDENCE_CONFLICT:" + row.Id]);
+                updatedChecklists[row.Id] = JsonSerializer.Serialize(
+                    OperationsRoutingExecutionPolicy.ReconcileChecklist(previousChecks, currentChecks));
+            }
+
             var definitions = proposed.ToArray();
             foreach (var (row, definition) in saved.Zip(proposed))
             {
@@ -192,13 +206,7 @@ public static class OperationsRoutingReconciliation
                     EstimatedStartOffsetMinutes = priorDefinition.EstimatedStartOffsetMinutes ?? definition.EstimatedStartOffsetMinutes,
                     EstimatedEndOffsetMinutes = priorDefinition.EstimatedEndOffsetMinutes ?? definition.EstimatedEndOffsetMinutes
                 };
-                if (row.Kind != definition.Kind)
-                {
-                    var checks = JsonSerializer.Deserialize<RoutingExecutionCheck[]>(row.ChecklistJson) ?? [];
-                    var updated = OperationsRoutingExecutionPolicy.Checklist(definition, planned.Commercial, planned.Services);
-                    row.ChecklistJson = JsonSerializer.Serialize(OperationsRoutingExecutionPolicy.ReconcileChecklist(checks, updated)
-                        .Concat(checks.Where(c => !updated.Any(n => n.Code == c.Code)).Select(c => c with { Blocking = false })));
-                }
+                if (updatedChecklists.TryGetValue(row.Id, out var checklist)) row.ChecklistJson = checklist;
                 row.Kind = revised.Kind;
                 row.DepartmentCode = revised.Department;
                 row.PlanStageId = revised.Id;
