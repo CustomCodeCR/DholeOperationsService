@@ -41,7 +41,14 @@ public static class OperationsOpeningRouting
                 s.ReviewStatus == "RESOLVED_NO_PRICE_CHANGE" || s.ReviewStatus == "RESOLVED_MODIFIED")).ToArrayAsync(ct);
         var services = rows.Select(s => new OperationsChecklistPolicy.Service(s.ServiceCode, s.ServiceName)).ToArray();
         var facts = operation;
-        string[]? historicalCosts = null;
+        var manualOpening = operation.ApertureType == "MANUAL" && commercialSnapshot is not null && accepted is null
+            ? OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson)) : null;
+        var directManualQuote = manualOpening is not null && OperationsCommercialRoutingScope.CanInheritPod(operation.ModalityCode,
+            manualOpening["shipmentType"]?.ToString(), manualOpening["transportType"]?.ToString());
+        var historicalCosts = useHistorical || directManualQuote
+            ? OperationsCommercialSnapshotReader.Costs(commercialSnapshot?.SnapshotJson ?? "{}", false)
+                .Select(c => c.CostDetailType).OfType<string>().Distinct().ToArray()
+            : null;
         if (useHistorical)
         {
             if (snapshot is null && !await db.CaseStages.AnyAsync(s => s.CaseId == operation.Id &&
@@ -94,8 +101,6 @@ public static class OperationsOpeningRouting
                     StringComparison.OrdinalIgnoreCase)))).ToArray();
             }
             else if (rows.Length == 0) return Pending("ACCEPTED_SERVICE_LIST_AND_APPROVED_SERVICE_LINES_MISSING");
-            historicalCosts = OperationsCommercialSnapshotReader.Costs(snapshot?.SnapshotJson ?? "{}", false)
-                .Select(c => c.CostDetailType).OfType<string>().Distinct().ToArray();
             facts = new OperationsCase { Id = operation.Id, ModalityCode = operation.ModalityCode,
                 OriginCountryCode = operation.OriginCountryCode, DestinationCountryCode = operation.DestinationCountryCode,
                 OpeningDataJson = opening.ToJsonString() };
@@ -119,7 +124,11 @@ public static class OperationsOpeningRouting
             foreach (var role in new[] { "pol", "poe", "pod" })
             {
                 var old = Point(before, role);
-                var next = Point(after, role) ?? (role == "pod" ? Point(after, "poe") : null);
+                var next = Point(after, role);
+                if (role == "pod" && next is null && OperationsCommercialRoutingScope.CanInheritPod(operation.ModalityCode,
+                    after["shipmentType"]?.ToString(), after["transportType"]?.ToString()) &&
+                    !OperationsCommercialRoutingScope.HasPod(after["pod"]?.ToString(), after["podCatalogCode"]?.ToString(), null))
+                    next = Point(after, "poe");
                 if (old is not Guid from || next is not Guid to || from == to) continue;
                 if (replacements.TryGetValue(from, out var alternative) && alternative != to)
                     return Pending("ROUTING_ITINERARY_ANCHOR_CONFLICT");
@@ -161,6 +170,7 @@ public static class OperationsOpeningRouting
         var itineraryMode = firstLeg is null ? null : explicitShipment ??
             (firstLeg.TransportCode == "AIR" ? "AIR" : null);
         string? verifiedTerm = null;
+        IReadOnlyDictionary<string, Guid>? verifiedIds = null;
         var resolved = OperationsCommercialRoutingScope.FromOpening(facts, services, accepted, historicalCosts: historicalCosts,
             itineraryMode: itineraryMode, itineraryTransport: firstLeg?.TransportCode, modification: previousOpening is not null || modifiedServices);
         if (resolveIncoterms is not null && (resolved.Commercial is null || resolved.ReviewReasons.Contains("INCOTERM_UNRESOLVED")))
@@ -198,8 +208,9 @@ public static class OperationsOpeningRouting
                 var unresolved = missing.Where(m => verified.GetValueOrDefault(m.Id)?.CanonicalId is null).ToArray();
                 if (unresolved.Length > 0)
                     return Pending("LOCATION_NOT_FOUND:" + string.Join(",", unresolved.Select(m => m.Role)));
+                verifiedIds = missing.ToDictionary(m => m.Role.ToLowerInvariant(), m => verified[m.Id].CanonicalId!.Value);
                 resolved = OperationsCommercialRoutingScope.FromOpening(facts, services, accepted,
-                    missing.ToDictionary(m => m.Role.ToLowerInvariant(), m => verified[m.Id].CanonicalId!.Value), historicalCosts, verifiedTerm,
+                    verifiedIds, historicalCosts, verifiedTerm,
                     itineraryMode, firstLeg?.TransportCode, modification: previousOpening is not null || modifiedServices);
             }
         }
@@ -223,7 +234,15 @@ public static class OperationsOpeningRouting
         if (locations is null) return Pending(locationError ?? "LOCATION_CATALOG_UNAVAILABLE");
         RoutingScopePoint Verified(RoutingScopePoint point) => locations.TryGetValue(point.Id, out var location)
             ? point with { Country = location.CountryCode, Name = location.Label } : point;
-        scope = scope with { Pol = Verified(scope.Pol), Poe = Verified(scope.Poe), Pod = scope.Pod is { } pod ? Verified(pod) : null };
+        if (OperationsCommercialRoutingScope.CanInheritPod(operation.ModalityCode, scope.ShipmentMode, scope.TransportType))
+        {
+            var verifiedScope = OperationsCommercialRoutingScope.FromOpening(facts, services, accepted,
+                verifiedIds, historicalCosts, verifiedTerm, itineraryMode, firstLeg?.TransportCode,
+                previousOpening is not null || modifiedServices, verifiedPoints: locations);
+            if (verifiedScope.Commercial is { } confirmed) scope = confirmed;
+        }
+        else
+            scope = scope with { Pol = Verified(scope.Pol), Poe = Verified(scope.Poe), Pod = scope.Pod is { } pod ? Verified(pod) : null };
         // An equivalent POL correction retains accepted services when the remaining verified scope still matches.
         bool Matches(RoutingScopePoint point, RoutingScopePoint acceptedPoint) =>
             (locations.GetValueOrDefault(point.Id)?.CanonicalId ?? point.Id) ==
@@ -239,7 +258,7 @@ public static class OperationsOpeningRouting
         var teamIds = teams.Select(t => t.Id).ToArray();
         var rules = await db.AssignmentRules.AsNoTracking().Where(r => teamIds.Contains(r.TeamId) && r.IsActive).ToArrayAsync(ct);
         var shipments = input?.Legs.Where(l => l.Shipment is not null).ToDictionary(l => l.Id, l => l.Shipment!);
-        var plan = OperationsDynamicRoutingPlan.Build(operation, OperationsCommercialRoutingScope.Resolve(scope),
+        var plan = OperationsDynamicRoutingPlan.Build(operation, OperationsCommercialRoutingScope.Resolve(scope, operation.ModalityCode),
             legs, locations, teams, rules, rows.Select(s => s.Id).ToHashSet(), shipments,
             input?.EntryHubServiceLineId, opening: true) with { Input = input };
         // An attested POL correction changes the location while retaining the operational stage and its evidence.

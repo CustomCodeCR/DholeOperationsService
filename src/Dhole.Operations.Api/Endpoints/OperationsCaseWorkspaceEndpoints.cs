@@ -691,7 +691,7 @@ public static class OperationsCaseWorkspaceEndpoints
             var before = new { operation.ModalityCode, operation.OpeningDataJson, operation.CargoDetailJson,
                 operation.OriginCountryCode, operation.DestinationCountryCode, operation.Version };
             operation.ModalityCode = "AIR";
-            OperationsRouteEditPolicy.ApplyVerifiedCountries(operation, incoming, "AIR", countries);
+            OperationsRouteEditPolicy.ApplyVerifiedCountries(operation, incoming, countries);
             operation.OpeningDataJson = incoming.ToJsonString();
             if (cargo is not null) operation.CargoDetailJson = JsonSerializer.Serialize(cargo);
             operation.Version++; operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
@@ -829,7 +829,7 @@ public static class OperationsCaseWorkspaceEndpoints
                         before.DestinationCountryCode != destination && !verifiedCountries.ContainsKey("pod") && !verifiedCountries.ContainsKey("poe") &&
                         (!string.IsNullOrWhiteSpace(previous["pod"]?.ToString()) || !string.IsNullOrWhiteSpace(previous["poe"]?.ToString())))
                         return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_ROUTE_INVALID" });
-                    OperationsRouteEditPolicy.ApplyVerifiedCountries(operation, incoming, openingTransport, verifiedCountries);
+                    OperationsRouteEditPolicy.ApplyVerifiedCountries(operation, incoming, verifiedCountries);
                     if (operation.OriginCountryCode != origin || operation.DestinationCountryCode != destination)
                         return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_ROUTE_INVALID" });
                     if (submitted.TryGetPropertyValue("itinerarySelectionId", out var itinerarySelection) && itinerarySelection is not null)
@@ -1343,7 +1343,7 @@ public static class OperationsCaseWorkspaceEndpoints
                 var verifiedCountries = new Dictionary<string, string>(StringComparer.Ordinal);
                 if (input.Route is not null) foreach (var (field, selection) in input.Route)
                 {
-                    if (selection is null || (field == "pod" && !OperationsOriginTransport.UsesPod(transportType))) return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_ROUTE_INVALID", field });
+                    if (selection is null) return Results.BadRequest(new { code = "OPERATIONS_ORIGIN_ROUTE_INVALID", field });
                     var result = await catalog.ValidateOriginRouteAsync(field, selection, transport,
                         http.Request.Headers.Authorization.ToString(), ct);
                     if (result.ErrorCode is not null)
@@ -1356,7 +1356,7 @@ public static class OperationsCaseWorkspaceEndpoints
                     data[field + "CatalogCode"] = selection.Code.Trim();
                     data[field + "TerminalType"] = field == "pod" ? "SD" : transport;
                 }
-                OperationsRouteEditPolicy.ApplyVerifiedCountries(operation, data, transportType, verifiedCountries);
+                OperationsRouteEditPolicy.ApplyVerifiedCountries(operation, data, verifiedCountries);
                 if (input.ItineraryId is null && (previousOrigin != operation.OriginCountryCode ||
                     previousDestination != operation.DestinationCountryCode ||
                     !JsonNode.DeepEquals(beforeRoute["poeCatalogId"], data["poeCatalogId"]) ||

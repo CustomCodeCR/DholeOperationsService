@@ -14,7 +14,7 @@ public sealed class OperationsRouteEditPolicyTests
         var id = operation.Id;
         var quote = operation.SourceQuoteId;
         var opening = new JsonObject { ["pod"] = "San Jose" };
-        OperationsRouteEditPolicy.ApplyVerifiedCountries(operation, opening, "MARITIME",
+        OperationsRouteEditPolicy.ApplyVerifiedCountries(operation, opening,
             new Dictionary<string, string> { ["pol"] = "MX", ["poe"] = "PA", ["pod"] = "GT" });
         Assert.AreEqual("MX", operation.OriginCountryCode);
         Assert.AreEqual("GT", operation.DestinationCountryCode);
@@ -31,7 +31,7 @@ public sealed class OperationsRouteEditPolicyTests
         var operation = new OperationsCase { OriginCountryCode = "MX", DestinationCountryCode = "CR" };
         var podId = Guid.NewGuid().ToString();
         var opening = new JsonObject { ["pod"] = "San Jose", ["podCatalogId"] = podId };
-        OperationsRouteEditPolicy.ApplyVerifiedCountries(operation, opening, "ROAD",
+        OperationsRouteEditPolicy.ApplyVerifiedCountries(operation, opening,
             new Dictionary<string, string> { ["poe"] = "PA" });
         Assert.AreEqual("CR", operation.DestinationCountryCode);
         Assert.AreEqual(podId, opening["podCatalogId"]?.ToString());
@@ -42,21 +42,21 @@ public sealed class OperationsRouteEditPolicyTests
     public void RoadWithoutPodUsesVerifiedEntryForDestination()
     {
         var operation = new OperationsCase { DestinationCountryCode = "CR" };
-        OperationsRouteEditPolicy.ApplyVerifiedCountries(operation, new JsonObject(), "ROAD",
+        OperationsRouteEditPolicy.ApplyVerifiedCountries(operation, new JsonObject(),
             new Dictionary<string, string> { ["poe"] = "GT" });
         Assert.AreEqual("GT", operation.DestinationCountryCode);
     }
 
     [TestMethod]
-    public void AirUsesVerifiedEntryAndClearsInapplicableSeaFinalAnchor()
+    public void AirEntryChangePreservesSeparateFinalDestination()
     {
         var operation = new OperationsCase { DestinationCountryCode = "CR" };
         var opening = new JsonObject { ["pod"] = "San Jose", ["podCatalogId"] = Guid.NewGuid().ToString() };
-        OperationsRouteEditPolicy.ApplyVerifiedCountries(operation, opening, "AIR",
+        OperationsRouteEditPolicy.ApplyVerifiedCountries(operation, opening,
             new Dictionary<string, string> { ["poe"] = "PA" });
-        Assert.AreEqual("PA", operation.DestinationCountryCode);
-        Assert.IsNull(opening["pod"]);
-        Assert.IsNull(opening["podCatalogId"]);
+        Assert.AreEqual("CR", operation.DestinationCountryCode);
+        Assert.AreEqual("San Jose", opening["pod"]?.ToString());
+        Assert.IsNotNull(opening["podCatalogId"]);
     }
 
     [TestMethod]
@@ -64,7 +64,7 @@ public sealed class OperationsRouteEditPolicyTests
     {
         var operation = new OperationsCase { OriginCountryCode = "US", DestinationCountryCode = "CR" };
         var opening = new JsonObject();
-        OperationsRouteEditPolicy.ApplyVerifiedCountries(operation, opening, "MARITIME",
+        OperationsRouteEditPolicy.ApplyVerifiedCountries(operation, opening,
             new Dictionary<string, string> { ["pol"] = "MX" });
         Assert.AreEqual("MX", operation.OriginCountryCode);
         Assert.AreEqual("CR", operation.DestinationCountryCode);
