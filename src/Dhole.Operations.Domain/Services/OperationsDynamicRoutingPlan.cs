@@ -97,7 +97,7 @@ public static class OperationsDynamicRoutingPlan
             itinerary.All(leg => leg.TransportCode == scope.TransportType &&
                 locations.TryGetValue(leg.ToLocationId, out var entry) && Same(entry, poe));
         var directRoad = direct && scope.TransportType == "ROAD";
-        var verifiedDirectDelivery = scope.Delivery && itinerary is [{ TransportCode: "ROAD", DestinationKind: "NONE" or "FINAL" } delivery] &&
+        var verifiedDirectDelivery = direct && scope.Delivery && itinerary is [{ TransportCode: "ROAD", DestinationKind: "NONE" or "FINAL" } delivery] &&
             locations.TryGetValue(delivery.FromLocationId, out var deliveryFrom) && Same(deliveryFrom, pol) &&
             locations.TryGetValue(delivery.ToLocationId, out var deliveryTo) && Same(deliveryTo, pod);
         var regionalDirect = directRoad &&
@@ -289,7 +289,7 @@ public static class OperationsDynamicRoutingPlan
             if ((leg.TransportCode,mode) is ("AIR","AIR") or ("MARITIME","FCL" or "LCL") or ("ROAD","FTL" or "LTL")) return mode;
             review.Add("LEG_SHIPMENT_UNRESOLVED:" + leg.Id); return null;
         }
-        if (scope.Origin || scope.International || operationalHub)
+        if (scope.Origin || scope.International || operationalHub || verifiedDirectDelivery)
         {
             var departure = legs.FirstOrDefault();
             Add("ORIGIN",pol,departure?.TransportCode ?? scope.TransportType,departure is null ? commercialMode : Mode(departure),
@@ -305,7 +305,7 @@ public static class OperationsDynamicRoutingPlan
         {
             var leg = legs[i]; var from = locations[leg.FromLocationId]; var to = locations[leg.ToLocationId];
             var localFinalLeg = persistedLocalDestination && localDelivery?.Road.Id == leg.Id;
-            var inScope = i < entryIndex ? tracksMainLeg : onward || localFinalLeg;
+            var inScope = i < entryIndex ? tracksMainLeg || verifiedDirectDelivery : onward || localFinalLeg;
             var mode = inScope || i < entryIndex && showMainLeg ? Mode(leg) : null;
             if (inScope || i < entryIndex && showMainLeg)
                 segments.Add(new(leg.Id,segments.Count+1,Canonical(from),Canonical(to),from.CountryCode,to.CountryCode,leg.TransportCode,mode,synthetic || provisionalRegionalHandoff && i >= entryIndex));

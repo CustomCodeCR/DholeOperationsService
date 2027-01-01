@@ -15,7 +15,7 @@ namespace Dhole.Operations.Workers.Services;
 internal static class OperationsRoutingReconciliationJob
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
-    internal sealed record Candidate(Guid Id, string Idtra, string Status, long Version, string? ApertureType = null, bool WithQuote = false, bool HasPlan = false, string? Modality = null);
+    internal sealed record Candidate(Guid Id, string Idtra, string Status, long Version, string? ApertureType = null, bool WithQuote = false, bool HasPlan = false, string? Modality = null, string? OpeningData = null);
 
     internal static async Task RunAsync(IServiceProvider services, bool apply, CancellationToken ct, bool production)
     {
@@ -57,7 +57,8 @@ internal static class OperationsRoutingReconciliationJob
             var candidates = await page.OrderBy(c => c.Id).Take(200)
                 .Select(c => new Candidate(c.Id, c.Idtra, c.Status, c.Version, c.ApertureType,
                     c.SourceQuoteId.HasValue || db.CaseQuoteLinks.Any(l => l.CaseId == c.Id && l.Status == "ACCEPTED"),
-                    db.RoutingExecutions.Any(r => r.CaseId == c.Id), c.ModalityCode)).ToArrayAsync(ct);
+                    db.RoutingExecutions.Any(r => r.CaseId == c.Id), c.ModalityCode,
+                    byMode && c.ModalityCode == "LCL" ? c.OpeningDataJson : null)).ToArrayAsync(ct);
             if (candidates.Length == 0) break;
             var inspected = new Row[candidates.Length];
             await Parallel.ForEachAsync(Enumerable.Range(0, candidates.Length),
@@ -65,7 +66,10 @@ internal static class OperationsRoutingReconciliationJob
                 {
                     var candidate = candidates[i];
                     var itinerary = itineraries.GetValueOrDefault(candidate.Id);
-                    var result = byMode && OperationsOriginRouting.RoutingModality(candidate.Modality ?? "") is not ("FTL" or "LTL" or "AIR")
+                    var opening = candidate.OpeningData is null ? null : OperationsCargoMeasurements.Parse(candidate.OpeningData);
+                    var inScope = OperationsOriginRouting.RoutingModality(candidate.Modality ?? "") is "FTL" or "LTL" or "AIR" ||
+                        opening is not null && OperationsOriginTransport.Normalize(opening["transportType"]?.ToString(), "LCL") == "AIR";
+                    var result = byMode && !inScope
                         ? new Row(candidate.Id, candidate.Idtra, candidate.Version, new(null, null, null, null), new(null, null, null, null),
                             new(null, null, null, null), "FUERA_DE_ALCANCE", "FUERA_DE_ALCANCE", [], false)
                         : await InspectAsync(services, candidate, false, token, destinationOnly, itinerary, production);
