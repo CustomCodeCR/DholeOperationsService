@@ -55,7 +55,8 @@ public static class OperationsOpeningRouting
                     opening[name] = node!.DeepClone();
             }
             Fill("incoterm", quote["incoterm"]);
-            Fill("incotermName", quote["incotermName"]);
+            if (string.Equals(opening["incoterm"]?.ToString().Trim(), quote["incoterm"]?.ToString().Trim(), StringComparison.OrdinalIgnoreCase))
+                Fill("incotermName", quote["incotermName"]);
             Fill("operationDirection", quote["operationType"]);
             if (snapshot is not null)
             {

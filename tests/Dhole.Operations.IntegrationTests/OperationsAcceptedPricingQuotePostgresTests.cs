@@ -141,7 +141,7 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         payload["shipmentMode"] = mode;
         if (catalogEvidence) payload["transportType"] = "MARITIME";
         payload["costLines"] = JsonSerializer.SerializeToNode(new[] { new { rateDetailId = Guid.NewGuid(), sourceCostId = Guid.NewGuid(), description = "Flete aéreo", costType = "Freight", costDetailType = "Freight", chargeBasis = "PerKg", currencyCode = "USD", quantity = 300m, unitCost = 1m, unitSale = 2m } });
-        payload["incoterm"] = "EXW";
+        payload["incoterm"] = catalogEvidence ? "INC-QA-EXW" : "EXW";
         payload["equipment"] = new System.Text.Json.Nodes.JsonArray();
         payload["route"] = JsonSerializer.SerializeToNode(new { polId = pol, polName = catalogEvidence ? "Miami" : "Miami (MIA)", polCode = catalogEvidence ? "US_MIA_APT" : "",
             poeId = poe, poeName = catalogEvidence ? "Tocumen" : "Tocumen (PTY)", poeCode = catalogEvidence ? "PA_PTY_APT" : "" });
@@ -160,6 +160,11 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
         Assert.AreEqual("US", operation.OriginCountryCode);
         Assert.AreEqual("PA", operation.DestinationCountryCode);
         Assert.IsTrue(opening.RootElement.GetProperty("requiresPickup").GetBoolean());
+        if (catalogEvidence)
+        {
+            Assert.AreEqual("INC-QA-EXW", opening.RootElement.GetProperty("incoterm").GetString());
+            Assert.AreEqual("EXW", opening.RootElement.GetProperty("incotermName").GetString());
+        }
         var route = await db.RoutingExecutions.SingleAsync(r => r.CaseId == created.Id, ct);
         Assert.AreEqual("PREPARED", route.State);
         CollectionAssert.AreEqual(new[] { "LOCATION_CATALOG_UNAVAILABLE" },
@@ -357,6 +362,9 @@ public sealed class OperationsAcceptedPricingQuotePostgresTests
     }
     private sealed class ExactAirRouteCountries(Guid pol, Guid poe) : IOperationsRouteCountryResolver
     {
+        public Task<IReadOnlyDictionary<string, string>> ResolveRoutingIncotermsAsync(CancellationToken ct, string?[] documents) =>
+            Task.FromResult<IReadOnlyDictionary<string, string>>(new Dictionary<string, string> { ["INC-QA-EXW"] = "EXW" });
+
         public Task<string?> ResolveAsync(Guid locationId, string role, CancellationToken ct) =>
             Task.FromResult<string?>(locationId == pol && role == "pol" ? "US" :
                 locationId == poe && role == "poe" ? "PA" : null);
