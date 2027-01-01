@@ -138,7 +138,7 @@ capture_targets() {
     "${psql[@]}" > "$1" <<'SQL'
 SELECT coalesce(jsonb_agg(jsonb_build_object(
     'idtra', c.idtra, 'caseVersion', c.version, 'caseStatus', c.status,
-    'plan', coalesce(h.after_json, r.plan_json), 'routingState', r.state)), '[]'::jsonb)
+    'plan', coalesce(h.after_json, r.plan_json), 'routingState', r.state) ORDER BY c.idtra), '[]'::jsonb)
 FROM operations.operations_cases c
 LEFT JOIN operations.operations_routing_executions r ON r.case_id = c.id
 LEFT JOIN LATERAL (

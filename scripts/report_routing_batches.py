@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 import re
 import unicodedata
@@ -63,11 +64,13 @@ def verified_requested_routes(root, rows):
 def main():
     root, mode = Path(sys.argv[1]), sys.argv[2]
     environment = sys.argv[3] if len(sys.argv) > 3 else "staging"
+    by_mode = os.getenv("DHOLE_ROUTING_BY_MODE") == "1"
     before, before_total = inventory(root, "before")
     applied_mode = mode in ("apply", "inspect")
     after, total = inventory(root, "verified") if applied_mode else (before, before_total)
     first, second = (applied(root, "before-applied"), applied(root, "after-applied")) if applied_mode else (set(), set())
-    correct = {key for key, row in after.items()
+    in_scope = {key: row for key, row in after.items() if row["result"] != "FUERA_DE_ALCANCE" or not by_mode}
+    correct = {key for key, row in in_scope.items()
                if row["result"] in ("CORRECTO", "HISTORICO_CONSERVADO") and not row["reasons"]}
     errors = {key for key, row in after.items() if row["result"] == "ERROR"}
     omitted = max(total - len(after), len(before.keys() - after.keys()), 0)
@@ -76,25 +79,52 @@ def main():
     print(f"- Inspeccionados: {len(after)}")
     print(f"- Corregidos y verificados: {len(correct & (first | second))}")
     print(f"- Ya correctos: {len(correct - first - second)}")
-    print(f"- Pendientes: {len(after) - len(correct) - len(errors)}")
+    if by_mode:
+        print(f"- Expedientes terrestres y aéreos: {len(in_scope)}")
+    print(f"- Pendientes: {len(in_scope) - len(correct) - len(errors)}")
     print(f"- Errores: {len(errors)}")
     print(f"- Omitidos: {omitted}")
-    pending_reasons = Counter(reason.split(":", 1)[0] for key, row in after.items()
+    pending_reasons = Counter(reason.split(":", 1)[0] for key, row in in_scope.items()
                               if key not in correct for reason in row["reasons"])
     print(f"- Motivos de revisión: {dict(sorted(pending_reasons.items()))}")
-    pending_statuses = Counter(row.get("caseStatus") or "SIN_ESTADO" for key, row in after.items() if key not in correct)
+    pending_statuses = Counter(row.get("caseStatus") or "SIN_ESTADO" for key, row in in_scope.items() if key not in correct)
     print(f"- Pendientes por estado: {dict(sorted(pending_statuses.items()))}")
     if applied_mode:
-        outcomes = verified_requested_routes(root, after)
-        targets = sum(outcome["resultado"] == "verificado" for outcome in outcomes)
-        print(f"- Rutas objetivo verificadas en el plan persistido: {targets}/2")
-        print(f"- Objetivo A: {outcomes[0]}. Objetivo B: {outcomes[1]}.")
+        if by_mode:
+            before_plans_path = root / "requested-plans-before.json"
+            before_plans = json.loads(before_plans_path.read_text()) if before_plans_path.exists() else []
+            after_plans = json.loads((root / "requested-plans.json").read_text())
+            route = next((row.get("plan") for row in after_plans if row["idtra"] == "IDTRA13088"), None) or {}
+            stages = route.get("Stages", [])
+            targets_ok = (
+                [stage["Kind"] for stage in stages] == ["ORIGIN", "TRANSVERSAL", "DESTINATION"]
+                and [stage["Country"] for stage in stages] == ["CR", "SV", "SV"]
+                and all(stage.get("TeamId") for stage in stages)
+                and stages[-1]["LocationId"] == route.get("NormalizedPodId")
+                and stages[-1]["PreviousStageId"] == stages[0]["Id"]
+                and stages[1]["PreviousStageId"] is None
+                and len(route.get("Segments", [])) == 1
+                and all(seg["FromLocationId"] != seg["ToLocationId"] for seg in route["Segments"])
+            )
+            maritime_ok = [row for row in before_plans if row["idtra"] != "IDTRA13088"] == [
+                row for row in after_plans if row["idtra"] != "IDTRA13088"
+            ]
+            print(f"- Plan persistido de IDTRA13088 verificado: {targets_ok}")
+            if environment == "production":
+                print(f"- Planes marítimos de referencia conservados: {maritime_ok}")
+                targets_ok = targets_ok and maritime_ok
+        else:
+            outcomes = verified_requested_routes(root, after)
+            targets = sum(outcome["resultado"] == "verificado" for outcome in outcomes)
+            targets_ok = targets == 2
+            print(f"- Rutas objetivo verificadas en el plan persistido: {targets}/2")
+            print(f"- Objetivo A: {outcomes[0]}. Objetivo B: {outcomes[1]}.")
         after_first, _ = inventory(root, "after")
         already_correct = {key for key, row in after_first.items()
                            if row["result"] in ("CORRECTO", "HISTORICO_CONSERVADO") and not row["reasons"]}
         print(f"- Cambios en segunda ejecución: {len(second)}")
         print(f"- Cambios en expedientes ya correctos en segunda ejecución: {len(second & already_correct)}")
-        if mode == "apply" and (errors or omitted or second or (environment == "production" and targets != 2)):
+        if mode == "apply" and (errors or omitted or second or (environment == "production" and not targets_ok)):
             raise SystemExit("Cobertura o idempotencia pendiente. Consulte la evidencia de la ejecución.")
 
 
