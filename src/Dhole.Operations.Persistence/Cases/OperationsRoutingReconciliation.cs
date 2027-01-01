@@ -1,6 +1,5 @@
 using System.Data;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using Dhole.Operations.Application.Cases;
 using Dhole.Operations.Domain.Models;
 using Dhole.Operations.Domain.Services;
@@ -24,6 +23,20 @@ public static class OperationsRoutingReconciliation
         return json is null ? null : JsonSerializer.Deserialize<DynamicRoutingPlan>(json);
     }
 
+    private static bool SameStage(DynamicRoutingStage left, DynamicRoutingStage right) =>
+        (left.Id, left.Sequence, left.Kind, left.Department, left.TeamId, left.LocationId, left.Country, left.LocationRole) ==
+        (right.Id, right.Sequence, right.Kind, right.Department, right.TeamId, right.LocationId, right.Country, right.LocationRole) &&
+        (left.LegId, left.Transport, left.Shipment, left.PreviousStageId, left.RequiresTeamTransfer, left.HubServiceLineId) ==
+        (right.LegId, right.Transport, right.Shipment, right.PreviousStageId, right.RequiresTeamTransfer, right.HubServiceLineId);
+
+    private static bool SamePlan(DynamicRoutingPlan? stored, DynamicRoutingPlan expected) =>
+        stored is not null && stored.NormalizedPodId == expected.NormalizedPodId &&
+        stored.Segments.SequenceEqual(expected.Segments) &&
+        stored.ReviewReasons.SequenceEqual(expected.ReviewReasons) &&
+        stored.OpeningWarnings.SequenceEqual(expected.OpeningWarnings) &&
+        stored.Stages.Length == expected.Stages.Length &&
+        stored.Stages.Zip(expected.Stages).All(pair => SameStage(pair.First, pair.Second));
+
     public sealed record Owner(Guid? TeamId, string? Team, string? Department, Guid? OperatorId);
     public sealed record Row(Guid CaseId, string Idtra, long Version, Owner Before, Owner Expected, Owner After,
         string Finding, string Result, string[] Reasons, bool Changed)
@@ -34,6 +47,14 @@ public static class OperationsRoutingReconciliation
         public bool HasPlan { get; init; }
         public RoutingInput? VerifiedItinerary { get; init; }
         public DynamicRoutingPlan? ProposedPlan { get; init; }
+        public DynamicRoutingPlan? PersistedPlan { get; init; }
+        public string? Modality { get; init; }
+        public string? Incoterm { get; init; }
+        public RoutingScopePoint? Pol { get; init; }
+        public RoutingScopePoint? Poe { get; init; }
+        public RoutingScopePoint? Pod { get; init; }
+        public RoutingScopePoint? PreviousPod { get; init; }
+        public bool HasLegacyStages { get; init; }
 
         public string? ResolutionAction => Result switch
         {
@@ -64,16 +85,8 @@ public static class OperationsRoutingReconciliation
         if (operation is null) return null;
 
         var owner = new Owner(null, null, null, null);
-        Row Result(string status, string[] reasons, bool changed = false) =>
-            new(id, operation.Idtra, operation.Version, owner, owner, owner,
-                changed ? "RUTA_HISTORICA_INCOMPLETA" : status, status, reasons, changed);
         var routing = await resolve(operation, ct);
         var plan = routing.Plan.ForPlanning();
-        if (plan.RequiresReview || plan.OpeningWarnings.Length > 0 || plan.Stages.Length == 0)
-            return Result("REVISION_HISTORICA_PENDIENTE",
-                plan.ReviewReasons.Length + plan.OpeningWarnings.Length == 0
-                    ? ["ROUTING_NO_OPERATIONAL_STAGE"] : [.. plan.ReviewReasons, .. plan.OpeningWarnings]);
-
         var previous = await ReadHistoricalPlanAsync(db, id, ct);
         if (previous is null)
         {
@@ -81,8 +94,19 @@ public static class OperationsRoutingReconciliation
                 .Select(r => r.PlanJson).SingleOrDefaultAsync(ct);
             previous = stored is null ? null : JsonSerializer.Deserialize<DynamicRoutingPlan>(stored);
         }
-        if (previous is not null && JsonNode.DeepEquals(JsonSerializer.SerializeToNode(previous with { CaseVersion = plan.CaseVersion }),
-                JsonSerializer.SerializeToNode(plan)))
+        Row Result(string status, string[] reasons, bool changed = false) =>
+            new(id, operation.Idtra, operation.Version, owner, owner, owner,
+                changed ? "RUTA_HISTORICA_INCOMPLETA" : status, status, reasons, changed)
+            {
+                ProposedPlan = plan, PersistedPlan = changed ? plan : previous,
+                Incoterm = routing.Commercial?.Incoterm, Pol = routing.Commercial?.Pol,
+                Poe = routing.Commercial?.Poe, Pod = routing.Commercial?.Pod
+            };
+        if (plan.RequiresReview || plan.OpeningWarnings.Length > 0 || plan.Stages.Length == 0)
+            return Result("REVISION_HISTORICA_PENDIENTE",
+                plan.ReviewReasons.Length + plan.OpeningWarnings.Length == 0
+                    ? ["ROUTING_NO_OPERATIONAL_STAGE"] : [.. plan.ReviewReasons, .. plan.OpeningWarnings]);
+        if (SamePlan(previous, plan))
             return Result("HISTORICO_CONSERVADO", []);
         if (!apply) return Result("RUTA_HISTORICA_INCOMPLETA", ["HISTORICAL_PLAN_RECOVERY"]);
 
@@ -141,11 +165,14 @@ public static class OperationsRoutingReconciliation
             p.Id == active.PlanStageId && p.Sequence == active.Sequence) ??
             sequential.Skip(legacy.Count(s => s.Status == "COMPLETED")).FirstOrDefault() ?? sequential.FirstOrDefault();
         var expected = new Owner(expectedStage?.TeamId, expectedStage?.TeamName, expectedStage?.Department, null);
+        var savedPlan = route is null ? null : JsonSerializer.Deserialize<DynamicRoutingPlan>(route.PlanJson);
         Row Result(string finding, string result, string[] reasons, bool changed = false, Owner? after = null) =>
             new(id, operation.Idtra, operation.Version, before, expected, after ?? before, finding, result, reasons, changed)
             {
-                ProposedPlan = production && !apply && (planned.Plan.NormalizedPodId.HasValue || operation.Idtra is "IDTRA13153" or "IDTRA999.12877" or "IDTRA13151")
-                    ? planned.Plan : null
+                ProposedPlan = production && !apply ? planned.Plan : null,
+                PersistedPlan = production && !apply ? savedPlan : null,
+                Incoterm = planned.Commercial?.Incoterm, Pol = planned.Commercial?.Pol,
+                Poe = planned.Commercial?.Poe, Pod = planned.Commercial?.Pod, HasLegacyStages = legacy.Length > 0
             };
 
         if (planned.Commercial is { Incoterm: "CIF" } commercial &&
@@ -157,7 +184,6 @@ public static class OperationsRoutingReconciliation
             return Result("DATOS_INSUFICIENTES", "DATOS_INSUFICIENTES",
                 planned.Plan.ReviewReasons.Length > 0 ? planned.Plan.ReviewReasons : ["ROUTING_NO_OPERATIONAL_STAGE"]);
 
-        var savedPlan = route is null ? null : JsonSerializer.Deserialize<DynamicRoutingPlan>(route.PlanJson);
         if (!destinationOnly && legacy.Length == 0 && route is { State: "ACTIVE" or "PREPARED" or "COMPLETED" } &&
             savedPlan is { Segments: [{ Provisional: false } beforeSegment] } &&
             planned.Plan is { NormalizedPodId: not null, Segments: [{ Provisional: false } afterSegment] } &&
@@ -170,8 +196,9 @@ public static class OperationsRoutingReconciliation
                 (old.Kind == pair.Second.Kind && pair.First.DepartmentCode == pair.Second.Department ||
                  old.Kind is ("TRANSIT" or "REGIONAL") && pair.Second.Kind == OperationsDynamicRoutingPlan.Transversal)) &&
             proposed.Skip(saved.Length).All(p => p.Kind == "DESTINATION") &&
-            (savedPlan.NormalizedPodId != planned.Plan.NormalizedPodId || saved.Length != proposed.Length ||
-                saved.Zip(proposed).Any(pair => pair.First.PlanStageId != pair.Second.Id)) &&
+            (!SamePlan(savedPlan, planned.Plan) || saved.Length != proposed.Length ||
+                saved.Zip(proposed).Any(pair => pair.First.PlanStageId != pair.Second.Id ||
+                    !OperationsRoutingExecutionStore.ChecklistMatches(pair.First, pair.Second, planned))) &&
             await OperationsRoutingExecutionStore.CurrentAsync(db, operation, route, ct))
         {
             const string directFinding = "RUTA_INCOMPLETA";
@@ -307,16 +334,18 @@ public static class OperationsRoutingReconciliation
             return Result(splitFinding, "CORRECTO", [], true, before);
         }
         if (!missingInstancesOnly && legacy.Length == 0 && route is not null &&
-            savedPlan?.NormalizedPodId == planned.Plan.NormalizedPodId &&
+            SamePlan(savedPlan, planned.Plan) &&
             proposed is [{ Kind: "ORIGIN" }, { Kind: OperationsDynamicRoutingPlan.Transversal, LegId: not null }, { Kind: "DESTINATION" }] &&
             saved.Length == proposed.Length && saved.Zip(proposed).All(pair =>
                 pair.First.PlanStageId == pair.Second.Id && pair.First.Sequence == pair.Second.Sequence &&
-                pair.First.Kind == pair.Second.Kind && pair.First.TeamId == pair.Second.TeamId) &&
+                pair.First.Kind == pair.Second.Kind && pair.First.TeamId == pair.Second.TeamId &&
+                pair.First.DepartmentCode == pair.Second.Department &&
+                OperationsRoutingExecutionStore.ChecklistMatches(pair.First, pair.Second, planned)) &&
             await OperationsRoutingExecutionStore.CurrentAsync(db, operation, route, ct))
             return Result("CORRECTO", "CORRECTO", []);
         if (missingInstancesOnly && operation.Status == "PENDING_VALIDATION" &&
             (route is null || route.State == "PREPARED") &&
-            (savedPlan is null || savedPlan.RequiresReview || saved.Length == 0) &&
+            (!SamePlan(savedPlan, planned.Plan) || saved.Length != proposed.Length) &&
             saved.All(row => row.Status == "PENDING" && row.AssigneeId == null))
         {
             const string openingFinding = "RUTA_INCOMPLETA";
@@ -337,9 +366,6 @@ public static class OperationsRoutingReconciliation
         }
         var missing = proposed.Where(p => !saved.Any(s => s.PlanStageId == p.Id)).ToArray();
         var lastStarted = saved.Where(s => s.Status != "PENDING").Select(s => s.Sequence).DefaultIfEmpty(0).Max();
-        bool SameStage(DynamicRoutingStage left, DynamicRoutingStage right) =>
-            (left.Id, left.Sequence, left.Kind, left.Department, left.TeamId, left.LocationId, left.LegId) ==
-            (right.Id, right.Sequence, right.Kind, right.Department, right.TeamId, right.LocationId, right.LegId);
         var preservedPlan = savedPlan is not null &&
             savedPlan.Segments.All(segment => planned.Plan.Segments.Contains(segment)) &&
             savedPlan.Stages.All(old => proposed.Any(next => SameStage(old, next)));
@@ -382,7 +408,7 @@ public static class OperationsRoutingReconciliation
         var adoptLegacy = missingInstancesOnly && route is null && saved.Length == 0 &&
             legacy.Length > 0 && stage?.Status is "READY" or "IN_PROGRESS";
         if (missingInstancesOnly && !adoptLegacy)
-            return missing.Length == 0 && preservedPlan && verifiedRows ? Result("CORRECTO", "CORRECTO", []) :
+            return missing.Length == 0 && SamePlan(savedPlan, planned.Plan) && verifiedRows ? Result("CORRECTO", "CORRECTO", []) :
                 Result("RUTA_INCOMPLETA", "REVISION_POR_PROGRESO", ["ROUTING_INSTANCE_RECOVERY_AMBIGUOUS"]);
         if (destinationOnly) return saved.Any(row => row.Kind == "DESTINATION")
             ? Result("CORRECTO", "CORRECTO", []) : Result("FUERA_DE_ALCANCE", "FUERA_DE_ALCANCE", []);
@@ -392,8 +418,7 @@ public static class OperationsRoutingReconciliation
                 pair.First.DepartmentCode == pair.Second.Department && pair.First.TeamId == pair.Second.TeamId &&
                 OperationsRoutingExecutionStore.ChecklistMatches(pair.First, pair.Second, planned)));
         var routeMatches = route is not null && structureMatches && legacy.Length == 0 &&
-            savedPlan?.Segments.SequenceEqual(planned.Plan.Segments) == true &&
-            savedPlan.OpeningWarnings.SequenceEqual(planned.Plan.OpeningWarnings) &&
+            SamePlan(savedPlan, planned.Plan) &&
             await OperationsRoutingExecutionStore.CurrentAsync(db, operation, route, ct);
         var teamMatches = before.TeamId == expected.TeamId && before.Department == expected.Department &&
             (assignment is null || assignment.TeamId == expected.TeamId) &&
@@ -489,7 +514,8 @@ public static class OperationsRoutingReconciliation
                 owner.Version++;
             }
         }
-        else if (adoptLegacy || route is null && saved.Length == 0 &&
+        else if (adoptLegacy || preserveResponsible && stage is not OperationsRoutingExecutionStage &&
+            stage?.Status is ("READY" or "IN_PROGRESS") || route is null && saved.Length == 0 &&
             legacy is [{ DepartmentCode: "COORDINACION_ORIGEN" }] &&
             proposed is [{ Kind: "ORIGIN" }, { Kind: OperationsDynamicRoutingPlan.Transversal }, { Kind: "DESTINATION" }] ||
             legacy.Any(s => s.Status is "IN_PROGRESS" or "COMPLETED" || s.CompletedAtUtc.HasValue) ||
@@ -519,7 +545,8 @@ public static class OperationsRoutingReconciliation
         }
         if (error is not null) return Result(finding, "REVISION_POR_PROGRESO", [error]);
 
-        if (preserveResponsible && operatorId.HasValue && owner?.AssigneeId != operatorId)
+        if (preserveResponsible && (operatorId.HasValue && owner?.AssigneeId != operatorId ||
+            teamId.HasValue && owner?.TeamId != teamId))
             return Result(finding, "REVISION_POR_PROGRESO", ["EXISTING_RESPONSIBILITY_REVIEW"]);
 
         var actualStage = proposed.Single(p => p.Id == owner!.PlanStageId);

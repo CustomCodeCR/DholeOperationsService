@@ -58,7 +58,7 @@ internal static class OperationsRoutingReconciliationJob
                 .Select(c => new Candidate(c.Id, c.Idtra, c.Status, c.Version, c.ApertureType,
                     c.SourceQuoteId.HasValue || db.CaseQuoteLinks.Any(l => l.CaseId == c.Id && l.Status == "ACCEPTED"),
                     db.RoutingExecutions.Any(r => r.CaseId == c.Id), c.ModalityCode,
-                    byMode && c.ModalityCode == "LCL" ? c.OpeningDataJson : null)).ToArrayAsync(ct);
+                    production || byMode && c.ModalityCode == "LCL" ? c.OpeningDataJson : null)).ToArrayAsync(ct);
             if (candidates.Length == 0) break;
             var inspected = new Row[candidates.Length];
             await Parallel.ForEachAsync(Enumerable.Range(0, candidates.Length),
@@ -66,7 +66,17 @@ internal static class OperationsRoutingReconciliationJob
                 {
                     var candidate = candidates[i];
                     var itinerary = itineraries.GetValueOrDefault(candidate.Id);
-                    var opening = candidate.OpeningData is null ? null : OperationsCargoMeasurements.Parse(candidate.OpeningData);
+                    var opening = candidate.OpeningData is null ? null :
+                        OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(candidate.OpeningData));
+                    RoutingScopePoint? OpeningPoint(string role)
+                    {
+                        var label = opening?[role]?.ToString();
+                        var code = opening?[role + "CatalogCode"]?.ToString();
+                        var id = opening?[role + "CatalogId"]?.ToString();
+                        return OperationsCommercialRoutingScope.HasPod(label, code, id)
+                            ? new(Guid.TryParse(id, out var value) ? value : Guid.Empty, label ?? "", code ?? "",
+                                opening?[role + "CountryCode"]?.ToString()) : null;
+                    }
                     var inScope = OperationsOriginRouting.RoutingModality(candidate.Modality ?? "") is "FTL" or "LTL" or "AIR" ||
                         opening is not null && OperationsOriginTransport.Normalize(opening["transportType"]?.ToString(), "LCL") == "AIR";
                     var result = byMode && !inScope
@@ -76,7 +86,10 @@ internal static class OperationsRoutingReconciliationJob
                     inspected[i] = result with
                     {
                         ApertureType = candidate.ApertureType, CaseStatus = candidate.Status,
-                        WithQuote = candidate.WithQuote, HasPlan = candidate.HasPlan, VerifiedItinerary = itinerary
+                        WithQuote = candidate.WithQuote, HasPlan = candidate.HasPlan, VerifiedItinerary = itinerary,
+                        Modality = candidate.Modality, Incoterm = result.Incoterm ?? opening?["incoterm"]?.ToString(),
+                        Pol = result.Pol ?? OpeningPoint("pol"), Poe = result.Poe ?? OpeningPoint("poe"),
+                        PreviousPod = OpeningPoint("pod")
                     };
                 });
             diagnosis.AddRange(inspected);
@@ -191,7 +204,7 @@ internal static class OperationsRoutingReconciliationJob
         {
             if (candidate.Status is "ACTIVE" or "OPEN" or "APERTURA_VALIDADA")
                 return await OperationsRoutingReconciliation.ReconcileAsync(db, candidate.Id, null, apply, Resolve,
-                    scope.ServiceProvider.GetRequiredService<IOperationsAssignmentEligibility>(), ct, candidate.Version, destinationOnly, production: production, preserveResponsible: preserveResponsible)
+                    scope.ServiceProvider.GetRequiredService<IOperationsAssignmentEligibility>(), ct, candidate.Version, destinationOnly, production: production, preserveResponsible: production || preserveResponsible)
                     ?? Pending("REVISION_POR_PROGRESO", "CONCURRENT_CASE_UPDATE");
 
             if (candidate.Status == "PENDING_VALIDATION" && !destinationOnly)
@@ -200,10 +213,10 @@ internal static class OperationsRoutingReconciliationJob
                     c.Id == candidate.Id && c.Version == candidate.Version && c.Status == candidate.Status, ct);
                 if (draft is null) return Pending("REVISION_POR_PROGRESO", "CONCURRENT_CASE_UPDATE");
                 var prerequisites = MissingOpeningFields(draft);
-                if (prerequisites.Count > 0) return Pending("DATOS_INSUFICIENTES", prerequisites.ToArray());
+                if (!production && prerequisites.Count > 0) return Pending("DATOS_INSUFICIENTES", prerequisites.ToArray());
                 return await OperationsRoutingReconciliation.ReconcileAsync(db, candidate.Id, null, apply, Resolve,
                     scope.ServiceProvider.GetRequiredService<IOperationsAssignmentEligibility>(), ct, candidate.Version,
-                    missingInstancesOnly: true, production: production) ?? Pending("REVISION_POR_PROGRESO", "CONCURRENT_CASE_UPDATE");
+                    missingInstancesOnly: true, production: production, preserveResponsible: production) ?? Pending("REVISION_POR_PROGRESO", "CONCURRENT_CASE_UPDATE");
             }
 
             if (candidate.Status is "COMPLETED" or "CANCELLED" or "CLOSED")
@@ -215,13 +228,14 @@ internal static class OperationsRoutingReconciliationJob
             var record = await db.Cases.AsNoTracking().SingleOrDefaultAsync(c => c.Id == candidate.Id && c.Version == candidate.Version, ct);
             if (record is null) return Pending("REVISION_POR_PROGRESO", "CONCURRENT_CASE_UPDATE");
             var missing = MissingOpeningFields(record);
-            if (missing.Count == 0)
+            var plan = await Resolve(record, ct);
+            missing.AddRange(plan.Plan.ReviewReasons);
+            return (missing.Count > 0 ? Pending("DATOS_INSUFICIENTES", missing.ToArray()) :
+                Pending("APERTURA_PENDIENTE", "OPENING_VALIDATION_INCOMPLETE")) with
             {
-                var plan = await Resolve(record, ct);
-                missing.AddRange(plan.Plan.ReviewReasons);
-            }
-            return missing.Count > 0 ? Pending("DATOS_INSUFICIENTES", missing.ToArray()) :
-                Pending("APERTURA_PENDIENTE", "OPENING_VALIDATION_INCOMPLETE");
+                ProposedPlan = production ? plan.Plan : null, Incoterm = plan.Commercial?.Incoterm,
+                Pol = plan.Commercial?.Pol, Poe = plan.Commercial?.Poe, Pod = plan.Commercial?.Pod
+            };
         }
         catch (Exception e) when (e is DbUpdateConcurrencyException ||
             e is PostgresException { SqlState: "40001" or "40P01" } ||
