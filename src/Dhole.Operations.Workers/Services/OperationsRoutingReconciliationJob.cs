@@ -17,6 +17,13 @@ internal static class OperationsRoutingReconciliationJob
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     internal sealed record Candidate(Guid Id, string Idtra, string Status, long Version, string? ApertureType = null, bool WithQuote = false, bool HasPlan = false, string? Modality = null, string? OpeningData = null);
 
+    private static bool ShouldApply(Row row, bool destinationOnly, bool regionalOnly) => regionalOnly
+        ? row.Reasons.Contains(OperationsRoutingReconciliation.RegionalDirectStageSplit)
+        : row.Reasons.Contains("MISSING_DESTINATION_SUFFIX") || !destinationOnly && row.Reasons.Any(reason =>
+            reason is OperationsLegacyRoutingCorrection.Pending or "DIRECT_MODE_PLAN_RECOVERY" or "RECONCILIATION_REQUIRED"
+                or "PRISTINE_LEGACY_DUPLICATE" or "MISSING_PLANNED_INSTANCES" or "OPENING_PLAN_RECOVERY" or "HISTORICAL_PLAN_RECOVERY" or "TERMINAL_PHYSICAL_PLAN_RECOVERY"
+                or OperationsRoutingReconciliation.RegionalDirectStageSplit);
+
     internal static async Task RunAsync(IServiceProvider services, bool apply, CancellationToken ct, bool production)
     {
         using var scope = services.CreateScope();
@@ -40,10 +47,7 @@ internal static class OperationsRoutingReconciliationJob
                 baseline.Select(row => row.CaseId).Distinct().Count() != baseline.Length)
                 throw new InvalidOperationException("Invalid read-only diagnosis.");
             var changes = new List<Row>();
-            foreach (var row in baseline.Where(row => regionalOnly
-                ? row.Reasons.Contains(OperationsRoutingReconciliation.RegionalDirectStageSplit)
-                : row.Reasons.Contains("MISSING_DESTINATION_SUFFIX") || !destinationOnly && row.Reasons.Any(reason =>
-                    reason is "DIRECT_MODE_PLAN_RECOVERY" or "RECONCILIATION_REQUIRED" or "MISSING_PLANNED_INSTANCES" or "OPENING_PLAN_RECOVERY" or "HISTORICAL_PLAN_RECOVERY" or OperationsRoutingReconciliation.RegionalDirectStageSplit)))
+            foreach (var row in baseline.Where(row => ShouldApply(row, destinationOnly, regionalOnly)))
                 changes.Add(await InspectAsync(services, new(row.CaseId, row.Idtra, row.CaseStatus ?? "ACTIVE", row.Version),
                     true, ct, destinationOnly, production ? row.VerifiedItinerary : null, production, byMode));
             applied = changes.ToArray();
@@ -108,6 +112,20 @@ internal static class OperationsRoutingReconciliationJob
         var evidence = new List<object>();
         foreach (var row in applied.Where(row => row.Changed))
         {
+            if (row.DataCorrection is { Applied: true } correction)
+            {
+                var correctionAuditPayload = JsonSerializer.Serialize(new { correction.Version });
+                var correctionAudit = await db.CaseAuditEntries.AsNoTracking().AnyAsync(a => a.CaseId == row.CaseId &&
+                    a.ActionCode == OperationsLegacyRoutingCorrection.AuditAction && a.AfterJson != null &&
+                    EF.Functions.JsonContains(a.AfterJson, correctionAuditPayload), ct);
+                var correctionPayload = JsonSerializer.Serialize(new { caseId = row.CaseId, version = correction.Version });
+                var messages = await db.OutboxMessages.AsNoTracking()
+                    .Where(m => m.EventName == "operations.case.updated.v1" && EF.Functions.JsonContains(m.PayloadJson, correctionPayload))
+                    .Select(m => m.ProcessedAtUtc).ToArrayAsync(ct);
+                evidence.Add(new { row.CaseId, correction.Version, audit = correctionAudit, outboxCount = messages.Length,
+                    published = messages.Length == 1 && messages[0].HasValue });
+                if (row.Version == correction.Version) continue;
+            }
             if (row.Finding == "RUTA_HISTORICA_INCOMPLETA")
             {
                 var auditEvent = await db.CaseAuditEntries.AsNoTracking().Where(a => a.CaseId == row.CaseId &&
@@ -174,7 +192,46 @@ internal static class OperationsRoutingReconciliationJob
             result.Version, result.Changed }, Json));
     }
 
-    private static async Task<Row> InspectAsync(IServiceProvider services, Candidate candidate, bool apply, CancellationToken ct, bool destinationOnly, RoutingInput? itinerary = null, bool production = false,
+    private static async Task<Row> InspectAsync(IServiceProvider services, Candidate candidate, bool apply, CancellationToken ct,
+        bool destinationOnly, RoutingInput? itinerary = null, bool production = false, bool preserveResponsible = false)
+    {
+        if (!production || destinationOnly || Environment.GetEnvironmentVariable("DHOLE_ROUTING_DATA_CORRECTION") != "1")
+            return await InspectRouteAsync(services, candidate, apply, ct, destinationOnly, itinerary, production, preserveResponsible);
+        var row = await InspectRouteAsync(services, candidate, false, ct, destinationOnly, itinerary, production, preserveResponsible);
+        if (row.Result != "ERROR" && !row.Reasons.Contains("CONCURRENT_CASE_UPDATE"))
+        {
+            using var scope = services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<OperationsDbContext>();
+            var resolver = scope.ServiceProvider.GetRequiredService<IOperationsRouteCountryResolver>();
+            var incoterms = scope.ServiceProvider.GetRequiredService<OperationsIncotermCatalog>();
+            Task<OpeningRoutingPlan> Resolve(OperationsCase operation, CancellationToken token) =>
+                OperationsOpeningRouting.ResolveAsync(db, operation, resolver.ResolveRoutingLocationsAsync, token,
+                    historical: true, resolveIncoterms: incoterms.ResolveRoutingAsync, proposed: itinerary);
+            OperationsLegacyRoutingCorrection.Correction? correction;
+            try { correction = await OperationsLegacyRoutingCorrection.InspectAsync(db, candidate.Id, candidate.Version, apply, Resolve, ct); }
+            catch (DbUpdateConcurrencyException) { correction = null; }
+            catch (Exception e) when (e is DbUpdateException or NpgsqlException or JsonException or HttpRequestException)
+            {
+                return row with { Result = "ERROR", Reasons = ["ROUTING_DATA_CORRECTION_" + e.GetType().Name] };
+            }
+            if (correction is null)
+                return row with { Result = "REVISION_POR_PROGRESO", Reasons = ["CONCURRENT_CASE_UPDATE"] };
+            if (correction.HasChanges)
+            {
+                if (!apply) return row with { DataCorrection = correction, Reasons = [.. row.Reasons, OperationsLegacyRoutingCorrection.Pending] };
+                var revised = candidate with { Version = correction.Version };
+                var outcome = await InspectRouteAsync(services, revised, false, ct, destinationOnly, itinerary, production, preserveResponsible);
+                if (ShouldApply(outcome, destinationOnly, false))
+                    outcome = await InspectRouteAsync(services, revised, true, ct, destinationOnly, itinerary, production, preserveResponsible);
+                return outcome with { DataCorrection = correction, Changed = true };
+            }
+        }
+        return apply && ShouldApply(row, destinationOnly,
+            Environment.GetEnvironmentVariable("DHOLE_ROUTING_REGIONAL_ONLY") == "1")
+            ? await InspectRouteAsync(services, candidate, true, ct, destinationOnly, itinerary, production, preserveResponsible) : row;
+    }
+
+    private static async Task<Row> InspectRouteAsync(IServiceProvider services, Candidate candidate, bool apply, CancellationToken ct, bool destinationOnly, RoutingInput? itinerary = null, bool production = false,
         bool preserveResponsible = false)
     {
         var empty = new OperationsRoutingReconciliation.Owner(null, null, null, null);
@@ -220,7 +277,8 @@ internal static class OperationsRoutingReconciliationJob
             }
 
             if (candidate.Status is "COMPLETED" or "CANCELLED" or "CLOSED")
-                return await OperationsRoutingReconciliation.ReconcileHistoricalAsync(db, candidate.Id, apply, Resolve, ct, candidate.Version)
+                return await OperationsRoutingReconciliation.ReconcileHistoricalAsync(db, candidate.Id, apply, Resolve, ct, candidate.Version,
+                    production && Environment.GetEnvironmentVariable("DHOLE_ROUTING_DATA_CORRECTION") == "1")
                     ?? Pending("REVISION_POR_PROGRESO", "CONCURRENT_CASE_UPDATE");
 
             await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);

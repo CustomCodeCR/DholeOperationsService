@@ -29,6 +29,61 @@ public sealed class OperationsRoutingExecutionPostgresTests
     }
 
     [TestMethod]
+    [DataRow("FTL", false)]
+    [DataRow("LTL", false)]
+    [DataRow("AIR", false)]
+    [DataRow("FTL", true)]
+    [DataRow("FCL", false)]
+    public async Task LegacyCorrectionPersistsCanonicalPodOnlyWhenVerified(string modality, bool explicitPod)
+    {
+        var connection = Environment.GetEnvironmentVariable("DHOLE_TEST_POSTGRES");
+        if (string.IsNullOrWhiteSpace(connection)) Assert.Inconclusive("DHOLE_TEST_POSTGRES is required.");
+        await using var db = new OperationsDbContext(new DbContextOptionsBuilder<OperationsDbContext>().UseNpgsql(connection!).Options);
+        await db.Database.MigrateAsync();
+        var ct = CancellationToken.None;
+        var actor = Guid.NewGuid();
+        var pol = Guid.NewGuid();
+        var poe = Guid.NewGuid();
+        var canonical = Guid.NewGuid();
+        var explicitId = Guid.NewGuid();
+        var transport = modality == "AIR" ? "AIR" : modality == "FCL" ? "MARITIME" : "ROAD";
+        var operation = new OperationsCase { CompanyId = Guid.NewGuid(), AccountId = Guid.NewGuid(), ExecutiveUserId = actor,
+            CreatedBy = actor, Idtra = "QA" + Guid.NewGuid().ToString("N")[..24], SeriesCode = "IDTRA",
+            Status = "ACTIVE", ModalityCode = modality, ApertureType = "MANUAL",
+            OpeningDataJson = JsonSerializer.Serialize(new { pol = "Origen", polCatalogId = pol, poe = "Entrada", poeCatalogId = poe,
+                podCatalogId = explicitPod ? (Guid?)explicitId : null, shipmentType = modality, transportType = transport, incoterm = "FCA",
+                booking = "histórico" }) };
+        db.Cases.Add(operation);
+        await db.SaveChangesAsync(ct);
+        var locations = new Dictionary<Guid, OperationsItineraryPolicy.Location>
+        {
+            [pol] = new(pol, "Origen", "CR", "SD"),
+            [poe] = new(poe, "Entrada", "SV", "SD") { CanonicalId = canonical },
+            [canonical] = new(canonical, "Entrada", "SV", "SD"),
+            [explicitId] = new(explicitId, "Destino", "SV", "SD")
+        };
+        Task<OpeningRoutingPlan> Resolve(OperationsCase c, CancellationToken _) =>
+            OpeningRouting.ResolveAsync(db, c, (_, _, _) => Task.FromResult<IReadOnlyDictionary<Guid, OperationsItineraryPolicy.Location>?>(locations),
+                ct, historical: true);
+        var dry = await OperationsLegacyRoutingCorrection.InspectAsync(db, operation.Id, operation.Version, false, Resolve, ct);
+        var shouldPersist = !explicitPod && modality != "FCL";
+        Assert.AreEqual(shouldPersist, dry!.Facts.ContainsKey("podCatalogId"));
+        db.ChangeTracker.Clear();
+        var applied = await OperationsLegacyRoutingCorrection.InspectAsync(db, operation.Id, operation.Version, true, Resolve, ct);
+        Assert.AreEqual(shouldPersist, applied!.Applied);
+        db.ChangeTracker.Clear();
+        var persisted = await db.Cases.AsNoTracking().SingleAsync(c => c.Id == operation.Id, ct);
+        var opening = OperationsCargoMeasurements.Parse(persisted.OpeningDataJson);
+        Assert.AreEqual(explicitPod ? explicitId.ToString() : shouldPersist ? canonical.ToString() : null,
+            opening["podCatalogId"]?.ToString());
+        Assert.AreEqual("histórico", opening["booking"]?.ToString());
+        var replay = await OperationsLegacyRoutingCorrection.InspectAsync(db, operation.Id, persisted.Version, true, Resolve, ct);
+        Assert.IsFalse(replay!.Applied);
+        Assert.AreEqual(shouldPersist ? 1 : 0, await db.CaseAuditEntries.CountAsync(a =>
+            a.CaseId == operation.Id && a.ActionCode == OperationsLegacyRoutingCorrection.AuditAction, ct));
+    }
+
+    [TestMethod]
     [DataRow("COMPLETED")]
     [DataRow("CLOSED")]
     [DataRow("CANCELLED")]

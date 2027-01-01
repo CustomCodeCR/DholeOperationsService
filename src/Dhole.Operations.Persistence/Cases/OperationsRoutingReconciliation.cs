@@ -29,7 +29,7 @@ public static class OperationsRoutingReconciliation
         (left.LegId, left.Transport, left.Shipment, left.PreviousStageId, left.RequiresTeamTransfer, left.HubServiceLineId) ==
         (right.LegId, right.Transport, right.Shipment, right.PreviousStageId, right.RequiresTeamTransfer, right.HubServiceLineId);
 
-    private static bool SamePlan(DynamicRoutingPlan? stored, DynamicRoutingPlan expected) =>
+    internal static bool SamePlan(DynamicRoutingPlan? stored, DynamicRoutingPlan expected) =>
         stored is not null && stored.NormalizedPodId == expected.NormalizedPodId &&
         stored.Segments.SequenceEqual(expected.Segments) &&
         stored.ReviewReasons.SequenceEqual(expected.ReviewReasons) &&
@@ -55,6 +55,8 @@ public static class OperationsRoutingReconciliation
         public RoutingScopePoint? Pod { get; init; }
         public RoutingScopePoint? PreviousPod { get; init; }
         public bool HasLegacyStages { get; init; }
+        public OperationsLegacyRoutingCorrection.Correction? DataCorrection { get; init; }
+        public Guid[]? SupersededLegacyStages { get; init; }
 
         public string? ResolutionAction => Result switch
         {
@@ -71,7 +73,7 @@ public static class OperationsRoutingReconciliation
         db.Cases.Where(c => c.Status == "ACTIVE" || c.Status == "OPEN" || c.Status == "APERTURA_VALIDADA");
 
     public static async Task<Row?> ReconcileHistoricalAsync(OperationsDbContext db, Guid id, bool apply,
-        Func<OperationsCase, CancellationToken, Task<OpeningRoutingPlan>> resolve, CancellationToken ct, long expectedVersion)
+        Func<OperationsCase, CancellationToken, Task<OpeningRoutingPlan>> resolve, CancellationToken ct, long expectedVersion, bool physical = false)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(
             apply ? IsolationLevel.ReadCommitted : IsolationLevel.RepeatableRead, ct);
@@ -106,6 +108,40 @@ public static class OperationsRoutingReconciliation
             return Result("REVISION_HISTORICA_PENDIENTE",
                 plan.ReviewReasons.Length + plan.OpeningWarnings.Length == 0
                     ? ["ROUTING_NO_OPERATIONAL_STAGE"] : [.. plan.ReviewReasons, .. plan.OpeningWarnings]);
+        if (physical)
+        {
+            var route = await db.RoutingExecutions.SingleOrDefaultAsync(r => r.CaseId == id, ct);
+            var stored = route is null ? null : JsonSerializer.Deserialize<DynamicRoutingPlan>(route.PlanJson);
+            var instances = await db.RoutingExecutionStages.AsNoTracking().Where(s => s.CaseId == id && s.Status != "SUPERSEDED")
+                .OrderBy(s => s.Sequence).ToArrayAsync(ct);
+            previous = stored;
+            if (SamePlan(stored, plan) && instances.Select(s => (s.PlanStageId, s.Sequence))
+                .SequenceEqual(plan.Stages.Select(s => (s.Id, s.Sequence))))
+                return Result("HISTORICO_CONSERVADO", []);
+            if (operation.Status == "CANCELLED")
+                return Result("REVISION_HISTORICA_PENDIENTE", ["CANCELLED_AGGREGATE_IMMUTABLE"]);
+            if (route is not null || instances.Length != 0 || routing.Commercial is null ||
+                await db.CaseStages.AnyAsync(s => s.CaseId == id && s.Status != "SKIPPED" &&
+                    s.DepartmentCode != "APERTURAS" && s.DepartmentCode != "DOCUMENTACION" && s.DepartmentCode != "FINANZAS", ct))
+                return Result("REVISION_HISTORICA_PENDIENTE", ["TERMINAL_EXECUTION_EVIDENCE_REQUIRES_MAPPING"]);
+            if (!await OperationsRoutingExecutionStore.TeamsValidAsync(db, operation.CompanyId, plan.ParticipatingTeamIds, ct))
+                return Result("REVISION_HISTORICA_PENDIENTE", ["ROUTING_TEAM_REVIEW_REQUIRED"]);
+            if (!apply) return Result("RUTA_HISTORICA_INCOMPLETA", ["TERMINAL_PHYSICAL_PLAN_RECOVERY"]);
+
+            operation.Version++;
+            operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
+            var error = await OperationsRoutingExecutionStore.SaveOpeningPlanAsync(db, operation, routing, null, ct, reconcile: true);
+            if (error is not null) return Result("REVISION_HISTORICA_PENDIENTE", [error]);
+            var created = await db.RoutingExecutions.SingleAsync(r => r.CaseId == id, ct);
+            created.State = "COMPLETED";
+            OperationsAuditWriter.Case(db, id, null, null, AuditAction, null,
+                new { operation.Version, plan.Stages, migration = OperationsLegacyRoutingCorrection.AuditAction });
+            db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
+                JsonSerializer.Serialize(new { caseId = id, version = operation.Version, companyId = operation.CompanyId })));
+            await db.SaveChangesAsync(ct);
+            await transaction.CommitAsync(ct);
+            return Result("HISTORICO_CONSERVADO", [], true) with { Finding = "PLAN_HISTORICO_MATERIALIZADO" };
+        }
         if (SamePlan(previous, plan))
             return Result("HISTORICO_CONSERVADO", []);
         if (!apply) return Result("RUTA_HISTORICA_INCOMPLETA", ["HISTORICAL_PLAN_RECOVERY"]);
@@ -417,6 +453,38 @@ public static class OperationsRoutingReconciliation
             pair.First.Kind == pair.Second.Kind && (pair.First.Status == "COMPLETED" ||
                 pair.First.DepartmentCode == pair.Second.Department && pair.First.TeamId == pair.Second.TeamId &&
                 OperationsRoutingExecutionStore.ChecklistMatches(pair.First, pair.Second, planned)));
+        if (production && route?.State == "ACTIVE" && executing.Length == 1 && structureMatches &&
+            legacy.Length > 0 && SamePlan(savedPlan, planned.Plan) &&
+            await OperationsRoutingExecutionStore.CurrentAsync(db, operation, route, ct))
+        {
+            var originDefinition = proposed.SingleOrDefault(p => p.Kind == "ORIGIN" && p.LocationRole == "POL");
+            if (originDefinition is not null && originDefinition.TeamId.HasValue && legacy is [var duplicate] &&
+                duplicate.DepartmentCode == originDefinition.Department && duplicate.TeamId == originDefinition.TeamId &&
+                duplicate.Status == "PENDING" && duplicate.StartedAtUtc is null && duplicate.CompletedAtUtc is null &&
+                assignments.Length == 0 &&
+                !await db.StageAssignments.AnyAsync(r => r.CaseStageId == duplicate.Id, ct) &&
+                !await db.ItineraryLegs.AnyAsync(r => r.TransitStageId == duplicate.Id || r.DestinationStageId == duplicate.Id, ct) &&
+                !await db.CaseAuditEntries.AnyAsync(a => a.CaseStageId == duplicate.Id &&
+                    a.ActionCode != "operations.workflow.stage.queued", ct) &&
+                !await OperationsRoutingExecutionStore.HasProgressAsync(db, id, [duplicate], ct))
+            {
+                const string duplicateFinding = "ETAPA_LEGACY_DUPLICADA";
+                if (!apply) return Result(duplicateFinding, duplicateFinding, ["PRISTINE_LEGACY_DUPLICATE"]);
+                var replacement = saved.Single(s => s.PlanStageId == originDefinition.Id);
+                duplicate.Status = "SKIPPED";
+                duplicate.Version++;
+                operation.Version++;
+                operation.UpdatedAtUtc = DateTimeOffset.UtcNow;
+                OperationsAuditWriter.Case(db, id, duplicate.Id, actor, AuditAction,
+                    new { duplicate.Id, status = "PENDING" },
+                    new { operation.Version, duplicate.Status, replacementStageId = replacement.Id });
+                db.OutboxMessages.Add(OperationsOutboxFactory.Create("operations.case.updated.v1",
+                    JsonSerializer.Serialize(new { caseId = id, version = operation.Version, companyId = operation.CompanyId })));
+                await db.SaveChangesAsync(ct);
+                await transaction.CommitAsync(ct);
+                return Result(duplicateFinding, "CORRECTO", [], true) with { SupersededLegacyStages = [duplicate.Id] };
+            }
+        }
         var routeMatches = route is not null && structureMatches && legacy.Length == 0 &&
             SamePlan(savedPlan, planned.Plan) &&
             await OperationsRoutingExecutionStore.CurrentAsync(db, operation, route, ct);
