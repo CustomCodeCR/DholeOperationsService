@@ -45,7 +45,7 @@ internal static class OperationsRoutingReconciliationJob
                 : row.Reasons.Contains("MISSING_DESTINATION_SUFFIX") || !destinationOnly && row.Reasons.Any(reason =>
                     reason is "DIRECT_MODE_PLAN_RECOVERY" or "RECONCILIATION_REQUIRED" or "MISSING_PLANNED_INSTANCES" or "OPENING_PLAN_RECOVERY" or "HISTORICAL_PLAN_RECOVERY" or OperationsRoutingReconciliation.RegionalDirectStageSplit)))
                 changes.Add(await InspectAsync(services, new(row.CaseId, row.Idtra, row.CaseStatus ?? "ACTIVE", row.Version),
-                    true, ct, destinationOnly, production ? row.VerifiedItinerary : null, production));
+                    true, ct, destinationOnly, production ? row.VerifiedItinerary : null, production, byMode));
             applied = changes.ToArray();
         }
 
@@ -72,7 +72,7 @@ internal static class OperationsRoutingReconciliationJob
                     var result = byMode && !inScope
                         ? new Row(candidate.Id, candidate.Idtra, candidate.Version, new(null, null, null, null), new(null, null, null, null),
                             new(null, null, null, null), "FUERA_DE_ALCANCE", "FUERA_DE_ALCANCE", [], false)
-                        : await InspectAsync(services, candidate, false, token, destinationOnly, itinerary, production);
+                        : await InspectAsync(services, candidate, false, token, destinationOnly, itinerary, production, byMode);
                     inspected[i] = result with
                     {
                         ApertureType = candidate.ApertureType, CaseStatus = candidate.Status,
@@ -161,7 +161,8 @@ internal static class OperationsRoutingReconciliationJob
             result.Version, result.Changed }, Json));
     }
 
-    private static async Task<Row> InspectAsync(IServiceProvider services, Candidate candidate, bool apply, CancellationToken ct, bool destinationOnly, RoutingInput? itinerary = null, bool production = false)
+    private static async Task<Row> InspectAsync(IServiceProvider services, Candidate candidate, bool apply, CancellationToken ct, bool destinationOnly, RoutingInput? itinerary = null, bool production = false,
+        bool preserveResponsible = false)
     {
         var empty = new OperationsRoutingReconciliation.Owner(null, null, null, null);
         Row Pending(string result, params string[] reasons) =>
@@ -190,7 +191,7 @@ internal static class OperationsRoutingReconciliationJob
         {
             if (candidate.Status is "ACTIVE" or "OPEN" or "APERTURA_VALIDADA")
                 return await OperationsRoutingReconciliation.ReconcileAsync(db, candidate.Id, null, apply, Resolve,
-                    scope.ServiceProvider.GetRequiredService<IOperationsAssignmentEligibility>(), ct, candidate.Version, destinationOnly, production: production)
+                    scope.ServiceProvider.GetRequiredService<IOperationsAssignmentEligibility>(), ct, candidate.Version, destinationOnly, production: production, preserveResponsible: preserveResponsible)
                     ?? Pending("REVISION_POR_PROGRESO", "CONCURRENT_CASE_UPDATE");
 
             if (candidate.Status == "PENDING_VALIDATION" && !destinationOnly)

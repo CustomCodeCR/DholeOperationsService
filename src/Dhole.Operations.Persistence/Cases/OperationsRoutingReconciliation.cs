@@ -95,7 +95,8 @@ public static class OperationsRoutingReconciliation
 
     public static async Task<Row?> ReconcileAsync(OperationsDbContext db, Guid id, Guid? actor, bool apply,
         Func<OperationsCase, CancellationToken, Task<OpeningRoutingPlan>> resolve,
-        IOperationsAssignmentEligibility eligibility, CancellationToken ct, long? expectedVersion = null, bool destinationOnly = false, bool missingInstancesOnly = false, bool production = false)
+        IOperationsAssignmentEligibility eligibility, CancellationToken ct, long? expectedVersion = null, bool destinationOnly = false, bool missingInstancesOnly = false, bool production = false,
+        bool preserveResponsible = false)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(
             apply ? IsolationLevel.ReadCommitted : IsolationLevel.RepeatableRead, ct);
@@ -404,6 +405,9 @@ public static class OperationsRoutingReconciliation
             return Result("DATOS_INSUFICIENTES", "DATOS_INSUFICIENTES", ["OPERATOR_ELIGIBILITY_UNAVAILABLE"]);
         }
 
+        if (preserveResponsible && operatorId.HasValue && !operatorMatches)
+            return Result("EQUIPO_INCORRECTO", "REVISION_POR_PROGRESO", ["EXISTING_RESPONSIBILITY_REVIEW"]);
+
         var expectedExecution = route?.State == "ACTIVE" && executing.Length == 1 ||
             route?.State == "COMPLETED" && saved.All(s => s.Status == "COMPLETED");
         var finding = stage is not null && !teamMatches ? "EQUIPO_INCORRECTO" :
@@ -483,7 +487,7 @@ public static class OperationsRoutingReconciliation
             legacy.Any(s => s.Status is "IN_PROGRESS" or "COMPLETED" || s.CompletedAtUtc.HasValue) ||
             await OperationsRoutingExecutionStore.HasProgressAsync(db, id, legacy, ct))
         {
-            (owner, error) = await AdoptLegacyAsync(db, operation, planned, route, legacy, stage, actor, eligibility, ct, preserveOwners: adoptLegacy);
+            (owner, error) = await AdoptLegacyAsync(db, operation, planned, route, legacy, stage, actor, eligibility, ct, preserveOwners: adoptLegacy || preserveResponsible);
             adopted = error is null;
         }
         else
@@ -506,6 +510,9 @@ public static class OperationsRoutingReconciliation
                 s.Kind != OperationsDynamicRoutingPlan.Transversal && s.Status == "READY") : owner;
         }
         if (error is not null) return Result(finding, "REVISION_POR_PROGRESO", [error]);
+
+        if (preserveResponsible && operatorId.HasValue && owner?.AssigneeId != operatorId)
+            return Result(finding, "REVISION_POR_PROGRESO", ["EXISTING_RESPONSIBILITY_REVIEW"]);
 
         var actualStage = proposed.Single(p => p.Id == owner!.PlanStageId);
         var after = new Owner(owner!.TeamId, actualStage.TeamName, owner.DepartmentCode, owner.AssigneeId);
