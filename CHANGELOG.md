@@ -1,3 +1,7 @@
+## [1.45.56] - 2027-01-01
+
+- Adopta etapas legacy con un POL canónico o un tramo único comprobado, conservando su identidad y responsabilidad.
+
 ## [1.45.55] - 2027-01-01
 
 - Reevalúa todos los expedientes, compara la estructura del plan persistido y registra el resultado por expediente.

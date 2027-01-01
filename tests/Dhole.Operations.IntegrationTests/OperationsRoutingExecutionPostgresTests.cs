@@ -743,9 +743,11 @@ public sealed class OperationsRoutingExecutionPostgresTests
     [DataRow("wrong-operator", "OPERATIVO_INCORRECTO", "CORRECTO")]
     [DataRow("empty-checklist", "RUTA_INCOMPLETA", "CORRECTO")]
     [DataRow("manual", "RUTA_INCOMPLETA", "CORRECTO")]
+    [DataRow("canonical-origin", "RUTA_INCOMPLETA", "CORRECTO")]
     [DataRow("progress", "EQUIPO_INCORRECTO", "REVISION_POR_PROGRESO")]
     [DataRow("dynamic-progress", "EQUIPO_INCORRECTO", "CORRECTO")]
     [DataRow("legacy-progress", "EQUIPO_INCORRECTO", "CORRECTO")]
+    [DataRow("legacy-single-segment", "EQUIPO_INCORRECTO", "CORRECTO")]
     [DataRow("legacy-future", "EQUIPO_INCORRECTO", "CORRECTO")]
     [DataRow("draft", "", "")]
     [DataRow("unverified-reception", "DATOS_INSUFICIENTES", "DATOS_INSUFICIENTES")]
@@ -765,14 +767,28 @@ public sealed class OperationsRoutingExecutionPostgresTests
             Members = [new() { UserId = available, CapacityPoints = 100 }] };
         var origin = new OperationsTeam { CompanyId = operation.CompanyId, DepartmentCode = "COORDINACION_ORIGEN", Name = "Origen" };
         if (scenario is "manual" or "empty-checklist") transit.Members.Add(new() { UserId = user, CapacityPoints = 2 });
+        var canonicalOrigin = scenario == "canonical-origin";
+        if (canonicalOrigin)
+        {
+            origin.Name = OperationsOriginRouting.FclTeam;
+            origin.Members.Add(new() { UserId = user, CapacityPoints = 2 });
+        }
         var pol = new RoutingScopePoint(Guid.NewGuid(), "Shanghai", "CNSHA", "CN");
         var poe = new RoutingScopePoint(Guid.NewGuid(), "Balboa", "PABLB", "PA");
         operation.OpeningDataJson = JsonSerializer.Serialize(new { incoterm = "CIF", operationDirection = "IMPORT",
             polCatalogId = pol.Id, poeCatalogId = poe.Id });
         var scope = OperationsCommercialRoutingScope.FromOpening(operation, []);
         var locations = new[] { pol, poe }.ToDictionary(p => p.Id, p => new OperationsItineraryPolicy.Location(p.Id, p.Name, p.Country!, "CY"));
-        var legacyProgress = scenario is "legacy-progress" or "legacy-future";
-        var reception = scenario == "legacy-future" ? new[] { new OperationsChecklistPolicy.Service("RECEPTION", "Recepción") } : [];
+        var canonicalPol = Guid.NewGuid();
+        if (canonicalOrigin) locations[pol.Id] = locations[pol.Id] with { CanonicalId = canonicalPol };
+        var singleLegacySegment = scenario == "legacy-single-segment";
+        var legacyProgress = scenario is "legacy-progress" or "legacy-future" || singleLegacySegment;
+        OperationsChecklistPolicy.Service[] reception = scenario switch
+        {
+            "legacy-future" => [new("RECEPTION", "Recepción")],
+            "canonical-origin" => [new("PACKING", "Embalaje")],
+            _ => []
+        };
         scope = OperationsCommercialRoutingScope.FromOpening(operation, reception);
         var panama = new OperationsTeam { CompanyId = operation.CompanyId, DepartmentCode = "PANAMA", Name = "Operaciones Panamá" };
         if (scenario == "legacy-future") panama.Members.Add(new() { UserId = available, CapacityPoints = 100 });
@@ -823,12 +839,14 @@ public sealed class OperationsRoutingExecutionPostgresTests
                 db.AddRange(future, new OperationsInternalNote { CaseId = operation.Id, CaseStageId = future.Id, Body = "Nota futura" });
             }
             legacyAssignment = new OperationsStageAssignment { CaseStageId = legacy.Id, TeamId = origin.Id, UserId = user, AssignedPoints = 1 };
-            db.AddRange(legacy, legacyAssignment, leg, new OperationsInternalNote { CaseId = operation.Id, CaseStageId = legacy.Id, Body = "Evidencia" });
+            db.AddRange(legacy, legacyAssignment, new OperationsInternalNote { CaseId = operation.Id, CaseStageId = legacy.Id, Body = "Evidencia" });
+            if (!singleLegacySegment) db.Add(leg);
         }
-        else if (scenario == "manual")
+        else if (scenario == "manual" || canonicalOrigin)
         {
-            var legacy = new OperationsCaseStage { CaseId = operation.Id, TeamId = transit.Id, DepartmentCode = "TRANSITO", Status = "READY" };
-            legacyAssignment = new OperationsStageAssignment { CaseStageId = legacy.Id, TeamId = transit.Id, UserId = user, AssignedPoints = 1 };
+            var team = canonicalOrigin ? origin : transit;
+            var legacy = new OperationsCaseStage { CaseId = operation.Id, TeamId = team.Id, DepartmentCode = team.DepartmentCode, Status = "READY" };
+            legacyAssignment = new OperationsStageAssignment { CaseStageId = legacy.Id, TeamId = team.Id, UserId = user, AssignedPoints = 1 };
             db.AddRange(legacy, legacyAssignment);
         }
         else if (scenario != "draft")
@@ -853,6 +871,8 @@ public sealed class OperationsRoutingExecutionPostgresTests
             if (readOnly)
                 Assert.AreEqual("on", await db.Database.SqlQueryRaw<string>(
                     """SELECT current_setting('transaction_read_only') AS "Value" """).SingleAsync(token));
+            if (singleLegacySegment)
+                return routing with { SnapshotId = await OperationsRoutingExecutionStore.CurrentSnapshotAsync(db, record, token) ?? Guid.Empty };
             return legacyProgress
                 ? await OpeningRouting.ResolveAsync(db, record,
                     (_, _, _) => Task.FromResult<IReadOnlyDictionary<Guid, OperationsItineraryPolicy.Location>?>(locations),
@@ -862,7 +882,7 @@ public sealed class OperationsRoutingExecutionPostgresTests
         }
         Task<OperationsRoutingReconciliation.Row?> Reconcile(bool apply, long? version = null) =>
             OperationsRoutingReconciliation.ReconcileAsync(db, operation.Id, null, apply,
-                (record, token) => Resolve(record, token, !apply), new EligibleOperators(), ct, version);
+                (record, token) => Resolve(record, token, !apply), new EligibleOperators(), ct, version, preserveResponsible: canonicalOrigin);
 
         var diagnosis = await Reconcile(false);
         Assert.IsFalse(diagnosis?.Changed ?? false);
@@ -896,8 +916,8 @@ public sealed class OperationsRoutingExecutionPostgresTests
             return;
         }
         Assert.IsTrue(row.Changed);
-        Assert.AreEqual(scenario == "legacy-future" ? panama.Id : transit.Id, row.After.TeamId);
-        Assert.AreEqual(scenario is "manual" or "empty-checklist" ? user : available, row.After.OperatorId);
+        Assert.AreEqual(canonicalOrigin ? origin.Id : scenario == "legacy-future" ? panama.Id : transit.Id, row.After.TeamId);
+        Assert.AreEqual(canonicalOrigin || scenario is "manual" or "empty-checklist" ? user : available, row.After.OperatorId);
         db.ChangeTracker.Clear();
         var second = await Reconcile(true);
         Assert.IsNotNull(second);
@@ -916,10 +936,19 @@ public sealed class OperationsRoutingExecutionPostgresTests
         }
         if (legacyAssignment is not null)
             Assert.IsNotNull((await db.StageAssignments.SingleAsync(a => a.Id == legacyAssignment.Id, ct)).ReleasedAtUtc);
+        if (canonicalOrigin)
+        {
+            var stage = await db.RoutingExecutionStages.SingleAsync(s => s.Id == legacyAssignment!.CaseStageId, ct);
+            Assert.AreEqual(canonicalPol, JsonSerializer.Deserialize<DynamicRoutingStage>(stage.PlanJson)!.LocationId);
+            Assert.AreEqual(user, stage.AssigneeId);
+        }
         if (adoptedId.HasValue)
         {
             Assert.AreEqual("IN_PROGRESS", (await db.RoutingExecutionStages.SingleAsync(s => s.Id == adoptedId, ct)).Status);
-            Assert.AreEqual(adoptedId, (await db.ItineraryLegs.SingleAsync(l => l.Id == leg.Id, ct)).TransitStageId);
+            if (!singleLegacySegment)
+                Assert.AreEqual(adoptedId, (await db.ItineraryLegs.SingleAsync(l => l.Id == leg.Id, ct)).TransitStageId);
+            else
+                Assert.IsFalse(await db.ItineraryLegs.AnyAsync(l => l.CaseId == operation.Id, ct));
             Assert.IsTrue(await db.InternalNotes.AnyAsync(n => n.CaseStageId == adoptedId && n.Body == "Evidencia", ct));
         }
         if (futureId.HasValue)
