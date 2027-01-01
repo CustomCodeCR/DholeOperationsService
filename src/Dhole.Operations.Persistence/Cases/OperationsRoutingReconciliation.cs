@@ -584,6 +584,8 @@ public static class OperationsRoutingReconciliation
             [{ Kind: "ORIGIN" }, { Kind: OperationsDynamicRoutingPlan.Transversal, LegId: not null }, { Kind: "DESTINATION" }] &&
             routing.Plan.Segments is [{ Transport: "ROAD", Provisional: false }] &&
             routing.Commercial.Pol.Id != Guid.Empty;
+        var singleSegment = legs.Length == 0 && routing.Plan.Segments is [{ Provisional: false } segment] &&
+            proposed.All(stage => stage.Kind != "HUB") ? segment : null;
         var mapped = new Dictionary<int, (OperationsCaseStage Legacy, DynamicRoutingStage Stage, string Checklist, string? Destination, string Status)>();
         var skipped = new List<OperationsCaseStage>();
         foreach (var row in legacy)
@@ -593,8 +595,10 @@ public static class OperationsRoutingReconciliation
             var matches = proposed.Where(p =>
                 p.Kind is ("TRANSIT" or "REGIONAL" or OperationsDynamicRoutingPlan.Transversal) && ownsLeg.Any(l => LegOwner(l) == row.Id && l.Id == p.LegId) ||
                 p.Kind is ("HUB" or "DESTINATION") && ownsLeg.Any(l => l.DestinationStageId == row.Id && l.Id == p.LegId) ||
+                singleSegment is not null && p.LegId == singleSegment.Id &&
+                    (p.Kind == "TRANSIT" || p.Kind == "DESTINATION" && p.LocationId == singleSegment.ToLocationId) ||
                 p.Kind == "ORIGIN" && row.DepartmentCode == p.Department && ownsLeg.Length == 0 &&
-                    (p.LocationId == routing.Commercial!.Pol.Id || directRegional && row.Id == current.Id)
+                    (p.LocationRole == "POL" || p.LocationId == routing.Commercial!.Pol.Id || directRegional && row.Id == current.Id)
             ).Where(p => p.Department == row.DepartmentCode).ToArray();
             if (!used && (row.Status is not ("PENDING" or "WAITING_ARRIVAL") || row.StartedAtUtc.HasValue || row.CompletedAtUtc.HasValue))
                 return (null, "LEGACY_CONCURRENT_OR_FINISHED_WORKSPACE:" + row.Id);
@@ -628,7 +632,8 @@ public static class OperationsRoutingReconciliation
             {
                 var saved = OperationsDestinationCommonPolicy.Read(destination);
                 if (match.Kind is not ("HUB" or "DESTINATION") || saved.Count > 1 ||
-                    saved.Count == 1 && !saved.ContainsKey(match.LegId?.ToString("D") ?? "legacy"))
+                    saved.Count == 1 && !saved.ContainsKey(match.LegId?.ToString("D") ?? "legacy") &&
+                    !(singleSegment?.Id == match.LegId && saved.ContainsKey("legacy")))
                     return (null, "LEGACY_DESTINATION_SCOPE_CONFLICT:" + row.Id);
                 if (saved.Values.SingleOrDefault() is { } progress)
                     destination = OperationsDestinationCommonPolicy.Serialize(new() { ["routing"] = progress });
@@ -685,7 +690,7 @@ public static class OperationsRoutingReconciliation
             if (updated != 1) throw new DbUpdateConcurrencyException();
             db.Entry(row).State = EntityState.Detached;
             OperationsAuditWriter.Case(db, operation.Id, row.Id, actor, "operations.routing.recovered.legacy-stage",
-                new { row.DepartmentCode, row.TeamId, userId = previous?.UserId },
+                new { row.DepartmentCode, row.TeamId, row.Status, userId = previous?.UserId },
                 new { match.Id, match.Sequence, match.Kind, team });
         }
         var error = await OperationsRoutingExecutionStore.SaveOpeningPlanAsync(db, operation, routing, actor, ct, reconcile: true);

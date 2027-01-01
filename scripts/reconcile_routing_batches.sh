@@ -9,7 +9,7 @@ report_directory="${XDG_STATE_HOME:-$HOME/.local/state}/dhole-operations-routing
 if [[ "$environment" == production ]]; then
     [[ "${DHOLE_ROUTING_WORKER_SHA:-}" =~ ^[0-9a-f]{40}$ && "${DHOLE_ROUTING_RUN:-}" =~ ^[0-9]{8}-[0-9]{6}$ ]]
     [[ "$(git rev-parse HEAD)" == "$DHOLE_ROUTING_WORKER_SHA" ]]
-    if [[ "$(jq -r .releaseId version.json)" == DH-20270101-OPERATIONAL-ROUTING-7488 ]]; then
+    if [[ "$(jq -r .releaseId version.json)" =~ ^DH-20270101-OPERATIONAL-ROUTING-748(8|10)$ ]]; then
         export DHOLE_ROUTING_UNIVERSAL=1 DHOLE_ROUTING_BY_MODE=0 DHOLE_ROUTING_DESTINATION_ONLY=0 DHOLE_ROUTING_REGIONAL_ONLY=0
     fi
     [[ "$mode" != apply || "${DHOLE_ROUTING_APPROVED_RUN:-}" == "$DHOLE_ROUTING_RUN" ]]
