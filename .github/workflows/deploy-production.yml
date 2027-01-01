@@ -164,6 +164,26 @@ jobs:
           set -euo pipefail
           (cd image-bundle && sha256sum -c SHA256SUMS)
           docker load -i image-bundle/images.tar.gz
+          if [[ "$(jq -r .releaseId version.json)" == DH-20261231-OPERATIONAL-ROUTING-7483 ]]; then
+            umask 077
+            preflight="$(mktemp -d "$RUNNER_TEMP/dhole-routing-preflight.XXXXXXXX")"
+            trap 'rm -rf -- "$preflight"' EXIT
+            export DHOLE_ROUTING_WORKER_SHA="$GITHUB_SHA"
+            if ! (cd .dhole-system && bash scripts/production/routing-preflight.sh diagnose "$preflight") > "$preflight/report" 2>&1; then
+              echo "::error::The exact Operations worker did not pass the read-only production preflight."
+              exit 1
+            fi
+            jq -e '
+              def route($id; $kinds; $countries; $legs):
+                any(.[]; .idtra == $id and (.proposedPlan.stages | map(.kind)) == $kinds and
+                  (.proposedPlan.stages | map(select(.kind != "TRANSVERSAL") | .country)) == $countries and
+                  (.proposedPlan.stages | all(.teamId != null)) and (.proposedPlan.segments | length) == $legs);
+              route("IDTRA13153"; ["ORIGIN","HUB","DESTINATION","TRANSVERSAL"]; ["CN","PA","CR"]; 2) and
+              route("IDTRA999.12877"; ["ORIGIN","HUB","HUB","DESTINATION","TRANSVERSAL"]; ["CN","PA","CR","HN"]; 3) and
+              any(.[]; .idtra == "IDTRA13151" and (.reasons | index("CONTRACTED_RECEPTION_LOCATION_UNRESOLVED")) != null)
+            ' "$preflight/candidate.json" >/dev/null
+            docker image inspect --format 'Verified production worker {{.Id}}' "dhole/operations-workers:latest-${GITHUB_SHA::12}"
+          fi
           for image in dhole/operations-api dhole/operations-workers; do
             exact="$image:latest-${GITHUB_SHA::12}"
             docker image inspect "$exact" >/dev/null

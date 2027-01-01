@@ -163,7 +163,6 @@ public static class OperationsCommercialRoutingScope
         var onward = scope.Delivery && scope.Inland && poe.Id != pod.Id && !sameCountry;
         // A POD in another country is a commercial destination, not proof of a contracted physical leg.
         if (poe.Id != pod.Id && !sameCountry && !onward) review.Add("ONWARD_SCOPE_UNRESOLVED");
-        var road = mode is "FTL" or "LTL";
         string? OriginTeam(RoutingScopePoint from, RoutingScopePoint to) =>
             OperationsOriginRouting.TeamName2027(mode, from.Country, to.Country);
         string? DestinationTeam(string? country) =>
@@ -191,7 +190,7 @@ public static class OperationsCommercialRoutingScope
         }
         if (scope.Destination)
         {
-            var end = scope.Delivery && (sameCountry || onward) ? pod : poe;
+            var end = sameCountry || onward ? pod : poe;
             Add("DESTINATION", end, end, DestinationTeam(end.Country));
         }
         if (stages.Count == 0) review.Add("NO_LOCATED_OPERATIONAL_SERVICE");

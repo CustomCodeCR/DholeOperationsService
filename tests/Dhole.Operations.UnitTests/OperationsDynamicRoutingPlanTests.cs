@@ -87,8 +87,10 @@ public sealed class OperationsDynamicRoutingPlanTests
     [DataRow("AUTOMATIC", "FCL", "FOB", true)]
     [DataRow("MANUAL", "LCL", "FOB", true)]
     [DataRow("AUTOMATIC", "LCL", "FOB", true)]
+    [DataRow("MANUAL", "LCL", "FOB", true, true)]
+    [DataRow("AUTOMATIC", "LCL", "FOB", true, true)]
     [DataRow("MANUAL", "LCL", "FAS", false)]
-    public void PanamaImportResolvesOperationalHandoffWithoutInventingDelivery(string apertureType, string shipment, string term, bool expected)
+    public void PanamaImportResolvesOperationalHandoffWithoutInventingDelivery(string apertureType, string shipment, string term, bool expected, bool freight = false)
     {
         var s = new Scenario();
         s.Pools();
@@ -102,10 +104,11 @@ public sealed class OperationsDynamicRoutingPlanTests
             incoterm = term, operationDirection = "IMPORT",
             polCatalogId = pol.Id, poeCatalogId = poe.Id, podCatalogId = pod.Id
         });
-        var scope = OperationsCommercialRoutingScope.FromOpening(s.Case, []);
-        Assert.IsFalse(scope.Commercial!.Delivery);
+        var scope = OperationsCommercialRoutingScope.FromOpening(s.Case, freight ? [new("INT_TRANSPORT", "Flete")] : []);
+        Assert.AreEqual(freight, scope.Commercial!.International);
+        Assert.IsFalse(scope.Commercial.Delivery);
         Assert.IsFalse(scope.Commercial.Inland);
-        Assert.IsEmpty(scope.Commercial.ServiceCodes);
+        Assert.HasCount(freight ? 1 : 0, scope.Commercial.ServiceCodes);
         var plan = OperationsDynamicRoutingPlan.Build(s.Case, scope, [], s.Locations, s.Teams, [], s.Services, opening: true);
         if (!expected)
         {
@@ -116,8 +119,74 @@ public sealed class OperationsDynamicRoutingPlanTests
         CollectionAssert.AreEqual(new[] { "ORIGIN", "HUB", "DESTINATION", OperationsDynamicRoutingPlan.Transversal }, plan.Stages.Select(stage => stage.Kind).ToArray());
         CollectionAssert.AreEqual(new[] { "MARITIME", "ROAD" }, plan.Segments.Select(leg => leg.Transport).ToArray());
         Assert.AreEqual(shipment == "LCL" ? OperationsOriginRouting.LclAirTeam : OperationsOriginRouting.FclTeam, plan.Stages[0].TeamName);
+        Assert.AreEqual(poe.Id, plan.Stages.Single(stage => stage.Kind == "HUB").LocationId);
+        Assert.AreEqual("Operaciones Panamá", plan.Stages.Single(stage => stage.Kind == "HUB").TeamName);
         Assert.AreEqual(pod.Id, plan.Stages.Single(stage => stage.Kind == "DESTINATION").LocationId);
+        Assert.AreEqual("Operaciones Costa Rica", plan.Stages.Single(stage => stage.Kind == "DESTINATION").TeamName);
+        Assert.AreEqual(pod.Id, plan.Segments[1].ToLocationId);
         Assert.IsTrue(plan.Stages.All(stage => stage.TeamId.HasValue && stage.HubServiceLineId is null));
+    }
+
+    [TestMethod]
+    public void CrossBorderDestinationIsNeverMaterializedAtEntryWhenOnwardScopeIsUnknown()
+    {
+        var s = new Scenario();
+        s.Pools();
+        var pol = s.Point("CN");
+        var poe = s.Point("PA");
+        var pod = s.Point("HN", "SD");
+        var scope = new QuotedRoutingScope(1, "FAS", null, "IMPORT", "FCL", "MARITIME", pol, poe, pod,
+            null, null, null, null, [], [], false, false, false, true, false, false, true, []);
+
+        var plan = OperationsDynamicRoutingPlan.Build(s.Case, OperationsCommercialRoutingScope.Resolve(scope),
+            [], s.Locations, s.Teams, [], s.Services, opening: true).ForPlanning();
+
+        CollectionAssert.Contains(plan.OpeningWarnings, "ONWARD_SCOPE_UNRESOLVED");
+        Assert.IsFalse(plan.Stages.Any(stage => stage.Kind == "DESTINATION" && stage.LocationId == poe.Id));
+    }
+
+    [TestMethod]
+    [DataRow("IMPORT")]
+    [DataRow("TRANSITDOMESTIC")]
+    public void RegionalFobPlansKnownStagesWithoutInventingAnIntermediateTerminal(string verifiedDirection)
+    {
+        var s = new Scenario();
+        s.Pools();
+        s.Case.ModalityCode = "LCL";
+        s.Team("COORDINACION_ORIGEN", OperationsOriginRouting.LclAirTeam);
+        var pol = s.Point("CN");
+        var poe = s.Point("PA");
+        var pod = s.Point("HN", "SD");
+        s.Case.OpeningDataJson = JsonSerializer.Serialize(new
+        {
+            incoterm = "FOB", operationDirection = "IMPORT",
+            polCatalogId = pol.Id, poeCatalogId = poe.Id, podCatalogId = pod.Id
+        });
+        var scope = OperationsCommercialRoutingScope.FromOpening(s.Case, [new("INT_TRANSPORT", "Flete")]);
+        var plan = OperationsDynamicRoutingPlan.Build(s.Case, scope, [], s.Locations, s.Teams, [], s.Services, opening: true).ForPlanning();
+
+        Assert.IsFalse(plan.RequiresReview, string.Join(",", plan.ReviewReasons));
+        CollectionAssert.AreEqual(new[] { "ONWARD_PHYSICAL_ROUTE_REQUIRED" }, plan.OpeningWarnings);
+        CollectionAssert.AreEqual(new[] { "ORIGIN", "HUB", "DESTINATION", OperationsDynamicRoutingPlan.Transversal },
+            plan.Stages.Select(stage => stage.Kind).ToArray());
+        Assert.AreEqual(poe.Id, plan.Segments.Single().ToLocationId);
+        Assert.AreEqual(pod.Id, plan.Stages[2].LocationId);
+        Assert.AreEqual(OperationsOriginRouting.CentralAmericaTeam, plan.Stages[2].TeamName);
+
+        var hub = s.Point("CR", "SD");
+        s.Leg(pol, poe, "MARITIME");
+        s.Legs[0].ActualDepartureAtUtc = DateTimeOffset.UnixEpoch;
+        s.Leg(poe, hub, "ROAD");
+        s.Leg(hub, pod, "ROAD", "FINAL");
+        var verifiedScope = OperationsCommercialRoutingScope.Resolve(scope.Commercial! with { OperationType = verifiedDirection });
+        plan = OperationsDynamicRoutingPlan.Build(s.Case, verifiedScope, s.Legs, s.Locations, s.Teams, [], s.Services, opening: true);
+        Assert.IsFalse(plan.RequiresReview, string.Join(",", plan.ReviewReasons));
+        CollectionAssert.AreEqual(new[] { "ORIGIN", "HUB", "HUB", "DESTINATION", OperationsDynamicRoutingPlan.Transversal },
+            plan.Stages.Select(stage => stage.Kind).ToArray());
+        Assert.HasCount(3, plan.Segments);
+        Assert.AreEqual(plan.Stages[2].TeamId, plan.Stages[3].TeamId);
+        Assert.AreNotEqual(plan.Stages[2].Id, plan.Stages[3].Id);
+        Assert.AreEqual(DateTimeOffset.UnixEpoch, s.Legs[0].ActualDepartureAtUtc);
     }
 
     [TestMethod]
@@ -212,6 +281,47 @@ public sealed class OperationsDynamicRoutingPlanTests
         Assert.IsTrue(OperationsRoutingExecutionPolicy.ModificationChangesRoute(operation, original, "FCL", null, null, true, Guid.NewGuid()));
         Assert.IsTrue(OperationsRoutingExecutionPolicy.ModificationChangesRoute(operation, """{"incoterm":"EXW","pol":"Otro puerto"}""",
             "FCL", null, null, true, serviceId));
+    }
+
+    public static IEnumerable<object[]> IncotermTransportMatrix()
+    {
+        foreach (var term in new[] { "EXW", "FCA", "FAS", "FOB", "CFR", "CIF", "CPT", "CIP", "DAP", "DPU", "DDP" })
+        foreach (var direction in new[] { "IMPORT", "EXPORT" })
+        foreach (var (transport, shipment) in new[] { ("MARITIME", "FCL"), ("MARITIME", "LCL"), ("AIR", "AIR"), ("ROAD", "FTL"), ("ROAD", "LTL") })
+        foreach (var freight in new[] { false, true })
+            yield return [term, direction, transport, shipment, freight];
+    }
+
+    [TestMethod]
+    [DynamicData(nameof(IncotermTransportMatrix))]
+    public void IncotermScopeFollowsTheAcceptedServicesAndTransport(
+        string term, string direction, string transport, string shipment, bool freight)
+    {
+        var s = new Scenario();
+        var terminal = transport == "AIR" ? "APT" : transport == "ROAD" ? "SD" : "CY";
+        var foreign = transport == "ROAD" ? "GT" : "CN";
+        var pol = s.Point(direction == "IMPORT" ? foreign : "CR", terminal);
+        var poe = s.Point(direction == "IMPORT" ? "CR" : foreign, terminal);
+        s.Case.ModalityCode = shipment;
+        s.Case.OriginCountryCode = pol.Country;
+        s.Case.DestinationCountryCode = poe.Country;
+        s.Case.OpeningDataJson = JsonSerializer.Serialize(new
+        {
+            incoterm = term, operationDirection = direction, transportType = transport, shipmentType = shipment,
+            polCatalogId = pol.Id, poeCatalogId = poe.Id
+        });
+        var scope = OperationsCommercialRoutingScope.FromOpening(s.Case, freight
+            ? [new("INT_TRANSPORT", "Flete"), new("RECEPTION", "Recepción")]
+            : [new("RECEPTION", "Recepción")]);
+        var commercial = scope.Commercial!;
+
+        Assert.AreEqual(term, commercial.Incoterm);
+        Assert.AreEqual(freight, commercial.International);
+        Assert.AreEqual(term == "EXW", commercial.Pickup);
+        Assert.AreEqual(term == "EXW" || freight, scope.Applicable.Any(stage => stage.Kind == "ORIGIN"));
+        Assert.AreEqual(transport != "MARITIME" && term is ("FOB" or "FAS" or "CFR" or "CIF"),
+            scope.ReviewReasons.Contains("INCOTERM_TRANSPORT_CONFLICT"));
+        Assert.AreEqual(poe.Id, scope.Applicable.Single(stage => stage.Kind == "DESTINATION").End.Id);
     }
 
     [TestMethod]
@@ -363,7 +473,7 @@ public sealed class OperationsDynamicRoutingPlanTests
 
     [TestMethod]
     [DataRow("PA", "FCL", "ORIGIN,HUB,DESTINATION,TRANSVERSAL")]
-    [DataRow("PA", "LCL", "ORIGIN,TRANSIT,HUB,DESTINATION")]
+    [DataRow("PA", "LCL", "ORIGIN,HUB,DESTINATION,TRANSVERSAL")]
     [DataRow("CR", "LCL", "ORIGIN,TRANSIT,DESTINATION")]
     public void PreservesVerifiedFinalWorkspaceWithoutAnExtraTransitTeam(string entry, string shipment, string expected)
     {
