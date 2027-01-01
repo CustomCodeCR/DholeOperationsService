@@ -14,6 +14,9 @@ public sealed record QuotedRoutingScope(
     bool Pickup, bool Origin, bool International, bool Destination, bool Delivery, bool Inland,
     bool DefaultFreightExcluded, string[] ReviewReasons)
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool PodInherited { get; init; }
+
     public bool TracksTransit => International || Incoterm is "CFR" or "CIF";
     public bool ExternalCifImport => Incoterm == "CIF" && string.Equals(OperationType, "IMPORT", StringComparison.OrdinalIgnoreCase) &&
         !Origin && !International;
@@ -33,6 +36,18 @@ public static class OperationsCommercialRoutingScope
     public static IReadOnlyList<string> StageKinds { get; } = Array.AsReadOnly(new[] { "ORIGIN", "TRANSIT", "HUB", "REGIONAL", "DESTINATION" });
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
+    public static bool CanInheritPod(string? modality, string? shipment, string? transport)
+    {
+        var mode = OperationsOriginRouting.RoutingModality(modality ?? "");
+        var shipmentMode = OperationsOriginRouting.RoutingModality(shipment ?? modality ?? "");
+        return mode != "MULTIMODAL" && (OperationsOriginTransport.Normalize(transport, shipmentMode), shipmentMode) is
+            ("ROAD", "FTL" or "LTL") or ("AIR", "AIR" or "LCL");
+    }
+
+    public static bool HasPod(string? name, string? code, string? id) =>
+        !string.IsNullOrWhiteSpace(name) || !string.IsNullOrWhiteSpace(code) ||
+        (!string.IsNullOrWhiteSpace(id) && id != Guid.Empty.ToString());
+
     public static ResolvedRoutingScope ReadAcceptedSnapshot(string? json)
     {
         try
@@ -51,7 +66,8 @@ public static class OperationsCommercialRoutingScope
     public static ResolvedRoutingScope FromOpening(OperationsCase operation, IEnumerable<OperationsChecklistPolicy.Service> services,
         QuotedRoutingScope? accepted = null, IReadOnlyDictionary<string, Guid>? verifiedLocations = null,
         string[]? historicalCosts = null, string? verifiedTerm = null,
-        string? itineraryMode = null, string? itineraryTransport = null, bool modification = false)
+        string? itineraryMode = null, string? itineraryTransport = null, bool modification = false,
+        IReadOnlyDictionary<Guid, OperationsItineraryPolicy.Location>? verifiedPoints = null)
     {
         var opening = OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson));
         string? Text(string key) => opening[key] is JsonValue value && !string.IsNullOrWhiteSpace(value.ToString())
@@ -62,14 +78,21 @@ public static class OperationsCommercialRoutingScope
             Text(role) ?? "", Text(role + "CatalogCode") ?? "", country);
         var pol = Point("pol", operation.OriginCountryCode);
         var poe = Point("poe", Text("entryCountryCode"));
-        var pod = Point("pod", operation.DestinationCountryCode);
+        var pod = HasPod(Text("pod"), Text("podCatalogCode"), Text("podCatalogId"))
+            ? Point("pod", Text("podCountryCode") ?? operation.DestinationCountryCode) : null;
         if (accepted is not null)
         {
             if (pol.Id == Guid.Empty && pol.Name.Length == 0 && pol.Code.Length == 0) pol = accepted.Pol;
             if (poe.Id == Guid.Empty && poe.Name.Length == 0 && poe.Code.Length == 0) poe = accepted.Poe;
-            if (pod.Id == Guid.Empty && pod.Name.Length == 0 && pod.Code.Length == 0 && accepted.Pod is { } acceptedPod) pod = acceptedPod;
+            if (pod is null && !accepted.PodInherited) pod = accepted.Pod;
         }
-        if (pod.Id == Guid.Empty && pod.Name.Length == 0 && pod.Code.Length == 0) poe = poe with { Country = poe.Country ?? operation.DestinationCountryCode };
+        RoutingScopePoint Verified(RoutingScopePoint point) =>
+            verifiedPoints?.GetValueOrDefault(point.Id) is { } location
+                ? point with { Country = location.CountryCode, Name = location.Label } : point;
+        pol = Verified(pol);
+        poe = Verified(poe);
+        if (pod is not null) pod = Verified(pod);
+        if (pod is null) poe = poe with { Country = poe.Country ?? operation.DestinationCountryCode };
         var currentShipment = Text("shipmentType");
         var modality = OperationsOriginRouting.RoutingModality(operation.ModalityCode);
         var shipment = currentShipment is null ? modality : OperationsOriginRouting.RoutingModality(currentShipment);
@@ -84,6 +107,9 @@ public static class OperationsCommercialRoutingScope
         var airConsolidation = transport == "AIR" && shipment == "LCL";
         if (airConsolidation) shipment = "AIR";
         if (transport == "MULTIMODAL") transport = OperationsOriginTransport.Normalize(null, shipment);
+        var inherited = pod is null && poe.Id != Guid.Empty &&
+            CanInheritPod(modality, currentShipment, Text("transportType"));
+        if (inherited) pod = poe;
         var termText = string.Join(" ", new[] { Text("incoterm"), Text("incotermName") }.Where(value => !Guid.TryParse(value, out _)));
         var terms = Regex.Matches(termText.ToUpperInvariant(),
             @"(?<![A-Z])(?:EXW|FCA|FAS|FOB|CFR|CIF|CPT|CIP|DAP|DPU|DDP)(?![A-Z])")
@@ -109,7 +135,7 @@ public static class OperationsCommercialRoutingScope
         if (direction == "TRANSITDOMESTIC")
         {
             var startCountry = OperationsOriginRouting.Country(pol.Country, null);
-            var endCountry = OperationsOriginRouting.Country(pod.Id == Guid.Empty ? poe.Country : pod.Country, null);
+            var endCountry = OperationsOriginRouting.Country(pod is null || pod.Id == Guid.Empty ? poe.Country : pod.Country, null);
             customsDirection = (startCountry, endCountry) switch
             {
                 ("CR", not (null or "CR")) => "EXPORT",
@@ -131,21 +157,29 @@ public static class OperationsCommercialRoutingScope
         if ((customsDirection is "OTHER" or "TRANSITDOMESTIC") && (Has("CUSTOMS_CR") || Has("CUSTOMS_FOREIGN")))
             review.Add("SERVICE_LOCATION_UNRESOLVED");
         if (accepted is not null)
-            review.AddRange(accepted.ReviewReasons.Where(r => r is "SERVICE_LOCATION_UNRESOLVED" or "UNCLASSIFIED_SERVICE"));
+            review.AddRange(accepted.ReviewReasons.Where(r => r == "UNCLASSIFIED_SERVICE" ||
+                r == "SERVICE_LOCATION_UNRESOLVED" && (!inherited ||
+                    costs.Any(cost => cost is "PortCharge" or "CustomsCharge" or "AgentCharge" or "Other") ||
+                    costs.Contains("InlandTransport") && !pickup && !delivery ||
+                    (customsDirection is "OTHER" or "TRANSITDOMESTIC") && (Has("CUSTOMS_CR") || Has("CUSTOMS_FOREIGN")) ||
+                    !Has("RECEPTION") && !Has("CUSTOMS_CR") && !Has("CUSTOMS_FOREIGN"))));
         return Resolve(new(1, term, Text("incotermName"), direction, shipment, transport, pol, poe,
-            pod.Id != Guid.Empty || pod.Name.Length != 0 || pod.Code.Length != 0 ? pod : null, Text("carrierRoute"), Text("pickupAddress"),
+            pod, Text("carrierRoute"), Text("pickupAddress"),
             opening["pickupLocations"]?.ToJsonString(), opening["deliveryLocations"]?.ToJsonString(),
             codes, costs, pickup, origin, freight, destination, delivery, delivery || costs.Contains("InlandTransport") || (!modification && accepted?.Inland == true),
-            !freight && term is ("CFR" or "CIF"), review.ToArray()));
+            !freight && term is ("CFR" or "CIF"), review.ToArray()) { PodInherited = inherited }, modality);
     }
 
-    public static ResolvedRoutingScope Resolve(QuotedRoutingScope scope)
+    public static ResolvedRoutingScope Resolve(QuotedRoutingScope scope, string? modality = null)
     {
         if (scope.SchemaVersion != 1 || scope.Pol is null || scope.Poe is null ||
             scope.Pol.Id == Guid.Empty || scope.Poe.Id == Guid.Empty || scope.Pod?.Id == Guid.Empty ||
             string.IsNullOrWhiteSpace(scope.ShipmentMode) || string.IsNullOrWhiteSpace(scope.TransportType) ||
             scope.ReviewReasons is null || scope.ServiceCodes is null || scope.CostDetailTypes is null)
             return Unresolved("INVALID_COMMERCIAL_SCOPE");
+
+        if (scope.Pod is null && CanInheritPod(modality ?? scope.ShipmentMode, scope.ShipmentMode, scope.TransportType))
+            scope = scope with { Pod = scope.Poe, PodInherited = true };
 
         var review = scope.ReviewReasons.ToList();
         var stages = new List<RoutingScopeStage>();

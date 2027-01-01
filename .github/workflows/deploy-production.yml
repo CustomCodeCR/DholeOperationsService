@@ -144,6 +144,10 @@ jobs:
                   routing_flags.add(str(env.get("OperationsRoutingExecution__Enabled", "")).lower())
           if not {"operations-api", "operations-workers"} <= services.keys():
               raise SystemExit("::error::Required Operations service missing")
+          with open("version.json") as version_file:
+              release = json.load(version_file).get("releaseId")
+          if release == "DH-20261231-OPERATIONAL-ROUTING-MODE-7485" and routing_flags != {"true"}:
+              raise SystemExit("::error::This release requires the active routing engine in Operations API and worker")
           if routing_flags != {"false"} and not (routing_flags == {"true"} and approved):
               raise SystemExit("::error::Operations API and worker require one matching routing flag and recorded production approval")
           print(f"Operations dynamic routing: {next(iter(routing_flags))}")

@@ -717,8 +717,12 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
         else next = await NextSequenceAsync("00000", ct);
         var route = ObjectProperty(accepted, "route");
         var originCountry = OperationsOriginRouting.Country(StringProperty(route, "originCountryCode"), StringProperty(route, "polName"));
-        var destinationCountry = OperationsOriginRouting.Country(StringProperty(route, "destinationCountryCode"), StringProperty(route, execution.Transport == "AIR" ? "poeName" : "podName"));
-        (originCountry, destinationCountry) = await ResolveAcceptedRouteCountriesAsync(route, originCountry, destinationCountry, ct, execution.Transport == "AIR");
+        var hasPod = OperationsCommercialRoutingScope.HasPod(StringProperty(route, "podName"),
+            StringProperty(route, "podCode"), StringProperty(route, "podId"));
+        var inheritedPod = !hasPod && OperationsCommercialRoutingScope.CanInheritPod(execution.Shipment, execution.Shipment, execution.Transport);
+        var destinationCountry = OperationsOriginRouting.Country(inheritedPod ? StringProperty(route, "entryCountryCode") :
+            StringProperty(route, "destinationCountryCode"), StringProperty(route, inheritedPod ? "poeName" : "podName"));
+        (originCountry, destinationCountry) = await ResolveAcceptedRouteCountriesAsync(route, originCountry, destinationCountry, ct);
         var cargo = ObjectProperty(accepted, "cargo");
         var providers = ObjectProperty(accepted, "providers");
         var description = CargoDescription(cargo);
@@ -780,15 +784,16 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             executiveName = input.InstitutionalExecutive ? input.ExecutiveName : StringProperty(accepted, "commercialExecutiveName"),
             polCatalogId = StringProperty(route, "polId"),
             poeCatalogId = StringProperty(route, "poeId"),
-            podCatalogId = execution.Transport == "AIR" ? "" : StringProperty(route, "podId"),
+            podCatalogId = StringProperty(route, "podId"),
             polCatalogCode = StringProperty(route, "polCode"),
             poeCatalogCode = StringProperty(route, "poeCode"),
-            podCatalogCode = execution.Transport == "AIR" ? "" : StringProperty(route, "podCode"),
+            podCatalogCode = StringProperty(route, "podCode"),
             polTerminalType = execution.Transport == "AIR" ? "APT" : null,
             poeTerminalType = execution.Transport == "AIR" ? "APT" : null,
             pol = StringProperty(route, "polName"),
-            pod = execution.Transport == "AIR" ? "" : StringProperty(route, "podName"),
+            pod = StringProperty(route, "podName"),
             poe = StringProperty(route, "poeName"),
+            entryCountryCode = StringProperty(route, "entryCountryCode"),
             cargoDescription = description,
             volumeCbm = OptionalDecimalProperty(cargo, "volumeCbm"),
             volumeValue = OptionalDecimalProperty(cargo, "volumeCbm"),
@@ -1064,15 +1069,13 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             result[role + "CatalogCode"] = StringProperty(route, role + "Code");
             result[role + "TerminalType"] = "APT";
         }
-        // AIR has no operational POD; preserve the old value in the audit and immutable QUO.
-        if (!string.IsNullOrWhiteSpace(result["pod"]?.ToString()) || !string.IsNullOrWhiteSpace(result["podCatalogId"]?.ToString()))
+        if (!OperationsCommercialRoutingScope.HasPod(result["pod"]?.ToString(), result["podCatalogCode"]?.ToString(),
+            result["podCatalogId"]?.ToString()))
         {
-            if (!string.Equals(result["pod"]?.ToString(), StringProperty(route, "podName"), StringComparison.OrdinalIgnoreCase) &&
-                !string.Equals(result["podCatalogId"]?.ToString(), StringProperty(route, "podId"), StringComparison.OrdinalIgnoreCase))
-                throw new ArgumentException("Edited POD requires manual reconciliation.");
+            result["pod"] = StringProperty(route, "podName");
+            result["podCatalogId"] = StringProperty(route, "podId");
+            result["podCatalogCode"] = StringProperty(route, "podCode");
         }
-        foreach (var key in new[] { "pod", "podCatalogId", "podCatalogCode", "podTerminalType", "podCountryCode" })
-            result[key] = null;
         result["transportType"] = "AIR"; result["shipmentType"] = "AIR";
         FillText("quotedShipmentMode", StringProperty(accepted, "shipmentMode"));
         FillText("source", "PRICING");
@@ -1192,14 +1195,12 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
     // Only resolve missing countries from exact accepted snapshot catalog IDs.
     // Never rewrite an already persisted country or treat a city label as evidence.
     private async Task<(string? Origin, string? Destination)> ResolveAcceptedRouteCountriesAsync(
-        JsonElement route, string? origin, string? destination, CancellationToken ct, bool air = false)
+        JsonElement route, string? origin, string? destination, CancellationToken ct)
     {
         if (routeCountries is null) return (origin, destination);
         if (origin is null)
             origin = await routeCountries.ResolveAsync(GuidProperty(route, "polId"), "pol", ct);
-        if (air)
-            destination = await routeCountries.ResolveAsync(GuidProperty(route, "poeId"), "poe", ct) ?? destination;
-        else if (destination is null)
+        if (destination is null)
         {
             var podId = GuidProperty(route, "podId");
             if (podId != Guid.Empty)
@@ -1322,7 +1323,6 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
             // Resolve exact catalog identifiers and explicit country-bearing labels, not guessed cities.
             using var opening = JsonDocument.Parse(operation.OpeningDataJson);
             var data = opening.RootElement;
-            var air = OperationsTransportOwnership.Transport(operation) == "AIR";
             origin ??= OperationsOriginRouting.Country(StringProperty(data, "originCountryCode"), null);
             destination ??= OperationsOriginRouting.Country(StringProperty(data, "destinationCountryCode"), null);
             if (operation.ModalityCode is "FTL" or "LTL")
@@ -1336,14 +1336,14 @@ public sealed class OperationsCaseStore(OperationsDbContext db, IOperationsAssig
                 !string.IsNullOrWhiteSpace(StringProperty(data, "podCatalogCode")) ||
                 !string.IsNullOrWhiteSpace(StringProperty(data, "pod"));
             origin ??= OperationsOriginRouting.Country(null, StringProperty(data, "pol"));
-            destination ??= OperationsOriginRouting.Country(null, StringProperty(data, air || !hasPod ? "poe" : "pod"));
+            destination ??= OperationsOriginRouting.Country(null, StringProperty(data, !hasPod ? "poe" : "pod"));
             if (routeCountries is not null)
             {
                 if (origin is null)
                     origin = await routeCountries.ResolveAsync(GuidProperty(data, "polCatalogId"), "pol", ct);
                 if (destination is null)
-                    destination = await routeCountries.ResolveAsync(GuidProperty(data, air || !hasPod ? "poeCatalogId" : "podCatalogId"),
-                        air || !hasPod ? "poe" : "pod", ct);
+                    destination = await routeCountries.ResolveAsync(GuidProperty(data, !hasPod ? "poeCatalogId" : "podCatalogId"),
+                        !hasPod ? "poe" : "pod", ct);
             }
         }
         var terrestrialOrigin = isOrigin && operation.ModalityCode is ("FTL" or "LTL");

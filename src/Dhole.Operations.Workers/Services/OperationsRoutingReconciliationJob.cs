@@ -15,7 +15,7 @@ namespace Dhole.Operations.Workers.Services;
 internal static class OperationsRoutingReconciliationJob
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
-    internal sealed record Candidate(Guid Id, string Idtra, string Status, long Version, string? ApertureType = null, bool WithQuote = false, bool HasPlan = false);
+    internal sealed record Candidate(Guid Id, string Idtra, string Status, long Version, string? ApertureType = null, bool WithQuote = false, bool HasPlan = false, string? Modality = null, string? OpeningData = null);
 
     internal static async Task RunAsync(IServiceProvider services, bool apply, CancellationToken ct, bool production)
     {
@@ -23,6 +23,7 @@ internal static class OperationsRoutingReconciliationJob
         var db = scope.ServiceProvider.GetRequiredService<OperationsDbContext>();
         var destinationOnly = Environment.GetEnvironmentVariable("DHOLE_ROUTING_DESTINATION_ONLY") == "1";
         var regionalOnly = Environment.GetEnvironmentVariable("DHOLE_ROUTING_REGIONAL_ONLY") == "1";
+        var byMode = Environment.GetEnvironmentVariable("DHOLE_ROUTING_BY_MODE") == "1";
         var batched = Environment.GetEnvironmentVariable("DHOLE_ROUTING_BATCHED") == "1";
         var after = Environment.GetEnvironmentVariable("DHOLE_ROUTING_AFTER_CASE");
         Guid? cursor = string.IsNullOrEmpty(after) ? null : Guid.Parse(after);
@@ -42,9 +43,9 @@ internal static class OperationsRoutingReconciliationJob
             foreach (var row in baseline.Where(row => regionalOnly
                 ? row.Reasons.Contains(OperationsRoutingReconciliation.RegionalDirectStageSplit)
                 : row.Reasons.Contains("MISSING_DESTINATION_SUFFIX") || !destinationOnly && row.Reasons.Any(reason =>
-                    reason is "RECONCILIATION_REQUIRED" or "MISSING_PLANNED_INSTANCES" or "OPENING_PLAN_RECOVERY" or "HISTORICAL_PLAN_RECOVERY" or OperationsRoutingReconciliation.RegionalDirectStageSplit)))
+                    reason is "DIRECT_MODE_PLAN_RECOVERY" or "RECONCILIATION_REQUIRED" or "MISSING_PLANNED_INSTANCES" or "OPENING_PLAN_RECOVERY" or "HISTORICAL_PLAN_RECOVERY" or OperationsRoutingReconciliation.RegionalDirectStageSplit)))
                 changes.Add(await InspectAsync(services, new(row.CaseId, row.Idtra, row.CaseStatus ?? "ACTIVE", row.Version),
-                    true, ct, destinationOnly, production ? row.VerifiedItinerary : null, production));
+                    true, ct, destinationOnly, production ? row.VerifiedItinerary : null, production, byMode));
             applied = changes.ToArray();
         }
 
@@ -56,7 +57,8 @@ internal static class OperationsRoutingReconciliationJob
             var candidates = await page.OrderBy(c => c.Id).Take(200)
                 .Select(c => new Candidate(c.Id, c.Idtra, c.Status, c.Version, c.ApertureType,
                     c.SourceQuoteId.HasValue || db.CaseQuoteLinks.Any(l => l.CaseId == c.Id && l.Status == "ACCEPTED"),
-                    db.RoutingExecutions.Any(r => r.CaseId == c.Id))).ToArrayAsync(ct);
+                    db.RoutingExecutions.Any(r => r.CaseId == c.Id), c.ModalityCode,
+                    byMode && c.ModalityCode == "LCL" ? c.OpeningDataJson : null)).ToArrayAsync(ct);
             if (candidates.Length == 0) break;
             var inspected = new Row[candidates.Length];
             await Parallel.ForEachAsync(Enumerable.Range(0, candidates.Length),
@@ -64,7 +66,14 @@ internal static class OperationsRoutingReconciliationJob
                 {
                     var candidate = candidates[i];
                     var itinerary = itineraries.GetValueOrDefault(candidate.Id);
-                    inspected[i] = (await InspectAsync(services, candidate, false, token, destinationOnly, itinerary, production)) with
+                    var opening = candidate.OpeningData is null ? null : OperationsCargoMeasurements.Parse(candidate.OpeningData);
+                    var inScope = OperationsOriginRouting.RoutingModality(candidate.Modality ?? "") is "FTL" or "LTL" or "AIR" ||
+                        opening is not null && OperationsOriginTransport.Normalize(opening["transportType"]?.ToString(), "LCL") == "AIR";
+                    var result = byMode && !inScope
+                        ? new Row(candidate.Id, candidate.Idtra, candidate.Version, new(null, null, null, null), new(null, null, null, null),
+                            new(null, null, null, null), "FUERA_DE_ALCANCE", "FUERA_DE_ALCANCE", [], false)
+                        : await InspectAsync(services, candidate, false, token, destinationOnly, itinerary, production, byMode);
+                    inspected[i] = result with
                     {
                         ApertureType = candidate.ApertureType, CaseStatus = candidate.Status,
                         WithQuote = candidate.WithQuote, HasPlan = candidate.HasPlan, VerifiedItinerary = itinerary
@@ -152,7 +161,8 @@ internal static class OperationsRoutingReconciliationJob
             result.Version, result.Changed }, Json));
     }
 
-    private static async Task<Row> InspectAsync(IServiceProvider services, Candidate candidate, bool apply, CancellationToken ct, bool destinationOnly, RoutingInput? itinerary = null, bool production = false)
+    private static async Task<Row> InspectAsync(IServiceProvider services, Candidate candidate, bool apply, CancellationToken ct, bool destinationOnly, RoutingInput? itinerary = null, bool production = false,
+        bool preserveResponsible = false)
     {
         var empty = new OperationsRoutingReconciliation.Owner(null, null, null, null);
         Row Pending(string result, params string[] reasons) =>
@@ -181,7 +191,7 @@ internal static class OperationsRoutingReconciliationJob
         {
             if (candidate.Status is "ACTIVE" or "OPEN" or "APERTURA_VALIDADA")
                 return await OperationsRoutingReconciliation.ReconcileAsync(db, candidate.Id, null, apply, Resolve,
-                    scope.ServiceProvider.GetRequiredService<IOperationsAssignmentEligibility>(), ct, candidate.Version, destinationOnly, production: production)
+                    scope.ServiceProvider.GetRequiredService<IOperationsAssignmentEligibility>(), ct, candidate.Version, destinationOnly, production: production, preserveResponsible: preserveResponsible)
                     ?? Pending("REVISION_POR_PROGRESO", "CONCURRENT_CASE_UPDATE");
 
             if (candidate.Status == "PENDING_VALIDATION" && !destinationOnly)

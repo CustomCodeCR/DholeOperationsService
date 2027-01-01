@@ -10,7 +10,7 @@ public static class OperationsRouteEditPolicy
     public static bool CanReassignOriginStage(OperationsCaseStage stage) =>
         stage.DepartmentCode == "COORDINACION_ORIGEN" && stage.Status is ("READY" or "IN_PROGRESS" or "PENDING");
 
-    public static void ApplyVerifiedCountries(OperationsCase operation, JsonObject opening, string transport,
+    public static void ApplyVerifiedCountries(OperationsCase operation, JsonObject opening,
         IReadOnlyDictionary<string, string> countries)
     {
         foreach (var (role, code) in countries) opening[role + "CountryCode"] = code;
@@ -20,15 +20,9 @@ public static class OperationsRouteEditPolicy
             opening["entryCountryCode"] = entry;
         if (countries.TryGetValue("pod", out var destination))
             operation.DestinationCountryCode = destination;
-        else if (countries.TryGetValue("poe", out entry) &&
-            (transport == "AIR" || string.IsNullOrWhiteSpace(opening["pod"]?.ToString())))
-        {
+        else if (countries.TryGetValue("poe", out entry) && !OperationsCommercialRoutingScope.HasPod(
+            opening["pod"]?.ToString(), opening["podCatalogCode"]?.ToString(), opening["podCatalogId"]?.ToString()))
             operation.DestinationCountryCode = entry;
-            // ROAD may still have a separate final POD. Only AIR excludes it.
-            if (transport == "AIR")
-                foreach (var key in new[] { "pod", "podCatalogId", "podCatalogCode", "podTerminalType", "podCountryCode" })
-                    opening[key] = null;
-        }
         opening["originCountryCode"] = operation.OriginCountryCode;
         opening["destinationCountryCode"] = operation.DestinationCountryCode;
     }
