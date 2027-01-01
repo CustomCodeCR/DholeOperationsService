@@ -127,10 +127,18 @@ public static class OperationsLegacyRoutingCorrection
         static string Text(JsonObject data, string key) => data[key]?.ToString().Trim() ?? "";
         static Guid Id(JsonObject data, string key) => Guid.TryParse(Text(data, key), out var id) ? id : Guid.Empty;
         static int Quantity(JsonObject data) => int.TryParse(Text(data, "quantity"), out var quantity) ? quantity : 0;
-        if (opening["equipment"] is JsonArray registered && quote["equipment"] is JsonArray quoted && quoted.Count > 0 &&
-            registered.Count == quoted.Count && !await db.CaseEquipmentLines.AnyAsync(e => e.CaseId == operation.Id, ct))
+        var commercialChanges = await db.CaseAuditEntries.AsNoTracking().AnyAsync(a => a.CaseId == operation.Id &&
+            a.OccurredAtUtc >= snapshot.AcceptedAtUtc && (a.ActionCode == "operations.routing.modification.applied" ||
+                a.ActionCode == "operations.commercial-field.changed"), ct);
+        var groups = (opening["equipment"] as JsonArray)?.OfType<JsonObject>().ToArray() ?? [];
+        var units = (opening["equipmentUnits"] as JsonArray)?.Count ?? 0;
+        if (quote["equipment"] is JsonArray quoted && quoted.Count > 0 &&
+            (groups.Length == quoted.Count || groups.Length == 0 && units == 0 && !commercialChanges &&
+                !await db.CaseAuditEntries.AnyAsync(a => a.CaseId == operation.Id &&
+                    (a.ActionCode == "operations.origin.equipment-plan.updated" ||
+                     a.ActionCode == "operations.origin.planning.updated"), ct)) &&
+            !await db.CaseEquipmentLines.AnyAsync(e => e.CaseId == operation.Id, ct))
         {
-            var groups = registered.OfType<JsonObject>().ToArray();
             foreach (var item in quoted.OfType<JsonObject>())
             {
                 var id = Id(item, "equipmentId");
@@ -139,22 +147,28 @@ public static class OperationsLegacyRoutingCorrection
                 var quantity = Quantity(item);
                 if (id == Guid.Empty || code.Length is < 1 or > 50 || name.Length is < 1 or > 200 || quantity <= 0 ||
                     equipment.Any(e => e.EquipmentTypeId == id) ||
-                    groups.Count(e => Id(e, "equipmentId") == id && Quantity(e) == quantity) != 1) break;
+                    groups.Length != 0 && groups.Count(e => Quantity(e) == quantity &&
+                        (Id(e, "equipmentId") == id || Id(e, "equipmentCatalogId") == id ||
+                         Id(e, "equipmentId") == Guid.Empty && Id(e, "equipmentCatalogId") == Guid.Empty &&
+                            Text(e, "equipmentType").Equals(code, StringComparison.OrdinalIgnoreCase))) != 1) break;
                 equipment.Add(new() { CaseId = operation.Id, EquipmentTypeId = id, EquipmentCode = code, EquipmentName = name,
                     Quantity = quantity, UnitWeightsKgJson = item["unitWeightsKg"] is JsonArray weights ? weights.ToJsonString() : "[]" });
             }
             if (equipment.Count != quoted.Count) equipment.Clear();
         }
-        if (opening["serviceSelections"] is JsonArray selected && quote["services"] is JsonArray contracted)
+        if (quote["services"] is JsonArray contracted)
         {
-            var codes = selected.OfType<JsonObject>().Select(s => Text(s, "code")).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var codes = (opening["serviceSelections"] as JsonArray)?.OfType<JsonObject>()
+                .Select(s => Text(s, "code")).Where(s => s.Length != 0).ToHashSet(StringComparer.OrdinalIgnoreCase)
+                ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var existing = await db.CaseServiceLines.AsNoTracking().Where(s => s.CaseId == operation.Id).ToArrayAsync(ct);
             foreach (var item in contracted.OfType<JsonObject>())
             {
                 var id = Id(item, "serviceId");
                 var code = Text(item, "serviceCode");
                 var name = Text(item, "serviceName");
-                if (id == Guid.Empty || code.Length is < 1 or > 60 || name.Length is < 1 or > 200 || !codes.Contains(code) ||
+                if (id == Guid.Empty || code.Length is < 1 or > 60 || name.Length is < 1 or > 200 ||
+                    !codes.Contains(code) && (commercialChanges || codes.Count != 0) ||
                     existing.Concat(services).Any(s => s.PricingServiceId == id || s.ServiceCode.Equals(code, StringComparison.OrdinalIgnoreCase)))
                     continue;
                 services.Add(new() { CaseId = operation.Id, PricingServiceId = id, ServiceCode = code, ServiceName = name,
