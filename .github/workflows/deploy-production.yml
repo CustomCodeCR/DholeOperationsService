@@ -147,7 +147,7 @@ jobs:
               raise SystemExit("::error::Required Operations service missing")
           with open("version.json") as version_file:
               release = json.load(version_file).get("releaseId")
-          if release in ("DH-20261231-OPERATIONAL-ROUTING-MODE-7485", "DH-20261231-OPERATIONAL-ROUTING-MODE-7486") and routing_flags != {"true"}:
+          if release in ("DH-20261231-OPERATIONAL-ROUTING-MODE-7485", "DH-20261231-OPERATIONAL-ROUTING-MODE-7487") and routing_flags != {"true"}:
               raise SystemExit("::error::This release requires the active routing engine in Operations API and worker")
           if routing_flags != {"false"} and not (routing_flags == {"true"} and approved):
               raise SystemExit("::error::Operations API and worker require one matching routing flag and recorded production approval")
