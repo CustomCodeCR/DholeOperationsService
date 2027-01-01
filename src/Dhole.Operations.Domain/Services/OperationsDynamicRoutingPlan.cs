@@ -68,7 +68,7 @@ public static class OperationsDynamicRoutingPlan
         var hubCountries = OperationsItineraryPolicy.StandardHubCountries(commercialMode, pol.CountryCode, poe.CountryCode, pod.CountryCode);
         var legs = itinerary.OrderBy(l => l.Sequence).ToArray();
         var regionalCorridor = opening && commercialMode == "LCL" &&
-            scope is { TransportType: "MARITIME", Incoterm: "FOB", OperationType: "IMPORT" } &&
+            scope is { TransportType: "MARITIME", Incoterm: "FOB", OperationType: "IMPORT" or "TRANSITDOMESTIC" } &&
             pol.CountryCode != "PA" && poe.CountryCode == "PA" && OperationsDestinationCommonPolicy.RegionalCountry(pod.CountryCode);
         var verifiedRegionalCorridor = regionalCorridor && hubCountries is { Length: 4 } &&
             legs.Select(l => locations.GetValueOrDefault(l.ToLocationId)?.CountryCode).SequenceEqual(hubCountries.Skip(1)) &&
@@ -76,7 +76,7 @@ public static class OperationsDynamicRoutingPlan
             locations.TryGetValue(legs[0].ToLocationId, out var corridorEntry) && Same(corridorEntry, poe) &&
             locations.TryGetValue(legs[^1].ToLocationId, out var corridorDestination) && Same(corridorDestination, pod);
         // Establish ownership through POE while the actual onward itinerary is pending.
-        var provisionalRegionalHandoff = regionalCorridor &&
+        var provisionalRegionalHandoff = regionalCorridor && scope.OperationType == "IMPORT" &&
             (legs.Length == 0 || legs is [{ TransportCode: "MARITIME" } mainLeg] &&
                 locations.TryGetValue(mainLeg.ToLocationId, out var entry) && Same(entry, poe));
         var standardHub = opening && !Same(poe, pod) && poe.CountryCode != pod.CountryCode && hubCountries is { Length: >= 3 };

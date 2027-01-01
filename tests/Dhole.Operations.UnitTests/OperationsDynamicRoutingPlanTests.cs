@@ -146,7 +146,9 @@ public sealed class OperationsDynamicRoutingPlanTests
     }
 
     [TestMethod]
-    public void RegionalFobPlansKnownStagesWithoutInventingAnIntermediateTerminal()
+    [DataRow("IMPORT")]
+    [DataRow("TRANSITDOMESTIC")]
+    public void RegionalFobPlansKnownStagesWithoutInventingAnIntermediateTerminal(string verifiedDirection)
     {
         var s = new Scenario();
         s.Pools();
@@ -176,7 +178,8 @@ public sealed class OperationsDynamicRoutingPlanTests
         s.Legs[0].ActualDepartureAtUtc = DateTimeOffset.UnixEpoch;
         s.Leg(poe, hub, "ROAD");
         s.Leg(hub, pod, "ROAD", "FINAL");
-        plan = OperationsDynamicRoutingPlan.Build(s.Case, scope, s.Legs, s.Locations, s.Teams, [], s.Services, opening: true);
+        var verifiedScope = OperationsCommercialRoutingScope.Resolve(scope.Commercial! with { OperationType = verifiedDirection });
+        plan = OperationsDynamicRoutingPlan.Build(s.Case, verifiedScope, s.Legs, s.Locations, s.Teams, [], s.Services, opening: true);
         Assert.IsFalse(plan.RequiresReview, string.Join(",", plan.ReviewReasons));
         CollectionAssert.AreEqual(new[] { "ORIGIN", "HUB", "HUB", "DESTINATION", OperationsDynamicRoutingPlan.Transversal },
             plan.Stages.Select(stage => stage.Kind).ToArray());

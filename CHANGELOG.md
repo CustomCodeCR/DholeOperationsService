@@ -1,3 +1,8 @@
+## [1.45.48] - 2026-12-31
+
+- Proyecta el corredor FOB regional verificado con dos HUB, Destino y tránsito transversal cuando la QUO clasifica la operación como tránsito doméstico.
+- Comprueba el artefacto productivo exacto y los tres casos críticos antes de activar su imagen.
+
 ## [1.45.47] - 2026-12-31
 
 - Aísla rutas CIF con recepción y continuidad sin confirmar aunque un servicio operativo haya inferido Origen.
