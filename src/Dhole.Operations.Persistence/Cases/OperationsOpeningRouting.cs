@@ -41,7 +41,14 @@ public static class OperationsOpeningRouting
                 s.ReviewStatus == "RESOLVED_NO_PRICE_CHANGE" || s.ReviewStatus == "RESOLVED_MODIFIED")).ToArrayAsync(ct);
         var services = rows.Select(s => new OperationsChecklistPolicy.Service(s.ServiceCode, s.ServiceName)).ToArray();
         var facts = operation;
-        string[]? historicalCosts = null;
+        var manualOpening = operation.ApertureType == "MANUAL" && commercialSnapshot is not null && accepted is null
+            ? OperationsOriginDetails.ReadShared(OperationsCargoMeasurements.Parse(operation.OpeningDataJson)) : null;
+        var directManualQuote = manualOpening is not null && OperationsCommercialRoutingScope.CanInheritPod(operation.ModalityCode,
+            manualOpening["shipmentType"]?.ToString(), manualOpening["transportType"]?.ToString());
+        var historicalCosts = useHistorical || directManualQuote
+            ? OperationsCommercialSnapshotReader.Costs(commercialSnapshot?.SnapshotJson ?? "{}", false)
+                .Select(c => c.CostDetailType).OfType<string>().Distinct().ToArray()
+            : null;
         if (useHistorical)
         {
             if (snapshot is null && !await db.CaseStages.AnyAsync(s => s.CaseId == operation.Id &&
@@ -94,8 +101,6 @@ public static class OperationsOpeningRouting
                     StringComparison.OrdinalIgnoreCase)))).ToArray();
             }
             else if (rows.Length == 0) return Pending("ACCEPTED_SERVICE_LIST_AND_APPROVED_SERVICE_LINES_MISSING");
-            historicalCosts = OperationsCommercialSnapshotReader.Costs(snapshot?.SnapshotJson ?? "{}", false)
-                .Select(c => c.CostDetailType).OfType<string>().Distinct().ToArray();
             facts = new OperationsCase { Id = operation.Id, ModalityCode = operation.ModalityCode,
                 OriginCountryCode = operation.OriginCountryCode, DestinationCountryCode = operation.DestinationCountryCode,
                 OpeningDataJson = opening.ToJsonString() };
