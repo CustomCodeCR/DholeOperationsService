@@ -1,4 +1,4 @@
-## [1.45.53] - 2027-01-01
+## [1.45.54] - 2027-01-01
 
 - Reconcilia el checklist de una ruta directa en la misma transacción que sus etapas y conserva las comprobaciones completadas.
 
