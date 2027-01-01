@@ -1,3 +1,7 @@
+## [1.45.51] - 2026-12-31
+
+- Conserva el flag productivo del motor de rutas si API y worker coinciden y el manifiesto acredita la reconciliación aprobada.
+
 ## [1.45.50] - 2026-12-31
 
 - Conserva el objeto de itinerarios verificados al preparar los checkpoints de producción.
