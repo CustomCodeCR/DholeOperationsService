@@ -1,3 +1,7 @@
+## [1.45.50] - 2026-12-31
+
+- Conserva el objeto de itinerarios verificados al preparar los checkpoints de producción.
+
 ## [1.45.49] - 2026-12-31
 
 - Incorpora a la promoción productiva el contrato de alcance CIF, tránsito transversal y captura de apertura ya validados en develop.
