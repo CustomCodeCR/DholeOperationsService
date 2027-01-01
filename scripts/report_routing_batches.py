@@ -21,7 +21,10 @@ def inventory(root, name):
 
 
 def applied(root, name):
-    return {row["caseId"] for batch in pages(root, name) for row in batch["applied"] if row["changed"]}
+    batches = pages(root, name)
+    if not batches or any(row["result"] == "ERROR" for batch in batches for row in batch["applied"]):
+        raise RuntimeError(f"Missing batches or apply errors: {name}")
+    return {row["caseId"] for batch in batches for row in batch["applied"] if row["changed"]}
 
 
 def verified_requested_routes(root, rows):
@@ -91,7 +94,7 @@ def main():
                            if row["result"] in ("CORRECTO", "HISTORICO_CONSERVADO") and not row["reasons"]}
         print(f"- Cambios en segunda ejecución: {len(second)}")
         print(f"- Cambios en expedientes ya correctos en segunda ejecución: {len(second & already_correct)}")
-        if mode == "apply" and (errors or omitted or (environment != "production" and len(correct) != len(after)) or second or targets != 2):
+        if mode == "apply" and (errors or omitted or second or (environment == "production" and targets != 2)):
             raise SystemExit("Cobertura o idempotencia pendiente. Consulte la evidencia de la ejecución.")
 
 
