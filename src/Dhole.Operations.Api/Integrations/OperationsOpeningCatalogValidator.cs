@@ -66,7 +66,10 @@ public sealed class OperationsOpeningCatalogValidator(IHttpClientFactory factory
                 new("poe", "poe", Text(data, "poeCatalogId"), Text(data, "poeCatalogCode"), Text(data, "poe"), terminal)
             };
             var pricingParity = data.TryGetProperty("openingValidationVersion", out var revision) && revision.ValueKind == JsonValueKind.Number && revision.TryGetInt32(out var rule) && rule >= 3;
-            if (!pricingParity || (terminal == "CY" && Text(data, "pod").Length > 0))
+            var directModality = OperationsCommercialRoutingScope.CanInheritPod(Text(data, "shipmentType"),
+                Text(data, "shipmentType"), Text(data, "transportType"));
+            var hasPod = OperationsCommercialRoutingScope.HasPod(Text(data, "pod"), Text(data, "podCatalogCode"), Text(data, "podCatalogId"));
+            if (directModality ? hasPod : !pricingParity || (terminal == "CY" && Text(data, "pod").Length > 0))
                 selections.Add(new("pod", "pod", Text(data, "podCatalogId"), Text(data, "podCatalogCode"), Text(data, "pod"), "SD"));
             var shipment = Text(data, "shipmentType").ToUpperInvariant();
             var warehouseRequired = OperationsOpeningDraftPolicy.WarehouseApplies(

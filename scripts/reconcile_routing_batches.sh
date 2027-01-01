@@ -22,7 +22,11 @@ if [[ "$environment" == production ]]; then
     flock -x -n 8
 else
     [[ "$environment" == staging ]]
-    [[ "$(jq -r .releaseId version.json)" == DH-20261231-OPERATIONAL-ROUTING-7483 ]] || exit 0
+    case "$(jq -r .releaseId version.json)" in
+        DH-20261231-OPERATIONAL-ROUTING-7483) ;;
+        DH-20261231-OPERATIONAL-ROUTING-MODE-7485) export DHOLE_ROUTING_BY_MODE=1 ;;
+        *) exit 0 ;;
+    esac
     [[ "${GITHUB_REPOSITORY:-}" == CustomCodeCR/DholeOperationsService ]]
     [[ "${COMPOSE_PROJECT:-}" == dhole-staging && "${DHOLE_NETWORK:-}" == dhole-staging ]]
     [[ "${GITHUB_REF:-}" == refs/heads/develop ||
@@ -88,7 +92,7 @@ worker() {
     local action="$1" cursor="${2:-}"
     lease
     docker exec -i -e "DHOLE_ROUTING_RECONCILIATION_${environment^^}=1" -e DHOLE_ROUTING_BATCHED=1 \
-        -e "DHOLE_ROUTING_AFTER_CASE=$cursor" "${workers[0]}" \
+        -e "DHOLE_ROUTING_BY_MODE=${DHOLE_ROUTING_BY_MODE:-0}" -e "DHOLE_ROUTING_AFTER_CASE=$cursor" "${workers[0]}" \
         dotnet /app/Dhole.Operations.Workers.dll "--reconcile-routing-$environment" "$action"
 }
 scan() {
@@ -142,7 +146,7 @@ LEFT JOIN LATERAL (
     WHERE a.case_id = c.id AND a.action_code = 'operations.routing.historical-plan-recorded'
     ORDER BY a.occurred_at_utc DESC, a.id DESC LIMIT 1
 ) h ON true
-WHERE regexp_replace(upper(c.idtra), '[^A-Z0-9]', '', 'g') IN ('IDTRA13153','IDTRA99912877','IDTRA13151');
+WHERE regexp_replace(upper(c.idtra), '[^A-Z0-9]', '', 'g') IN ('IDTRA13153','IDTRA99912877','IDTRA13151','IDTRA13088');
 SQL
 }
 

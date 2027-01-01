@@ -1,3 +1,7 @@
+## [1.45.52] - 2026-12-31
+
+- Normaliza el POD terrestre y aéreo desde el POE, conserva el POD registrado y reconcilia las etapas de las rutas directas.
+
 ## [1.45.51] - 2026-12-31
 
 - Conserva el flag productivo del motor de rutas si API y worker coinciden y el manifiesto acredita la reconciliación aprobada.

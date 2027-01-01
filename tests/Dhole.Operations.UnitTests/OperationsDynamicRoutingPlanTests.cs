@@ -49,6 +49,66 @@ public sealed class OperationsDynamicRoutingPlanTests
     }
 
     [TestMethod]
+    [DataRow("FTL", "ROAD", false, false)]
+    [DataRow("LTL", "ROAD", false, true)]
+    [DataRow("AIR", "AIR", false, true)]
+    [DataRow("FTL", "ROAD", true, false)]
+    [DataRow("AIR", "AIR", true, true)]
+    public void OpeningUsesTheCanonicalDestinationForDirectModes(string mode, string transport, bool explicitPod, bool automatic)
+    {
+        var s = new Scenario();
+        s.Pools();
+        s.Team("COORDINACION_ORIGEN", OperationsOriginRouting.LclAirTeam);
+        var pol = s.Point(transport == "ROAD" ? "CR" : "US", transport == "ROAD" ? "SD" : "APT");
+        var poe = s.Point(transport == "ROAD" ? "SV" : "CR", transport == "ROAD" ? "SD" : "APT");
+        var pod = explicitPod ? s.Point(poe.Country!, "SD") : poe;
+        s.Case.ModalityCode = mode;
+        s.Case.OriginCountryCode = pol.Country;
+        s.Case.DestinationCountryCode = pod.Country;
+        s.Case.OpeningDataJson = JsonSerializer.Serialize(new
+        {
+            incoterm = "CPT", operationDirection = transport == "ROAD" ? "EXPORT" : "IMPORT", transportType = transport,
+            pol = pol.Name, polCatalogId = pol.Id, poe = poe.Name, poeCatalogId = poe.Id, entryCountryCode = poe.Country,
+            pod = explicitPod ? pod.Name : null, podCatalogId = explicitPod ? pod.Id : (Guid?)null
+        });
+        var accepted = automatic ? new QuotedRoutingScope(1, "CPT", null, "IMPORT", mode, transport,
+            pol, poe, explicitPod ? pod : null, null, null, null, null, [], [], false, false, true, true, false, false, false, []) : null;
+        var services = new[] { new OperationsChecklistPolicy.Service("INT_TRANSPORT", "Transporte"), new("RECEPTION", "Recepción") };
+        var scope = OperationsCommercialRoutingScope.FromOpening(s.Case, services, accepted);
+        var plan = OperationsDynamicRoutingPlan.Build(s.Case, scope, [], s.Locations, s.Teams, [], s.Services, opening: true);
+        Assert.IsFalse(plan.RequiresReview, string.Join(",", plan.ReviewReasons));
+        Assert.AreEqual(pod.Id, scope.Commercial!.Pod!.Id);
+        Assert.AreEqual(pod.Id, plan.NormalizedPodId);
+        var destination = plan.Stages.Single(stage => stage.Kind == "DESTINATION");
+        Assert.AreEqual(pod.Id, destination.LocationId);
+        Assert.IsFalse(plan.Stages.Any(stage => stage.Kind == "HUB"));
+        Assert.IsFalse(plan.Segments.Any(leg => leg.FromLocationId == leg.ToLocationId));
+        if (!explicitPod)
+        {
+            var origin = plan.Stages.Single(stage => stage.Kind == "ORIGIN");
+            Assert.AreEqual<Guid?>(origin.Id, destination.PreviousStageId);
+            Assert.IsNull(plan.Stages.Single(stage => stage.Kind == OperationsDynamicRoutingPlan.Transversal).PreviousStageId);
+            if (transport == "ROAD") Assert.AreEqual(origin.TeamId, destination.TeamId);
+        }
+    }
+
+    [TestMethod]
+    public void DirectRoadFreightWithoutDestinationServiceKeepsOriginAndTransversalTracking()
+    {
+        var s = new Scenario();
+        s.Pools();
+        var pol = s.Point("CR", "SD");
+        var poe = s.Point("SV", "SD");
+        s.Case.ModalityCode = "FTL";
+        var commercial = new QuotedRoutingScope(1, "CPT", null, "EXPORT", "FTL", "ROAD",
+            pol, poe, null, null, null, null, null, [], [], false, false, true, false, false, false, false, []);
+        var plan = OperationsDynamicRoutingPlan.Build(s.Case, OperationsCommercialRoutingScope.Resolve(commercial),
+            [], s.Locations, s.Teams, [], s.Services, opening: true);
+        Assert.IsFalse(plan.RequiresReview, string.Join(",", plan.ReviewReasons));
+        CollectionAssert.AreEqual(new[] { "ORIGIN", "TRANSVERSAL" }, plan.Stages.Select(stage => stage.Kind).ToArray());
+    }
+
+    [TestMethod]
     [DataRow("CR", "CR")]
     [DataRow("GT", "HN")]
     public void ConfiguredItineraryKeepsThreeDistinctHubsAndOneTransversalStage(string intermediate, string destination)
@@ -346,10 +406,10 @@ public sealed class OperationsDynamicRoutingPlanTests
     [DataRow("CPT", "EXPORT", "FTL", "ROAD", "CR,GT", "ORIGIN,TRANSVERSAL,DESTINATION")]
     [DataRow("CPT", "TRANSITDOMESTIC", "FTL", "ROAD", "HN,NI", "ORIGIN,TRANSVERSAL,DESTINATION")]
     [DataRow("CPT", "TRANSITDOMESTIC", "LTL", "ROAD", "HN,NI", "ORIGIN,TRANSVERSAL,DESTINATION")]
-    [DataRow("CPT", "IMPORT", "FTL", "ROAD", "PA,CR", "ORIGIN,DESTINATION")]
-    [DataRow("CPT", "IMPORT", "LTL", "ROAD", "PA,CR", "ORIGIN,DESTINATION")]
-    [DataRow("EXW", "IMPORT", "AIR", "AIR", "US,CR", "ORIGIN,TRANSIT,DESTINATION")]
-    [DataRow("EXW", "IMPORT", "AIRCONSOL", "AIR", "US,CR", "ORIGIN,TRANSIT,DESTINATION")]
+    [DataRow("CPT", "IMPORT", "FTL", "ROAD", "PA,CR", "ORIGIN,TRANSVERSAL,DESTINATION")]
+    [DataRow("CPT", "IMPORT", "LTL", "ROAD", "PA,CR", "ORIGIN,TRANSVERSAL,DESTINATION")]
+    [DataRow("EXW", "IMPORT", "AIR", "AIR", "US,CR", "ORIGIN,TRANSVERSAL,DESTINATION")]
+    [DataRow("EXW", "IMPORT", "AIRCONSOL", "AIR", "US,CR", "ORIGIN,TRANSVERSAL,DESTINATION")]
     public void OpeningAuthorityUsesActualRouteAndContractedServices(string term, string direction, string shipment,
         string transport, string countries, string expected)
     {

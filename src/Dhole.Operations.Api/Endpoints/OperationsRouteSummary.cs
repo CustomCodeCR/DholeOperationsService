@@ -33,7 +33,8 @@ internal static class OperationsRouteSummary
         var recorded = terminal
             ? await Persistence.Cases.OperationsRoutingReconciliation.ReadHistoricalPlanAsync(db, operation.Id, ct) : null;
         var plan = recorded ?? (saved is null ? null : JsonSerializer.Deserialize<DynamicRoutingPlan>(saved));
-        if (plan is null || plan.Stages.Length == 0 || legs.Any(leg => !plan.Segments.Any(s => s.Id == leg.Id)))
+        if (OperationsOriginRouting.RoutingModality(operation.ModalityCode) is not ("AIR" or "FTL" or "LTL") &&
+            (plan is null || plan.Stages.Length == 0 || legs.Any(leg => !plan.Segments.Any(s => s.Id == leg.Id))))
         {
             // Rebuild the read model for historical cases without changing stage ownership or operational records.
             var resolved = await Persistence.Cases.OperationsOpeningRouting.ResolveAsync(db, operation,

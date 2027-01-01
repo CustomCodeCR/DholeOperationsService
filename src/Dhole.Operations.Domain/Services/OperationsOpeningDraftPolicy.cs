@@ -75,6 +75,8 @@ public static class OperationsOpeningDraftPolicy
             var incoterm = term.Success ? term.Value : null;
             var nonMaritime = transport is "AIR" or "AIRCONSOL" or "AEREO" or "AÉREO" or "TERRESTRIAL" or "LAND" or "ROAD" or "TERRESTRE" ||
                 (string.IsNullOrWhiteSpace(transport) && (shipment is "AIR" or "AIRCONSOL" or "FTL" or "LTL"));
+            var canInheritPod = OperationsCommercialRoutingScope.CanInheritPod(mode, shipment, transport);
+            var hasPod = OperationsCommercialRoutingScope.HasPod(Text("pod"), Text("podCatalogCode"), Text("podCatalogId"));
             bool Positive(string key) =>
                 data.TryGetProperty(key, out var value) &&
                 decimal.TryParse(value.ValueKind == JsonValueKind.String ? value.GetString() :
@@ -112,13 +114,10 @@ public static class OperationsOpeningDraftPolicy
                 Required("poe", !string.IsNullOrWhiteSpace(Text("poe")));
                 Required("polTerminalType", terminal.Length > 0 && Text("polTerminalType") == terminal, "Origin terminal incompatible with transport");
                 Required("poeTerminalType", terminal.Length > 0 && Text("poeTerminalType") == terminal, "Entry terminal incompatible with transport");
-                if (!pricingParity || multimodal || (transport == "MARITIME" && HasValue("pod")))
+                if (canInheritPod && !hasPod)
+                    NotApplicable("podTerminalType", "Entry is the final destination");
+                else if (!pricingParity || multimodal || (transport == "MARITIME" && HasValue("pod")) || canInheritPod)
                     Required("podTerminalType", Text("podTerminalType") == "SD", "Final destination must be a delivery location");
-                else if (transport is "AIR" or "ROAD")
-                {
-                    if (HasValue("pod") || HasValue("podCatalogId")) Required("pod", false, "Air and road use only POL and POE");
-                    else NotApplicable("pod", "Air and road use only POL and POE");
-                }
                 else NotApplicable("podTerminalType", "Optional maritime POD not selected");
                 if (manualOpening && !HasValue("estimatedWeightValue"))
                     Deferred("estimatedWeight", false, "Origin can confirm weight");
@@ -134,9 +133,13 @@ public static class OperationsOpeningDraftPolicy
             if (basicManual) Deferred("cargoDescription", HasValue("cargoDescription"), "Origin confirms cargo description");
             else Required("cargoDescription", !string.IsNullOrWhiteSpace(Text("cargoDescription")));
             Required("pol", !string.IsNullOrWhiteSpace(Text("pol")));
-            if (!strictManual && Text("source") is "PRICING" or "PRICING_HISTORICAL")
-            {
+            var quoted = Text("source") is "PRICING" or "PRICING_HISTORICAL";
+            if (!strictManual && (quoted || canInheritPod))
                 Required("poe", !string.IsNullOrWhiteSpace(Text("poe")));
+            if (canInheritPod)
+                Required("pod", !string.IsNullOrWhiteSpace(Text(hasPod ? "pod" : "poe")));
+            else if (!strictManual && quoted)
+            {
                 if (nonMaritime || !HasValue("pod")) NotApplicable("pod", "No separate final destination selected");
                 else Required("pod", !string.IsNullOrWhiteSpace(Text("pod")));
             }
