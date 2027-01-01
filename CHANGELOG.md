@@ -1,3 +1,7 @@
+## [1.45.57] - 2027-01-01
+
+- Persiste referencias de ruta verificadas en los expedientes legacy y registra la corrección en auditoría y outbox.
+
 ## [1.45.56] - 2027-01-01
 
 - Adopta etapas legacy con un POL canónico o un tramo único comprobado, conservando su identidad y responsabilidad.

@@ -278,7 +278,7 @@ public static class OperationsOpeningRouting
                     : stage.PreviousStageId == plannedOrigin.Id ? stage with { PreviousStageId = existingOrigin.Id } : stage).ToArray() };
             }
         }
-        return new(plan, scope, services, snapshot?.Id ?? Guid.Empty);
+        return new(plan, scope, services, snapshot?.Id ?? Guid.Empty) { VerifiedLocations = historical ? locations : null };
     }
 
     private static OperationsCaseServiceLine[] ReadSelections(string json)

@@ -63,11 +63,24 @@ def verified_requested_routes(root, rows):
 
 def individual_report(root, before, after, changed):
     report = []
+    attempted = {}
+    changes = {}
+    for kind in ("before-applied", "after-applied"):
+        for batch in pages(root, kind):
+            for item in batch["applied"]:
+                attempted[item["caseId"]] = item
+                if item["changed"]:
+                    changes[item["caseId"]] = item
     for case_id, row in sorted(after.items(), key=lambda item: (item[1]["idtra"], item[0])):
         previous = before[case_id]
         plan = row.get("persistedPlan")
         expected = row.get("proposedPlan")
         legacy = previous.get("hasLegacyStages") or not previous["hasPlan"]
+        attempt = attempted.get(case_id, {})
+        change = changes.get(case_id, {})
+        reasons = row["reasons"]
+        if "RECONCILIATION_REQUIRED" in reasons and attempt.get("version") == row["version"]:
+            reasons = attempt["reasons"] or reasons
         report.append({
             "idtra": row["idtra"], "caseId": case_id, "modalidad": row.get("modality"),
             "incoterm": row.get("incoterm"), "clasificacionLegacy": (
@@ -79,7 +92,9 @@ def individual_report(root, before, after, changed):
             "podNormalizado": row.get("pod"), "planAnterior": previous.get("persistedPlan"),
             "planEsperado": expected, "planPersistido": plan,
             "resultado": row["result"], "reconciliado": case_id in changed,
-            "motivos": row["reasons"], "accion": row.get("resolutionAction"),
+            "motivos": reasons, "accion": row.get("resolutionAction"),
+            "correccionDatos": change.get("dataCorrection"),
+            "etapasLegacySustituidas": change.get("supersededLegacyStages") or [],
         })
     target = root / "reporte-expedientes.json"
     temporary = target.with_suffix(".tmp")

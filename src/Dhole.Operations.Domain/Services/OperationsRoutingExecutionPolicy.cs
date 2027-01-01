@@ -15,7 +15,10 @@ public sealed record RoutingExecutionCheck(string Code, string Title, bool Block
     string[]? MissingFacts = null);
 
 public sealed record OpeningRoutingPlan(DynamicRoutingPlan Plan, QuotedRoutingScope? Commercial,
-    OperationsChecklistPolicy.Service[] Services, Guid SnapshotId);
+    OperationsChecklistPolicy.Service[] Services, Guid SnapshotId)
+{
+    public IReadOnlyDictionary<Guid, OperationsItineraryPolicy.Location>? VerifiedLocations { get; init; }
+}
 
 public static class OperationsRoutingExecutionPolicy
 {
