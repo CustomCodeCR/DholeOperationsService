@@ -61,10 +61,37 @@ def verified_requested_routes(root, rows):
     return list(outcomes.values())
 
 
+def individual_report(root, before, after, changed):
+    report = []
+    for case_id, row in sorted(after.items(), key=lambda item: (item[1]["idtra"], item[0])):
+        previous = before[case_id]
+        plan = row.get("persistedPlan")
+        expected = row.get("proposedPlan")
+        legacy = previous.get("hasLegacyStages") or not previous["hasPlan"]
+        report.append({
+            "idtra": row["idtra"], "caseId": case_id, "modalidad": row.get("modality"),
+            "incoterm": row.get("incoterm"), "clasificacionLegacy": (
+                "ETAPAS_LEGACY" if previous.get("hasLegacyStages") else
+                "SIN_EJECUCION_DINAMICA" if legacy else "CON_EJECUCION_DINAMICA"
+            ),
+            "clasificacionAnterior": previous["finding"], "estado": row["caseStatus"],
+            "pol": row.get("pol"), "poe": row.get("poe"), "podAnterior": previous.get("previousPod"),
+            "podNormalizado": row.get("pod"), "planAnterior": previous.get("persistedPlan"),
+            "planEsperado": expected, "planPersistido": plan,
+            "resultado": row["result"], "reconciliado": case_id in changed,
+            "motivos": row["reasons"], "accion": row.get("resolutionAction"),
+        })
+    target = root / "reporte-expedientes.json"
+    temporary = target.with_suffix(".tmp")
+    temporary.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
+    temporary.replace(target)
+
+
 def main():
     root, mode = Path(sys.argv[1]), sys.argv[2]
     environment = sys.argv[3] if len(sys.argv) > 3 else "staging"
     by_mode = os.getenv("DHOLE_ROUTING_BY_MODE") == "1"
+    universal = os.getenv("DHOLE_ROUTING_UNIVERSAL") == "1"
     before, before_total = inventory(root, "before")
     applied_mode = mode in ("apply", "inspect")
     after, total = inventory(root, "verified") if applied_mode else (before, before_total)
@@ -89,8 +116,11 @@ def main():
     print(f"- Motivos de revisión: {dict(sorted(pending_reasons.items()))}")
     pending_statuses = Counter(row.get("caseStatus") or "SIN_ESTADO" for key, row in in_scope.items() if key not in correct)
     print(f"- Pendientes por estado: {dict(sorted(pending_statuses.items()))}")
+    if environment == "production" and universal and not omitted:
+        individual_report(root, before, after, first | second)
     if applied_mode:
-        if by_mode:
+        targets_ok = True
+        if by_mode or universal:
             before_plans_path = root / "requested-plans-before.json"
             before_plans = json.loads(before_plans_path.read_text()) if before_plans_path.exists() else []
             after_plans = json.loads((root / "requested-plans.json").read_text())
@@ -110,13 +140,13 @@ def main():
                 row for row in after_plans if row["idtra"] != "IDTRA13088"
             ]
             print(f"- Plan persistido de IDTRA13088 verificado: {targets_ok}")
-            if environment == "production":
+            if environment == "production" and by_mode:
                 print(f"- Planes marítimos de referencia conservados: {maritime_ok}")
                 targets_ok = targets_ok and maritime_ok
-        else:
+        if not by_mode:
             outcomes = verified_requested_routes(root, after)
             targets = sum(outcome["resultado"] == "verificado" for outcome in outcomes)
-            targets_ok = targets == 2
+            targets_ok = targets_ok and targets == 2
             print(f"- Rutas objetivo verificadas en el plan persistido: {targets}/2")
             print(f"- Objetivo A: {outcomes[0]}. Objetivo B: {outcomes[1]}.")
         after_first, _ = inventory(root, "after")

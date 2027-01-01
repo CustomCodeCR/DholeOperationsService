@@ -140,6 +140,6 @@ public static class OperationsDynamicRoutingEndpoints
         var assignments = await db.StageAssignments.AsNoTracking().Where(a => visible.Contains(a.CaseStageId) &&
             a.ReleasedAtUtc == null).Select(a => new { a.CaseStageId,a.TeamId,a.UserId }).ToArrayAsync(ct);
         return Results.Ok(new { plan.CaseId,plan.CaseVersion,plan.Stages,plan.Segments,plan.ParticipatingTeamIds,plan.ReviewReasons,
-            plan.RequiresReview, activeAssignments = assignments, preview = true });
+            plan.RequiresReview, plan.NormalizedPodId, plan.OpeningWarnings, activeAssignments = assignments, preview = true });
     }
 }

@@ -1,3 +1,7 @@
+## [1.45.55] - 2027-01-01
+
+- Reevalúa todos los expedientes, compara la estructura del plan persistido y registra el resultado por expediente.
+
 ## [1.45.54] - 2027-01-01
 
 - Reconcilia el checklist de una ruta directa en la misma transacción que sus etapas y conserva las comprobaciones completadas.
